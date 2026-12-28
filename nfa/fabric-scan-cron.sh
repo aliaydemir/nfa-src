@@ -48,8 +48,8 @@ if [[ -f "$ANSIBLE_DIR/.nfa-write-journal.json" ]]; then
     python3 "$SCRIPT_DIR/fabric_transactions.py" "$ANSIBLE_DIR" || exit 1
 fi
 
-# Run diff playbook and capture output
-OUTPUT=$(ansible-playbook playbooks/diff_switch_configs.yaml 2>&1)
+# Run diff playbook as the pages do, and capture output
+OUTPUT=$(bash "$SCRIPT_DIR/run-playbook.sh" "$ANSIBLE_DIR" playbooks/diff_switch_configs.yaml 2>&1)
 PLAYBOOK_STATUS=$?
 
 # A failed scan must not overwrite the cache as "no pending devices"

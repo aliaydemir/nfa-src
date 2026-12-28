@@ -57,7 +57,9 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         self.playbook_status.write_text("0")
         # Stand-in for ansible-playbook: replays a prepared output, reaches nothing.
         playbook = self.tools / "ansible-playbook"
-        playbook.write_text('#!/bin/bash\ncat "$CRON_PLAYBOOK_OUTPUT"\nexit "$(cat "$CRON_PLAYBOOK_STATUS")"\n')
+        self.seen = self.root / "seen"
+        playbook.write_text('#!/bin/bash\necho "$PWD|$*|$ANSIBLE_COLLECTIONS_PATH" > %s\n'
+                            'cat "$CRON_PLAYBOOK_OUTPUT"\nexit "$(cat "$CRON_PLAYBOOK_STATUS")"\n' % self.seen)
         playbook.chmod(0o755)
         hosts = self.root / "repo" / "inventory" / "host_vars"
         hosts.mkdir(parents=True)
@@ -96,6 +98,14 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(result, indent=4) + "\n")
         return path
+
+    def test_the_scan_finds_the_collections_that_the_pages_find(self):
+        # The project had brought them with it, in collections/: Diff on the
+        # page worked, and the scan of every night did not know the module
+        self.assertEqual(self.run_cron(diff_output(in_sync=4), HOME="/home/noc").returncode, 0)
+        project = str(self.root / "repo")
+        self.assertEqual(self.seen.read_text(), "%s|playbooks/diff_switch_configs.yaml|%s/collections:"
+                         "/home/noc/.ansible/collections:/usr/share/ansible/collections\n" % (project, project))
 
     def test_mark_older_than_an_applied_deploy_does_not_come_back(self):
         # previous_cache() is stamped 2023-11-14T22:13:20Z; tor1 was deployed the next morning.

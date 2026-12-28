@@ -3322,6 +3322,21 @@ try:
                 if owners:
                     yield exits, ip, 'default'
 
+        def name_missing_exits(start, target, table, shown):
+            """Traffic also takes the equal-cost exits that LLDP cannot follow: name them."""
+            route, _ = find_best_route(target, all_data[start].get('routes', {}), table)
+            missing = []
+            for member in (route or {}).get('ecmp_nexthops') or []:
+                peers = physical_exits(start, member)
+                if peers is not None and not peers.intersection(map(base, shown)):
+                    missing.append(member['interface'])
+            if missing:
+                data_quality['complete'] = False
+                add_warning('equal_cost_exit_unresolved',
+                            f"{start} also forwards over {', '.join(sorted(missing))}. LLDP does not show "
+                            "the way on from there, so it is missing in this path.",
+                            device=start, ports=sorted(missing))
+
         def segment_paths(start, end, route, vrf, allow_partial=False):
             """Return only branches allowed by the FIB in the forwarding direction."""
             for allowed, target, table in segment_routes(start, end, route, vrf):
@@ -3345,6 +3360,7 @@ try:
                             longer = find_on_path_layers(start, end, remaining)
                             viable = filter_transit(longer, start, end, target, table)
                     if viable:
+                        name_missing_exits(start, target, table, viable[0]['devices'])
                         yield viable
                 elif allow_partial:
                     data_quality['complete'] = False

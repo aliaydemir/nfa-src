@@ -1239,6 +1239,21 @@ class TracepathResolutionTests(unittest.TestCase):
         for hop in result["path"]:
             self.assertNotIn("border-02", hop.get("devices") or [])
 
+    def test_an_equal_cost_exit_without_lldp_is_named(self):
+        with Fabric() as f:
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), [])
+            # The link works, LLDP on it does not.
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
+                lldp_text([link for link in LINKS if link[:2] != ("leaf-01", "swp51")]))
+            for source, destination, leaf in (("10.1.1.10", "10.1.2.10", "leaf-01"),
+                                              ("10.1.2.10", "10.1.1.10", "leaf-02")):
+                result = f.trace(source, destination, "red")
+                self.assertEqual(hop_devices(result)[2], "spine-02")
+                self.assertFalse(result["data_quality"]["complete"])
+                warning, = result["warnings"]
+                self.assertEqual((warning["code"], warning["device"], warning["ports"]),
+                                 ("equal_cost_exit_unresolved", leaf, ["swp51"]))
+
     def test_two_borders_on_separate_super_spines_keep_both_paths(self):
         split = [link for link in LINKS
                  if not (link[0].startswith("border-") and link[2].startswith("sspine-")
@@ -1265,6 +1280,7 @@ class TracepathResolutionTests(unittest.TestCase):
                 router = fabric.read(border)
                 router["routes"]["green"] = [dict(ecmp("10.0.0.2"), prefix="10.1.2.0/24")]
                 fabric.write(border, router)
+                fabric.set_exits(border, "leaf-02", "swp5" if border == "border-01" else "swp6")
             inter = fabric.trace("10.1.1.10", "10.1.2.10", "red", "green")
             self.assertEqual(hop_devices(inter)[3:8], [cores, borders, "External Gateway", borders, cores])
             self.assertEqual(warning_codes(inter), [])

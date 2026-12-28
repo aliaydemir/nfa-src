@@ -78,8 +78,8 @@
     // Only a plain "0": in "0/55 devices reporting" none is bad news. Pages fill
     // in and change these numbers while they are open.
     document.addEventListener('DOMContentLoaded', function () {
-        document.querySelectorAll('.summary-card').forEach(function (card) {
-            var number = card.querySelector('.card-value, .metric');
+        document.querySelectorAll('.summary-card, .stat-card').forEach(function (card) {
+            var number = card.querySelector('.card-value, .metric, .stat-value');
             if (!number) return;
             function mark() { card.classList.toggle('nfa-none', number.textContent.trim() === '0'); }
             mark();

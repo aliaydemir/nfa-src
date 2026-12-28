@@ -29,7 +29,7 @@ function load({ stored, systemLight = false, top, storageFails = false, cards = 
             head: { appendChild: element => styles.push(element) },
             createElement: () => ({}),
             addEventListener: (name, listener) => { listeners[name] = listener; },
-            querySelectorAll: selector => { assert.equal(selector, '.summary-card'); return cards; },
+            querySelectorAll: selector => { assert.equal(selector, '.summary-card, .stat-card'); return cards; },
         },
         MutationObserver: class { constructor(changed) { this.observe = target => observed.push([target, changed]); } },
         localStorage: {
@@ -126,4 +126,9 @@ test('none of a problem is drawn like an excellent number, on every page and whi
     const css = page.styles[0].textContent;
     for (const kind of ['.card-critical', '.card-warning', '.card-down', '[class*="sev-"]']) assert.ok(css.includes(kind), kind);
     assert.doesNotMatch(css, /card-(?:excellent|good|total|info)/);
+    // The cards of Provision have their own look and the same rule.
+    const provision = fs.readFileSync(new URL('../html/provision.html', import.meta.url), 'utf8');
+    for (const id of ['statMismatch', 'statNotProv', 'statUnreachable']) {
+        assert.match(provision, new RegExp(`<div class="stat-card card-(?:critical|warning)"[^>]*><div class="stat-value" id="${id}">`), id);
+    }
 });

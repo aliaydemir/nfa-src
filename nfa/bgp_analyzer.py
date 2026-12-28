@@ -2557,7 +2557,7 @@ class BGPAnalyzer:
         .card-info {{ border-left-color: #4fc3f7; }}
         .metric {{ font-size: 22px; font-weight: bold; color: #d4d4d4; }}
         .metric-label {{ font-size: 12px; color: #888; margin-top: 4px; }}
-        .metric-sub {{ font-size: 10px; color: #666; margin-top: 2px; }}
+        .metric-sub {{ font-size: 10px; color: #999; margin-top: 2px; }}
         
         /* BGP Status Colors */
         .bgp-excellent {{ color: #76b900; font-weight: bold; }}

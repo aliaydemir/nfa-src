@@ -721,10 +721,13 @@
             gap: 8px;
         }
         
+        /* A cell that is no table cell any more draws its line at its own height */
         .data-table td:last-child {
-            display: flex;
-            justify-content: flex-end;
-            align-items: center;
+            text-align: right;
+        }
+        
+        .data-table td:last-child > .btn-icon {
+            margin-left: auto;
         }
         
         .btn-icon {

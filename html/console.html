@@ -352,13 +352,20 @@
         // Ctrl+Shift+V / Ctrl+Shift+C ; leave Ctrl+C as SIGINT
         term.attachCustomKeyEventHandler(ev => {
             if (ev.type !== 'keydown') return true;
-            if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) { doPaste(sess); return false; }
+            // The browser pastes by itself on this key: the listener below gets it. Reading the
+            // clipboard as well put the text in twice, or ended in an error without https.
+            if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) return false;
             if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'C' || ev.key === 'c')) {
                 copyText(term.getSelection()); return false;
             }
             return true;
         });
-        pane.addEventListener('contextmenu', e => { e.preventDefault(); doPaste(sess); });
+        // Without https no page may read the clipboard: the menu of the browser stays then, with its Paste.
+        pane.addEventListener('contextmenu', e => {
+            if (!navigator.clipboard || !navigator.clipboard.readText) return;
+            e.preventDefault();
+            doPaste(sess);
+        });
         // Intercept ordinary Ctrl/Cmd+V as well as the explicit shortcuts above. Without
         // this capture listener xterm's native paste handler would bypass multiline review.
         pane.addEventListener('paste', e => {

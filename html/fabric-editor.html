@@ -3199,17 +3199,18 @@
             }
         }
         
-        function copyCode(btn) {
-            const codeBlock = btn.closest('div').nextElementSibling.querySelector('code');
-            const text = codeBlock.textContent;
-            navigator.clipboard.writeText(text).then(() => {
+        function copyCode(btn, id) {
+            // Without https a page has no navigator.clipboard
+            const area = document.createElement('textarea');
+            area.value = document.getElementById(id).textContent;
+            area.style.cssText = 'position:fixed;left:-9999px;top:0';
+            document.body.appendChild(area);
+            area.select();
+            if (document.execCommand('copy')) {
                 btn.textContent = 'Copied!';
-                btn.style.color = '#4ec9b0';
-                setTimeout(() => {
-                    btn.textContent = 'Copy';
-                    btn.style.color = '#888';
-                }, 2000);
-            });
+                setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+            }
+            area.remove();
         }
         
         function openLinkedFile(relativePath) {
@@ -3277,7 +3278,7 @@
                     '<div style="background: #0d1117; border: 1px solid #30363d; border-radius: 6px; overflow: hidden;">' +
                     '<div style="background: #161b22; padding: 8px 16px; border-bottom: 1px solid #30363d; display: flex; justify-content: space-between; align-items: center;">' +
                     '<span style="color: #8b949e; font-size: 12px; font-weight: 500;">' + (lang || 'code') + '</span>' +
-                    '<button onclick="navigator.clipboard.writeText(document.getElementById(\'' + id + '\').textContent);this.textContent=\'Copied!\';setTimeout(()=>this.textContent=\'Copy\',2000)" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12px;">Copy</button>' +
+                    '<button onclick="copyCode(this, \'' + id + '\')" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12px;">Copy</button>' +
                     '</div>' +
                     '<pre id="' + id + '" style="margin: 0; padding: 16px; overflow-x: auto; background: #0d1117; color: #c9d1d9;"><code style="font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; line-height: 1.5;">' + highlighted + '</code></pre>' +
                     '</div></div>';

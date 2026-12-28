@@ -56,6 +56,28 @@ class UpdateKeepsOwnFilesTests(unittest.TestCase):
         return subprocess.run(["bash", "-ec", script], cwd=self.source, capture_output=True, text=True, timeout=20,
                               env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
 
+    def test_the_copy_finds_nothing_in_its_way(self):
+        # Ubuntu 26.04: cp 9.7 --parents, told to replace a file, fails with
+        # "File exists" when a file in a folder came before it. Every update
+        # was taken back there once the list of send-cmd had been edited.
+        self.write(self.old, {"commands": "uptime\n", "notes/mine.txt": "notes", "telemetry/override.yaml": "mine"})
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "cp").write_text('#!/bin/bash\nfor name in "${@:6}"; do\n'
+                                  f'    [[ ! -e "{self.new}/$name" ]] || {{ echo "$name: File exists" >&2; exit 1; }}\n'
+                                  'done\nPATH=${PATH#*:} exec cp "$@"\n')
+        (tools / "cp").chmod(0o755)
+        for admin in (False, True):
+            with self.subTest(admin=admin):
+                for name in ("commands", "notes/mine.txt", "telemetry/override.yaml"):
+                    (self.new / name).unlink(missing_ok=True)  # a hard link into the old folder
+                self.write(self.new, {"commands": SHIPPED})
+                result = self.take_over(admin=admin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.new / "commands").read_text(), "uptime\n")
+                self.assertEqual((self.new / "notes/mine.txt").read_text(), "notes")
+        self.assertEqual((self.old / "commands").read_text(), "uptime\n")
+
     def test_files_of_the_user_come_along(self):
         own = {"my notes.txt": "notes", "photos/2026/1.jpg": "picture", "photos/2026/2.jpg": "another", "photos/3.jpg": "third",
                "-x\nand a line": "odd name", "sw-base/cmd.mine": "in a folder of NFA", "telemetry/data/a": "data",

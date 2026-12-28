@@ -3556,7 +3556,9 @@ keep_own_files() {
         while IFS= read -r -d "" name; do
             case "$name" in
                 # The list of send-cmd as it was shipped. "send-cmd -e" edits it.
-                commands) [[ "$(md5sum < "$name")" != 4b8f2ff3f2eeef033378f4f1245285ff* ]] || continue ;;
+                # It is there already, the only one: cp 9.7 fails to replace it behind a file in a folder.
+                commands) [[ "$(md5sum < "$name")" != 4b8f2ff3f2eeef033378f4f1245285ff* ]] || continue
+                   rm -f -- "$new/$name" || exit 1 ;;
                 */*) [[ ! -e "$new/$name" && ! -L "$new/$name" ]] || continue ;;
                 # Names NFA itself uses beside its programs, and its working files.
                 test_*.py|test_*.mjs|*.lock|*.pid|topology.dot.bkp|topology_config.yaml.bkp) continue ;;
@@ -3571,7 +3573,7 @@ keep_own_files() {
                 printf "  • %q\n" "$said" >&2
             fi
             printf "%s\0" "$name"
-        done | xargs -0r cp "$how" --remove-destination --parents -t "$new" --' _ "$new" "$how" "${left_out[@]}"
+        done | xargs -0r cp "$how" --parents -t "$new" --' _ "$new" "$how" "${left_out[@]}"
 }
 
 update_package_lists() {

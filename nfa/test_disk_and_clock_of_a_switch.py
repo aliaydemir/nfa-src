@@ -69,6 +69,29 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.collect(df="", timedatectl="", ps=""), "CLOCK: unknown unknown\n")
 
 
+class FullDiskTests(unittest.TestCase):
+    """A switch that cannot write any more is read all the same."""
+
+    SCRIPT = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+
+    def folder(self, free):
+        lines = self.SCRIPT[self.SCRIPT.index("        _nfa_tmp=/tmp\n"):self.SCRIPT.index("        _nfa_cleanup_snapshots() {")]
+        stub = f"df() {{ printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/vda4 8154588 8000000 {free} 99% /'; }}\n"
+        made = subprocess.run(["bash", "-c", stub + lines + 'echo "$_nfa_snapshot_dir"; rmdir "$_nfa_snapshot_dir"'],
+                              text=True, check=True, capture_output=True).stdout.strip()
+        return os.path.dirname(made)
+
+    @unittest.skipUnless(os.access("/dev/shm", os.W_OK), "no /dev/shm here")
+    def test_the_collection_works_in_memory_when_the_disk_is_full(self):
+        self.assertEqual([self.folder(free) for free in (5000000, 65536, 65535, 0, "")],
+                         ["/tmp", "/tmp", "/dev/shm", "/dev/shm", "/tmp"])
+
+    def test_nothing_else_of_the_collection_is_written_on_the_disk(self):
+        remote = self.SCRIPT[self.SCRIPT.index("        _nfa_tmp=/tmp\n"):self.SCRIPT.index("===HARDWARE_DATA_END===")]
+        self.assertEqual({call for call in re.findall(r"mktemp (?:-d )?(\S+)", remote)
+                          if not call.startswith(('"$_nfa_snapshot_dir/', '"$_nfa_tmp/'))}, set())
+
+
 class VerdictTests(unittest.TestCase):
     def verdict(self, **changes):
         found = parse_upkeep(sample(**changes))

@@ -3133,7 +3133,12 @@ EOF
         # Take shared snapshots once.  Several reports consume the same
         # underlying state; re-running these commands was both slower and
         # could make one collection generation internally inconsistent.
-        _nfa_snapshot_dir=$(mktemp -d /tmp/nfa-monitor.XXXXXXXX 2>/dev/null) || exit 70
+        # In memory when the disk of the switch is as good as full: a switch
+        # that could not write any more was not read at all, and nothing said why.
+        _nfa_tmp=/tmp
+        _nfa_free=$(df -Pk /tmp 2>/dev/null | awk "NR == 2 {print \$4}")
+        if [ "${_nfa_free:-65536}" -lt 65536 ] 2>/dev/null && [ -w /dev/shm ]; then _nfa_tmp=/dev/shm; fi
+        _nfa_snapshot_dir=$(mktemp -d "$_nfa_tmp/nfa-monitor.XXXXXXXX" 2>/dev/null) || exit 70
         _nfa_cleanup_snapshots() {
             _nfa_cleanup_status=$?
             trap - EXIT HUP INT TERM
@@ -3497,7 +3502,7 @@ EOF
         # Exact Type-2 and Type-5 route counts.  Do not truncate a combined
         # sample: the analysis needs counts, not thousands of route rows.
         echo "=== EVPN TYPE COUNTS ==="
-        _evpn_tmp=$(mktemp /tmp/nfa-evpn.XXXXXXXX) || {
+        _evpn_tmp=$(mktemp "$_nfa_snapshot_dir/evpn.XXXXXXXX") || {
             echo "__NFA_COLLECTION_ERROR__:EVPN_TEMPFILE"
             _evpn_tmp=""
         }
@@ -3697,12 +3702,12 @@ EOF
             _dup_pattern="$2"
             _dup_cap=800
             shift 2
-            _dup_tmp=$(mktemp /tmp/nfa-dup.XXXXXXXX) || {
+            _dup_tmp=$(mktemp "$_nfa_snapshot_dir/dup.XXXXXXXX") || {
                 echo "__NFA_DUP_SAMPLE_META__:${_dup_label}:MATCHES=UNKNOWN:EMITTED=0:CAP=${_dup_cap}:TRUNCATED=UNKNOWN"
                 echo "__NFA_DUP_COVERAGE__:${_dup_label}:ERROR"
                 return
             }
-            _dup_match_tmp=$(mktemp /tmp/nfa-dup-match.XXXXXXXX) || {
+            _dup_match_tmp=$(mktemp "$_nfa_snapshot_dir/dup-match.XXXXXXXX") || {
                 rm -f "$_dup_tmp"
                 echo "__NFA_DUP_SAMPLE_META__:${_dup_label}:MATCHES=UNKNOWN:EMITTED=0:CAP=${_dup_cap}:TRUNCATED=UNKNOWN"
                 echo "__NFA_DUP_COVERAGE__:${_dup_label}:ERROR"
@@ -3771,7 +3776,7 @@ EOF
         echo "=== DUP LOG ==="
         if _nfa_run_bounded sudo test -r /var/log/frr/frr.log 2>/dev/null; then
             _dup_log_cap=300
-            _dup_log_tmp=$(mktemp /tmp/nfa-dup-log.XXXXXXXX) || {
+            _dup_log_tmp=$(mktemp "$_nfa_snapshot_dir/dup-log.XXXXXXXX") || {
                 echo "__NFA_DUP_SAMPLE_META__:FRR_LOG:MATCHES=UNKNOWN:EMITTED=0:CAP=${_dup_log_cap}:TRUNCATED=UNKNOWN"
                 echo "__NFA_DUP_COVERAGE__:FRR_LOG:ERROR"
                 _dup_log_tmp=""

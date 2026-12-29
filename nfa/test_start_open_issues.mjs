@@ -97,6 +97,9 @@ test('every line leads to its page', () => {
     assert.deepEqual({ ...context.drawOpenIssues(issues) }, { criticalIssues: 6, criticalOnlyCount: 4 });
     assert.match(tooltip.innerHTML, /has-issues"><span class="source"><a href="monitor-results\/ber-analysis\.html">BER Critical<\/a><\/span><span class="count">3</);
     assert.match(tooltip.innerHTML, /Assets Failed<\/a> <span class="domains">\(<span>leaf-7<\/span>\)/);
+    // What there is stands above the zeros, the critical part of it first
+    assert.deepEqual([...tooltip.innerHTML.matchAll(/class="tooltip-row ([a-z-]*)"/g)].slice(0, 5).map(found => found[1]),
+        ['has-issues', 'has-issues', 'is-warning', '', '']);
     assert.match(tooltip.innerHTML, /<span>Unavailable Analyses<\/span> <span class="domains">\(<a href="monitor-results\/optical-analysis\.html">optical<\/a>, <a/);
 });
 

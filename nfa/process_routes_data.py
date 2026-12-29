@@ -746,7 +746,8 @@ class RoutesAnalyzer:
             for cls, value, label, action in cards)
 
         row_html = []
-        for row in self.rows:
+        # What was lost first, not in the middle of all the tables
+        for row in sorted(self.rows, key=lambda row: row["severity"] != "critical"):
             if row["severity"] == "critical":
                 badge = "<span class='badge badge-red'>critical</span>"
             elif row["status"] == "current":

@@ -8,6 +8,7 @@ said "current" in green, with 0 routes.
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import time
@@ -97,6 +98,9 @@ class LostRoutesTests(unittest.TestCase):
                 checker.send_notification = lambda title, message, severity, device, alert_type="": (
                     sent.append((minute, severity, title)) or True)
                 self.assertTrue(checker.check_routes_alerts() or vrfs is None)
+            if minute == 10 and vrfs == {"red": 0, "blue": 4}:
+                rows = re.findall(r"<td class='mono'>(\w+)</td><td><span class='badge badge-(\w+)", (self.root / "routes-analysis.html").read_text())
+                self.assertEqual(rows, [("red", "red"), ("blue", "green")])
         return [(minute, title) for minute, _severity, title in sent]
 
     def test_the_alert_is_told_once_and_ends_with_the_loss(self):

@@ -2640,7 +2640,10 @@
             const link = (page, html, attributes = '') => page
                 ? `<a href="${page}"${attributes}>${html}</a>` : `<span${attributes}>${html}</span>`;
             document.getElementById('critical-tooltip').innerHTML =
-                '<div class="tooltip-title">Open Issues Breakdown</div>' + issues.map(({ source, count, critical, names, page }) => {
+                '<div class="tooltip-title">Open Issues Breakdown</div>' + [...issues].sort((a, b) =>
+                    // What there is stands first: the whole list is longer than a screen
+                    (a.count > 0 ? (a.critical ? 0 : 1) : 2) - (b.count > 0 ? (b.critical ? 0 : 1) : 2)
+                ).map(({ source, count, critical, names, page }) => {
                     const list = names.map(name => link(REPORT_PAGES[name], String(name).replace(/[&<>"]/g, '')))
                         .join(', ');
                     return `<div class="tooltip-row ${count > 0 ? (critical ? 'has-issues' : 'is-warning') : ''}">` +

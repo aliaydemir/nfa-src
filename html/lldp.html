@@ -599,8 +599,8 @@
         const rowConnectionMap = new WeakMap();
         const LLDP_STATUS_PRIORITY = Object.freeze({
             'FAILED': 0,
-            'NO INFO': 1,
-            'WARNING': 2,
+            'WARNING': 1,       // a wrong cable, above the ports of a switch that does not answer
+            'NO INFO': 2,
             'SUCCESS': 3
         });
 

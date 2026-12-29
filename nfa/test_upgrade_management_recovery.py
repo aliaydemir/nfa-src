@@ -309,6 +309,17 @@ class IntegrationGuardTests(unittest.TestCase):
         self.assertNotIn('nv config save', self.calls[0][1]['input'])
         self.assertNotIn('onie-install', self.calls[0][1]['input'])
 
+    def test_precheck_knows_which_installer_can_keep_the_configuration(self):
+        # "onie-install -t" came with 5.8, by the packages of all releases.
+        self.api.update(resolve_os_image_path=lambda _: True, is_valid_server_ref=lambda _: True,
+                        check_upgrade_image_download=lambda *_: '')
+        for version, able in (('5.0.1', False), ('5.7.0', False), ('5.8.0', True), ('5.10.1', True), ('5.16', True)):
+            with self.subTest(version=version), mock.patch('subprocess.run', side_effect=self.command):
+                self.api['get_device_version'] = lambda _: {'reachable': True, 'current_version': version, 'startup_config': True}
+                result = self.api['run_upgrade_precheck'](self.device, '5.19.0', 'image.bin', '2001:db8::250')
+                self.assertEqual(result['precheck_ok'], able, result['checks'])
+                self.assertEqual(any('before Cumulus Linux 5.8' in line for line in result['checks']), not able)
+
     def test_launch_saves_then_validates_and_binds_dispatch(self):
         with mock.patch('subprocess.run', side_effect=self.command):
             result = self.api['_start_upgrade_for_device'](self.device, 'http://server/image', 'http://server/hook', 'job123')

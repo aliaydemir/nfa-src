@@ -2635,7 +2635,9 @@ SSH address with the saved interface, prefix and VRF, and checks for a saved
 connected or static return path to the collector. An unsupported or missing
 recovery path blocks installation with a reason in the device row.
 
-Precheck is read-only. The install worker downloads the image and ZTP hook
+Precheck is read-only. It refuses a switch with a release before Cumulus Linux
+5.8, whose `onie-install` cannot take the configuration along (`-t`).
+The install worker downloads the image and ZTP hook
 to a private directory under `/var/tmp` on each switch. `onie-install` makes a
 copy in `/tmp` and moves it to `/var/lib/cumulus`. The worker stops before it
 installs anything when there is no room for all of them: where `/var` is a file

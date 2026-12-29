@@ -7040,6 +7040,11 @@ def run_upgrade_precheck(device, target_version, image_name, server_ip):
         checks.append('Current version unknown')
     if info.get('current_version') == target_version:
         checks.append('Already at target')
+    release = [int(part) for part in re.findall(r'\d+', info.get('current_version') or '')[:2]]
+    if release and release < [5, 8]:
+        # Its onie-install knows no -t and refuses the whole command, after
+        # the image has been sent. Without -t the settings would be lost.
+        checks.append('onie-install before Cumulus Linux 5.8 cannot take the saved configuration along')
     if not info.get('startup_config'):
         checks.append('startup.yaml missing')
     if not resolve_os_image_path(image_name):

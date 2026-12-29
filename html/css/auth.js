@@ -251,7 +251,7 @@ const NFAAuth = {
                 </div>
                 <div class="user-dropdown" id="user-dropdown">
                     ${this.isAdmin() ? '<a href="#" onclick="NFAAuth.showUserManagementModal(); return false;">User Management</a>' : ''}
-                    ${this.isAdmin() ? '<a href="#" onclick="NFAAuth.showPasswordModal(); return false;">Change Passwords</a>' : ''}
+                    <a href="#" onclick="NFAAuth.showPasswordModal(); return false;">${this.isAdmin() ? 'Change Passwords' : 'Change my password'}</a>
                     <a href="#" onclick="NFAAuth.logout(); return false;">Logout</a>
                 </div>
             </div>
@@ -284,15 +284,17 @@ const NFAAuth = {
         }
     },
     
-    // Change password
-    async changePassword(targetUser, newPassword) {
+    // Change password: an admin that of any user, everybody else their own
+    async changePassword(targetUser, newPassword, currentPassword) {
+        const [address, who] = targetUser ? ['/auth-api?action=change-password', { target_user: targetUser }]
+            : ['/auth-api?action=change-own-password', { current_password: currentPassword }];
         try {
-            const response = await fetch('/auth-api?action=change-password', {
+            const response = await fetch(address, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded'
                 },
-                body: `target_user=${encodeURIComponent(targetUser)}&new_password=${encodeURIComponent(newPassword)}`
+                body: new URLSearchParams({ ...who, new_password: newPassword }).toString()
             });
             
             const data = await response.json();
@@ -308,17 +310,20 @@ const NFAAuth = {
             <div id="password-modal" class="modal" style="display: none;">
                 <div class="modal-content">
                     <div class="modal-header">
-                        <h3>Change Password</h3>
+                        <h3>${this.isAdmin() ? 'Change Password' : 'Change my password'}</h3>
                         <span class="modal-close" onclick="NFAAuth.hidePasswordModal()">&times;</span>
                     </div>
                     <div class="modal-body">
-                        <div class="form-group">
+                        ${this.isAdmin() ? `<div class="form-group">
                             <label>Select User</label>
                             <select id="pw-target-user">
                                 <option value="admin">admin</option>
                                 <option value="operator">operator</option>
                             </select>
-                        </div>
+                        </div>` : `<div class="form-group">
+                            <label>Current Password</label>
+                            <input type="password" id="pw-current-password" autocomplete="current-password" placeholder="Enter current password">
+                        </div>`}
                         <div class="form-group">
                             <label>New Password</label>
                             <input type="password" id="pw-new-password" placeholder="Enter new password (min 6 chars)">
@@ -342,7 +347,8 @@ const NFAAuth = {
     
     // Handle password change form submission
     async handlePasswordChange() {
-        const targetUser = document.getElementById('pw-target-user').value;
+        const targetUser = this.isAdmin() ? document.getElementById('pw-target-user').value : '';
+        const current = document.getElementById('pw-current-password');
         const newPassword = document.getElementById('pw-new-password').value;
         const confirmPassword = document.getElementById('pw-confirm-password').value;
         const errorDiv = document.getElementById('pw-error');
@@ -363,13 +369,14 @@ const NFAAuth = {
             return;
         }
         
-        const result = await this.changePassword(targetUser, newPassword);
+        const result = await this.changePassword(targetUser, newPassword, current ? current.value : '');
         
         if (result.success) {
             successDiv.textContent = 'Password changed successfully';
             successDiv.style.display = 'block';
             document.getElementById('pw-new-password').value = '';
             document.getElementById('pw-confirm-password').value = '';
+            if (current) current.value = '';
             
             setTimeout(() => {
                 this.hidePasswordModal();

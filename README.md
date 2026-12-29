@@ -3571,7 +3571,7 @@ operator / operator   # limited access
 - **links to a map**: the link to a view of a [topology map](#02q-topology-maps)
   opens that view after signing in
 - **role-based access**: admin vs operator privileges
-- **password management**: admin can change all passwords via UI
+- **password management**: admin can change all passwords via UI, everybody else their own
 - **user management**: admin can create/delete operator users
 - **cable check**: five views for cabling work without a login (see
   [cable check](#cable-check))
@@ -3590,6 +3590,7 @@ operator / operator   # limited access
 | Use Setup, SSH Setup, Provision, or Handover changes | ✓ | — | — |
 | Edit topology | ✓ | — | — |
 | Access Ansible-backed reports or tools, when configured | ✓ | — | — |
+| Change the own password | ✓ | ✓ | — |
 | Manage users | ✓ | — | — |
 
 Authorization is enforced server-side; hiding controls in the UI is not the
@@ -3682,7 +3683,8 @@ above, instead of building the name.
 
 ### login attempt limit:
 
-Only login attempts are limited (`/auth-api` with `action=login`); session
+Only what a password can be guessed with is limited (`/auth-api` with
+`action=login` or `action=change-own-password`); session
 checks, pages and the health check are not.
 
 | Scope | Allowed | Then |
@@ -3726,6 +3728,9 @@ image and the Ubuntu `nginx` package have them; a reduced build such as
 2. click username in sidebar
 3. select "Change Passwords"
 4. choose user and set new password
+
+An operator finds **Change my password** in the same menu. It asks for the
+current password, and wrong ones count as attempts to sign in.
 
 Changing a password ends every other session of that user at once; only the
 session that made the change stays logged in. A session that was opened with

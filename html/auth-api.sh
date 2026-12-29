@@ -494,7 +494,7 @@ case "$ACTION" in
         fi
         ;;
         
-    change-password)
+    change-password|change-own-password)
         TOKEN=$(get_cookie)
         
         if ! validate_session "$TOKEN"; then
@@ -506,13 +506,28 @@ case "$ACTION" in
         CURRENT_USER=$(echo "$INFO" | head -1)
         CURRENT_ROLE=$(echo "$INFO" | tail -1)
         
-        # Only admin can change passwords
-        if [ "$CURRENT_ROLE" != "admin" ]; then
+        # An admin changes any password, an account its own and only with the
+        # one it has: a browser that was left open is not enough.
+        if [ "$ACTION" = "change-own-password" ] && [ "$CURRENT_ROLE" != "$CABLE_ROLE" ]; then
+            TARGET_USER="$CURRENT_USER"
+            if ! acquire_users_read_lock; then
+                json_response '{"success": false, "error": "Authentication database is unavailable"}'
+                exit 0
+            fi
+            verify_credentials "$CURRENT_USER" "$(get_post_param "current_password")"
+            VERIFIED=$?
+            release_users_read_lock
+            if [ "$VERIFIED" -ne 0 ]; then
+                json_response '{"success": false, "error": "The current password is wrong"}'
+                exit 0
+            fi
+        elif [ "$CURRENT_ROLE" = "admin" ]; then
+            TARGET_USER=$(get_post_param "target_user")
+        else
             json_response '{"success": false, "error": "Permission denied"}'
             exit 0
         fi
         
-        TARGET_USER=$(get_post_param "target_user")
         NEW_PASSWORD=$(get_post_param "new_password")
         
         # Validate password length

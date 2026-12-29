@@ -1097,9 +1097,9 @@
             document.getElementById('user-menu-container').innerHTML = NFAAuth.createUserMenu();
             if (typeof addTrackingViewControl === "function") addTrackingViewControl();
             
-            // Add modals (for admin)
+            // Add modals
+            document.body.insertAdjacentHTML('beforeend', NFAAuth.createPasswordModal());
             if (NFAAuth.isAdmin()) {
-                document.body.insertAdjacentHTML('beforeend', NFAAuth.createPasswordModal());
                 document.body.insertAdjacentHTML('beforeend', NFAAuth.createUserManagementModal());
             }
             

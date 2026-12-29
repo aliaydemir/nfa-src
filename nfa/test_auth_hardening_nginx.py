@@ -471,6 +471,12 @@ class LoginThrottleTests(SiteFile):
                     "$binary_remote_addr")
                 self.assertNotEqual(self.limit_key("$nfa_login_any", query), '""')
 
+    def test_guessing_the_password_of_an_open_session_is_counted(self):
+        for query in ("action=change-own-password", "action=check&action=change-own-password"):
+            self.assertEqual(self.script_action(query), "change-own-password")
+            self.assertEqual(self.limit_key("$nfa_login_client", query), "$binary_remote_addr")
+            self.assertEqual(self.limit_key("$nfa_login_any", query), "login")
+
     def test_polled_and_session_actions_are_never_counted(self):
         # action=check is polled by every page and by the Docker HEALTHCHECK
         # from 127.0.0.1; an empty key is what makes limit_req skip a request.
@@ -480,10 +486,10 @@ class LoginThrottleTests(SiteFile):
             used.update(re.findall(
                 r"auth-api\?action=([a-z-]+)",
                 path.read_text(encoding="utf-8", errors="replace")))
-        self.assertLessEqual({"check", "login", "logout", "change-password"}, used)
+        self.assertLessEqual({"check", "login", "logout", "change-password", "change-own-password"}, used)
         healthcheck = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("/auth-api?action=check", healthcheck)
-        for action in sorted(used - {"login"}):
+        for action in sorted(used - {"login", "change-own-password"}):
             with self.subTest(action=action):
                 for variable in ("$nfa_login_client", "$nfa_login_any"):
                     self.assertEqual(

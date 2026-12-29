@@ -249,7 +249,7 @@ class CableSessionTests(StateDirectory):
     def test_it_manages_no_users(self):
         self.session()
         users = (self.state / "users.conf").read_text(encoding="utf-8")
-        for action in ("list-users", "create-user", "delete-user", "change-password"):
+        for action in ("list-users", "create-user", "delete-user", "change-password", "change-own-password"):
             with self.subTest(action=action):
                 _, answer = self.auth(action, method="POST")
                 self.assertEqual(answer, {"success": False, "error": "Permission denied"})

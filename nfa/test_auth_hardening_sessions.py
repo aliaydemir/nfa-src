@@ -228,6 +228,30 @@ class PasswordChangeSessionTests(unittest.TestCase):
         for token in (current, other, operator):
             self.assertTrue(self.alive(token))
 
+    @unittest.skipUnless(shutil.which("flock"), "the check needs util-linux flock")
+    def test_an_operator_changes_the_own_password_with_the_current_one(self):
+        current = self.session("operator", "operator")
+        elsewhere = self.session("operator", "operator")
+        admin = self.session("admin", "admin")
+        before = self.users.read_text(encoding="utf-8")
+        for form, error in (
+                ({"current_password": "guess", "new_password": NEW_PASSWORD}, "The current password is wrong"),
+                ({"new_password": NEW_PASSWORD}, "The current password is wrong"),
+                ({"current_password": "operator-password", "new_password": "short"}, "Password must be at least 6 characters")):
+            _, response = self.call("change-own-password", current, **form)
+            self.assertEqual(response, {"success": False, "error": error})
+        self.assertEqual(self.users.read_text(encoding="utf-8"), before)
+        self.assertTrue(self.alive(elsewhere))
+
+        # Whoever the request names, it is the password of the own account
+        _, response = self.call("change-own-password", current, target_user="admin",
+                                current_password="operator-password", new_password=NEW_PASSWORD)
+        self.assertIs(response["success"], True, response)
+        self.assertEqual(self.users.read_text(encoding="utf-8"),
+                         before.replace(password_hash("operator-password"), password_hash(NEW_PASSWORD)))
+        self.assertEqual([self.alive(token) for token in (current, elsewhere, admin)], [True, False, True])
+        self.assertFalse(self.call("change-own-password", current_password="x", new_password=NEW_PASSWORD)[1]["success"])
+
     @unittest.skipUnless(shutil.which("flock"), "login needs util-linux flock")
     def test_login_with_the_old_password_does_not_outlive_the_change(self):
         def login(password):

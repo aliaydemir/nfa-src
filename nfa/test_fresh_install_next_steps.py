@@ -28,11 +28,14 @@ class NextStepsTests(unittest.TestCase):
 
     def test_the_installer_says_when_a_new_login_is_needed(self):
         steps = between(INSTALL, '    echo "  Next steps:"', '    echo "  For detailed configuration examples')
+        steps = "_web_address=192.0.2.10\n" + steps
         shown = self.run_as("noc sudo", steps).stdout
-        self.assertLess(shown.index("3. Log in again"), shown.index("4. Test: nfa"))
+        self.assertLess(shown.index("2. Log in again"), shown.index("3. The same from the shell: nfa"))
         shown = self.run_as("noc www-data sudo", steps).stdout
-        self.assertIn("3. Test: nfa", shown)
+        self.assertIn("2. The same from the shell: nfa", shown)
         self.assertNotIn("Log in again", shown)
+        # Setup does all of it, and was not mentioned at all
+        self.assertIn("1. Open http://192.0.2.10/ and follow Setup", shown)
 
     def test_nfa_names_the_reason(self):
         step = between(NFA, "    if ! write_pipeline_report_marker collecting", "\nfi\n")

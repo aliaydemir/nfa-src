@@ -7988,14 +7988,13 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     echo "  [!] Change these passwords after first login!"
     echo ""
     echo "  Next steps:"
-    echo "    1. Edit devices.yaml with your network devices"
-    echo "    2. Setup SSH keys for all devices"
+    echo "    1. Open http://${_web_address:-localhost}/ and follow Setup: devices, SSH keys, first run"
     # The groups of this shell are those of its login, before www-data was added.
     if (( EUID != 0 )) && [[ " $(id -nG) " != *" www-data "* ]]; then
-        echo "    3. Log in again: this shell does not have the new group www-data yet"
-        echo "    4. Test: nfa, get-conf, zzh, pping"
+        echo "    2. Log in again: this shell does not have the new group www-data yet"
+        echo "    3. The same from the shell: nfa, get-conf, zzh, pping"
     else
-        echo "    3. Test: nfa, get-conf, zzh, pping"
+        echo "    2. The same from the shell: nfa, get-conf, zzh, pping"
     fi
     echo ""
     echo "  For detailed configuration examples, see README.md"

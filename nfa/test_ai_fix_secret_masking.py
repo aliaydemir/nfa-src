@@ -309,6 +309,7 @@ class PersistedReportMaskingTests(unittest.TestCase):
             "_new_context_state": lambda: {},
             "_JOB_CONTEXT": None,
             "_health_snapshot": lambda *_args: {"leaf01": "ok"},
+            "_problem_counts": lambda: {},
             "_running_config_hashes": lambda: {},
             "_config_drift_devices": lambda _hashes: list(changed_configs),
             "_diff_snapshots": lambda *_args: [],

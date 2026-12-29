@@ -159,7 +159,7 @@ class GenerationCommitTests(unittest.TestCase):
             '_build_timeline': lambda *a, **k: {},
             '_collection_for_evidence': lambda *a: metadata,
             '_new_context_state': lambda: {}, '_JOB_CONTEXT': None,
-            '_health_snapshot': lambda *a: {'leaf1': 'ok'},
+            '_health_snapshot': lambda *a: {'leaf1': 'ok'}, '_problem_counts': lambda: {},
             '_running_config_hashes': lambda: {}, '_config_drift_devices': lambda _: [],
             '_diff_snapshots': lambda *a: [], '_timeline_event_fingerprint': lambda _: (),
             'ANALYSIS_REUSE_MAX_AGE_SECONDS': 100, 'ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS': 100,

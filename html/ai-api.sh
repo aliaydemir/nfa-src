@@ -3954,6 +3954,46 @@ def _diff_snapshots(prev, cur):
     return changes
 
 
+# Problems that make no event in the timeline: summary file, its field, the
+# name of the count. Warnings come and go on a large fabric; for those only
+# "none" or "some" is compared, or a report would be written every hour.
+_PROBLEM_COUNTS = (
+    ('hardware', 'critical', 'Hardware, critical devices'),
+    ('hardware', 'warning', 'Hardware, devices with a warning'),
+    ('fabric-check', 'findings_total', 'Fabric Check, mismatches'),
+    ('duplicate', 'confirmed_ip_active', 'Duplicate IP addresses'),
+    ('duplicate', 'confirmed_mac_total', 'Duplicate MAC addresses'),
+    ('evpn-mh', 'critical_es', 'EVPN Multihoming, critical segments'),
+    ('evpn-mh', 'warning_es', 'EVPN Multihoming, segments with a warning'),
+    ('routes', 'route_drops_24h', 'Route drops (24h)'),
+    ('routes', 'vrfs_disappeared_24h', 'Disappeared VRFs (24h)'),
+)
+
+
+def _problem_counts():
+    """What the analyzers count now, for the comparison with the last run."""
+    def some(count):
+        return 'some' if count else 'none'
+
+    counts = {}
+    for domain, field, name in _PROBLEM_COUNTS:
+        summary = _load_json_file(_mr_path('summary', domain + '-summary.json'))
+        value = summary.get(field) if isinstance(summary, dict) else None
+        if isinstance(value, int):
+            counts[name] = some(value) if field.startswith('warning') else value
+    logs = _load_json_file(_mr_path('log_summary.json'))
+    if isinstance(logs, dict) and isinstance(logs.get('totals'), dict):
+        counts['Critical log messages'] = some(logs['totals'].get('critical'))
+    try:
+        with open(os.path.join(WEB_ROOT, 'lldp_results.ini'), 'r') as f:
+            states = re.findall(r'(?m)^\S+ +(Fail|No-Info) ', f.read())
+        counts['Cable Check, failed links'] = states.count('Fail')
+        counts['Cable Check, links without a neighbor'] = some('No-Info' in states)
+    except Exception:
+        pass
+    return counts
+
+
 # ---- Config-change correlation (RECENT FABRIC CHANGES) ----
 GIT_LOG_MAX_CHARS = 6000
 
@@ -9143,8 +9183,10 @@ def action_analyze():
         cur_config_hashes, changed_configs = {}, []
     collection_complete = bool(collection_metadata.get('complete'))
     report_persistable = bool(collection_metadata.get('report_persistable'))
+    problems = _problem_counts()
     snapshot = ({"timestamp": time.time(), "statuses": cur_snap,
-                 "config_hashes": cur_config_hashes} if collection_complete else None)
+                 "config_hashes": cur_config_hashes,
+                 "problems": problems} if collection_complete else None)
     baseline_established = False
     if collection_complete:
         previous_file = snap_file if os.path.exists(snap_file) else legacy_snap_file
@@ -9167,8 +9209,17 @@ def action_analyze():
             )
         else:
             changes = _diff_snapshots(prev_snap, cur_snap)
+            # A snapshot of an earlier version has no counts to compare with.
+            prev_problems = previous_document.get('problems')
+            if isinstance(prev_problems, dict):
+                changes += ["%s: %s -> %s" % (name, prev_problems[name], count)
+                            for name, count in problems.items()
+                            if prev_problems.get(name, count) != count]
+                # A count missing this time is compared when it is back.
+                snapshot['problems'] = {**prev_problems, **problems}
             changes_text = ("CHANGES SINCE LAST RUN:\n" + "\n".join("  - " + c for c in changes)) \
-                if changes else "CHANGES SINCE LAST RUN: none — device status unchanged."
+                if changes else ("CHANGES SINCE LAST RUN: none — device status and problem "
+                                 "counts unchanged.")
     else:
         changes = []
         changes_text = (
@@ -9177,9 +9228,9 @@ def action_analyze():
             "or status changes from this run."
         )
 
-    # Steady-state reuse: with complete coverage, an unchanged device-status
-    # diff, unchanged running configs, an unchanged 24h timeline event set,
-    # and a fresh persisted analysis, refresh the persisted metadata/snapshot
+    # Steady-state reuse: with complete coverage, unchanged device statuses and
+    # problem counts, unchanged running configs, an unchanged 24h timeline event
+    # set, and a fresh persisted analysis, refresh the persisted metadata/snapshot
     # instead of paying a new LLM call. A bounded text age forces periodic
     # full regeneration.
     if (report_persistable and collection_complete and not changes and not changed_configs

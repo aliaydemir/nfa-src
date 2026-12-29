@@ -3053,6 +3053,9 @@ What the reports say differently after the first scan, on a network that has not
 - **Download CSV**: in a browser whose language writes a decimal comma the
   files have semicolons and decimal commas. The CSV addresses for programs are
   unchanged.
+- **ZTP**: an update keeps the ZTP script of the server. The one of earlier
+  versions fails on a new switch that comes with Cumulus Linux 5.7 or older:
+  open **Provision → ZTP**, press **Apply to Script** and **Save** once.
 
 ## [06] dependency management
 

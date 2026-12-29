@@ -5,9 +5,9 @@ import json
 import os
 
 
-def latest_event_id(events, now):
+def latest_event_id(events, now, window=86400):
     """Keep the newest 24h batch stable for retry as earlier events expire."""
-    recent = [event for event in events if now - int(event.get("ts") or 0) <= 86400]
+    recent = [event for event in events if now - int(event.get("ts") or 0) <= window]
     if not recent:
         return ""
     # Config events are appended in observation order. A wall clock

@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""A VRF without its BGP routes is critical until some of them are back.
+
+It was critical in the one scan that saw the loss. Ten minutes later its row
+said "current" in green, with 0 routes.
+"""
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_alerts  # noqa: E402
+import process_routes_data as routes  # noqa: E402
+
+DAY = 86400
+
+
+class LostRoutesTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "fabric-tables").mkdir()
+        self.start = int(time.time()) - 20 * DAY
+        self.switches, self.blue = ["leaf-01"], 1
+
+    def scan(self, minute, again=False, status="current", **vrfs):
+        """The rows after a scan at that minute: {vrf: (severity, BGP routes, note)}."""
+        stamp = datetime.fromtimestamp(self.start + 60 * minute, timezone.utc).isoformat()
+        (self.root / "fabric-tables/leaf-01.json").write_text(json.dumps({
+            "routes": {vrf: [{"prefix": f"10.{number}.0.0/16", "protocol": "bgp"} for number in range(bgp)]
+                       + [{"prefix": "192.0.2.0/24", "protocol": "kernel"}] for vrf, bgp in vrfs.items()},
+            "_collection": {"status": status, "last_success": stamp}}) if status == "current" else
+            (self.root / "fabric-tables/leaf-01.json").read_text().replace('"status": "current"', '"status": "stale"'))
+        for other in self.switches[1:]:
+            path = self.root / f"fabric-tables/{other}.json"
+            blue = self.blue.get(other) if isinstance(self.blue, dict) else self.blue
+            path.write_text(json.dumps({
+                "routes": {"blue": [{"prefix": "10.9.0.0/16", "protocol": "bgp" if blue else "kernel"}]},
+                "_collection": {"status": "current", "last_success": stamp}}) if blue is not None else
+                path.read_text().replace('"status": "current"', '"status": "stale"'))
+        (self.root / "fabric-tables/summary.json").write_text(json.dumps({"timestamp": stamp}))
+        with mock.patch.object(routes, "load_managed_devices", return_value=self.switches):
+            analyzer = routes.RoutesAnalyzer(str(self.root), now=self.start + 60 * minute + 5 + 60 * again)
+        with contextlib.redirect_stdout(io.StringIO()):
+            analyzer.analyze()
+            analyzer.save_state()
+        self.events = len(analyzer.events)
+        self.counted = analyzer.summary_counts()["route_drops_24h"]
+        return {row["vrf"]: (row["severity"], row["bgp"], row["note"]) for row in analyzer.rows}
+
+    def test_until_a_route_is_back(self):
+        self.scan(0, red=9, blue=4)
+        self.assertEqual(self.scan(10, red=0, blue=4), {
+            "blue": ("ok", 4, ""), "red": ("critical", 0, "all BGP routes lost (9 → 0, total 10 → 1)")})
+        for minute, ago in ((20, "10 min"), (60, "50 min"), (190, "3 h"), (10 + 3 * 1440, "3 d")):
+            for again in (False, True):         # "Run Analysis" on the same tables
+                self.assertEqual(self.scan(minute, again, red=0, blue=4)["red"],
+                                 ("critical", 0, f"all BGP routes lost {ago} ago (9 → 0)"))
+                self.assertEqual(self.counted, 1)       # no "Route Tables Stable" after a day
+        self.assertEqual(self.events, 1)
+        self.assertEqual(self.scan(5000, red=1, blue=4)["red"], ("ok", 1, ""))
+        self.assertEqual(self.counted, 0)
+        self.assertEqual(self.scan(5010, red=0, blue=4)["red"][2], "all BGP routes lost (1 → 0, total 2 → 1)")
+        self.assertEqual(self.events, 2)
+
+    def alerts(self, *story):
+        """What Slack is told: [(minute, title)] for scans of (minute, {vrf: routes} or None where the switch
+        is not read, the BGP routes of the other switches: one number, or {switch: number}, missing where not read)."""
+        site = self.root / "site"
+        if not site.exists():
+            site.mkdir()
+            (site / "monitor-results").symlink_to(self.root)
+        (site / "notifications.yaml").write_text(
+            "notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\n"
+            "alert_strategy: {mode: immediate}\n")
+        sent = []
+        for minute, vrfs, *others in story:
+            self.blue = others[0] if others else 1
+            self.scan(minute, status="current" if vrfs is not None else "stale", **(vrfs or {}))
+            now = self.start + 60 * minute + 65
+            with mock.patch.object(routes, "load_managed_devices", return_value=self.switches), \
+                    mock.patch("time.time", lambda: now), contextlib.redirect_stdout(io.StringIO()):
+                analyzer = routes.RoutesAnalyzer(str(self.root), now=now)
+                analyzer.analyze()
+                analyzer.export_html(str(self.root / "routes-analysis.html"))
+                checker = check_alerts.NFAAlerts(str(site))
+                checker.send_notification = lambda title, message, severity, device, alert_type="": (
+                    sent.append((minute, severity, title)) or True)
+                self.assertTrue(checker.check_routes_alerts() or vrfs is None)
+        return [(minute, title) for minute, _severity, title in sent]
+
+    def test_the_alert_is_told_once_and_ends_with_the_loss(self):
+        day, lost, stable = 1440, "Route Table Anomalies", "Route Tables Stable"
+        self.assertEqual(self.alerts(
+            (0, {"red": 9, "blue": 4}), (10, {"red": 0, "blue": 4}), (20, {"red": 0, "blue": 4}),
+            (day + 20, {"red": 0, "blue": 4}), (2 * day, {"red": 0, "blue": 0}), (2 * day + 10, {"red": 0, "blue": 4}),
+            (3 * day + 20, {"red": 0, "blue": 4}), (4 * day, {"red": 9, "blue": 4}), (4 * day + 10, {"red": 9, "blue": 4}),
+        ), [(10, lost), (2 * day, lost), (4 * day, stable)])
+
+    def test_routes_that_come_back_one_after_the_other_are_no_new_alarm(self):
+        day, up, down = 1440, {"red": 9, "blue": 4, "green": 5}, {"red": 0, "blue": 0, "green": 0}
+        self.assertEqual(self.alerts(
+            (0, up), (10, down), (60, {**down, "red": 9}), (day + 20, {**down, "red": 9}), (day + 60, {**up, "blue": 0}),
+            (day + 70, {**up, "blue": 0}), (day + 120, up)), [(10, "Route Table Anomalies"), (day + 120, "Route Tables Stable")])
+
+    def test_an_outage_that_grows_is_told_and_its_parts_end_in_silence(self):
+        # Three losses within the half hour between two messages
+        day, up = 1440, {"red": 9, "blue": 4, "green": 5, "pink": 6}
+        gone = lambda *names: {**up, **dict.fromkeys(names, 0)}
+        self.assertEqual(self.alerts(
+            (0, up), (10, gone("red")), (20, gone("red", "blue")), (30, gone("red", "blue", "green")), (45, gone("red", "blue", "green")),
+            (day + 60, gone("red", "blue", "green")), (day + 100, gone("red", "blue")), (day + 140, gone("red")),
+            (day + 180, gone("red", "pink")), (day + 220, up), (2 * day + 200, up)),
+            [(10, "Route Table Anomalies"), (45, "Route Table Anomalies"), (day + 180, "Route Table Anomalies"),
+             (2 * day + 200, "Route Tables Stable")])
+
+    def test_a_switch_that_is_not_read_does_not_have_its_routes_back(self):
+        day, lost = 1440, "Route Table Anomalies"
+        self.switches = ["leaf-01", "leaf-02"]
+        self.assertEqual(self.alerts(
+            (0, {"red": 9}), (10, {"red": 0}), (3 * day, {"red": 0}), (3 * day + 10, None), (3 * day + 20, {"red": 0}),
+            (4 * day, {"red": 9})), [(10, lost), (4 * day, "Route Tables Stable")])
+        # After two days without the switch nobody waits any more
+        self.assertEqual(self.alerts(
+            (5 * day, {"red": 0}), (6 * day, None), (7 * day - 10, None), (7 * day + 10, None)),
+            [(5 * day, lost), (7 * day + 10, "Route Table Anomalies Cleared")])
+        # When it is read again with its loss, another one has been told since
+        self.assertEqual(self.alerts(
+            (7 * day + 50, None, 0), (7 * day + 90, {"red": 0}, 0), (7 * day + 130, {"red": 0}),
+            (8 * day + 60, {"red": 0}), (9 * day, {"red": 9})),
+            [(7 * day + 50, lost), (7 * day + 90, lost), (9 * day, "Route Tables Stable")])
+
+    def test_switches_that_come_back_one_by_one_with_their_loss_are_told_each(self):
+        day, lost, stable = 1440, "Route Table Anomalies", "Route Tables Stable"
+        self.switches = ["leaf-01", "leaf-02", "leaf-03", "leaf-04"]
+        up, first, both = {"leaf-04": 1}, {"leaf-04": 1, "leaf-02": 0}, {"leaf-04": 1, "leaf-02": 0, "leaf-03": 0}
+        self.assertEqual(self.alerts(
+            (0, {"red": 9}), (10, {"red": 0}, both), (20, None, up), (2 * day + 30, None, up), (3 * day, {"red": 0}, up),
+            (3 * day + 60, {"red": 0}, first), (3 * day + 70, {"red": 0}, first), (3 * day + 120, {"red": 0}, both),
+            (3 * day + 200, {"red": 0}, both), (3 * day + 240, {"red": 0}), (4 * day, {"red": 9})),
+            [(10, lost), (2 * day + 30, "Route Table Anomalies Cleared"), (3 * day, lost), (3 * day + 60, lost),
+             (3 * day + 120, lost), (4 * day, stable)])
+
+    def test_a_corrected_clock_tells_no_known_loss_again(self):
+        self.assertEqual(self.alerts((0, {"red": 9}), (10, {"red": 0}), (50, {"red": 0})), [(10, "Route Table Anomalies")])
+        self.start -= 7200
+        self.assertEqual(self.alerts((60, {"red": 0}), (100, {"red": 0}), (200, {"red": 0})), [])
+        self.assertEqual(self.alerts((300, {"red": 9}), (1700, {"red": 9})), [(1700, "Route Tables Stable")])
+
+    def test_a_loss_older_than_the_kept_samples_is_known_when_the_vrf_was_away(self):
+        self.scan(0, red=9, blue=4)
+        self.scan(10, red=0, blue=4)
+        shard = self.root / "routes-history/leaf-01.json"
+        self.scan(2 * 1440, red=0, blue=4)
+        document = json.loads(shard.read_text())
+        document["history"] = document["history"][-1:]
+        shard.write_text(json.dumps(document))
+        self.assertEqual(self.scan(2 * 1440 + 10, blue=4)["red"][0], "critical")
+        self.assertEqual(self.scan(2 * 1440 + 20, red=0, blue=4)["red"], ("critical", 0, "all BGP routes lost 2 d ago (9 → 0)"))
+        self.assertEqual((self.events, self.counted), (2, 1))
+
+    def test_a_loss_that_the_last_sample_does_not_know(self):
+        self.scan(0, red=9, blue=4)
+        self.scan(10, red=0, blue=4)
+        # A release up to 0.1.83 made the last scan
+        shard = self.root / "routes-history/leaf-01.json"
+        document = json.loads(shard.read_text())
+        self.assertEqual(document["history"][-1]["vrfs"]["red"].pop("lost")["bgp"], 9)
+        shard.write_text(json.dumps(document))
+        self.assertEqual(self.scan(20, red=0, blue=4)["red"], ("critical", 0, "all BGP routes lost 10 min ago (9 → 0)"))
+        # The VRF was removed and made again
+        self.assertEqual(self.scan(30, blue=4)["red"][0], "critical")
+        self.assertEqual(self.scan(40, red=0, blue=4)["red"], ("critical", 0, "all BGP routes lost 30 min ago (9 → 0)"))
+        self.assertEqual((self.scan(50, red=2, blue=4)["red"][0], self.scan(60, blue=4)["red"][0]), ("ok", "critical"))
+        self.assertEqual(self.scan(70, red=0, blue=4)["red"], ("critical", 0, "all BGP routes lost (2 → 0)"))
+        self.assertEqual((self.scan(80, red=0, blue=4)["red"][2], self.counted), ("all BGP routes lost 10 min ago (2 → 0)", 2))
+        self.assertEqual(self.events, 4)            # two losses, and gone twice
+
+    def test_a_vrf_that_never_had_a_route_is_none_that_lost_them(self):
+        for minute in (0, 10, 20):
+            self.assertEqual(self.scan(minute, red=0), {"red": ("ok", 0, "")})
+
+    def test_what_stays_so_for_a_week_was_meant(self):
+        self.scan(0, red=9)
+        self.scan(10, red=0)
+        self.assertEqual(self.scan(10 + 7 * 1440 - 10, red=0)["red"][0], "critical")
+        self.assertEqual(self.scan(10 + 7 * 1440, red=0)["red"], ("ok", 0, ""))
+        self.assertEqual(self.counted, 0)
+        self.assertEqual(self.scan(20 + 7 * 1440, red=0)["red"], ("ok", 0, ""))
+
+    def test_a_vrf_that_is_gone_is_shown_for_a_day(self):
+        self.scan(0, red=9, blue=4)
+        self.assertEqual(self.scan(10, blue=4)["red"], ("critical", 0, "VRF disappeared (had 10 routes)"))
+        self.assertEqual(self.scan(130, blue=4)["red"], ("critical", 0, "VRF disappeared 2 h ago (had 10 routes)"))
+        self.assertEqual(self.events, 1)
+        self.assertEqual(self.scan(140, red=9, blue=4)["red"], ("ok", 9, ""))
+        self.scan(150, blue=4)
+        self.assertNotIn("red", self.scan(150 + 1440, blue=4))
+        self.assertEqual(self.events, 2)
+
+    def test_the_history_of_an_older_version_is_read(self):
+        self.scan(0, red=9)
+        shard = self.root / "routes-history/leaf-01.json"
+        document = json.loads(shard.read_text())
+        self.assertEqual(document["history"][-1]["vrfs"], {"red": {"total": 10, "bgp": 9}})
+        self.scan(10, red=0)
+        document = json.loads(shard.read_text())
+        self.assertEqual(document["history"][-1]["vrfs"]["red"]["lost"], {"bgp": 9, "at": self.start + 600})
+
+
+if __name__ == "__main__":
+    unittest.main()

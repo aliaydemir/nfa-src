@@ -3562,6 +3562,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         previous = previous_state.split(":", 4)
         old_counts = ":".join(previous[:4])
         old_batch, _, history = (previous[4] if len(previous) == 5 else "").partition(":")
+        # The losses told since the last recovery, and when. That some of them
+        # are over is no new alarm; one that was given up while its switch could
+        # not be read, and is there again after the recovery, is one.
+        counted = dict.fromkeys(stats.get("counted_events") or (), int(time.time()))
+        marker = counted and self._alert_marker_file("_fabric", "routes", "told")
+        try:
+            told = {loss: int(at) for loss, at in json.loads(marker.read_text()).items()} if counted else None
+        except (OSError, ValueError, TypeError, AttributeError):
+            told = None  # nothing told yet, or by a version that kept only the newest
         if batch and previous[0] == severity and severity != "OK":
             # A correction can withdraw the latest drop and expose a
             # previously notified batch. Carry successful IDs in the same
@@ -3570,12 +3579,16 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             delivered = {}
             for entry in history.split(","):
                 stamp, _, ident = entry.partition("/")
-                if ident and stamp.isdecimal() and len(stamp) <= 12 and now - int(stamp) <= 86400:
+                # An open loss counts for a week and can be the newest again
+                if ident and stamp.isdecimal() and len(stamp) <= 12 and now - int(stamp) <= 8 * 86400:
                     delivered[ident] = int(stamp)
             if old_batch:
                 delivered[old_batch] = now
-            if batch in delivered or stats.get("legacy_event_id") in delivered:
-                return True
+            if told is not None:
+                if counted.keys() <= told.keys():
+                    return True
+            elif batch in delivered or stats.get("legacy_event_id") in delivered:
+                return not counted or self._atomic_write_state(marker, json.dumps(counted))
             if delivered:
                 # Bounded by the analyzer's 2,000 retained route events.
                 state += ":" + ",".join(
@@ -3585,7 +3598,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
-        if (old_batch == batch and self._only_counts_decreased(old_counts, counts)):
+        if (told is None and old_batch == batch
+                and self._only_counts_decreased(old_counts, counts)):
             # An event left the 24 hour window; nothing new happened.
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
@@ -3609,6 +3623,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             notification_severity = severity
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric", "routes", state,
+            after=lambda sent: sent and counted and self._atomic_write_state(marker, json.dumps({
+                # An open loss counts for a week
+                **{loss: at for loss, at in (told or {}).items()
+                   if severity == previous[0] and time.time() - at <= 8 * 86400}, **counted})),
         )
 
     def check_config_drift_alerts(self):

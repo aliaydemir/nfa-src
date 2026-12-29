@@ -35,7 +35,7 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
     def _run(self, checker, method, *, state="UNKNOWN", should_send=True):
         sent = {}
 
-        def capture(title, message, severity, device, key, new_state):
+        def capture(title, message, severity, device, key, new_state, after=None):
             sent.update(title=title, message=message, severity=severity,
                         device=device, key=key, state=new_state)
             return True

@@ -26,6 +26,7 @@ State / outputs (all under monitor-results/)
 Copyright (c) 2024 LLDPq Project - MIT License
 """
 
+import hashlib
 import html
 import json
 import os
@@ -70,6 +71,11 @@ SCAN_INTERVALS_BEFORE_STALE = 2
 # of any size alarms when its BGP routes fall to zero.
 DROP_MIN_ROUTES = 50
 DROP_FRACTION = 0.2
+# A VRF whose BGP routes are all gone stays critical until some are back. After
+# this time it was no failure but a decision: BGP was taken out of the VRF, or
+# the VRF off the switch.
+LOST_BGP_SEC = 7 * 86400
+GONE_VRF_SEC = 86400
 
 # Shard files are named after inventory hostnames; refuse anything that could
 # escape the shard directory or hide as a dotfile.
@@ -180,6 +186,38 @@ def _matches_summary(snapshot, host, devices):
     return True
 
 
+def _counts(vrfs):
+    """The counts of a sample alone, without what it carries on from earlier ones."""
+    return {vrf: {"total": counts.get("total"), "bgp": counts.get("bgp")} if isinstance(counts, dict) else counts
+            for vrf, counts in vrfs.items()}
+
+
+def _lost_before(history, vrf, sample_time):
+    """A loss that the last sample does not carry on, and the total before it:
+    releases up to 0.1.83 recorded none, and the VRF can have been away."""
+    at = sample_time
+    for record in reversed(history):
+        counts = record["vrfs"].get(vrf)
+        bgp = counts.get("bgp") if isinstance(counts, dict) else None
+        if isinstance(bgp, (int, float)):
+            if isinstance(counts.get("lost"), dict):
+                return counts["lost"], None
+            if bgp >= 1:
+                return {"bgp": bgp, "at": at}, counts.get("total")
+            at = record["timestamp"]
+    return None, None
+
+
+def _since(record, sample_time):
+    """" 3 h ago" for a loss of an earlier scan, nothing for one of this scan."""
+    minutes = (sample_time - record["at"]) // 60
+    if minutes < 1:
+        return ""
+    for size, unit in ((1440, "d"), (60, "h"), (1, "min")):
+        if minutes >= size:
+            return " %d %s ago" % (minutes // size, unit)
+
+
 def _moved(sample, address):
     """Whether a sample was taken at another address than this one.
 
@@ -230,6 +268,7 @@ class RoutesAnalyzer:
         saved = load_state(self.events_path, "events")
         self.events = past_events(saved["events"], self.now, saved.get("last_update"))
         self.new_events = 0
+        self.open_losses = set()   # (host, vrf, sample time) of the losses that a row still shows
         self._pending_shards = []
         self._recorded_samples = {
             (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time")): e
@@ -324,6 +363,12 @@ class RoutesAnalyzer:
             if fresh and history and sample_time < history[-1]["timestamp"]:
                 fresh = False
                 status = self.device_status[host] = "stale"
+            if not fresh and history and self.now - history[-1]["timestamp"] <= 2 * EVENTS_WINDOW_SEC:
+                # What a switch had lost is not back because it was not read
+                self.open_losses.update(
+                    (host, vrf, counts["lost"]["at"]) for vrf, counts in history[-1]["vrfs"].items()
+                    if isinstance(counts, dict) and isinstance(counts.get("lost"), dict)
+                    and self.now - counts["lost"]["at"] < LOST_BGP_SEC)
             if fresh and history and _moved(history[-1], address):
                 # The inventory may have reassigned a hostname. Start the
                 # new endpoint from its own baseline.
@@ -340,7 +385,7 @@ class RoutesAnalyzer:
             # its corresponding events. Compare against the same prior
             # interval, so the correction cannot create a second interval.
             revised = (fresh and bool(history) and sample_time == history[-1]["timestamp"]
-                       and history[-1]["vrfs"] != current_vrfs)
+                       and _counts(history[-1]["vrfs"]) != current_vrfs)
             if revised:
                 history.pop()
                 self.events = [
@@ -359,6 +404,9 @@ class RoutesAnalyzer:
                     and not _moved(history[-2], address)):
                 comparison = history[-2]
             previous_vrfs = comparison["vrfs"] if comparison else {}
+            # The same sample again, without the one before it
+            carried = comparison or (previous if fresh and previous
+                                     and sample_time == previous["timestamp"] else None) or {}
 
             before_events = len(self.events)
             for vrf, metrics in measurements.items():
@@ -375,19 +423,34 @@ class RoutesAnalyzer:
                 # Keep the more specific diagnosis if both rules apply.
                 lost_bgp = (prev_total is not None and isinstance(prev_bgp, (int, float))
                             and prev_bgp >= 1 and metrics["bgp"] == 0)
+                known = carried.get("vrfs", {}).get(vrf)
+                lost = known.get("lost") if isinstance(known, dict) else None
+                before = prev_total
+                if fresh and not lost and not metrics["bgp"]:
+                    lost, before = _lost_before(history, vrf, sample_time)
                 if lost_bgp:
+                    lost = {"bgp": prev_bgp, "at": sample_time}
                     severity = "critical"
                     note = "all BGP routes lost (%d → 0, total %d → %d)" % (
                         prev_bgp, prev_total, metrics["total"])
+                elif (fresh and isinstance(lost, dict) and metrics["bgp"] == 0
+                        and sample_time - lost["at"] < LOST_BGP_SEC):
+                    severity = "critical"
+                    note = "all BGP routes lost%s (%d → 0)" % (_since(lost, sample_time), lost["bgp"])
+                else:
+                    lost = None
+                if lost:
+                    current_vrfs[vrf]["lost"] = lost
+                    self.open_losses.add((host, vrf, lost["at"]))
                 elif (prev_total is not None and prev_total >= DROP_MIN_ROUTES
                       and metrics["total"] < prev_total * (1 - DROP_FRACTION)):
                     severity = "critical"
                     note = "route count dropped %d → %d" % (
                         prev_total, metrics["total"])
-                if new_sample and severity == "critical":
+                if new_sample and severity == "critical" and (not lost or lost["at"] == sample_time):
                     self._record_event(host, sample_time, vrf, "route-drop",
-                                       prev_total, metrics["total"],
-                                       lost_bgp_count=prev_bgp if lost_bgp else None)
+                                       before if lost else prev_total, metrics["total"],
+                                       lost_bgp_count=lost["bgp"] if lost else None)
                 self.rows.append({
                     "host": host, "vrf": vrf, "status": status,
                     "severity": severity, "note": note, "delta": delta,
@@ -397,31 +460,33 @@ class RoutesAnalyzer:
             # A VRF that had routes in the previous sample but is absent now
             # (device still reporting) is a hard failure mode, not a zero row.
             # Gated on scan freshness like the drop check above.
-            if previous_vrfs:
-                for vrf in sorted(set(previous_vrfs) - set(current_vrfs),
-                                  key=str.casefold):
-                    prev_metrics = previous_vrfs.get(vrf)
-                    prev_total = int(prev_metrics.get("total") or 0) \
-                        if isinstance(prev_metrics, dict) else 0
-                    if prev_total <= 0:
-                        continue
-                    if new_sample:
-                        self._record_event(host, sample_time, vrf, "vrf-disappeared",
-                                           prev_total, 0)
-                    self.rows.append({
-                        "host": host, "vrf": vrf, "status": status,
-                        "severity": "critical",
-                        "note": "VRF disappeared (had %d routes)" % prev_total,
-                        "delta": -prev_total, "total": 0, "bgp": 0,
-                        "kernel": 0, "static": 0, "other": 0, "ecmp": 0,
-                        "max_width": 0, "arp": 0,
-                    })
+            gone = {vrf: record for vrf, record in (carried.get("gone") or {}).items()
+                    if fresh and vrf not in current_vrfs and sample_time - record["at"] < GONE_VRF_SEC}
+            for vrf in set(previous_vrfs) - set(current_vrfs):
+                prev_metrics = previous_vrfs.get(vrf)
+                prev_total = int(prev_metrics.get("total") or 0) \
+                    if isinstance(prev_metrics, dict) else 0
+                if prev_total > 0:
+                    gone[vrf] = {"total": prev_total, "at": sample_time}
+            for vrf in sorted(gone, key=str.casefold):
+                had, now_gone = gone[vrf]["total"], gone[vrf]["at"] == sample_time
+                if new_sample and now_gone:
+                    self._record_event(host, sample_time, vrf, "vrf-disappeared", had, 0)
+                self.rows.append({
+                    "host": host, "vrf": vrf, "status": status,
+                    "severity": "critical",
+                    "note": "VRF disappeared%s (had %d routes)" % (_since(gone[vrf], sample_time), had),
+                    "delta": -had if now_gone else 0, "total": 0, "bgp": 0,
+                    "kernel": 0, "static": 0, "other": 0, "ecmp": 0,
+                    "max_width": 0, "arp": 0,
+                })
 
             # A stale scan republishes the same frozen tables; appending
             # identical samples would blind drop detection and fill the
             # shard with no information.
             if new_sample:
-                history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address})
+                history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address,
+                                **({"gone": gone} if gone else {})})
                 # Only a drop needs to wait for the durable event log. Keep
                 # normal scans streaming one device at a time.
                 if revised or len(self.events) != before_events:
@@ -518,13 +583,16 @@ class RoutesAnalyzer:
             return "partial"
         return "current"
 
+    def _counted_events(self):
+        """The events of the last day, and the losses that are still open."""
+        return [event for event in self.events
+                if self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC
+                or (event.get("host"), event.get("vrf"), event.get("sample_time")) in self.open_losses]
+
     def summary_counts(self):
-        drops_24h = sum(1 for event in self.events
-                        if event.get("kind") == "route-drop"
-                        and self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC)
-        vrf_loss_24h = sum(1 for event in self.events
-                           if event.get("kind") == "vrf-disappeared"
-                           and self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC)
+        counted = self._counted_events()
+        drops_24h = sum(1 for event in counted if event.get("kind") == "route-drop")
+        vrf_loss_24h = sum(1 for event in counted if event.get("kind") == "vrf-disappeared")
         return {
             "devices_expected": len(self.device_status),
             "devices_reporting": sum(1 for status in
@@ -793,14 +861,18 @@ class RoutesAnalyzer:
         identities = [
             {k: event.get(k) for k in ("host", "vrf", "kind", "sample_time", "ts", "dated")
              if k != "dated" or k in event}
-            for event in self.events
+            for event in self._counted_events()
         ]
         _atomic_write(summary_path, json.dumps({
             "domain": "routes",
             "generated_at": generated_at,
             "collection_status": status,
-            "latest_event_id": latest_event_id(identities, self.now),
+            "latest_event_id": latest_event_id(identities, self.now, EVENTS_RETENTION_SEC),
             "legacy_event_id": latest_event_id(self.events, self.now),
+            # Which losses these are, for the alerts: "ts" moves with a corrected clock
+            "counted_events": sorted(
+                hashlib.sha256(json.dumps([event.get(k) for k in ("host", "vrf", "kind", "sample_time")]).encode()).hexdigest()[:12]
+                for event in identities),
             "unverified_hosts": self.unverified_hosts(),
             **summary_counts,
         }) + "\n")
@@ -984,7 +1056,8 @@ __COVERAGE_BANNER__
       A <b>route count drop</b> is flagged when a table that had &ge; __DROP_MIN__ routes loses more than
       __DROP_PCT__% between two consecutive samples. A <b>VRF disappeared</b> event is flagged when a VRF
       that previously carried routes vanishes while the device is still reporting. Anomalies are retained
-      for 30 days.
+      for 30 days. A VRF whose BGP routes are all gone stays critical and counted until some are back, for a week at
+      most; one that is gone from the device is shown for a day.
       <h4>ECMP</h4>
       <b>ECMP Routes</b> counts prefixes with more than one nexthop; <b>Max Width</b> is the widest nexthop
       group seen in that VRF &mdash; asymmetric widths across same-role devices usually mean a missing

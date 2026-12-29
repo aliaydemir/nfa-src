@@ -37,15 +37,16 @@ test('nothing else asks for the session', async () => {
     }
 });
 
-// The page's own polling and refreshing. The clock, the server and the drawing of the cards are the test's.
+// The page's own polling and refreshing. The clock, the server, and reading and drawing the reports are the test's.
 async function openPage(answer = 'report') {
-    const shown = { textContent: '' }, state = { now: 1_800_000_000_000, answer, report: 'g', drawn: [], onDraw() {} }, serverAhead = 90_000;
+    const shown = { textContent: '' }, serverAhead = 90_000;
+    const state = { now: 1_800_000_000_000, answer, report: 'g', reads: 0, drawn: [], onRead() {} };
     class Clock extends Date { static now() { return state.now; } }
     const head = { headers: new Headers() };
     const context = vm.createContext({
-        AbortController, setTimeout: () => 0, clearTimeout() {}, console, Date: Clock,
+        AbortController, setTimeout: (done, wait) => { if (wait < 1000) setImmediate(done); }, clearTimeout() {}, console, Date: Clock,
         noCacheUrl: url => url, parsePipelineMarker: text => ({ status: text }), NFAAuth: { check() {} },
-        document: { getElementById: () => shown }, draw: generation => { state.drawn.push(generation); state.onDraw(); },
+        document: { getElementById: () => shown }, read: () => { state.reads++; state.onRead(); }, draw: generation => state.drawn.push(generation),
         // A report is current for thirty minutes, by the clock of the server.
         validateDashboardManifest: (given, at) => given && at - 1_800_000_000_000 - serverAhead < 1_800_000 ? { generation: given.id } : null,
         fetch: async url => {
@@ -61,13 +62,13 @@ async function openPage(answer = 'report') {
         function renderLastUpdated() { document.getElementById().textContent = '12/28/2026, 11:20:14 PM'; }` + reader +
         slice('async function readDashboardPipelineState()', '// Show the report generation time') +
         slice('async function updateNetworkStats()', '// Fetch data directly from raw data files') +
-        'draw(pipelineState.generation); pipelineState = await readDashboardPipelineState();' +
+        'read();' + slice('const verifiedPipelineState = await', '// Data fetched successfully') + 'draw(pipelineState.generation);' +
         slice('// Without a current report the cards show N/A from here on', '// Add hover effects').split('function requestDashboardRefresh(')[0] +
         slice('function requestDashboardRefresh(', 'async function pollDashboardPipelineState('), context);
     const settle = () => new Promise(resolve => setImmediate(resolve));
     const page = { shown, state,
-        poll: async () => { context.applyDashboardPipelineMetadata(await context.readDashboardPipelineState(), true); for (let i = 0; i < 5; i++) await settle(); },
-        everyTwoMinutes: async () => { context.requestDashboardRefresh(); for (let i = 0; i < 5; i++) await settle(); } };
+        poll: async () => { context.applyDashboardPipelineMetadata(await context.readDashboardPipelineState(), true); for (let i = 0; i < 9; i++) await settle(); },
+        everyTwoMinutes: async () => { context.requestDashboardRefresh(); for (let i = 0; i < 9; i++) await settle(); } };
     await page.poll();
     return page;
 }
@@ -105,12 +106,12 @@ test('a page that was opened while NFA started draws the report as soon as there
 test('a new report that was cut off by a restart of NFA is drawn when it is back', async () => {
     const page = await openPage(), { state } = page;
     state.report = 'h';
-    state.onDraw = () => { state.answer = 'none'; };    // gone while the reports are read
+    state.onRead = () => { state.answer = 'none'; };    // gone while the reports are read
     await page.poll(); await page.poll();
-    state.onDraw = () => {}; state.answer = 'report';
+    assert.deepEqual(state.drawn, ['g']);
+    state.onRead = () => {}; state.answer = 'report';
     await page.poll(); await page.poll();
-    assert.equal(state.drawn.at(-1), 'h');
-    assert.ok(state.drawn.length <= 3, state.drawn.join());
+    assert.deepEqual(state.drawn, ['g', 'h']);
 });
 
 test('each new report is drawn once, however long the page is open', async () => {
@@ -119,12 +120,13 @@ test('each new report is drawn once, however long the page is open', async () =>
     assert.deepEqual(state.drawn, ['g', 'h', 'i', 'j']);
 });
 
-test('a marker that cannot be read does not make the page load all reports again and again', async () => {
+test('a marker that cannot be read hides no report, nor makes the page load it again and again', async () => {
     const page = await openPage('broken marker'), { state } = page;
     await page.everyTwoMinutes();
-    const before = state.drawn.length;
+    assert.deepEqual([state.drawn.at(-1), page.shown.textContent], ['g', '']);
+    const before = state.reads;
     for (let i = 0; i < 6; i++) await page.poll();
-    assert.equal(state.drawn.length, before);
+    assert.equal(state.reads, before);
 });
 
 test('an ended session is not called a server that does not answer', async () => {

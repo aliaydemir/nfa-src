@@ -1132,9 +1132,10 @@
                 manifestValid: Boolean(validation),
                 generation: validation?.generation || null,
                 metadataReliable: markerState.reliable && manifestReadSuccessful,
+                answered: markerState.reliable || manifestReadSuccessful,
                 sessionEnded: markerState.sessionEnded
             };
-            if (dashboardPipelineState.metadataReliable) {
+            if (manifestReadSuccessful) {
                 dashboardLastAnswer = { manifest, clockAhead: serverNowMs === null ? 0 : serverNowMs - Date.now() };
             }
             return dashboardPipelineState;
@@ -2496,7 +2497,7 @@
         async function updateNetworkStats() {
             try {
                 let pipelineState = await readDashboardPipelineState();
-                if (!pipelineState.metadataReliable && dashboardMayStay()) {
+                if (!pipelineState.answered && dashboardMayStay()) {
                     // What was asked for has not been drawn: ask for it again.
                     dashboardRefreshRequestedGeneration = dashboardRenderedGeneration;
                     return null;
@@ -3008,9 +3009,9 @@
                 // Without a current report the cards show N/A from here on, and
                 // the next one that is current is drawn at once.
                 dashboardRenderedGeneration = dashboardRefreshRequestedGeneration =
-                    pipelineState.metadataReliable ? pipelineState.generation : null;
+                    pipelineState.generation;
                 applyDashboardPipelineMetadata(pipelineState, false);
-                return dashboardRenderedGeneration;
+                return pipelineState.generation;
             } catch (error) {
                 console.error('Failed to update network stats:', error);
                 return null;
@@ -3099,7 +3100,7 @@
 
         function applyDashboardPipelineMetadata(state, allowRefresh) {
             if (!state.metadataReliable) {
-                if (!state.sessionEnded) renderNoAnswer();
+                if (!state.answered && !state.sessionEnded) renderNoAnswer();
                 return state;
             }
 

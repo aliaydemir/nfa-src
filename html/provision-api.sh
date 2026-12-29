@@ -2778,13 +2778,14 @@ def action_ping_scan():
         # "kex_exchange_identification: Connection closed by remote host" at
         # error priority on every probed switch, every discovery cycle.
         # Finishing the identification exchange leaves an info line only. A
-        # busy switch opens the port at once and takes seconds for its banner.
+        # busy switch opens the port at once and takes seconds for its banner:
+        # said first, our name is there whenever sshd comes to read it.
         try:
             with socket.create_connection((ip, 22), timeout=0.75) as conn:
                 try:
-                    conn.settimeout(5)
-                    conn.recv(256)
                     conn.sendall(b'SSH-2.0-NFA_probe\r\n')
+                    conn.settimeout(0.75)
+                    conn.recv(256)
                 except Exception:
                     # The courtesy never changes the answer: the port is open.
                     pass
@@ -3028,14 +3029,14 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     # classified. Keep the timeout short and concurrency bounded.
     def tcp22_one(ip):
         # Finish the SSH identification exchange before closing: a bare
-        # connect/close is logged by sshd as an error on the device. A busy
-        # one takes seconds for its banner, although the port opens at once.
+        # connect/close is logged by sshd as an error on the device. Ours goes
+        # first: a busy one takes seconds for its banner.
         try:
             with socket.create_connection((ip, 22), timeout=0.75) as conn:
                 try:
-                    conn.settimeout(5)
-                    conn.recv(256)
                     conn.sendall(b'SSH-2.0-NFA_probe\r\n')
+                    conn.settimeout(0.75)
+                    conn.recv(256)
                 except Exception:
                     # The courtesy never changes the answer: the port is open.
                     pass

@@ -243,7 +243,7 @@ class HardwareMemoryTests(unittest.TestCase):
 class DiscoveryProbeTests(unittest.TestCase):
     def test_ssh_port_probe_finishes_the_identification_exchange(self):
         """A bare connect/close is logged by sshd as an error on every switch,
-        and so was a probe that did not wait for the banner of a busy one."""
+        and so was a probe that left before a busy one had sent its banner."""
         source = (ROOT / "html/provision-api.sh").read_text(encoding="utf-8")
         for name in ("tcp_one", "tcp22_one"):
             for delay in (0, 1.2):

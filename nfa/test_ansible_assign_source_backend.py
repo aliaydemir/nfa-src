@@ -761,6 +761,20 @@ class ManyDevicesTest(AssignSourceTestBase):
                         "bgp_profile": "LEAF", "asn": "{{ bgp_asn }}" if form == "reference" else 65009})
                     self.assertEqual(self.vrfs_of(self.host_vars / "dst-2.yaml")["blue"]["bgp"], {"bgp_profile": "LEAF"})
 
+    def test_the_asn_is_looked_for_only_where_it_is_missing_and_wanted(self):
+        # leaf-0 has the ASN beside bgp as an older NFA wrote it; the copy keeps the form of its source
+        commented = LEAF_3.replace('      asn: "{{ bgp_asn }}"\n', '      asn: "{{ bgp_asn }}"\n\n    # who uses it\n')
+        self.host("a-first.yaml", commented)
+        self.host("leaf-0.yaml", commented.replace("  blue:\n", "  blue:\n    bgp_asn: 65100\n").replace("bgp_asn: 65103", "bgp_asn: 65100"))
+        self.host("dst-2.yaml", DST.replace("bgp_asn: 65009\n", ""))
+        answer = run_action(ASSIGN_VRFS_BODY, {"devices": ["dst", "dst-2"], "vrfs": ["blue"]}, self.ansible_dir)
+        self.assertIs(answer["success"], True, answer)
+        self.assertNotIn("bgp_asn", self.vrfs_of()["blue"])
+        self.assertEqual(self.vrfs_of()["blue"]["bgp"]["asn"], "{{ bgp_asn }}")
+        without = (self.host_vars / "dst-2.yaml").read_text()
+        self.assertNotIn("asn", without)
+        self.assertIn("# who uses it\n    lo:", without)
+
     def test_no_device_copies_what_another_one_has_just_been_given(self):
         # The first device is refused before the definitions are needed
         self.host("leaf-a.yaml", LEAF_A)

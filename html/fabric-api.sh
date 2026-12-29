@@ -3700,13 +3700,13 @@ def _assign(device):
             # device that has just the legacy bgp.asn key gets that ASN written
             if host_data.get('bgp_asn') is None:
                 if device_asn is None:
-                    del container[key]
+                    _yaml_del(container, key)
                 else:
                     container[key] = device_asn
         elif device_asn is not None:
             container[key] = device_asn
         else:
-            del container[key]
+            _yaml_del(container, key)
 
     def _asn_elsewhere(_vrf, _key):
         # The copy on a device without an ASN has lost the key, and the first
@@ -3746,11 +3746,12 @@ def _assign(device):
                 except _Refused as e:
                     return {'success': False, 'error': str(e)}
                 # Don't copy the source device's ASN; use this device's own or omit
-                for _part, _key in ((vrf_config, 'bgp_asn'), (vrf_config.get('bgp'), 'asn')):
-                    if not isinstance(_part, dict):
-                        continue
+                _places = [(_part, _key) for _part, _key in ((vrf_config, 'bgp_asn'), (vrf_config.get('bgp'), 'asn'))
+                           if isinstance(_part, dict)]
+                _lost = device_asn is not None and not any(_key in _part for _part, _key in _places)
+                for _part, _key in _places:
                     if _key not in _part:
-                        _asn = _asn_elsewhere(vrf_name, _key)
+                        _asn = _asn_elsewhere(vrf_name, _key) if _lost else None
                         if _asn is None:
                             continue
                         _yaml_set(_part, _key, _asn)

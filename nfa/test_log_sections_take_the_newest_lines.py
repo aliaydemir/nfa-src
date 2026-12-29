@@ -218,6 +218,19 @@ class NewestLinesTests(unittest.TestCase):
         lines, _asked = collect(self, journal)
         self.assertEqual([line.split("]: ")[1] for line in section(lines, "CLAGD_MLAG_LOGS") if "clagd[" in line], kept)
 
+    def test_an_error_is_kept_whatever_words_it_uses(self):
+        # Only lines with one of seven words were kept, of what the switch itself had filed as an error.
+        kept = [(2, "smond[912]: Fan direction mismatch! (3 B2F fans, 1 F2B fans)"),
+                (2, "smond[912]: System shutting down due to thermal event"),
+                (3, "clagd[1717]: vni 10 not configured on peer"),
+                (3, "sysmonitor[77]: High load average: 9.5 (4.0)")]
+        journal = [("any.service", priority, "%s leaf01 %s" % (stamp(index), text)) for index, (priority, text) in enumerate(kept)]
+        lines, _asked = collect(self, journal + [("any.service", 5, "%s leaf01 any[1]: all is well" % stamp(9))])
+        self.assertEqual([line.split(" leaf01 ")[1] for line in section(lines, "JOURNALCTL_PRIORITY_LOGS") if " leaf01 " in line],
+                         [text for _priority, text in kept])
+        lines, _asked = collect(self, [])
+        self.assertIn("No high priority journal logs", section(lines, "JOURNALCTL_PRIORITY_LOGS"))
+
     def test_what_a_section_does_not_show_does_not_use_up_its_room(self):
         # A commit an hour ago, then what nvued writes for the nv show calls
         # of this collection: 400 lines the section never showed.

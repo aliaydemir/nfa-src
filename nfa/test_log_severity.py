@@ -140,6 +140,12 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                 self.assertEqual(self.analyzer.categorize_log_line(
                     "Dec 29 04:29:30 leaf-01 clagd[1717]: " + message, "CLAGD_MLAG_LOGS"), severity)
 
+    def test_what_the_hardware_monitor_calls_critical(self):
+        for message in ("Fan direction mismatch! (3 B2F fans, 1 F2B fans)", "System shutting down due to thermal event",
+                        "PSU1: power consumption exceeded critical threshold: 1180W / 1100W"):
+            self.assertEqual(self.analyzer.categorize_log_line(
+                "Dec 29 04:29:30 leaf-01 smond[912]: " + message, "JOURNALCTL_PRIORITY_LOGS"), "critical")
+
     def test_known_critical_patterns_still_classify(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(self.analyzer.categorize_log_line(line), "critical")

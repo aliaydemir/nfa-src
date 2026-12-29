@@ -141,6 +141,7 @@ class LogAnalyzer:
                 r'\bpeer switch is no longer active\b',
                 r'\b(switchd.*died|nvued.*crashed|frr.*stopped)\b',
                 r'\b(hardware.*fault|transceiver.*failed|port.*failed)\b',
+                r'\b(thermal event|fan direction mismatch)\b',     # smond
             ],
             'warning': [
                 r'\b(warning|warn|caution)\b',

@@ -4786,11 +4786,9 @@ EOF
         if [ "$_source_status" -eq 0 ]; then
             _nfa_log_status JOURNAL_PRIORITY OK
             printf "%s\n" "$_nfa_log_kept" | grep "^__NFA_LOG_LEFT_OUT__:"
-            # A count of the lines alike goes with the line it follows.
-            printf "%s\n" "$_nfa_log_kept" | grep -v "^__NFA_LOG_LEFT_OUT__:" | awk '\''
-                /^__NFA_LOG_MORE__:/ { if (shown) print; next }
-                { shown = (tolower($0) ~ /(crit|alert|emerg|error|fail|crash|panic)/) }
-                shown'\'' | grep . || echo "No high priority journal logs"
+            # Whatever words they use: a switch that is about to turn itself
+            # off writes "System shutting down due to thermal event".
+            printf "%s\n" "$_nfa_log_kept" | grep -v -e "^__NFA_LOG_LEFT_OUT__:" -e "^-- No entries --" | grep . || echo "No high priority journal logs"
         else
             _nfa_log_status JOURNAL_PRIORITY ERROR
         fi

@@ -140,6 +140,14 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                 self.assertEqual(self.analyzer.categorize_log_line(
                     "Dec 29 04:29:30 leaf-01 clagd[1717]: " + message, "CLAGD_MLAG_LOGS"), severity)
 
+    def test_what_the_switch_says_about_its_own_resources(self):
+        # sysmonitor files the end of a memory shortage as critical, too
+        for text, severity in (("/ filesystem critically full: 96% in use", "error"), ("/ filesystem nearly full: 91% in use", "error"),
+                               ("Critically low free memory: 96% in use", "error"), ("High CPU use: 89%", "error"),
+                               ("Free memory no longer critically low: 71% in use", "info"), ("Free memory no longer low: 60% in use", "info")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Dec 29 07:22:01 leaf01 sysmonitor[77]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_what_the_hardware_monitor_calls_critical(self):
         for message in ("Fan direction mismatch! (3 B2F fans, 1 F2B fans)", "System shutting down due to thermal event",
                         "PSU1: power consumption exceeded critical threshold: 1180W / 1100W"):

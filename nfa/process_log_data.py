@@ -109,6 +109,7 @@ class LogAnalyzer:
             r'bulk-read.*transaction',         # Transaction errors
             r'device or resource busy',        # Resource busy
             r'port-counter-transaction',       # Port counter transaction errors
+            r'\bsysmonitor\b.*: free memory no longer ',  # good news that it files as critical
         ]
         
         # Patterns to completely ignore (not even counted as info)

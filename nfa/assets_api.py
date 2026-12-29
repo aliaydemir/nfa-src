@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import math
 import os
 from pathlib import Path
@@ -76,6 +77,15 @@ def _collector_epoch(wall_clock: datetime) -> int | None:
         return None
 
 
+def _asking_for_a_sudo_password(cache_path: str | os.PathLike[str] | None) -> set[str]:
+    """Switches where NFA can log in, but sudo asks for a password (assets.sh)."""
+    try:
+        cache = json.loads(Path(cache_path).read_text(encoding="utf-8")) if cache_path else {}
+        return {host for host, entry in cache.items() if entry.get("sudo_password_required") is True}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
 def _positive_number(value: float | int, name: str) -> float:
     try:
         result = float(value)
@@ -93,6 +103,7 @@ def load_assets_payload(
     max_age_seconds: float = 1800,
     timestamp_tolerance_seconds: float | None = None,
     now: float | None = None,
+    cache_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Return a validated API payload or fail closed with ``AssetReportError``."""
 
@@ -153,6 +164,7 @@ def load_assets_payload(
         < inventory_mtime <= current_time + tolerance
     )
 
+    asking = _asking_for_a_sudo_password(cache_path)
     seen: set[str] = set()
     rows: list[dict[str, str]] = []
     for line in nonempty[2:]:
@@ -206,6 +218,7 @@ def load_assets_payload(
                 # without a zone: a page in another zone, or on the other
                 # side of a DST change, cannot work it out from the text.
                 "last_seen_epoch": last_seen_epoch,
+                "sudo_password_required": status == "OK" and device_name in asking,
             }
         )
 

@@ -1491,6 +1491,8 @@ which modules they carry.
 switch with Device Name, MAC Address, IP Address, Serial Number, Role, Model,
 Release, Uptime, Status and Last Seen. The name leads to the page of the
 device, for an operator to the device on the [map](#02q-topology-maps).
+A switch that lets NFA in but wants a password for `sudo` says so beside its
+status: what needs root there is not read, and its reports stay partial.
 **Download CSV** saves the table. An
 admin also has **Edit Devices**, an editor for `devices.yaml`, and **SSH
 Setup**, which sends the collector key to the selected switches and prepares

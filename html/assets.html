@@ -818,6 +818,14 @@
             statusBadge.className = classification.statusClass;
             statusBadge.textContent = classification.displayStatus;
             statusCell.appendChild(statusBadge);
+            if (asset.sudo_password_required === true) {
+                const reason = document.createElement('small');
+                reason.textContent = ', sudo asks for a password';
+                reason.title = 'NFA can log in to this switch, but what needs root there is not read: its reports stay ' +
+                    'partial. SSH Setup above sets up sudo without a password.';
+                statusCell.appendChild(reason);
+                statusCell.dataset.csvValue += reason.textContent;
+            }
             row.appendChild(statusCell);
             appendAssetCell(row, lastSeenDisplay);
             tbody.appendChild(row);

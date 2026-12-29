@@ -57,9 +57,10 @@ fi
 ASSETS_FILE="${NFA_ASSETS_FILE:-$NFA_DIR/assets.ini}"
 PIPELINE_ASSETS_FILE="${NFA_PIPELINE_ASSETS_FILE:-$NFA_DIR/monitor-results/.pipeline-inputs/assets.ini}"
 DEVICES_FILE="${NFA_DEVICES_FILE:-$NFA_DIR/devices.yaml}"
+CACHE_FILE="$(dirname "$0")/device-cache.json"
 
 if ! payload=$(PYTHONPATH="$NFA_DIR${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 - "$ASSETS_FILE" "$PIPELINE_ASSETS_FILE" "$DEVICES_FILE" <<'PYTHON'
+    python3 - "$ASSETS_FILE" "$PIPELINE_ASSETS_FILE" "$DEVICES_FILE" "$CACHE_FILE" <<'PYTHON'
 import json
 from pathlib import Path
 import sys
@@ -87,6 +88,7 @@ for candidate in assets_candidates:
             candidate,
             sys.argv[3],
             max_age_seconds=configured_max_age_seconds(),
+            cache_path=sys.argv[4],
         )
     except AssetReportError as error:
         errors.append(str(error))

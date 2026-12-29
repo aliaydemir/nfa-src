@@ -183,7 +183,7 @@ PY
 #### REMOTE INFO FUNCTION
 remote_info() {
     # Every field is a single token because assets.ini is whitespace-delimited.
-    local h ip4 mac serial model rel up
+    local h ip4 mac serial model rel up root=yes
     h="$HOSTNAME"
     ip4=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
     [[ -z "$ip4" ]] && ip4="NA"
@@ -195,14 +195,16 @@ remote_info() {
     model=$(sudo -n dmidecode -s system-product-name 2>/dev/null | head -1 | xargs || true)
     [[ -z "$model" ]] && model="NA"
     model="${model// /-}"
+    # What needs root is missing on every page of such a switch.
+    [[ "$serial$model" != NANA ]] || sudo -n true 2>/dev/null || root=no
     rel=$(grep RELEASE /etc/lsb-release 2>/dev/null | cut -d '=' -f2 | head -1 || true)
     [[ -z "$rel" ]] && rel="NA"
     rel="${rel// /-}"
     up=$(uptime -p 2>/dev/null | sed 's/,//g; s/ /-/g' || true)
     [[ -z "$up" ]] && up="NA"
 
-    printf '%s %s %s %s %s %s %s\n' \
-        "$h" "$ip4" "$mac" "$serial" "$model" "$rel" "$up"
+    printf '%s %s %s %s %s %s %s %s\n' \
+        "$h" "$ip4" "$mac" "$serial" "$model" "$rel" "$up" "$root"
 }
 
 get_cached_device() {
@@ -256,7 +258,7 @@ write_row() {
 
 collect_over_ssh() {
     local ip=$1 user=$2 host=$3 row_file=$4 now=$5
-    local ssh_output r_host r_ip r_mac r_serial r_model r_release r_uptime extra
+    local ssh_output r_host r_ip r_mac r_serial r_model r_release r_uptime r_root extra
 
     if ! ssh_output=$(
         "$ASSETS_TIMEOUT_BIN" --signal=TERM --kill-after=5 "$ASSETS_SSH_DEADLINE" \
@@ -276,7 +278,7 @@ collect_over_ssh() {
     if [[ "$ssh_output" == *$'\n'* ]]; then
         return 1
     fi
-    read -r r_host r_ip r_mac r_serial r_model r_release r_uptime extra <<< "$ssh_output"
+    read -r r_host r_ip r_mac r_serial r_model r_release r_uptime r_root extra <<< "$ssh_output"
     if [[ -z "${r_host:-}" || -n "${extra:-}" ]]; then
         return 1
     fi
@@ -289,6 +291,8 @@ collect_over_ssh() {
     [[ -z "${r_release:-}" ]] && r_release="NA"
     [[ -z "${r_uptime:-}" ]] && r_uptime="NA"
 
+    # The report has fixed columns: this goes into the cache beside it.
+    [[ "${r_root:-}" != "no" ]] || printf '%s\n' "$host" > "${row_file%.row}.sudo"
     write_row "$row_file" "$host" "$r_ip" "$r_mac" "$r_serial" \
         "$r_model" "$r_release" "$r_uptime" "OK" "$now"
 }
@@ -479,12 +483,13 @@ PY
 # this run even when SSH failed or no prior successful data exists.
 ATTEMPT_AT=$(date '+%Y-%m-%d %H:%M:%S')
 python3 - "$PREVIOUS_CACHE" "$STAGED_FINAL" "$INVENTORY_FILE" \
-    "$STAGED_CACHE" "$ATTEMPT_AT" <<'PY'
+    "$STAGED_CACHE" "$ATTEMPT_AT" "$ROWS_DIR" <<'PY'
 import json
 import os
 import sys
+from pathlib import Path
 
-previous_path, assets_path, inventory_path, output_path, attempt_at = sys.argv[1:]
+previous_path, assets_path, inventory_path, output_path, attempt_at, rows_path = sys.argv[1:]
 with open(previous_path, "r", encoding="utf-8") as handle:
     previous = json.load(handle)
 
@@ -510,6 +515,7 @@ status_names = {
     "SSH-FAILED": "ssh-failed",
     "NO-INFO": "no-info",
 }
+asks_for_a_password = {path.read_text(encoding="utf-8").strip() for path in Path(rows_path).glob("*.sudo")}
 cache = {}
 for fields in rows:
     hostname, ip, mac, serial, model, release, uptime, status, last_seen = fields
@@ -527,6 +533,8 @@ for fields in rows:
             "uptime": uptime,
             "last_seen": last_seen.replace("_", " ", 1),
         }
+        if hostname in asks_for_a_password:
+            entry["sudo_password_required"] = True
     else:
         entry["hostname"] = hostname
         entry.setdefault("ip", inventory_ip.get(hostname, ip))

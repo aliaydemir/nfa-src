@@ -51,6 +51,9 @@ acl:
   mark:
     type: ipv4
     rule: {'10': {action: {set: {dscp: 26}}}, '20': {action: {police: {mode: packet}}}, '30': {action: {span: swp4}}}
+  from-anywhere:
+    type: ipv4
+    rule: {'10': {match: {ip: {source-ip: ANY, dest-ip: ANY, protocol: tcp, tcp: {dest-port: {ssh: {}, ANY: {}}}}}, action: {permit: {}}}}
 router:
   policy: {prefix-list: {all: {type: ipv4, rule: {'10': {action: permit, match: {any: {}}}}}}}
 system:
@@ -62,7 +65,12 @@ vrf:
   RED:
     evpn: {vlan: auto, vni: {'4001': {}}}
     router:
-      bgp: {rd: none, router-id: auto, address-family: {ipv4-unreachability: {state: enabled}}}
+      bgp:
+        rd: none
+        router-id: auto
+        address-family: {ipv4-unreachability: {state: enabled}}
+        peer-group: {fabric: {remote-as: auto, update-source: 192.0.2.1}}
+        neighbor: {swp51: {peer-group: fabric, remote-as: auto, type: unnumbered}}
       ospf: {router-id: auto}
       static:
         198.51.100.0/24: {via: {reject: {type: reject}}}
@@ -84,6 +92,7 @@ class AllowedByNvueTests(unittest.TestCase):
                 ("mlag: {mac-address: 44:38:39:ff}", "Invalid MLAG system MAC: '44:38:39:ff'"),
                 ("nve: {vxlan: {source: {address: none}}}", "Invalid VTEP source IP: 'none'"),
                 ("qos: {roce: {mode: lossles}}", "Invalid RoCE mode: 'lossles'"),
+                ("acl: {a: {rule: {'10': {match: {ip: {dest-ip: ANYONE}}, action: {permit: {}}}}}}", "Invalid dest-ip: 'ANYONE'"),
                 ("system: {snmp-server: {listening-address: {everywhere: {}}}}", "Invalid IP address: everywhere"),
                 ("system: {snmp-server: {trap-destination: {192.0.2.300: {}}}}", "Invalid trap destination IP: '192.0.2.300'"),
                 ("vrf: {RED: {router: {bgp: {router-id: none}}}}", "Invalid router-id: 'none'")):
@@ -150,6 +159,8 @@ class FilledInByNvueTests(unittest.TestCase):
                 ("vrf: {default: {router: {static: {198.51.100.0/24: {tag: 10}}}}}", "Static route '198.51.100.0/24' 'via' (nexthop) is missing"),
                 ("service: {dhcp-relay: {default: {server-group: {one: {server: {192.0.2.67: {}}}}}}}",
                  "DHCP relay VRF 'default' 'downstream-interface' is missing"),
+                ("vrf: {default: {router: {bgp: {neighbor: {swp51: {remote-as: auto, type: unnumbered}}}}}}",
+                 "BGP neighbor 'swp51' cannot come up: remote-as 'auto' needs a peer-group"),
                 ("service: {ntp: {mgmt: {listen: eth0}}}", "NTP VRF 'mgmt' 'server' is missing")):
             for text in (text, text.replace("enable: on", "state: enabled")):
                 with self.subTest(text=text):

@@ -131,7 +131,7 @@ VALID_STP_MODES = {'rstp', 'pvrst'}
 VALID_BOND_MODES = {'lacp', 'static'}
 
 # Valid BGP peer types
-VALID_BGP_PEER_TYPES = {'external', 'internal'}
+VALID_BGP_PEER_TYPES = {'external', 'internal', 'auto'}
 
 # Valid BGP neighbor types
 VALID_BGP_NEIGHBOR_TYPES = {'unnumbered', 'numbered'}
@@ -2008,7 +2008,7 @@ class NVUEValidator:
         # Validate update-source
         if 'update-source' in config:
             source = config['update-source']
-            if source != 'lo' and not self._is_valid_interface_name(source):
+            if source != 'lo' and not self._is_valid_interface_name(source) and not self._is_valid_ip(source):
                 self.add_warning(f"{path}.update-source",
                                f"update-source should be verified: '{source}'",
                                "Usually 'lo' is used")
@@ -2137,6 +2137,11 @@ class NVUEValidator:
             self.add_error(path,
                          f"BGP neighbor '{neighbor_id}' requires 'peer-group' or 'remote-as'",
                          "peer-group: <GROUP_NAME> or remote-as: external/internal/<ASN>")
+        # NVUE gives FRR no number for "auto": it has to come from the peer-group.
+        elif config.get('remote-as') == 'auto' and config.get('peer-group', 'none') == 'none':
+            self.add_warning(f"{path}.remote-as",
+                           f"BGP neighbor '{neighbor_id}' cannot come up: remote-as 'auto' needs a peer-group",
+                           "remote-as: external/internal/<ASN>")
         
         # Validate address-family
         if 'address-family' in config:
@@ -2525,14 +2530,14 @@ class NVUEValidator:
                         # Validate source-ip
                         if 'source-ip' in ip_match:
                             src = ip_match['source-ip']
-                            if src != 'any' and not self._is_valid_ip_prefix(src) and not self._is_valid_ip(src):
+                            if str(src).upper() != 'ANY' and not self._is_valid_ip_prefix(src) and not self._is_valid_ip(src):
                                 self.add_error(f"{path}.match.ip.source-ip",
                                              f"Invalid source-ip: '{src}'")
                         
                         # Validate dest-ip
                         if 'dest-ip' in ip_match:
                             dst = ip_match['dest-ip']
-                            if dst != 'any' and not self._is_valid_ip_prefix(dst) and not self._is_valid_ip(dst):
+                            if str(dst).upper() != 'ANY' and not self._is_valid_ip_prefix(dst) and not self._is_valid_ip(dst):
                                 self.add_error(f"{path}.match.ip.dest-ip",
                                              f"Invalid dest-ip: '{dst}'")
                         

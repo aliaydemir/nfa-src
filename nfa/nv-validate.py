@@ -115,6 +115,9 @@ IP_KEYS = ('ip', 'ipv4', 'ipv6')
 VALID_INTERFACE_TYPES = {'swp', 'bond', 'svi', 'sub', 'loopback', 'eth', 'peerlink',
                          'tunnel', 'bridge', 'vrf'}
 
+# Names that NVUE takes the type from; a sub-interface has a dot in its name
+NAMES_WITH_TYPE = ('swp', 'eth', 'bond', 'lo', 'vlan', 'peerlink', 'tunnel')
+
 # Valid bridge domain names
 VALID_BRIDGE_DOMAINS = {'br_default'}
 
@@ -168,6 +171,7 @@ class NVUEValidator:
         self.defined_vrfs: set = set()
         self.defined_interfaces: set = set()
         self.defined_bonds: set = set()
+        self.settings: Any = {}
     
     def add_error(self, path: str, message: str, suggestion: str = None):
         self.issues.append(ValidationIssue(Severity.ERROR, path, message, suggestion))
@@ -199,6 +203,12 @@ class NVUEValidator:
         # First pass: Check for empty/null values throughout the structure
         self._check_empty_values(yaml_content, "root")
         
+        # What a feature needs may stand in another section, or in another set block
+        self.settings = {}
+        for item in yaml_content:
+            if isinstance(item, dict) and isinstance(item.get('set'), dict):
+                self.settings = merge_settings(self.settings, item['set'])
+        
         # Process each set block
         for idx, item in enumerate(yaml_content):
             if not isinstance(item, dict):
@@ -215,6 +225,13 @@ class NVUEValidator:
             self._validate_set_block(item['set'], f"[{idx}].set")
         
         return ValidationResult(filename, self.issues)
+    
+    def _setting(self, *keys: str) -> Any:
+        """A setting of the whole file; None where it is not given or left to NVUE."""
+        value = self.settings
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return None if value in ('auto', 'none') else value
     
     def _check_empty_values(self, data: Any, path: str, parent_key: str = None):
         """Recursively check for empty/null values that might cause issues."""
@@ -619,15 +636,14 @@ class NVUEValidator:
             self.add_warning(path, f"Interface name does not match standard format: '{name}'",
                            "Use formats like: swp1, swp1.100 (sub-if), bond1, vlan100, lo, eth0")
         
-        # Check for type field - REQUIRED for most interfaces
+        # Check for type field - REQUIRED where the name does not tell it
         iface_type = config.get('type')
         if iface_type:
             if iface_type not in VALID_INTERFACE_TYPES:
                 self.add_warning(f"{path}.type", f"Unknown interface type: '{iface_type}'",
                                f"Valid types: {', '.join(VALID_INTERFACE_TYPES)}")
         else:
-            # Type is required for interfaces (except some special cases)
-            if name not in ['eth0', 'lo'] and not name.startswith('peerlink'):
+            if '.' not in name and not name.startswith(NAMES_WITH_TYPE):
                 self.add_warning(path,
                                f"Interface '{name}' 'type' is not defined",
                                "type: swp, bond, svi, sub, or loopback")
@@ -737,15 +753,10 @@ class NVUEValidator:
                 if base_iface != base:
                     self.add_warning(f"{path}.base-interface",
                                    f"base-interface ({base_iface}) does not match interface name prefix ({base})")
-            else:
-                # base-interface is typically required for sub-interfaces
-                self.add_warning(path,
-                               f"Sub-interface '{name}' is missing 'base-interface' field",
-                               f"Add: base-interface: {base}")
     
     def _validate_svi_interface(self, name: str, config: Dict, path: str):
         """Validate SVI (VLAN interface) specific configuration."""
-        # Check vlan field - REQUIRED for SVI
+        # Check vlan field - REQUIRED for SVI where the name does not tell it
         if 'vlan' in config:
             vlan_id = config['vlan']
             if not self._is_valid_vlan_id(vlan_id):
@@ -762,7 +773,7 @@ class NVUEValidator:
                 except ValueError:
                     pass  # Non-numeric VLAN name
         else:
-            if name.startswith('vlan'):
+            if not re.fullmatch(r'vlan\d+', name):
                 self.add_error(path, 
                              f"SVI interface '{name}' 'vlan' field is missing",
                              "vlan: <VLAN_ID>")
@@ -1013,7 +1024,7 @@ class NVUEValidator:
                                        "IP address field is empty (no addresses defined)",
                                        "Add IP address: X.X.X.X/prefix: {}")
                 for addr in addresses.keys():
-                    if not self._is_valid_ip_prefix(addr):
+                    if addr not in ('dhcp', 'dhcp6') and not self._is_valid_ip_prefix(addr):
                         self.add_error(f"{path}.address", 
                                      f"Invalid IP address: '{addr}'",
                                      "Format: IP/PREFIX (e.g. 192.168.1.1/24)")
@@ -1041,18 +1052,13 @@ class NVUEValidator:
                 self.add_error(f"{path}.enable",
                              f"Invalid value: '{val}' (must be on/off)")
         
-        # Validate MAC address - REQUIRED when enabled
+        # Validate MAC address (without one, VRR takes the MAC of the fabric: 00:00:5e:00:01:01)
         if 'mac-address' in config:
             mac = config['mac-address']
-            if not self._is_valid_mac(mac):
+            if mac != 'auto' and not self._is_valid_mac(mac):
                 self.add_error(f"{path}.mac-address",
                              f"Invalid VRR MAC address: '{mac}'",
                              "Format: XX:XX:XX:XX:XX:XX")
-        else:
-            if is_enabled:
-                self.add_error(path, 
-                             "VRR is enabled but 'mac-address' is missing",
-                             "mac-address: XX:XX:XX:XX:XX:XX")
         
         # Validate VRR addresses - REQUIRED when enabled
         if 'address' in config:
@@ -1108,17 +1114,13 @@ class NVUEValidator:
                          f"Bond '{bond_name}' 'member' is not defined",
                          "member: swpX: {} format, add at least one port")
         
-        # Validate bond mode
+        # Validate bond mode (lacp when it is not given)
         if 'mode' in config:
             mode = config['mode']
             if mode not in VALID_BOND_MODES:
                 self.add_error(f"{path}.mode", 
                              f"Invalid bond mode: '{mode}'",
                              f"Valid modes: {', '.join(VALID_BOND_MODES)}")
-        else:
-            self.add_warning(path,
-                           f"Bond '{bond_name}' 'mode' is not defined",
-                           "mode: lacp or mode: static")
         
         # Validate member ports
         if 'member' in config:
@@ -1198,12 +1200,14 @@ class NVUEValidator:
                                     self.add_error(f"{seg_path}.df-preference",
                                                  f"df-preference must be between 0-65535: {df_pref}")
                         
-                        # Check for required fields when enabled
-                        if segment.get('enable') in ['on', True]:
+                        # Check for required fields when enabled: a whole identifier, or a
+                        # local-id with a MAC address, which may be one for all segments
+                        if segment.get('enable') in ['on', True] and 'identifier' not in segment:
                             if 'local-id' not in segment:
                                 self.add_warning(seg_path,
                                                "EVPN-MH segment requires local-id")
-                            if 'mac-address' not in segment:
+                            if (segment.get('mac-address', 'auto') == 'auto'
+                                    and not self._setting('evpn', 'multihoming', 'segment', 'mac-address')):
                                 self.add_warning(seg_path,
                                                "EVPN-MH segment requires mac-address")
     
@@ -1569,17 +1573,24 @@ class NVUEValidator:
                 self.add_error(f"{path}.enable",
                              f"Invalid value: '{val}' (must be on/off)")
         
-        # Required fields when BGP is enabled
+        # Required fields when BGP is enabled: here for all VRFs, or in each VRF
         if is_enabled:
-            if 'autonomous-system' not in config:
+            if 'autonomous-system' not in config and not self._in_every_bgp_vrf('autonomous-system'):
                 self.add_error(path, 
                              "BGP is enabled but 'autonomous-system' is missing",
                              "autonomous-system: <ASN>")
             
-            if 'router-id' not in config:
+            if 'router-id' not in config and not self._in_every_bgp_vrf('router-id'):
                 self.add_error(path,
                              "BGP is enabled but 'router-id' is missing", 
                              "router-id: <IP> (typically loopback IP)")
+    
+    def _in_every_bgp_vrf(self, field: str) -> bool:
+        """Whether each VRF with BGP has a value of its own."""
+        vrfs = self._setting('vrf')
+        own = [self._setting('vrf', name, 'router', 'bgp', field) for name in (vrfs if isinstance(vrfs, dict) else {})
+               if self._setting('vrf', name, 'router', 'bgp')]
+        return bool(own) and all(own)
     
     # ========================================================================
     # VRF VALIDATION
@@ -1652,7 +1663,7 @@ class NVUEValidator:
         # Validate router-id - required when enabled
         is_enabled = config.get('enable') in ['on', True]
         if is_enabled:
-            if 'router-id' not in config:
+            if 'router-id' not in config and not self._setting('router', 'ospf', 'router-id'):
                 self.add_error(path,
                              f"OSPF is enabled but 'router-id' is missing for VRF '{vrf_name}'",
                              "router-id: <IP> (typically loopback IP)")
@@ -1770,8 +1781,8 @@ class NVUEValidator:
             if not isinstance(route_config, dict):
                 continue
             
-            # Required: via (nexthop)
-            if 'via' not in route_config:
+            # Required: via (nexthop), here or under a distance
+            if 'via' not in route_config and 'distance' not in route_config:
                 self.add_error(route_path,
                              f"Static route '{route}' 'via' (nexthop) is missing",
                              "via: <NEXTHOP_IP>: type: ipv4-address add")
@@ -2142,8 +2153,8 @@ class NVUEValidator:
             if not isinstance(vrf_config, dict):
                 continue
             
-            # Required: server
-            if 'server' not in vrf_config:
+            # Required: server, unless the VRF only has search domains
+            if 'server' not in vrf_config and 'search' not in vrf_config:
                 self.add_error(vrf_path,
                              f"DNS VRF '{vrf_name}' 'server' is missing",
                              "server: <IP>: {} add")
@@ -2170,8 +2181,8 @@ class NVUEValidator:
             if not isinstance(vrf_config, dict):
                 continue
             
-            # Required: server
-            if 'server' not in vrf_config:
+            # Required: server, or a pool of them
+            if 'server' not in vrf_config and 'pool' not in vrf_config:
                 self.add_error(vrf_path,
                              f"NTP VRF '{vrf_name}' 'server' is missing",
                              "server: <IP_OR_HOSTNAME>: iburst: on add")
@@ -2215,8 +2226,8 @@ class NVUEValidator:
                             self.add_warning(f"{vrf_path}.downstream-interface.{iface}",
                                            f"Interface name should be verified: '{iface}'")
             
-            # Required: downstream-interface
-            if 'downstream-interface' not in vrf_config:
+            # Required: downstream-interface, "interface" up to Cumulus 5.13
+            if 'downstream-interface' not in vrf_config and 'interface' not in vrf_config:
                 self.add_error(vrf_path,
                              f"DHCP relay VRF '{vrf_name}' 'downstream-interface' is missing",
                              "downstream-interface: <INTERFACE>: server-group-name: servers add")
@@ -2309,25 +2320,18 @@ class NVUEValidator:
                 
                 is_vxlan_enabled = vxlan.get('enable') in ['on', True]
                 
-                # Validate source address (VTEP IP) - REQUIRED when enabled
-                if 'source' in vxlan:
-                    source = vxlan['source']
-                    if isinstance(source, dict) and 'address' in source:
-                        addr = source['address']
-                        if addr != 'auto' and not self._is_valid_ip(addr):
-                            self.add_error(f"{path}.vxlan.source.address",
-                                         f"Invalid VTEP source IP: '{addr}'",
-                                         "Usually loopback IP address is used")
-                    elif isinstance(source, dict) and 'address' not in source:
-                        if is_vxlan_enabled:
-                            self.add_error(f"{path}.vxlan.source",
-                                         "VXLAN 'source' is defined but 'address' is missing",
-                                         "source: address: <LOOPBACK_IP> add")
-                else:
-                    if is_vxlan_enabled:
-                        self.add_error(f"{path}.vxlan",
-                                     "VXLAN is enabled but 'source.address' is missing",
-                                     "source: address: <LOOPBACK_IP> add")
+                # Validate source address (VTEP IP): without one it is the address of the loopback
+                source = vxlan.get('source')
+                addr = source.get('address', 'auto') if isinstance(source, dict) else 'auto'
+                if addr != 'auto' and not self._is_valid_ip(addr):
+                    self.add_error(f"{path}.vxlan.source.address",
+                                 f"Invalid VTEP source IP: '{addr}'",
+                                 "Usually loopback IP address is used")
+                elif addr == 'auto' and is_vxlan_enabled and not any(
+                        self._setting('interface', 'lo', family, 'address') for family in IP_KEYS):
+                    self.add_error(f"{path}.vxlan",
+                                 "VXLAN is enabled but 'source.address' is missing",
+                                 "source: address: <LOOPBACK_IP> add")
                 
                 # Validate MLAG shared address (anycast VTEP)
                 if 'mlag' in vxlan:
@@ -2620,17 +2624,19 @@ class NVUEValidator:
                 self.add_error(f"{path}.enable",
                              f"Invalid value: '{val}' (must be on/off)")
         
-        # Required fields when MLAG is enabled
+        # Required fields when MLAG is enabled: a MAC address for the pair, here or for
+        # the whole switch, and the backup address (peer-ip is linklocal when not given)
         if is_enabled:
-            if 'mac-address' not in data:
+            if data.get('mac-address', 'auto') == 'auto' and not (
+                    self._setting('system', 'global', 'anycast-mac') or self._setting('system', 'global', 'anycast-id')):
                 self.add_error(path,
                              "MLAG is enabled but 'mac-address' is missing",
                              "mac-address: XX:XX:XX:XX:XX:XX (system MAC)")
             
-            if 'peer-ip' not in data:
+            if 'backup' not in data:
                 self.add_error(path,
-                             "MLAG is enabled but 'peer-ip' is missing",
-                             "peer-ip: linklocal or peer-ip: <IP>")
+                             "MLAG is enabled but 'backup' is missing",
+                             "backup: <IP>: {} (the other switch, on a path without the peer link)")
         
         # Validate MAC address
         if 'mac-address' in data:
@@ -2827,12 +2833,12 @@ class TopologyAnalyzer:
         """Extract system MAC address."""
         if isinstance(system, dict) and 'global' in system:
             glob = system['global']
-            if isinstance(glob, dict) and 'system-mac' in glob:
+            if isinstance(glob, dict) and glob.get('system-mac', 'auto') != 'auto':
                 device_data['system_mac'] = glob['system-mac']
     
     def _extract_mlag_mac(self, mlag: Dict, device_data: Dict):
         """Extract MLAG system MAC."""
-        if isinstance(mlag, dict) and 'mac-address' in mlag:
+        if isinstance(mlag, dict) and mlag.get('mac-address', 'auto') != 'auto':
             device_data['mlag_mac'] = mlag['mac-address']
     
     def _extract_vtep_ip(self, nve: Dict, device_data: Dict):
@@ -2844,7 +2850,7 @@ class TopologyAnalyzer:
             vxlan = nve['vxlan']
             if isinstance(vxlan, dict) and 'source' in vxlan:
                 source = vxlan['source']
-                if isinstance(source, dict) and 'address' in source:
+                if isinstance(source, dict) and source.get('address', 'auto') != 'auto':
                     device_data['vtep_ip'] = source['address']
     
     def _extract_vlan_vni(self, bridge: Dict, device_data: Dict):
@@ -2902,7 +2908,7 @@ class TopologyAnalyzer:
                 router = vrf_config['router']
                 if isinstance(router, dict) and 'bgp' in router:
                     bgp = router['bgp']
-                    if isinstance(bgp, dict) and 'autonomous-system' in bgp:
+                    if isinstance(bgp, dict) and bgp.get('autonomous-system', 'auto') != 'auto':
                         device_data['vrf_asn'][vrf_name] = bgp['autonomous-system']
     
     def analyze(self, strict: bool = False) -> TopologyReport:

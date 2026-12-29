@@ -87,6 +87,65 @@ class AllowedByNvueTests(unittest.TestCase):
                 self.assertIn(message, [found for _path, found in issues(text, "ERROR")])
 
 
+class FilledInByNvueTests(unittest.TestCase):
+    """What NVUE takes from a default, from a name or from another section is not missing.
+
+    More than half of the MLAG configurations in NVIDIA's own guide were called invalid:
+    their MAC address stands once, under system.global.
+    """
+
+    def test_what_nvue_fills_in_is_not_missing(self):
+        for text in (
+                "interface: {eth0: {ip: {address: {dhcp: {}, dhcp6: {}}}}}",
+                "interface: {vlan10: {ip: {vrr: {address: {10.1.10.1/24: {}}, enable: on}}}}",
+                "interface: {vlan10: {ip: {vrr: {address: {10.1.10.1/24: {}}, mac-address: auto, enable: on}}}}",
+                "interface: {swp1: {link: {mtu: 9216}}, swp1.100: {ip: {address: {192.0.2.1/31: {}}}}}",
+                "interface: {bond1: {bond: {member: {swp1: {}}}}}",
+                "interface: {bond1: {bond: {member: {swp1: {}}}, evpn: {multihoming: {segment: {enable: on, identifier: 00:44:38:39:be:ef:aa:00:00:01}}}}}",
+                "{evpn: {multihoming: {enable: on, segment: {mac-address: 44:38:39:be:ef:aa}}},"
+                " interface: {bond1: {bond: {member: {swp1: {}}}, evpn: {multihoming: {segment: {enable: on, local-id: 1}}}}}}",
+                "{mlag: {enable: on, backup: {192.0.2.12: {vrf: mgmt}}}, system: {global: {anycast-mac: 44:38:39:be:ef:aa}}}",
+                "{mlag: {enable: on, backup: {192.0.2.12: {vrf: mgmt}}, mac-address: auto}, system: {global: {anycast-id: 10}}}",
+                "{nve: {vxlan: {enable: on, mlag: {shared-address: 10.0.1.12}}}, interface: {lo: {ip: {address: {10.10.10.1/32: {}}}}}}",
+                "{nve: {vxlan: {enable: on, source: {address: auto}}}, interface: {lo: {ipv6: {address: {'2001:db8::1/128': {}}}}}}",
+                "{router: {bgp: {enable: on}}, vrf: {default: {router: {bgp: {autonomous-system: 65101, router-id: 10.10.10.1}}},"
+                " RED: {router: {bgp: {autonomous-system: 65102, router-id: 10.10.10.1}}}, BLUE: {table: auto}}}",
+                "{router: {ospf: {enable: on, router-id: 10.10.10.1}}, vrf: {default: {router: {ospf: {enable: on, area: {'0': {}}}}}}}",
+                "vrf: {default: {router: {static: {198.51.100.0/24: {distance: {'10': {via: {192.0.2.1: {}}}}}}}}}",
+                "service: {dhcp-relay: {default: {interface: {vlan10: {}, swp51: {}}, server: {192.0.2.67: {}}}}}",
+                "service: {dns: {mgmt: {search: {lab.example: {}}}}, ntp: {mgmt: {pool: {pool.example: {}}}}}"):
+            with self.subTest(text=text):
+                self.assertEqual(issues(text), [])
+
+    def test_what_nvue_asks_for_is_missing(self):
+        for text, message in (
+                ("interface: {server01: {bond: {member: {swp1: {}}}}}", "Interface 'server01' 'type' is not defined"),
+                ("interface: {vlan_storage: {type: svi}}", "SVI interface 'vlan_storage' 'vlan' field is missing"),
+                ("interface: {vlan10: {ip: {vrr: {enable: on}}}}", "VRR is enabled but 'address' (VIP) is missing"),
+                ("interface: {bond1: {bond: {member: {swp1: {}}}, evpn: {multihoming: {segment: {enable: on, local-id: 1, mac-address: auto}}}}}",
+                 "EVPN-MH segment requires mac-address"),
+                ("{mlag: {enable: on, backup: {192.0.2.12: {}}}, system: {global: {anycast-mac: none}}}", "MLAG is enabled but 'mac-address' is missing"),
+                ("mlag: {enable: on, mac-address: 44:38:39:be:ef:aa, peer-ip: linklocal}", "MLAG is enabled but 'backup' is missing"),
+                ("nve: {vxlan: {enable: on, source: {address: auto}}}", "VXLAN is enabled but 'source.address' is missing"),
+                ("{router: {bgp: {enable: on, router-id: 10.10.10.1}}, vrf: {default: {router: {bgp: {autonomous-system: 65101}}}, RED: {router: {bgp: {router-id: auto}}}}}",
+                 "BGP is enabled but 'autonomous-system' is missing"),
+                ("vrf: {default: {router: {ospf: {enable: on}}}}", "OSPF is enabled but 'router-id' is missing for VRF 'default'"),
+                ("vrf: {default: {router: {static: {198.51.100.0/24: {tag: 10}}}}}", "Static route '198.51.100.0/24' 'via' (nexthop) is missing"),
+                ("service: {dhcp-relay: {default: {server-group: {one: {server: {192.0.2.67: {}}}}}}}",
+                 "DHCP relay VRF 'default' 'downstream-interface' is missing"),
+                ("service: {ntp: {mgmt: {listen: eth0}}}", "NTP VRF 'mgmt' 'server' is missing")):
+            with self.subTest(text=text):
+                self.assertEqual([found for _path, found in issues(text)], [message])
+
+    def test_a_setting_left_to_nvue_is_no_address_that_switches_share(self):
+        topology = VALIDATE.TopologyAnalyzer()
+        for number in (1, 2, 3):
+            topology.add_device(f"leaf-0{number}", [{"set": {
+                "mlag": {"mac-address": "auto"}, "nve": {"vxlan": {"source": {"address": "auto"}}}, "system": {"global": {"system-mac": "auto"}},
+                "vrf": {"default": {"router": {"bgp": {"autonomous-system": 65100 + number}}}, "RED": {"router": {"bgp": {"autonomous-system": "auto"}}}}}}])
+        self.assertEqual([(issue.category, issue.message) for issue in topology.analyze().issues], [])
+
+
 class NamesSince515Tests(unittest.TestCase):
     def test_addresses_dns_and_ntp_are_checked_under_both_names(self):
         for text, expected in (

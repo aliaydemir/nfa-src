@@ -198,8 +198,8 @@ class AskAiInsightsTest(unittest.TestCase):
         rows = [{
             "timestamp": NOW - 500 + index,
             "sample_status": "analyzed",
-            "signal": "quiet" if index % 2 == 0 else "ecn",
-            "loss_delta": 0,
+            "signal": "quiet" if index % 2 == 0 else "loss",
+            "loss_delta": index % 2,
         } for index in range(10)]
         self.write_monitor("pfc_ecn_history.json", {"history": {"leaf01:swp1": rows}})
         timeline = build_timeline(
@@ -518,6 +518,56 @@ class AskAiInsightsTest(unittest.TestCase):
         events = [event for event in timeline["events"] if event["category"] == "pfc_ecn"]
         self.assertEqual(len(events), 2)
         self.assertTrue(all(event["severity"] == "info" for event in events))
+
+    def test_what_a_busy_fabric_does_all_day_leaves_room_for_what_happened(self):
+        def busy(samples):
+            self.write_monitor("pfc_ecn_history.json", {"history": {
+                **{f"leaf01:swp{port}": [
+                    {"timestamp": NOW - 600 * n, "sample_status": "analyzed", "signal": ("ecn", "pfc", "quiet")[(port + n) % 3], "loss_delta": 0}
+                    for n in range(samples, 0, -1)] for port in range(1, 41)},
+                "leaf02:swp1": [
+                    {"timestamp": NOW - 7100, "sample_status": "analyzed", "signal": "ecn", "loss_delta": 0},
+                    {"timestamp": NOW - 7000, "sample_status": "analyzed", "signal": "loss", "loss_delta": 9}]}})
+            self.write_monitor("optical_history.json", {"optical_history": {"leaf01:swp1": [
+                {"timestamp": NOW - 6900 + 60 * n, "health": ("excellent", "good")[n % 2]} for n in range(60)] + [
+                {"timestamp": NOW - 60, "health": "critical"}, {"timestamp": NOW - 30, "health": "good"}]}})
+            timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="6h", now=NOW, max_events=200)
+            told = json.loads(timeline_prompt_context(timeline, 10000).split("\n", 1)[1])
+            return timeline, told
+        happened = [("pfc_ecn", "leaf02", "warning"), ("optical", "leaf01", "critical"), ("optical", "leaf01", "info")]
+        for limit in (1000, 300):
+            with self.subTest(limit=limit), mock.patch.object(ai_insights._EventAccumulator.__init__, "__defaults__", (limit,)):
+                timeline, told = busy(30)
+                for listed in (timeline["events"], told["events"]):
+                    self.assertEqual([(event["category"], event["device"], event["severity"]) for event in listed], happened)
+                self.assertFalse(timeline["truncated"] or told["truncated"])
+                self.assertIn("ECN marks", told["not_listed"])
+                self.assertIn("ECN marks", timeline["limitations"][-1])
+        # Events of forty switches that coincide: what happened comes before that
+        for routine in (True, False):
+            with self.subTest(routine=routine):
+                hosts = [f"leaf{number:02}" for number in range(40)]
+                self.write_monitor("pfc_ecn_history.json", {"history": {f"{host}:swp1": [
+                    {"timestamp": NOW - 700, "sample_status": "analyzed", "signal": "quiet"},
+                    {"timestamp": NOW - 100, "sample_status": "analyzed", "signal": "ecn" if routine else "loss", "loss_delta": int(not routine)}]
+                    for host in hosts}})
+                self.write_monitor("optical_history.json", {"optical_history": {f"{host}:swp1": [
+                    {"timestamp": NOW - 700, "health": "excellent"}, {"timestamp": NOW - 100, "health": "good" if routine else "warning"}]
+                    for host in hosts}})
+                self.write_monitor("flap_history.json", {"flapping_hist": {"leaf99:swp9": [[NOW - 60, 20, 2, NOW - 360, 300]]}})
+                timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW, max_events=200)
+                text = timeline_prompt_context(timeline, 10000)
+                told = json.loads(text.split("\n", 1)[1])
+                self.assertIn("leaf99", [event["device"] for event in told["events"]])
+                self.assertEqual(len(told["events"]) if routine else len(told["events"]) >= 15, 1 if routine else True)
+                self.assertEqual(bool(told["correlations"]), not routine)
+        (self.monitor / "flap_history.json").unlink()
+        # Where there is room they are listed, as long as the AI can be told all of them
+        timeline, told = busy(3)
+        self.assertTrue(100 < len(timeline["events"]) < 200)
+        self.assertNotIn("not_listed", timeline)
+        self.assertEqual(len(told["events"]), 3)
+        self.assertIn("not_listed", told)
 
     def test_flap_history_does_not_invent_unpersisted_critical_threshold(self):
         self.write_monitor("flap_history.json", {
@@ -1212,7 +1262,8 @@ class AskAiInsightsTest(unittest.TestCase):
             history["leaf01:" + port] = [{
                 "timestamp": NOW - 2000 + index,
                 "sample_status": "analyzed",
-                "signal": "quiet" if index % 2 == 0 else "ecn",
+                "signal": "quiet" if index % 2 == 0 else "loss",
+                "loss_delta": index % 2,
             } for index in range(1000)]
         self.write_monitor("pfc_ecn_history.json", {"history": history})
         timeline = build_timeline(

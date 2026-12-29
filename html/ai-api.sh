@@ -4319,7 +4319,8 @@ def _timeline_event_ids(timeline):
     """The identities of the timeline's events, for run-to-run reuse."""
     events = timeline.get('events') if isinstance(timeline, dict) else None
     return {str(event.get('id')) for event in (events or [])
-            if isinstance(event, dict) and event.get('id') is not None}
+            if isinstance(event, dict) and event.get('id') is not None
+            and event.get('routine') is not True}
 
 
 def build_transceiver_context(hosts=None, max_chars=9000):

@@ -1115,7 +1115,7 @@ chown nfa:www-data /var/lib/nfa/lldp-jobs
 chown nfa:www-data /var/lib/nfa/assets-jobs
 chown nfa:www-data /var/lib/nfa/triggers
 chmod 700 /var/lib/nfa/sessions
-chmod 775 /var/lib/nfa/upgrade-jobs
+chmod 2775 /var/lib/nfa/upgrade-jobs
 chmod 2770 /var/lib/nfa/ai
 chmod 2770 /var/lib/nfa/provision-jobs
 chmod 2770 /var/lib/nfa/lldp-jobs

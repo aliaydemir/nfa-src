@@ -18,6 +18,7 @@ echo "$*" >> "$SWEEP/sudo.log"
 """
 SSH = """#!/bin/bash
 [[ "${@: -2:1}" = *hangs ]] && exec sleep 30
+[[ "${@: -2:1}" = *slow ]] && { echo x >> "$SWEEP/slow"; sleep 0.5; }
 [[ "${@: -2:1}" = *closed ]] && { echo "ssh: connect to host: Connection refused" >&2; exit 255; }
 printf '%s\\n' "${@: -2:1}" "${@: -1}" "$(cat)"
 """
@@ -59,6 +60,12 @@ class SshSweepTests(ApiFixture):
         self.assertEqual(answers["b"][0], 0)
         self.assertEqual(answers["c"], (255, "", "ssh: connect to host: Connection refused\n"))
 
+    def test_the_rest_is_not_asked_when_nobody_waits_any_more(self):
+        sweep = self.api["ssh_sweep"]({str(n): "x@slow" for n in range(200)}, "true")
+        next(sweep)
+        sweep.close()
+        self.assertLess(len((self.root / "slow").read_text().split()), 70)
+
     def test_no_answers_when_sudo_refuses(self):
         (self.root / "denied").touch()
         self.assertEqual(self.sweep({str(n): "x@" + "y" * 90 for n in range(3000)}), {})
@@ -77,14 +84,15 @@ class UpgradeJobsFolderTests(ApiFixture):
             pwd=types.SimpleNamespace(getpwnam=lambda name: types.SimpleNamespace(pw_uid=info.st_uid)),
             grp=types.SimpleNamespace(getgrnam=lambda name: types.SimpleNamespace(gr_gid=info.st_gid)))
         exec(extract_source("ensure_upgrade_jobs_dir"), self.api)
-        for mode, calls in ((0o775, 0), (0o755, 2)):
+        # setgid: what a page of the container (root) makes there is of the scheduler's group, too
+        for mode, calls in ((0o2775, 0), (0o775, 2), (0o755, 2)):
             folder.chmod(mode)
             with mock.patch("subprocess.run") as run:
                 self.api["ensure_upgrade_jobs_dir"]()
             self.assertEqual(run.call_count, calls, oct(mode))
         self.api["grp"].getgrnam = lambda name: types.SimpleNamespace(gr_gid=info.st_gid + 1)
-        folder.chmod(0o775)
+        folder.chmod(0o2775)
         with mock.patch("subprocess.run") as run:
             self.api["ensure_upgrade_jobs_dir"]()
-        self.assertEqual([call.args[0][:2] for call in run.call_args_list],
-                         [["sudo", "chown"], ["sudo", "chmod"]])
+        self.assertEqual([call.args[0][:3] for call in run.call_args_list],
+                         [["sudo", "chown", "collector:www-data"], ["sudo", "chmod", "2775"]])

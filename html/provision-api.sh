@@ -503,6 +503,16 @@ def exclusive_file_lock(path):
         handle.close()
 
 
+def open_worker_lock(path):
+    """The lock file of a job's worker, for both accounts: the pages of the container run as root."""
+    handle = open(path, 'a+')
+    try:
+        os.chmod(path, 0o664)
+    except OSError:
+        pass
+    return handle
+
+
 def flock_inventory_exclusive(handle):
     """Bounded LOCK_EX for CGI inventory writers; workers wait unbounded."""
     deadline = time.monotonic() + INVENTORY_LOCK_WAIT_SECONDS
@@ -2879,8 +2889,11 @@ def ask(key):
     except Exception:
         return key, None, '', ''
 with ThreadPoolExecutor(max_workers=20) as executor:
-    for answer in as_completed([executor.submit(ask, key) for key in targets]):
-        print(json.dumps(answer.result()), flush=True)
+    try:
+        for answer in as_completed([executor.submit(ask, key) for key in targets]):
+            print(json.dumps(answer.result()), flush=True)
+    except BrokenPipeError:     # nobody waits for the answers any more
+        executor.shutdown(cancel_futures=True)
 """
 
 
@@ -3746,8 +3759,11 @@ def prune_discovery_jobs():
                 continue
             if index < keep_count and age <= keep_seconds:
                 continue
-            if _remove_completed_discovery_job(job_id, allow_invalid=invalid):
-                removed += 1
+            try:
+                if _remove_completed_discovery_job(job_id, allow_invalid=invalid):
+                    removed += 1
+            except PermissionError:
+                continue  # locked by a page of an earlier version: a page clears it
 
         live_ids = {
             match.group(1)
@@ -3881,8 +3897,7 @@ def start_discovery_job(trigger='manual', apply_post_provision=True, *, approval
 
 def run_discovery_worker(job_id):
     ensure_discovery_jobs_dir()
-    worker_path = discovery_job_path(job_id) + '.worker.lock'
-    worker = open(worker_path, 'a+')
+    worker = open_worker_lock(discovery_job_path(job_id) + '.worker.lock')
     try:
         try:
             fcntl.flock(worker.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -3976,7 +3991,7 @@ def recover_provision_worker(job_id, *, upgrade=False):
     else:
         path, lock = discovery_job_path, discovery_job_lock
         read, save, launch = load_discovery_job, save_discovery_job, launch_discovery_worker
-    with open(path(job_id) + '.worker.lock', 'a+') as worker:
+    with open_worker_lock(path(job_id) + '.worker.lock') as worker:
         try:
             fcntl.flock(worker.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -7154,10 +7169,10 @@ def ensure_upgrade_jobs_dir():
         # The scheduler comes here every minute.
         info = os.stat(UPGRADE_JOBS_DIR)
         if (info.st_uid, info.st_gid, info.st_mode & 0o7777) == (
-                pwd.getpwnam(NFA_USER).pw_uid, grp.getgrnam('www-data').gr_gid, 0o775):
+                pwd.getpwnam(NFA_USER).pw_uid, grp.getgrnam('www-data').gr_gid, 0o2775):
             return
         subprocess.run(['sudo', 'chown', f'{NFA_USER}:www-data', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
-        subprocess.run(['sudo', 'chmod', '775', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
+        subprocess.run(['sudo', 'chmod', '2775', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
     except Exception:
         pass
 

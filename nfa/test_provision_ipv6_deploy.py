@@ -1593,6 +1593,35 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
             self.assertFalse(any('scp' in cmd or 'ssh' in cmd or 'ping' in cmd
                                  for cmd, _ in self.calls))
 
+    @unittest.skipIf(os.geteuid() == 0, "root may write everywhere")
+    def test_a_scan_of_a_page_does_not_stop_the_scheduler_of_a_container(self):
+        # The pages of the container run as root, the scheduler as www-data. The
+        # lock of the page's worker was root's alone: once that job was old, the
+        # scheduler ended every minute with "Permission denied" while it cleared.
+        self.api.update(launch_discovery_worker=mock.Mock(), run_subnet_scan=mock.Mock(return_value={'entries': []}))
+        jobs = self.root / 'discovery-jobs'
+        umask = os.umask(0o022)
+        self.addCleanup(os.umask, umask)
+        ids = []
+        for _ in range(2):
+            job, _ = self.api['start_discovery_job']('manual', False)
+            self.api['run_discovery_worker'](job['id'])
+            ids.append(job['id'])
+        for job_id in ids:
+            job = self.api['load_discovery_job'](job_id)
+            self.assertEqual(job['status'], 'success')
+            job.update(completed_at=int(time.time()) - 30 * 86400)
+            self.api['save_discovery_job'](job)
+        locks = [jobs / f'{job_id}.json.worker.lock' for job_id in ids]
+        for lock in locks:
+            self.assertTrue(lock.stat().st_mode & 0o020, oct(lock.stat().st_mode))
+        # One that an earlier version left behind
+        locks[0].chmod(0o444)
+        self.assertEqual(self.api['prune_discovery_jobs'](), 1)
+        self.assertEqual([(jobs / f'{job_id}.json').exists() for job_id in ids], [True, False])
+        locks[0].chmod(0o664)
+        self.assertEqual(self.api['prune_discovery_jobs'](), 1)
+
     def test_schedule_conflict_and_worker_retries_are_visible_and_bounded(self):
         self.api['launch_discovery_worker'] = mock.Mock(return_value=1)
         scan, _ = self.api['start_discovery_job']('schedule', False)

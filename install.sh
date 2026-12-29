@@ -7271,7 +7271,7 @@ sudo chown "$NFA_USER:www-data" /var/lib/nfa/upgrade-jobs
 sudo chown "$NFA_USER:www-data" /var/lib/nfa/ai
 sudo chmod 755 /var/lib/nfa
 sudo chmod 700 /var/lib/nfa/sessions
-sudo chmod 775 /var/lib/nfa/upgrade-jobs
+sudo chmod 2775 /var/lib/nfa/upgrade-jobs
 sudo chmod 2770 /var/lib/nfa/ai
 prepare_shared_lock_files /var/lib/nfa/ssh-key.lock
 # Opaque LLDP/Assets refresh lifecycle state must survive daemon restarts and

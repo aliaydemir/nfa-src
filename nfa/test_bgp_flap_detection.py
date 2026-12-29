@@ -240,6 +240,18 @@ class BgpFlapDetectionTests(unittest.TestCase):
                       if a["type"] == "BGP_SESSION_FLAPS"]
         self.assertEqual("critical", anomaly["severity"])
 
+    def test_a_session_that_stays_down_did_not_come_back(self):
+        self.analyzer.update_bgp_stats(
+            "tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json(dropped=0, established=1))
+        for text, state, back in ((DOWN_SUMMARY, "Active", False), (ESTABLISHED_SUMMARY, "Established", True)):
+            with self.subTest(state=state):
+                self.analyzer.update_bgp_stats(
+                    "tor-a", text, bgp_json_data=summary_json(state=state, dropped=1, established=1 + back))
+                # The page shows the name of the peer beside its address or port.
+                self.analyzer.current_bgp_stats["tor-a"]["neighbors"][0]["neighbor_name"] = "spine-1(swp1)"
+                (flap,) = [a for a in self.analyzer.detect_bgp_anomalies() if a["type"] == "BGP_SESSION_FLAPS"]
+                self.assertEqual("re-established" in flap["action"], back, flap["action"])
+
     def test_long_gap_before_a_stable_session_is_daily_history_only(self):
         site = Path(self.tmp.name)
         (site / "notifications.yaml").write_text("notifications: {enabled: true}\n")

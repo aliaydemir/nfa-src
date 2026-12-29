@@ -2187,6 +2187,13 @@ class BGPAnalyzer:
                 entry["count"] += count
                 if event.get("estimated"):
                     entry["estimated"] = True
+            # A flap names its session by address or interface, the table by name.
+            down_sessions = {
+                self.flap_peer_key(peer.get("vrf"), peer.get(field))
+                for peer in stats["neighbors"]
+                for field in ("neighbor_name", "neighbor_ip", "interface") if peer.get(field)
+                if coerce_bgp_state(peer.get("state")) != BGPState.ESTABLISHED
+            }
             for (vrf, neighbor_name) in sorted(flap_sessions):
                 entry = flap_sessions[(vrf, neighbor_name)]
                 severity = self.flap_severity(entry["count"])
@@ -2212,8 +2219,9 @@ class BGPAnalyzer:
                         "flaps_critical": self.thresholds["bgp_flaps_critical"],
                     },
                     "action": (
-                        f"Check link stability and BGP timers for {neighbor_name}; "
-                        "the session re-established between samples"
+                        f"Check link stability and BGP timers for {neighbor_name}"
+                        + ("" if self.flap_peer_key(vrf, neighbor_name) in down_sessions else
+                           "; the session re-established between samples")
                     ),
                 })
 

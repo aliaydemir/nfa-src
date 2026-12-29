@@ -106,6 +106,16 @@ class TemperatureParsingTests(unittest.TestCase):
             asic, 61.0, "the working sensor must survive the dead one"
         )
 
+    def test_the_regulators_of_the_asic_are_not_the_asic(self):
+        # Labels of an SN4700. A voltage regulator may be 50 degrees hotter.
+        _cpu, asic = self._parse(
+            "Ambient ASIC Temp:  +51.0°C  (highest = +58.0°C)\n"
+            "PMIC-1 ASIC VCORE_MAIN Temp 1:   +97.0°C  (high = +105.0°C)\n"
+            "PMIC-5 ASIC 1.2V_T0_3 Temp 1:   +99.0°C\n"
+            "ASIC-1 VDD Temp:   +98.0°C\n"
+        )
+        self.assertEqual(asic, 51.0)
+
     def test_negative_readings_are_rejected(self):
         cpu, asic = self._parse("HW_MGMT_ASIC: -5.0\nHW_MGMT_CPU: -1.0\n")
         self.assertIsNone(asic)

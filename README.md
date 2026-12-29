@@ -208,7 +208,10 @@ is now in the group `www-data`, and a shell that was open before is not.
   rather than becoming zero, and the page applies no arbitrary
   warning/critical thresholds.
 - **hardware health**: cpu/asic temperatures, memory usage, fan speeds, psu
-  efficiency, plus explicit Unknown coverage for unreachable/uncollected devices
+  efficiency, plus explicit Unknown coverage for unreachable/uncollected devices.
+  A fan that the switch itself calls `ok` is not judged by its limits. The
+  efficiency is judged where a supply reports it and delivers at least a fifth
+  of its rating
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the

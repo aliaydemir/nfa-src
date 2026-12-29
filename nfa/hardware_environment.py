@@ -13,6 +13,17 @@ SOURCE = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_ENVIRONMENT:"
 BAD_STATES = {"bad", "failed", "failure", "fault", "critical", "error"}
 ABSENT_STATES = {"absent", "not-present", "not_present"}
 ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage)\s+(.+?)\s*$", re.I)
+# Cumulus Linux 5.6 to 5.8: "[PSU] PSU1          ok"
+OLD_ROW = re.compile(r"^\s*\[(psu|led|fan)\]\s+(\S+)\s+(.+?)\s*$", re.I)
+
+
+def environment_row(line):
+    """(name, kind, state) of a line of ``nv show platform environment``, or None."""
+    match = OLD_ROW.match(line)     # first: "[LED] FAN  ok" has the shape of a ROW, too
+    if match:
+        return match[2], match[1], match[3]
+    match = ROW.match(line)
+    return match.groups() if match else None
 
 
 # Boundaries between EXCELLENT, GOOD, WARNING and CRITICAL, in that order.
@@ -127,7 +138,9 @@ def parse_temperatures(content, *, cpu_cores=None, partial=None):
         r'^\s*(?P<sensor>CPU-(?:Core-Sensor-(?P<core>\d+)|Package-Sensor))[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
     ), cpu_cores)
     asic = hottest((
-        r'ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
+        # Not "PMIC-1 ASIC VCORE_MAIN Temp 1", a voltage regulator of the SN4600
+        # and SN4700, which may get as hot as 125 degrees.
+        r'^(?![^:\n]*(?:PMIC|VCORE|VDD))[^:\n]*ASIC[^:\n]*temp[^:\n]*:[ \t]*\+?(?P<value>\d+\.?\d*)[°C]',
         r'^\s*(?:HW_MGMT_ASIC|THERMAL_ZONE_ASIC|HWMON_ASIC):[ \t]*\+?(?P<value>\d+\.?\d*)(?=\s|$)',
         r'^\s*Asic-Temp-Sensor[ \t]+(?P<value>\d+\.?\d*)(?=\s|$)',
     ))
@@ -154,15 +167,15 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
     policy = None
     malformed = False
     for line in block.splitlines():
-        match = ROW.match(line)
-        if not match:
-            if re.match(r"^\s*\S+\s+(psu|ps_r_policy)\s*$", line, re.I):
+        found = environment_row(line)
+        if not found:
+            if re.match(r"^\s*(\S+\s+(psu|ps_r_policy)|\[psu\]\s+\S+)\s*$", line, re.I):
                 malformed = True
             # NVUE may wrap the long redundancy explanation after "PSU".
             if policy is not None and line.strip() and not line.startswith("__"):
                 policy["detail"] += " " + line.strip()
             continue
-        name, kind, detail = match.groups()
+        name, kind, detail = found
         kind = kind.lower()
         policy = None
         state = detail.split()[0].lower().rstrip(":") if detail.strip() else "unknown"

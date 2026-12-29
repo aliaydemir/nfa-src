@@ -4,9 +4,9 @@ import statistics
 from pathlib import Path
 
 try:
-    from .hardware_environment import START, END, SOURCE, ROW, BAD_STATES, ABSENT_STATES, parse_platform_environment
+    from .hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, environment_row, parse_platform_environment
 except ImportError:
-    from hardware_environment import START, END, SOURCE, ROW, BAD_STATES, ABSENT_STATES, parse_platform_environment
+    from hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, environment_row, parse_platform_environment
 
 GRADE_PRIORITY = {"CRITICAL": 4, "WARNING": 3, "GOOD": 2, "EXCELLENT": 1}
 FAN_START = "__NFA_PLATFORM_FANS_START__"
@@ -21,6 +21,11 @@ FAN_SOURCE = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_FANS:"
 # peers - or has stopped while peers spin - is the reliable fault signal. Values
 # are CRITICAL/WARNING/GOOD ratio boundaries relative to that cohort baseline.
 FAN_COHORT_RATIO_THRESHOLDS = (0.5, 0.7, 0.85)
+
+# The switch itself calls a fan "ok" up to 15 %, newer ones up to 30 %, outside
+# the limits of the table, and "low" or "high" beyond.
+FAN_LIMIT_TOLERANCE = 0.30
+OUT_OF_LIMITS = {"low", "high"}
 
 
 def _classify_fan(name):
@@ -121,6 +126,30 @@ def _number(value):
     return int(value) if re.fullmatch(r"\d+", value) else None
 
 
+def _fan_rows(table):
+    """The cells of each fan: name, state, speed, maximum, minimum, direction.
+
+    Until Cumulus Linux 5.8 the columns stood in another order, one of them
+    could be empty, and a fan was "Fan1" here and "FAN1" in the other table.
+    """
+    columns, header = None, ""
+    for line in table.splitlines():
+        if re.fullmatch(r"\s*-+(?:\s+-+)+\s*", line):
+            starts = [match.start() for match in re.finditer(r"-+", line)]
+            spans = list(zip(starts, starts[1:] + [None]))
+            columns = None if header.split()[1:3] == ["Fan", "State"] else {
+                header[a:b].strip().lower(): slice(a, b) for a, b in spans}
+        header = line
+        parts = line.split()
+        if not parts or parts[0] == 'Name' or parts[0].startswith(('---', '__')):
+            continue
+        if columns:
+            parts = [line[columns.get(title, slice(0))].strip() for title in (
+                "name", "fan state", "current speed (rpm)", "max speed", "min speed", "fan direction")]
+            parts[0] = parts[0].upper()
+        yield parts
+
+
 def evaluate_fan_health(content, thresholds=None):
     """Use current NVUE presence/state before RPM; never use historical fans.
 
@@ -133,9 +162,9 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
     rows = {}
     malformed = False
     for line in general.splitlines():
-        match = ROW.match(line)
-        if match and match[2].lower() == 'fan':
-            name, _, detail = match.groups()
+        found = environment_row(line)
+        if found and found[1].lower() == 'fan':
+            name, _, detail = found
             if name in rows:
                 malformed = True
             rows.setdefault(name, {'name': name, 'states': [], 'source': 'NVUE'})['states'].append(detail.split()[0].lower())
@@ -143,10 +172,7 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
             malformed = True
     general_names = set(rows)
     detailed_names = set()
-    for line in detailed.splitlines():
-        parts = line.split()
-        if not parts or parts[0] == 'Name' or parts[0].startswith(('---', '__')):
-            continue
+    for parts in _fan_rows(detailed):
         # NVUE prints this instead of a table on a platform without fans
         # (a virtual switch); it is not a fan called "No".
         if [part.lower() for part in parts] == ['no', 'data']:
@@ -206,12 +232,13 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
     complete = complete and not malformed
     for row in rows.values():
         states = row.pop('states')
-        known_states = {'ok', 'warn', 'warning'} | BAD_STATES | ABSENT_STATES
+        known_states = {'ok', 'warn', 'warning'} | OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES
         if any(state not in known_states for state in states) or len(set(states)) > 1:
             complete = False
         row['state'] = next((s for s in states if s in BAD_STATES | ABSENT_STATES),
                             next((s for s in states if s != 'ok'), 'ok' if states else 'not reported'))
-        row['optional'] = row['state'] in ABSENT_STATES and row['name'].split('/')[0].upper() in optional_psus
+        psu = re.match(r'PSU\d+', row['name'], re.I)
+        row['optional'] = row['state'] in ABSENT_STATES and bool(psu) and psu[0].upper() in optional_psus
         if row['state'] in BAD_STATES | ABSENT_STATES:
             row['rpm'] = None  # Do not show a phantom positive RPM for an absent fan.
         if row['name'] in detailed_names and row['state'] == 'ok' and row.get('rpm') is None:
@@ -229,7 +256,7 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         state = row['state']
         if row['optional']:
             grade = None
-        elif state in BAD_STATES | ABSENT_STATES:
+        elif state in OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES:
             grade = 'CRITICAL'
         elif state in ('warn', 'warning') and grade != 'CRITICAL':
             grade = 'WARNING'
@@ -240,7 +267,8 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         rpm = row.get('rpm')
         if rpm is not None and not row['optional']:
             minimum, maximum = row.get('min_rpm'), row.get('max_rpm')
-            if (minimum is not None and rpm < minimum) or (maximum is not None and rpm > maximum):
+            if ((minimum is not None and rpm < minimum * (1 - FAN_LIMIT_TOLERANCE))
+                    or (maximum is not None and rpm > maximum * (1 + FAN_LIMIT_TOLERANCE))):
                 grade = 'CRITICAL'
             if thresholds is not None and minimum is None:
                 # Configured RPM bands are the fallback for sensors without

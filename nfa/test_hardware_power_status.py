@@ -85,6 +85,16 @@ class PowerParsingTests(unittest.TestCase):
         self.assertIn('PSU4: bad', power['summary'])
         self.assertIn('2 good / 4 required', power['summary'])
 
+    def test_the_table_of_cumulus_linux_5_6_to_5_8(self):
+        table = '[TYPE] Name         State\n------------------  -----\n[FAN] FAN1          ok\n[LED] POWER         ok\n' \
+                '[LED] SYSTEM        ok\n[PSU] PSU1          ok\n[PSU] PSU2          ok\n[SENSOR] TEMP1      ok'
+        result = parse_platform_environment(section(table))
+        self.assertEqual((result['grade'], result['complete'], [p['name'] for p in result['psus']]),
+                         ('EXCELLENT', True, ['PSU1', 'PSU2']))
+        result = parse_platform_environment(section(table.replace('PSU2          ok', 'PSU2          bad')))
+        self.assertEqual((result['grade'], result['summary']), ('CRITICAL', 'PSU2: bad'))
+        self.assertFalse(parse_platform_environment(section(table.replace('PSU2          ok', 'PSU2')))['complete'])
+
     def test_good_supply_count_is_not_hardcoded_to_four(self):
         power = parse_platform_environment(section('PSU1 psu ok\nPSU2 psu ok\nps_r_policy_check ps_r_policy ok : Good PSUs - 2 :: Required PSUs - 2'))
         self.assertEqual(power['grade'], 'EXCELLENT')
@@ -147,6 +157,52 @@ class PowerPipelineTests(unittest.TestCase):
         self.assertEqual(hardware.parse_psu_efficiency_from_hardware_file('leaf04'), 95.0)
         self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'CRITICAL')
         self.raw.write_text(SENSORS + section(HEALTHY))
+        self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
+
+    def efficiency(self, sensors):
+        self.raw.write_text(sensors)
+        return (hardware.parse_psu_efficiency_from_hardware_file('leaf04'),
+                hardware.parse_psu_power_in_out_from_hardware_file('leaf04'))
+
+    def test_the_readings_of_one_supply_belong_together(self):
+        def supply(name, watts_in, watts_out, rated='1.10 kW', volts=('220V', '12V'), gap=' '):
+            return (f'PSU-{name} {volts[0]} Rail Pwr{gap}(in):   {watts_in} W  (max = 1.25 kW)\n'
+                    f'PSU-{name} {volts[1]} Rail Pwr{gap}(out):  {watts_out} W  (max = {rated}, crit = 0.00 W)\n')
+        two = supply('1(L)', '500.00', '460.00') + supply('2(R)', '400.00', '368.00')
+        self.assertEqual(self.efficiency(two), (92.0, (900.0, 828.0)))
+        # One line was missing for once: that supply is left out, not half of it.
+        lost = '\n'.join(line for line in two.split('\n') if 'PSU-2(R) 12V' not in line)
+        self.assertEqual(self.efficiency(lost), (92.0, (500.0, 460.0)))
+        self.assertEqual(self.efficiency(supply('1', '60.00', '54.00', '250.00 W', gap='')), (90.0, (60.0, 54.0)))
+        self.assertEqual(self.efficiency(supply('1(L)', '1.00', '0.95', '3.00 kW', ('AC', 'DC')).replace('1.00 W', '1.00 kW').replace('0.95 W', '0.95 kW')), (95.0, (1000.0, 950.0)))
+        # At 6 % of its rating a supply loses a quarter, and nothing is wrong.
+        self.assertEqual(self.efficiency(supply('1', '46.00', '35.00', '564.00 W')), (None, (46.0, 35.0)))
+
+    def test_supplies_without_labels(self):
+        # An SN2700, as lm-sensors prints it. It was "Unknown" for good.
+        sensors = '''dps460-i2c-10-59
+Adapter: i2c-1-mux (chan_id 0)
+vin:         +209.25 V  (crit min =  +0.00 V, min =  +0.00 V)
+                       (max =  +0.00 V, crit max =  +0.00 V)
+fan1:        1830 RPM
+pin:         {0} W  (max = 675.00 W)
+pout1:       {1} W  (max = 564.00 W, crit =   0.00 W)
+                       (cap =   0.00 W)
+
+dps460-i2c-10-58
+Adapter: i2c-1-mux (chan_id 0)
+pin:         {0} W  (max = 675.00 W)
+pout1:       {1} W  (max = 564.00 W, crit =   0.00 W)
+
+tps53679-i2c-5-70
+Adapter: i2c-1-mux (chan_id 4)
+pin:         10.00 W
+pout1:       1.00 W
+'''
+        self.assertEqual(self.efficiency(sensors.format('200.00', '184.00')), (92.0, (400.0, 368.0)))
+        self.assertEqual(self.efficiency(sensors.format('46.25', '34.50')), (None, (92.5, 69.0)))
+        others = ''.join(line for line in SENSORS.splitlines(True) if not line.startswith('PSU-'))
+        self.raw.write_text(others + '\n' + sensors.format('46.25', '34.50') + section('PSU1 psu ok\nPSU2 psu ok\nFAN1/1 fan ok\nPSU1/FAN fan ok\nPSU2/FAN fan ok'))
         self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
 
     def test_physical_missing_power_status_is_unknown_but_vx_remains_healthy(self):

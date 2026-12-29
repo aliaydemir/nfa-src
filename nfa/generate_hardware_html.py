@@ -28,7 +28,7 @@ from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
     parse_memory_usage, parse_temperatures, read_platform_environment,
 )
-from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, grade_fans_relative, read_fan_health
+from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
     is_current_collection,
     read_asset_snapshot,
@@ -268,7 +268,7 @@ def threshold_reference_rows():
     )
     rows.append(
         "<tr><td>Fan Presence / State</td><td>Reported fans OK</td><td>&mdash;</td>"
-        "<td>Reported warning</td><td>Absent or failed fan, stopped fan, or RPM outside reported limits</td></tr>"
+        f"<td>Reported warning</td><td>Absent or failed fan, stopped fan, or RPM more than {FAN_LIMIT_TOLERANCE:.0%} outside reported limits</td></tr>"
     )
     return "\n".join(rows)
 
@@ -334,6 +334,34 @@ def parse_temperature_from_hardware_file(device_name):
     return None, None
 
 
+# Below a fifth of what a supply can deliver its efficiency falls by itself; the
+# 80 PLUS classes begin there, too.
+PSU_LIGHT_LOAD = 0.2
+
+
+def psu_power(content):
+    """[(watts in, watts out, rated watts out or None)] of every power supply.
+
+    A supply counts only with both readings: when a line was missing for once,
+    the output of one supply stood against the input of two.
+    """
+    watts = r':[ \t]*(\d+\.?\d*)[ \t]*([km]?W)(?:[ \t]*\(max =[ \t]*(\d+\.?\d*)[ \t]*([km]?W))?'
+    supplies = {}
+    for name, side, *reading in re.findall(
+            r'^(PSU-[^\n:]*?)[ \t-]*(?:220V|54V|12V|AC|DC)\s+Rail\s+Pwr\s*\((in|out)\)' + watts, content, re.MULTILINE):
+        supplies.setdefault(name, {})[side] = reading
+    if not supplies:
+        # The SN2010, SN2100, SN2410 and SN2700 print them without labels.
+        for chip, readings in re.findall(r'^(dps460-\S+)\n((?:.+\n?)*)', content, re.MULTILINE):
+            for side, *reading in re.findall(r'^p(in|out)1?' + watts, readings, re.MULTILINE):
+                supplies.setdefault(chip, {})[side] = reading
+    return [
+        (_power_to_watts(*supply['in'][:2]), _power_to_watts(*supply['out'][:2]),
+         _power_to_watts(*supply['out'][2:]) if supply['out'][2] else None)
+        for supply in supplies.values() if {'in', 'out'} <= supply.keys()
+    ]
+
+
 def parse_psu_efficiency_from_hardware_file(device_name):
     """Parse PSU efficiency from raw hardware file"""
     
@@ -346,20 +374,13 @@ def parse_psu_efficiency_from_hardware_file(device_name):
         with open(hardware_file, 'r') as f:
             content = f.read()
         # 1) Preferred: use PSU AC-in and DC-out rails only (avoids double counting) - supports kW/W
-        psu_ac_in_w = re.findall(r'^PSU-[^\n]*220V\s+Rail\s+Pwr\s*\(in\):\s*(\d+\.?\d*)\s*([km]?W)', content, re.MULTILINE)
-        # Support both 54V (most switches) and 12V (some platforms)
-        psu_dc_out_w = re.findall(r'^PSU-[^\n]*(?:54V|12V)\s+Rail\s+Pwr\s*\(out\):\s*(\d+\.?\d*)\s*([km]?W)', content, re.MULTILINE)
-
-        # Normalize W/kW/mW before aggregating.
-        total_psu_in = 0.0
-        for value, unit in psu_ac_in_w:
-            total_psu_in += _power_to_watts(value, unit)
-            
-        total_psu_out = 0.0  
-        for value, unit in psu_dc_out_w:
-            total_psu_out += _power_to_watts(value, unit)
-
+        supplies = psu_power(content)
+        total_psu_in = sum(supply[0] for supply in supplies)
+        total_psu_out = sum(supply[1] for supply in supplies)
         if total_psu_in > 0 and total_psu_out > 0:
+            rated = [supply[2] for supply in supplies]
+            if all(rated) and total_psu_out < PSU_LIGHT_LOAD * sum(rated):
+                return None
             efficiency = (total_psu_out / total_psu_in) * 100.0
             # A value above 100% is invalid telemetry, not an excellent PSU.
             return efficiency if efficiency <= 100.0 else None
@@ -430,20 +451,9 @@ def parse_psu_power_in_out_from_hardware_file(device_name):
         with open(hardware_file, 'r') as f:
             content = f.read()
 
-        # Enhanced PSU rails - support both W and kW units
-        psu_ac_in_w = re.findall(r'^PSU-[^\n]*220V\s+Rail\s+Pwr\s*\(in\):\s*(\d+\.?\d*)\s*([km]?W)', content, re.MULTILINE)
-        psu_dc_out_w = re.findall(r'^PSU-[^\n]*(?:54V|12V)\s+Rail\s+Pwr\s*\(out\):\s*(\d+\.?\d*)\s*([km]?W)', content, re.MULTILINE)
-
-        # Normalize W/kW/mW before aggregating.
-        total_psu_in = 0.0
-        for value, unit in psu_ac_in_w:
-            total_psu_in += _power_to_watts(value, unit)
-            
-        total_psu_out = 0.0  
-        for value, unit in psu_dc_out_w:
-            total_psu_out += _power_to_watts(value, unit)
-
-
+        supplies = psu_power(content)
+        total_psu_in = sum(supply[0] for supply in supplies)
+        total_psu_out = sum(supply[1] for supply in supplies)
         if total_psu_in > 0 and total_psu_out > 0:
             # Sanity check: Output should never be higher than input (physics!)
             if total_psu_out > total_psu_in:
@@ -1146,11 +1156,11 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     
     # PSU Efficiency grade
     psu_efficiency = parse_psu_efficiency_from_hardware_file(device_name)
+    # Not every supply measures its power, and under a light load it says
+    # nothing. Their state, above, is what a healthy switch has to report.
     psu_grade = grade_low_is_bad(psu_efficiency, "psu_efficiency_percent")
     if psu_grade:
         health_grades.append(psu_grade)
-    elif not platform_is_virtual:
-        required_telemetry_missing = True
     
     # Presence/state and RPM must come from this collection, never history.
     if fan_health is None:
@@ -1767,8 +1777,9 @@ def generate_hardware_html(collection_unavailable=False):
         else:
             cpu_load_str = "N/A"
         psu_efficiency_str = (
-            f"{psu_efficiency:.1f}%"
-            if psu_efficiency_parsed is not None else absent_metric
+            f"{psu_efficiency:.1f}%" if psu_efficiency_parsed is not None else
+            '<span title="Not judged below 20% of the rated load">&mdash;</span>'
+            if psu_in_w is not None else absent_metric
         )
 
         device_details[str(device_name)] = {

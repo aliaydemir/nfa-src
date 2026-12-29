@@ -62,11 +62,68 @@ class FanStateTests(unittest.TestCase):
 
     def test_healthy_then_stopped_slow_or_out_of_platform_limits(self):
         self.assertEqual(evaluate_fan_health(fan_section(HEALTHY_FANS))['grade'], 'EXCELLENT')
-        for rpm in ('0', '2000', '3000', '23000'):
+        for rpm in ('0', '2000', '3000', '30000'):
             with self.subTest(rpm=rpm):
                 result = evaluate_fan_health(fan_section(HEALTHY_FANS.replace('10320', rpm)))
                 self.assertEqual(result['grade'], 'CRITICAL')
                 self.assertIn('FAN3/1:', result['summary'])
+
+    def test_a_fan_that_the_switch_calls_ok_a_little_outside_its_limits_is_fine(self):
+        # Readings of an SN2700: a supply fan under its minimum, a chassis fan
+        # over its maximum. smond allows 15 or 30 %.
+        raw = fan_section('''FAN1/1   ok 21459 21000 6300 F2B
+FAN1/2   ok 18100 18000 5400 F2B
+FAN2/1   ok 21013 21000 6300 F2B
+FAN2/2   ok 18100 18000 5400 F2B
+PSU1/FAN ok 1830  20000 2000 F2B
+PSU2/FAN ok 1800  20000 2000 F2B''')
+        result = evaluate_fan_health(raw)
+        self.assertEqual((result['grade'], result['complete'], result['summary']), ('EXCELLENT', True, 'Fans OK'))
+        for state in ('low', 'high'):
+            result = evaluate_fan_health(raw.replace('PSU2/FAN ok 1800 ', f'PSU2/FAN {state} 1800 '))
+            self.assertEqual((result['grade'], result['complete'], result['summary']),
+                             ('CRITICAL', True, f'PSU2/FAN: 1800 RPM (state: {state})'))
+
+    def test_the_tables_of_cumulus_linux_before_5_9(self):
+        # Other columns in another order, one of them empty until 5.5, and other
+        # names. "15" was read as the speed and "F2B" as the state.
+        environment = '''[TYPE] Name         State
+------------------  -----
+[FAN] FAN1          ok   
+[FAN] FAN2          ok   
+[FAN] PSU1FAN1      ok   
+[FAN] PSU2FAN1      ok   
+[LED] FAN           ok   
+[LED] POWER         ok   
+[LED] SYSTEM        ok   
+[PSU] PSU1          ok   
+[PSU] PSU2          ok   
+[SENSOR] PSU1TEMP1  ok   '''
+        to_5_8 = '''Name      Fan Direction  Limit variance  Max Speed  Min Speed  Current Speed (RPM)  Fan State
+--------  -------------  --------------  ---------  ---------  -------------------  ---------
+Fan1      F2B            15              29000      2500       6000                 ok       
+Fan2      F2B            15              29000      2500       6100                 ok       
+PSU1Fan1  F2B            15              29000      2500       6000                 ok       
+PSU2Fan1  F2B            15              29000      2500       6000                 ok'''
+        to_5_5 = '''Name      Limit variance  Max Speed  Min Speed  Current Speed (RPM)  Fan State
+--------  --------------  ---------  ---------  -------------------  ---------
+Fan1                      29000      2500       6000                 ok       
+Fan2                      29000      2500       6100                 ok       
+PSU1Fan1                  29000      2500       6000                 ok       
+PSU2Fan1                  29000      2500       6000                 ok'''
+        for table in (to_5_8, to_5_5):
+            for general in (section(environment), ''):
+                result = evaluate_fan_health(general + fan_section(table))
+                self.assertEqual((result['grade'], result['complete']), ('EXCELLENT', True), result['summary'])
+                self.assertEqual([(f['name'], f['rpm'], f['min_rpm'], f['max_rpm'], f['type']) for f in result['fans']],
+                                 [('FAN1', 6000, 2500, 29000, 'system'), ('FAN2', 6100, 2500, 29000, 'system'),
+                                  ('PSU1FAN1', 6000, 2500, 29000, 'psu'), ('PSU2FAN1', 6000, 2500, 29000, 'psu')])
+            bad = evaluate_fan_health(section(environment) + fan_section(table.replace('6100                 ok', '6100                 bad')))
+            self.assertEqual((bad['grade'], bad['summary']), ('CRITICAL', 'FAN2: bad'))
+        absent = section(environment.replace('PSU2FAN1      ok', 'PSU2FAN1      absent').replace('PSU2          ok', 'PSU2          absent')
+                         + '\npolicy ps_r_policy ok : Good PSUs - 1 :: Required PSUs - 1')
+        result = evaluate_fan_health(absent)
+        self.assertEqual((result['grade'], [f['optional'] for f in result['fans']]), ('EXCELLENT', [False, False, False, True]))
 
     def test_platform_limits_prevent_generic_rpm_false_alarm(self):
         raw = fan_section('FAN1/1 ok 2500 22000 2200 F2B\nFAN2/1 ok 2500 22000 2200 F2B')

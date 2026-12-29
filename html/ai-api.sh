@@ -4315,14 +4315,11 @@ def build_recent_changes_context(changed_devices=None):
     )
 
 
-def _timeline_event_fingerprint(timeline):
-    """Stable hash of the timeline's event identity set for run-to-run reuse."""
+def _timeline_event_ids(timeline):
+    """The identities of the timeline's events, for run-to-run reuse."""
     events = timeline.get('events') if isinstance(timeline, dict) else None
-    ids = sorted(
-        str(event.get('id')) for event in (events or [])
-        if isinstance(event, dict) and event.get('id') is not None
-    )
-    return hashlib.sha256('\n'.join(ids).encode()).hexdigest()
+    return {str(event.get('id')) for event in (events or [])
+            if isinstance(event, dict) and event.get('id') is not None}
 
 
 def build_transceiver_context(hosts=None, max_chars=9000):
@@ -9553,8 +9550,8 @@ def action_analyze():
         )
 
     # Steady-state reuse: with complete coverage, unchanged device statuses and
-    # problem counts, unchanged running configs, an unchanged 24h timeline event
-    # set, and a fresh persisted analysis, refresh the persisted metadata/snapshot
+    # problem counts, unchanged running configs, no new event in the 24h timeline
+    # and a fresh persisted analysis, refresh the persisted metadata/snapshot
     # instead of paying a new LLM call. A bounded text age forces periodic
     # full regeneration.
     if (report_persistable and collection_complete and not changes and not changed_configs
@@ -9575,8 +9572,9 @@ def action_analyze():
                     0 <= time.time() - prior_ts < ANALYSIS_REUSE_MAX_AGE_SECONDS
                     and 0 <= time.time() - prior_generated
                     < ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS
-                    and _timeline_event_fingerprint(prior.get('timeline'))
-                    == _timeline_event_fingerprint(timeline)
+                    # One that is older than the window now is no news
+                    and _timeline_event_ids(timeline)
+                    <= _timeline_event_ids(prior.get('timeline'))
                 ):
                     reused_prior = prior
         except Exception:

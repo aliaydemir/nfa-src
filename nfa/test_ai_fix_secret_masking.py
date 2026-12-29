@@ -355,7 +355,7 @@ class PersistedReportMaskingTests(unittest.TestCase):
             "_running_config_hashes": lambda: {},
             "_config_drift_devices": lambda _hashes: list(changed_configs),
             "_diff_snapshots": lambda *_args: [],
-            "_timeline_event_fingerprint": lambda _timeline: (),
+            "_timeline_event_ids": lambda _timeline: (),
             "ANALYSIS_REUSE_MAX_AGE_SECONDS": 3600,
             "ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS": 3600,
             "_mr_path": lambda *parts: str(self.root.joinpath("mr", *parts)),

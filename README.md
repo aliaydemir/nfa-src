@@ -690,8 +690,8 @@ are configured. A hosted provider (OpenAI, Claude, Gemini, NVIDIA) also needs a
 saved API key: without one no request is sent, and the Ask-AI page names the
 reason. While nothing changes, the last report is kept for up to six hours
 without a request to the provider, and the page marks it as reused. A change is
-a device that answers or stops answering, a running configuration, an event of
-the 24-hour timeline, or a problem that comes or goes in Hardware, Cable Check,
+a device that answers or stops answering, a running configuration, a new event
+of the 24-hour timeline, or a problem that comes or goes in Hardware, Cable Check,
 Fabric Check, Duplicate IP/MAC, EVPN Multihoming, MLAG, Routes or the critical
 log messages. The analysis is tiered: a cheap findings-only scan gates the full
 synthesis call (skipped entirely when complete coverage is clean), and critical

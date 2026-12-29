@@ -96,6 +96,12 @@ def load_topology_config(config_path="topology_config.yaml"):
         print(f"Error loading {config_path}: {e}")
         return {"device_categories": [], "default": {"layer": 9, "icon": "server"}, "builtin": True}
 
+def endpoint_config(config):
+    """The configuration without the rules that are for devices of the inventory."""
+    return dict(config, device_categories=[
+        category for category in config.get("device_categories") or [] if not category.get("inventory_only")])
+
+
 def category_matched(device_name, config):
     """True when a rule of the configuration, not its default, classified the device."""
     unmatched = object()
@@ -382,6 +388,8 @@ def parse_lldp_results(
     ]
     device_node_names = {resolver.key(name): name for name in device_nodes}
 
+    host_config = endpoint_config(topology_config)
+
     def ensure_discovered_node(raw_name, *, configured=False):
         nonlocal device_id
         key = resolver.key(raw_name)
@@ -389,7 +397,7 @@ def parse_lldp_results(
         if existing:
             return existing
         device_name = raw_name if configured else resolver.canonical(raw_name)
-        layer_sort_preference, dev_icon = categorize_device(device_name, topology_config)
+        layer_sort_preference, dev_icon = categorize_device(device_name, host_config)
         node_id = device_id
         device_nodes[device_name] = node_id
         device_node_names[key] = device_name
@@ -404,14 +412,14 @@ def parse_lldp_results(
             "version": "N/A",
             "dcimDeviceLink": f"/monitor-results/{device_name}.html"
         }
-        _srow = stagger_row_for(device_name, topology_config)
+        _srow = stagger_row_for(device_name, host_config)
         if _srow is not None:
             node["staggerRow"] = _srow
-        _group = device_group(device_name, topology_config)
+        _group = device_group(device_name, host_config)
         if _group:
             node["group"] = _group
         node["managed"] = False
-        node["matched"] = category_matched(device_name, topology_config)
+        node["matched"] = category_matched(device_name, host_config)
         topology_data["nodes"].append(node)
         device_id += 1
         return device_name

@@ -40,6 +40,10 @@ topology: minimal  # [full] or [minimal]
 #     icon: "switch"
 #     group: "Frontend/Pod 1"
 #
+# inventory_only (optional): the rule is for the devices of the inventory. The
+# general words below are in the names of servers, too ("core-db1"), and a
+# server that is drawn as a switch has paths through it.
+#
 # Possible icons:
 #
 # - switch    🔀
@@ -91,16 +95,6 @@ device_categories:
     layer: 15
     icon: "switch"
 
-  # NS CPU-Server
-  - pattern: "cpu"
-    layer: 17
-    icon: "host"
-
-  # NS Storage-Server
-  - pattern: "storage"
-    layer: 17
-    icon: "host"
-
   # EW Spines
   - pattern: "ew-p1-spine"
     layer: 21
@@ -118,6 +112,34 @@ device_categories:
   - pattern: "ew-p2-leaf"
     layer: 23
     icon: "switch"
+
+  # Any other naming, by the usual words: "spine-01", "dc1-leaf-07", "tor-3",
+  # "gpu-leaf-01". Behind the rules for switches above, and before the ones for
+  # servers below, whose words such names may hold too.
+  - pattern: "super.?spine|sspine|(^|[-_.])core([-_.0-9]|$)"
+    layer: 13
+    icon: "switch"
+    inventory_only: true
+
+  - pattern: "spine"
+    layer: 14
+    icon: "switch"
+    inventory_only: true
+
+  - pattern: "leaf|(^|[-_.])(tor|access)([-_.0-9]|$)"
+    layer: 15
+    icon: "switch"
+    inventory_only: true
+
+  # NS CPU-Server
+  - pattern: "cpu"
+    layer: 17
+    icon: "host"
+
+  # NS Storage-Server
+  - pattern: "storage"
+    layer: 17
+    icon: "host"
 
   # EW GPU-Server
   - pattern: "gpu"

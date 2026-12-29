@@ -3949,6 +3949,7 @@ EOF
                 # no coverage; unvisited ports keep the same explicit
                 # partial-coverage marker a budget exhaustion produces.
                 _optical_consecutive_timeouts=0
+                _optical_bytes_twice=0
                 _optical_failed_spent=0
                 _optical_failed_spent_limit=40
                 _optical_abort=false
@@ -4041,18 +4042,27 @@ EOF
                                     _optical_limit=$_optical_remaining
                                 fi
                                 _optical_read_started=$(date +%s)
+                                _optical_bytes=""
                                 for _optical_ask in first second; do
                                     ethtool_output=$(timeout -k 1s "${_optical_limit}s" \
                                         sudo ethtool -m "$interface" 2>/dev/null)
                                     _optical_status=$?
-                                    if [ "$_optical_ask" = "second" ] ||
+                                    # Cumulus Linux 5.16 now and then prints the
+                                    # bytes of a module instead of its fields
+                                    # (known issue 4895525): ask once more. Where
+                                    # four modules did it twice they always do,
+                                    # and the budget is not for asking all again.
+                                    case "$_optical_ask$_optical_bytes_twice $ethtool_output" in
+                                        "first"[0-3]" Offset"*0x0000:*) _optical_bytes=$ethtool_output ;;
+                                        *) if [ "$_optical_ask" = "second" ] ||
                                        [ -z "$_optical_cage_file" ] ||
                                        [ -n "$ethtool_output" ] ||
                                        [ "$_optical_status" -eq 0 ] ||
                                        [ "$_optical_status" -eq 124 ] ||
                                        [ "$_optical_status" -eq 137 ]; then
                                         break
-                                    fi
+                                    fi ;;
+                                    esac
                                     # The answer of this one read is filed for
                                     # every sibling of the cage. An instant
                                     # error without data is what an empty cage
@@ -4099,11 +4109,19 @@ EOF
                                             _optical_status=$?
                                         fi
                                     fi
-                                    if [ "$_optical_status" -ne 0 ]; then
+                                    if [ "$_optical_status" -ne 0 ] && [ -z "$_optical_bytes" ]; then
                                         echo "__NFA_COLLECTION_ERROR__:OPTICAL_TIMEOUT:${interface}"
                                         _optical_cage_result=timeout
                                     fi
                                 fi
+                                # Bytes prove a module. When it gives no answer
+                                # after them, they stand: a link-down port
+                                # without data reads as an unplugged module.
+                                [ -n "$ethtool_output" ] || ethtool_output=$_optical_bytes
+                                case "$_optical_bytes" in
+                                    "") ;;
+                                    "$ethtool_output") _optical_bytes_twice=$((_optical_bytes_twice + 1)) ;;
+                                esac
                                 if [ "$_optical_status" -eq 0 ] && [ -n "$ethtool_output" ]; then
                                     _optical_consecutive_timeouts=0
                                 else

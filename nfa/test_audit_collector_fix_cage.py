@@ -212,6 +212,40 @@ class InstantErrorTests(unittest.TestCase):
         self.assertEqual(found["swp5s3"], healthy("swp5", "down"))
         self.assertEqual(markers(run), [])
 
+    def test_bytes_instead_of_fields_are_asked_for_again(self):
+        # Cumulus Linux 5.16 does that now and then with a healthy module:
+        # it was "diagnostics incomplete" for one scan, with a message.
+        run = collector.run_collector(
+            self, "optical", cages({5: 4}, self.STATES), dom={"swp5": "raw", "swp7": "raw", "swp9": "raw raw"}
+        )
+        found = blocks(run)
+
+        for name in ("swp5s0", "swp5s1", "swp5s2", "swp7"):
+            self.assertEqual(found[name], healthy(name[:4]))
+        self.assertEqual(found["swp5s3"], healthy("swp5", "down"))
+        self.assertEqual(cage_calls(run), ["swp5s0", "swp5s0"])
+        self.assertEqual(run.ethtool_calls.count("swp7"), 2)
+        # A module that never answers otherwise costs one more read
+        self.assertEqual(run.ethtool_calls.count("swp9"), 2)
+        self.assertIn("0x0000:", found["swp9"][3])
+        self.assertEqual(markers(run), [])
+        self.assertEqual(run.clock, 0)
+
+    def test_bytes_stand_when_the_module_says_nothing_after_them(self):
+        # "No transceiver data" on a port without a link is an unplugged module
+        run = collector.run_collector(
+            self, "optical", cages({5: 4}, {"swp5s3": "down", "swp7": "down", "swp9": "down"}),
+            dom={"swp5": "raw empty", "swp7": "raw empty", "swp9": "raw hang"})
+        found = blocks(run)
+        for name in ("swp5s0", "swp5s3", "swp7", "swp9"):
+            self.assertIn("0x0000:", found[name][3], name)
+        self.assertEqual(markers(run), [])
+
+    def test_modules_that_always_print_bytes_are_not_all_asked_twice(self):
+        ports = {f"swp{number}": Port() for number in range(1, 17)}
+        run = collector.run_collector(self, "optical", ports, dom={name: "raw raw" for name in ports})
+        self.assertEqual([run.ethtool_calls.count(name) for name in ports], [2] * 4 + [1] * 12)
+
     def test_unsplit_port_is_asked_once_as_before(self):
         run = collector.run_collector(
             self, "optical", cages(), dom={"swp5": "glitch"}

@@ -48,6 +48,8 @@ CollectorRun = namedtuple("CollectorRun", "stdout ethtool_calls clock")
 #                       "empty" (instant error),
 #                       "glitch [<next>]" (instant error for one read, then
 #                       behaves as <next>; an EEPROM dump by default),
+#                       "raw [<next>]" (the bytes instead of the fields for
+#                       one read, then as "glitch"),
 #                       "partial" (prints one line, then never answers),
 #                       "odd" (a dump holding backslashes),
 #                       "noisy" (a dump, but with an error status),
@@ -85,6 +87,10 @@ case "$*" in
                 exit 1 ;;
             empty) exit 1 ;;
             glitch) echo "${cost:-data}" > "$NFA_DOM/$cage"; exit 1 ;;
+            raw)
+                echo "${cost:-data}" > "$NFA_DOM/$cage"
+                printf 'Offset\t\tValues\n------\t\t------\n0x0000:\t\t00 00 00 00 \n0x0010:\t\t00 00 00 00 \n'
+                exit 0 ;;
             partial)
                 echo "	Identifier                                : 0x18 (QSFP-DD)"
                 echo $((now + limit)) > "$NFA_CLOCK"

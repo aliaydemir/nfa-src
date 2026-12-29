@@ -237,6 +237,17 @@ class NVUEValidator:
             value = value.get(key) if isinstance(value, dict) else None
         return None if value in ('auto', 'none') else value
     
+    def _loopback_has(self, version: int) -> bool:
+        """Whether the loopback has an address of IPv4 or IPv6, besides 127.0.0.1 and ::1."""
+        for family in IP_KEYS:
+            addresses = self._setting('interface', 'lo', family, 'address')
+            for address in addresses if isinstance(addresses, dict) else ():
+                if self._is_valid_ip_prefix(address):
+                    ip = ipaddress.ip_interface(address)
+                    if ip.version == version and not ip.is_loopback:
+                        return True
+        return False
+    
     def _check_empty_values(self, data: Any, path: str, parent_key: str = None):
         """Recursively check for empty/null values that might cause issues."""
         # Keys that are allowed to be empty (they're just markers/flags)
@@ -1577,14 +1588,15 @@ class NVUEValidator:
                 self.add_error(f"{path}.enable",
                              f"Invalid value: '{val}' (must be on/off)")
         
-        # Required fields when BGP is enabled: here for all VRFs, or in each VRF
+        # Required fields when BGP is enabled: here for all VRFs, or in each VRF. The
+        # router id is the address of the loopback when none is given.
         if is_enabled:
             if 'autonomous-system' not in config and not self._in_every_bgp_vrf('autonomous-system'):
                 self.add_error(path, 
                              "BGP is enabled but 'autonomous-system' is missing",
                              "autonomous-system: <ASN>")
             
-            if 'router-id' not in config and not self._in_every_bgp_vrf('router-id'):
+            if 'router-id' not in config and not self._in_every_bgp_vrf('router-id') and not self._loopback_has(4):
                 self.add_error(path,
                              "BGP is enabled but 'router-id' is missing", 
                              "router-id: <IP> (typically loopback IP)")
@@ -1593,7 +1605,9 @@ class NVUEValidator:
         """Whether each VRF with BGP has a value of its own."""
         vrfs = self._setting('vrf')
         own = [self._setting('vrf', name, 'router', 'bgp', field) for name in (vrfs if isinstance(vrfs, dict) else {})
-               if self._setting('vrf', name, 'router', 'bgp')]
+               if self._setting('vrf', name, 'router', 'bgp')
+               and self._setting('vrf', name, 'router', 'bgp', 'enable') not in ('off', False)
+               and self._setting('vrf', name, 'router', 'bgp', 'state') != 'disabled']
         return bool(own) and all(own)
     
     # ========================================================================
@@ -1664,10 +1678,11 @@ class NVUEValidator:
                 self.add_error(f"{path}.enable",
                              f"Invalid value: '{val}' (must be on/off)")
         
-        # Validate router-id - required when enabled
+        # Validate router-id - required when enabled, unless the loopback has an address
         is_enabled = self._is_on(config)
         if is_enabled:
-            if 'router-id' not in config and not self._setting('router', 'ospf', 'router-id'):
+            if ('router-id' not in config and not self._setting('router', 'ospf', 'router-id')
+                    and not self._loopback_has(4)):
                 self.add_error(path,
                              f"OSPF is enabled but 'router-id' is missing for VRF '{vrf_name}'",
                              "router-id: <IP> (typically loopback IP)")
@@ -1779,7 +1794,7 @@ class NVUEValidator:
             route_path = f"{path}.{route}"
             
             # Validate route prefix
-            if route != '0.0.0.0/0' and not self._is_valid_ip_prefix(route):
+            if route not in ('default', 'default6') and not self._is_valid_ip_prefix(route):
                 self.add_error(route_path, f"Invalid static route: '{route}'")
             
             if not isinstance(route_config, dict):
@@ -1792,18 +1807,21 @@ class NVUEValidator:
                              "via: <NEXTHOP_IP>: type: ipv4-address add")
             
             # Validate via (nexthop)
-            if 'via' in route_config:
-                via = route_config['via']
+            distances = route_config.get('distance')
+            for via_path, via in [(f"{route_path}.via", route_config.get('via'))] + [
+                    (f"{route_path}.distance.{distance}.via", entry.get('via'))
+                    for distance, entry in (distances.items() if isinstance(distances, dict) else ())
+                    if isinstance(entry, dict)]:
                 if isinstance(via, dict):
                     for nexthop, nh_config in via.items():
                         if not self._is_valid_ip(nexthop) and not self._is_valid_interface_name(nexthop):
-                            self.add_warning(f"{route_path}.via.{nexthop}",
+                            self.add_warning(f"{via_path}.{nexthop}",
                                            f"Nexthop should be verified: '{nexthop}'")
                         
                         if isinstance(nh_config, dict) and 'type' in nh_config:
                             nh_type = nh_config['type']
                             if nh_type not in ['ipv4-address', 'ipv6-address', 'interface', 'blackhole', 'reject']:
-                                self.add_warning(f"{route_path}.via.{nexthop}.type",
+                                self.add_warning(f"{via_path}.{nexthop}.type",
                                                f"Unknown nexthop type: '{nh_type}'")
     
     def _validate_vrf_bgp(self, config: Dict, path: str, vrf_name: str):
@@ -2331,8 +2349,7 @@ class NVUEValidator:
                     self.add_error(f"{path}.vxlan.source.address",
                                  f"Invalid VTEP source IP: '{addr}'",
                                  "Usually loopback IP address is used")
-                elif addr == 'auto' and is_vxlan_enabled and not any(
-                        self._setting('interface', 'lo', family, 'address') for family in IP_KEYS):
+                elif addr == 'auto' and is_vxlan_enabled and not (self._loopback_has(4) or self._loopback_has(6)):
                     self.add_error(f"{path}.vxlan",
                                  "VXLAN is enabled but 'source.address' is missing",
                                  "source: address: <LOOPBACK_IP> add")

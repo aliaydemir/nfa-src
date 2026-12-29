@@ -64,15 +64,16 @@ vrf:
     router:
       bgp: {rd: none, router-id: auto, address-family: {ipv4-unreachability: {state: enabled}}}
       ospf: {router-id: auto}
-      static: {198.51.100.0/24: {via: {reject: {type: reject}}}}
+      static:
+        198.51.100.0/24: {via: {reject: {type: reject}}}
+        default: {via: {192.0.2.1: {type: ipv4-address}}}
+        default6: {via: {'2001:db8::1': {type: ipv6-address}}}
 """
 
 
 class AllowedByNvueTests(unittest.TestCase):
     def test_what_nvue_allows_is_no_issue(self):
-        names = [("interface.tunnel1", "Interface name does not match standard format: 'tunnel1'"),
-                 ("vrf.RED.router.static.198.51.100.0/24.via.reject", "Nexthop should be verified: 'reject'")]
-        self.assertEqual([issue for issue in issues(ALLOWED) if issue not in names], [])
+        self.assertEqual(issues(ALLOWED), [])
 
     def test_a_wrong_value_in_the_same_places_still_is_one(self):
         for text, message in (
@@ -114,6 +115,11 @@ class FilledInByNvueTests(unittest.TestCase):
                 "{router: {bgp: {enable: on}}, vrf: {default: {router: {bgp: {autonomous-system: 65101, router-id: 10.10.10.1}}},"
                 " RED: {router: {bgp: {autonomous-system: 65102, router-id: 10.10.10.1}}}, BLUE: {table: auto}}}",
                 "{router: {ospf: {enable: on, router-id: 10.10.10.1}}, vrf: {default: {router: {ospf: {enable: on, area: {'0': {}}}}}}}",
+                # NVUE takes the address of the loopback as router id
+                "{router: {bgp: {enable: on, autonomous-system: 65101}}, interface: {lo: {ip: {address: {10.10.10.1/32: {}}}}}}",
+                "{vrf: {default: {router: {ospf: {enable: on}}}}, interface: {lo: {ipv4: {address: {10.10.10.1/32: {}}}}}}",
+                "{router: {bgp: {enable: on, router-id: 10.10.10.1}}, vrf: {default: {router: {bgp: {autonomous-system: 65101}}},"
+                " RED: {router: {bgp: {state: disabled}}}, BLUE: {router: {bgp: {enable: off}}}}}",
                 "vrf: {default: {router: {static: {198.51.100.0/24: {distance: {'10': {via: {192.0.2.1: {}}}}}}}}}",
                 "service: {dhcp-relay: {default: {interface: {vlan10: {}, swp51: {}}, server: {192.0.2.67: {}}}}}",
                 "service: {dns: {mgmt: {search: {lab.example: {}}}}, ntp: {mgmt: {pool: {pool.example: {}}}}}"):
@@ -134,6 +140,13 @@ class FilledInByNvueTests(unittest.TestCase):
                 ("{router: {bgp: {enable: on, router-id: 10.10.10.1}}, vrf: {default: {router: {bgp: {autonomous-system: 65101}}}, RED: {router: {bgp: {router-id: auto}}}}}",
                  "BGP is enabled but 'autonomous-system' is missing"),
                 ("vrf: {default: {router: {ospf: {enable: on}}}}", "OSPF is enabled but 'router-id' is missing for VRF 'default'"),
+                # no router id in an IPv6 address, none in 127.0.0.1
+                ("{router: {bgp: {enable: on, autonomous-system: 65101}}, interface: {lo: {ipv6: {address: {'2001:db8::1/128': {}}}}}}",
+                 "BGP is enabled but 'router-id' is missing"),
+                ("{nve: {vxlan: {enable: on}}, interface: {lo: {ip: {address: {127.0.0.1/8: {}, '::1/128': {}}}}}}",
+                 "VXLAN is enabled but 'source.address' is missing"),
+                ("vrf: {default: {router: {static: {198.51.100.0/24: {distance: {'10': {via: {192.0.2.300: {}}}}}}}}}",
+                 "Nexthop should be verified: '192.0.2.300'"),
                 ("vrf: {default: {router: {static: {198.51.100.0/24: {tag: 10}}}}}", "Static route '198.51.100.0/24' 'via' (nexthop) is missing"),
                 ("service: {dhcp-relay: {default: {server-group: {one: {server: {192.0.2.67: {}}}}}}}",
                  "DHCP relay VRF 'default' 'downstream-interface' is missing"),

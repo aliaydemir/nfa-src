@@ -1,0 +1,49 @@
+// A number on a page says what it counts: the two of a page that differ from those of another one were taken for a fault.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const read = name => fs.readFileSync(new URL('../html/' + name, import.meta.url), 'utf8');
+const inlineFunction = (page, name) => {
+    const start = page.indexOf(`function ${name}(`);
+    assert.ok(start > 0, name);
+    const indent = page.slice(page.lastIndexOf('\n', start) + 1, start).match(/^ */)[0];
+    return page.slice(start, page.indexOf(`\n${indent}}\n`, start) + indent.length + 2);
+};
+
+test('a host that is only in the Ansible inventory is not a missing device', () => {
+    for (const name of ['device.html', 'dev-conf.html']) {
+        const context = vm.createContext({});
+        vm.runInContext(inlineFunction(read(name), 'deviceCountText'), context);
+        assert.equal(context.deviceCountText(55, 56, 1), '55 devices, 1 only in Ansible', name);
+        assert.equal(context.deviceCountText(54, 56, 1), '54/55 devices, 1 only in Ansible');
+        assert.equal(context.deviceCountText(4, 4, 0), '4 devices');
+        assert.equal(context.deviceCountText(3, 4, 0), '3/4 devices');
+    }
+});
+
+test('the question before a new support bundle goes on, it does not say Delete', () => {
+    const page = read('device.html'), elements = new Map(), asked = [];
+    const element = id => {
+        if (!elements.has(id)) elements.set(id, { textContent: '', classList: { add() {}, remove() {} }, querySelector: () => null });
+        return elements.get(id);
+    };
+    const context = vm.createContext({ document: { getElementById: element, addEventListener() {}, removeEventListener() {} },
+        handleConfirmModalKeydown() {}, confirmCallback: null, confirmPreviouslyFocused: null,
+        getDeviceRequestContext: () => ({ device: 'leaf-01' }), executeGenerateClSupport: () => asked.push('started') });
+    for (const name of ['showConfirmModal', 'generateClSupport']) vm.runInContext(inlineFunction(page, name), context);
+    vm.runInContext('generateClSupport()', context);
+    assert.equal(element('confirm-modal-button').textContent, 'Continue');
+    assert.match(element('confirm-modal-message').textContent, /removes any existing cl-support bundles on leaf-01/);
+    context.showConfirmModal('Delete cl-support Bundle', 'Sure?', () => {});
+    assert.equal(element('confirm-modal-button').textContent, 'Delete');
+});
+
+test('the numbers of ports and links say what they take', () => {
+    // 583 ports, 144 links and 439 links are the same cabling
+    for (const name of ['lldp.html', 'start.html']) assert.match(read(name), /Total Ports<\/div>\s*<div class="card-sub">switch ports in the plan, two for a cable between switches</);
+    assert.match(read('start.html'), /Links Checked<\/div>\s*<div class="card-sub">cables between two switches</);
+    for (const name of ['topology/v3.html', 'topology/v2.html', 'topology/cyto-app.js']) assert.match(read(name), /Links: every cable once, those to servers and firewalls too/);
+    assert.match(read('timeline.html'), /A bar has the color of its worst event/);
+});

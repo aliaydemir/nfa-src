@@ -1,5 +1,5 @@
 #!/bin/bash
-# ai-api.sh - AI Assistant API
+# ai-api.sh - Ask-AI API
 # Backend for ai.html — LLM proxy with fabric context
 # Called by nginx fcgiwrap
 
@@ -74,7 +74,7 @@ if [ -z "$AI_WORKER_JOB" ] && [ -z "$AI_ANALYZE_WORKER_JOB" ]; then
     ACTION=$(echo "$QUERY_STRING" | grep -oP 'action=\K[^&]*' | head -1)
 
     source "$(dirname "$0")/auth-guard.sh"
-    # AI Assistant is admin-only — operators cannot access any AI action
+    # Ask-AI is admin-only — operators cannot access any AI action
     require_admin
 
     # All responses are JSON (SSE streaming not supported by fcgiwrap)

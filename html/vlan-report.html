@@ -572,7 +572,7 @@
         </div>
         <div class="summary-card card-vrf">
             <div class="card-value" id="vrf-count">-</div>
-            <div class="card-label">VRF Count</div>
+            <div class="card-label">VRFs with VLANs</div>
         </div>
     </div>
     
@@ -1236,7 +1236,7 @@
                     vrfCount = data.vrf_count || 0;
                     hostVlans = data.host_vlans || [];
                     
-                    document.getElementById('last-updated').textContent = 'Last Updated: ' + new Date().toLocaleString();
+                    document.getElementById('last-updated').textContent = 'Last Updated: ' + new Date().toLocaleString('sv-SE');
                     updateSummary();
                     renderTable();
                 } else {

@@ -865,6 +865,16 @@ class ListDevicesTest(_Inventory):
         self.assertEqual([row["hostname"] for row in result["devices"]["leaf"]], ["leaf1","leaf2","leaf3"])
         self.assertEqual(result["devices"]["leaf"][0]["ip"], "192.0.2.1")
 
+    def test_hosts_that_nfa_does_not_collect_are_named(self):
+        # The firewall of the project: "55/56 devices" read as a switch that is missing
+        ini, own = self.inventory / "inventory.ini", self.inventory / "devices.yaml"
+        ini.write_text("[leaf]\nleaf-01 ansible_host=192.0.2.1\nleaf-02 ansible_host=192.0.2.2\n[firewall]\nfw-01 ansible_host=192.0.2.9\n")
+        own.write_text("devices:\n  192.0.2.1: leaf-01 @leaf\n  192.0.2.2: second-leaf @leaf\n")
+        for listed, expected in ((str(own), ["fw-01"]), (str(self.inventory / "none.yaml"), [])):
+            result = run_action(_body("list_devices() {", QUOTED), None, self.ansible_dir,
+                                INVENTORY_FILE=str(ini), DEVICES_YAML=listed)
+            self.assertEqual(result["ansible_only"], expected)
+
     def test_expanded_ini_hosts_can_be_selected_for_diff(self):
         ini = self.inventory / "inventory.ini"
         ini.write_text("[leaf]\nleaf[1:3]\nleaf2\nspine[01:03:2]:2222\n[a:c]-leaf\n")

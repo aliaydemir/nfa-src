@@ -165,7 +165,7 @@ test('an aborted rollout prints no summary, so no mark is cleared', () => {
         const output = page.output();
         assert.ok(output.includes('[error] Deployment finished with errors (exit code 2).'));
         assert.ok(output.includes('[warning] This run printed no deploy summary, so it does not say which devices were applied. ' +
-            'Pending marks were left unchanged - run Fabric Scan to refresh them.'));
+            'Pending marks were left unchanged - run Config Scan to refresh them.'));
         assert.equal(page.stored(DEPLOY_CLEARED), undefined);
         assert.equal(page.stored(SCAN_CACHE), undefined);
     }
@@ -348,7 +348,7 @@ test('a diff without a summary says so and opens no result modal', async () => {
     assert.equal(page.elements['validate-modal-title'], undefined);
 });
 
-// ---- Fabric Scan ----
+// ---- Config Scan ----
 async function runScan(log, all, marked, success = true) {
     const page = loadPage();
     page.context.setDevices(all);
@@ -358,7 +358,7 @@ async function runScan(log, all, marked, success = true) {
     return page;
 }
 
-test('Fabric Scan keeps the mark of a device it could not reach', async () => {
+test('Config Scan keeps the mark of a device it could not reach', async () => {
     const page = await runScan(BOTH_UNREACHABLE, ['leaf1', 'tor1'], ['tor1']);
     assert.deepEqual(page.marks().scan, ['tor1']);
     assert.deepEqual(page.stored(SCAN_CACHE).pendingDevices, ['tor1']);
@@ -372,7 +372,7 @@ test('Fabric Scan keeps the mark of a device it could not reach', async () => {
     assert.equal(page.elements['pending-changes'].textContent, 1);
 });
 
-test('Fabric Scan clears checked devices only and counts the rest as not checked', async () => {
+test('Config Scan clears checked devices only and counts the rest as not checked', async () => {
     const log = diffLog({ inSync: 1, changed: ['leaf1'], unreachable: ['tor1'], noResult: ['leaf3'] });
     const page = await runScan(coloured(log), ['leaf1', 'leaf2', 'leaf3', 'tor1'], ['leaf2', 'leaf3', 'tor1']);
     assert.deepEqual(page.marks().scan, ['leaf1', 'leaf3', 'tor1']);
@@ -387,14 +387,14 @@ test('Fabric Scan clears checked devices only and counts the rest as not checked
     assert.ok(page.bodyText().includes('Devices Checked: 2 of 4 Devices with Changes: 1'));
 });
 
-test('Fabric Scan keeps every earlier mark when the unchecked names do not add up', async () => {
+test('Config Scan keeps every earlier mark when the unchecked names do not add up', async () => {
     const log = diffLog({ inSync: 1, unreachable: ['tor1'] }).replace('⚠ Unreachable:   1', '⚠ Unreachable:   2');
     const page = await runScan(log, ['leaf1', 'leaf2', 'tor1'], ['leaf2']);
     assert.deepEqual(page.marks().scan, ['leaf2']);
     assert.ok(page.output().includes('[warning] Earlier pending mark kept on: leaf2'));
 });
 
-test('a fully checked Fabric Scan clears earlier marks and keeps its wording', async () => {
+test('a fully checked Config Scan clears earlier marks and keeps its wording', async () => {
     const page = await runScan(diffLog({ inSync: 2 }), ['leaf1', 'leaf2'], ['leaf1', 'leaf2']);
     assert.deepEqual(page.marks().scan, []);
     assert.deepEqual(page.stored(SCAN_CACHE).pendingDevices, []);
@@ -402,7 +402,7 @@ test('a fully checked Fabric Scan clears earlier marks and keeps its wording', a
     assert.equal(page.elements['validate-modal-title'].textContent, 'Diff Results - Synchronized');
 });
 
-test('Fabric Scan without a diff summary leaves marks and cache alone', async () => {
+test('Config Scan without a diff summary leaves marks and cache alone', async () => {
     const page = await runScan(diffLog({ summary: false }), ['leaf1', 'leaf2'], ['leaf1']);
     assert.deepEqual(page.marks().scan, ['leaf1']);
     assert.equal(page.stored(SCAN_CACHE), undefined);
@@ -477,10 +477,10 @@ test('a later nightly scan is not hidden by a tab that deployed in between', asy
     assert.equal(reloaded.elements['last-updated'].textContent, 'Last scan: 6h 5m ago');
 });
 
-test('the newer of the server scan and the local Fabric Scan still wins', async () => {
+test('the newer of the server scan and the local Config Scan still wins', async () => {
     const olderServer = loadPage({
         serverCache: { timestamp: NOW - 5 * HOUR, pendingDevices: ['leaf1'] },
-        // source: what a Fabric Scan of this page writes. A record without it
+        // source: what a Config Scan of this page writes. A record without it
         // comes from an earlier page version and does not replace the server
         // scan (test_ansible_r2_deploy_results_frontend.mjs).
         store: { [SCAN_CACHE]: JSON.stringify({ timestamp: NOW - HOUR / 2, pendingDevices: ['leaf2'], source: 'fabric-scan' }) },
@@ -498,7 +498,7 @@ test('the newer of the server scan and the local Fabric Scan still wins', async 
 });
 
 // ---- a scan the tab has not seen yet ----
-test('Fabric Scan also keeps the marks of a scan that finished after the page was loaded', async () => {
+test('Config Scan also keeps the marks of a scan that finished after the page was loaded', async () => {
     const scanned = diffLog({ inSync: 1, changed: ['leaf1'], unreachable: ['tor1'] });
     const page = loadPage();
     page.context.setDevices(['leaf1', 'leaf2', 'tor1']);

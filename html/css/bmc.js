@@ -158,7 +158,7 @@
     function timestamp(value) {
         if (!value) return 'Never';
         const date = new Date(typeof value === 'number' ? value * 1000 : value);
-        return Number.isNaN(date.getTime()) ? str(value) : date.toLocaleString();
+        return Number.isNaN(date.getTime()) ? str(value) : date.toLocaleString('sv-SE');
     }
 
     let editor = null;

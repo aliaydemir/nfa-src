@@ -2155,6 +2155,7 @@ hosts_file = os.environ.get('INVENTORY_FILE', '')
 devices_yaml = os.environ.get('DEVICES_YAML', '')
 source = None
 devices = {}
+ansible_only = []
 
 sys.path.insert(0, os.environ.get('NFA_DIR', ''))
 try:
@@ -2172,13 +2173,16 @@ if hosts_file and os.path.isfile(hosts_file):
         groups, _ = read_inventory(hosts_file)
         devices = {group: [{'hostname': name, 'ip': address} for name, address in members.items()]
                    for group, members in groups.items() if group not in skip_groups and members}
-        # An inventory may leave its addresses to host_vars: NFA's own list has them
-        unknown = [device for members in devices.values() for device in members if not device['ip']]
         try:
-            known = {name: ip for ip, _, name, _ in load_provision_devices(devices_yaml)[1]} if unknown else {}
+            known = {name: ip for ip, _, name, _ in load_provision_devices(devices_yaml)[1]}
         except (OSError, ValueError):
             known = {}
-        for device in unknown:
+        # A firewall in the inventory, for one: NFA collects nothing from it
+        addresses = set(known.values())
+        ansible_only = sorted({device['hostname'] for members in devices.values() for device in members
+                               if device['hostname'] not in known and device['ip'] not in addresses}) if known else []
+        # An inventory may leave its addresses to host_vars: NFA's own list has them
+        for device in (device for members in devices.values() for device in members if not device['ip']):
             device['ip'] = known.get(device['hostname'])
     except (ValueError, OverflowError) as exc:
         print(json.dumps({'success': False, 'error': f'Cannot expand Ansible inventory: {exc}'}))
@@ -2232,7 +2236,8 @@ if devices:
     print(json.dumps({
         'success': True,
         'devices': devices,
-        'source': source
+        'source': source,
+        'ansible_only': ansible_only
     }))
 else:
     print(json.dumps({

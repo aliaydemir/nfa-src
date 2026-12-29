@@ -1474,17 +1474,18 @@
                 <span id="search-clear" onclick="clearSearch()" 
                       style="position: absolute; left: 6px; cursor: pointer; color: #888; font-size: 14px; display: none; z-index: 1;"
                       title="Clear search">✕</span>
-                <input type="text" id="inventory-search" autocomplete="off" placeholder="mgrep inventory" 
+                <input type="text" id="inventory-search" autocomplete="off" placeholder="Search in files" 
                        style="padding: 4px 10px 4px 24px; border-radius: 4px; font-size: 12px; width: 190px;"
                        onkeydown="if(event.key==='Enter') searchInventory(this.value)"
                        oninput="document.getElementById('search-clear').style.display = this.value ? 'block' : 'none'">
             </div>
             <!-- Modified Files Indicator -->
             <div id="git-modified-indicator" style="display: flex; gap: 20px; align-items: center; font-size: 12px;">
-                <span id="host-vars-count" style="color: #666; cursor: pointer;" onclick="filterToHostVars()" title="Click to filter host vars">
+                <span style="color: #888;" title="Files that were changed and not committed">uncommitted:</span>
+                <span id="host-vars-count" style="color: #666; cursor: pointer;" onclick="filterToHostVars()" title="Click to show only the uncommitted host vars">
                     host vars: <span style="color: #666;">0</span>
                 </span>
-                <span id="group-vars-count" style="color: #666; cursor: pointer;" onclick="filterToGroupVars()" title="Click to filter group vars">
+                <span id="group-vars-count" style="color: #666; cursor: pointer;" onclick="filterToGroupVars()" title="Click to show only the uncommitted group vars">
                     group vars: <span style="color: #666;">0</span>
                 </span>
             </div>
@@ -4471,7 +4472,7 @@
                 if (result.success) {
                     if (result.output && result.output.trim()) {
                         // showOutput already handles ANSI codes via ansiToHtml
-                        showOutput('mgrep "' + query + '" inventory/\n\n' + result.output);
+                        showOutput('Search "' + query + '" in inventory/\n\n' + result.output);
                     } else {
                         showOutput('No matches found for "' + query + '" in inventory/', 'info');
                     }

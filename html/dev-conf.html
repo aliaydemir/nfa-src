@@ -435,7 +435,7 @@
         <div class="content-panel">
             <div class="content-header">
                 <div>
-                    <div class="content-title" id="contentTitle">Device Configurations</div>
+                    <div class="content-title" id="contentTitle">Device Configs</div>
                     <div class="content-subtitle" id="contentSubtitle">Select a device to view configuration</div>
                 </div>
                 <div class="action-buttons">
@@ -483,7 +483,7 @@
                     <svg viewBox="0 0 24 24" fill="currentColor">
                         <path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/>
                     </svg>
-                    <h2>Device Configuration Viewer</h2>
+                    <h2>No device selected</h2>
                     <p>Select a device from the left panel to view its configuration</p>
                 </div>
                 
@@ -574,6 +574,7 @@
         let deviceGroups = {};
         let groupOrder = [];
         let totalDeviceCount = 0;
+        let ansibleOnlyCount = 0;
         let selectedDevice = null;
         let selectedFormat = 'txt';
         let currentConfigContent = '';
@@ -635,10 +636,11 @@
                     // Use same groups as fabric-config.html - preserve API order
                     deviceGroups = {};
                     groupOrder = Object.keys(data.devices); // Preserve order from API
-                    totalDeviceCount = 0;
+                    // A device can be in two groups
+                    totalDeviceCount = new Set(Object.values(data.devices).flat().map(d => d.hostname)).size;
+                    ansibleOnlyCount = (data.ansible_only || []).length;
                     
                     for (const [group, groupDevices] of Object.entries(data.devices)) {
-                        totalDeviceCount += groupDevices.length;
                         const hostnames = groupDevices.map(d => d.hostname);
                         const validHosts = hostnames.filter(h => devices.includes(h));
                         deviceGroups[group] = validHosts.sort();
@@ -671,6 +673,14 @@
             });
         }
         
+        // "55 devices, 1 only in Ansible": a host that NFA does not collect is
+        // not missing.
+        function deviceCountText(present, total, ansibleOnly) {
+            const known = total - ansibleOnly;
+            return (present === known ? `${known} devices` : `${present}/${known} devices`)
+                + (ansibleOnly ? `, ${ansibleOnly} only in Ansible` : '');
+        }
+
         function renderDeviceList() {
             const container = document.getElementById('deviceList');
             container.innerHTML = '';
@@ -713,8 +723,8 @@
                 container.appendChild(groupDiv);
             });
             
-            document.getElementById('deviceCount').textContent = totalDeviceCount > 0 
-                ? `${devices.length}/${totalDeviceCount} devices`
+            document.getElementById('deviceCount').textContent = totalDeviceCount > 0
+                ? deviceCountText(devices.length, totalDeviceCount, ansibleOnlyCount)
                 : `${devices.length} devices`;
         }
         
@@ -1126,7 +1136,7 @@
                 case 'retrying':
                     return [`Attempt ${data.attempt} of ${data.attempts}: ${cause} Next attempt in ${data.retry_in} seconds.`, 'warning'];
                 case 'success':
-                    return [`Collected from every device at ${new Date(data.updated_at * 1000).toLocaleTimeString()}.`, 'success'];
+                    return [`Collected from every device at ${new Date(data.updated_at * 1000).toLocaleTimeString('sv-SE')}.`, 'success'];
                 case 'failure':
                     return [`Given up after ${data.attempts} attempts: ${cause}`, 'error'];
                 default:

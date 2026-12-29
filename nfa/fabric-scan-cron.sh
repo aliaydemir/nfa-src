@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fabric Scan Cron Job - runs diff playbook daily
+# Config Scan Cron Job - runs diff playbook daily
 # Scheduled: 03:33
 
 export LC_ALL=C.UTF-8 LANGUAGE=  # not the language of the server: in Turkish, [a-z] has no "i"

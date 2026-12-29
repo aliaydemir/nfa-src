@@ -322,7 +322,7 @@ function setStatus(id, msg, cls) {
 }
 function fmtTs(ts) {
     if (!ts) return '';
-    try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return ''; }
+    try { return new Date(ts * 1000).toLocaleString('sv-SE'); } catch (e) { return ''; }
 }
 
 async function apiGet(action, params) {

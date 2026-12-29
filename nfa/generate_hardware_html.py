@@ -2459,7 +2459,7 @@ def generate_hardware_html(collection_unavailable=False):
                 // mistake a summary line for the column header row.
                 let csvContent = '';
                 csvContent += `# Hardware Health Summary Report\\n`;
-                csvContent += `# Generated: ${now.toLocaleString()}\\n`;
+                csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Excellent: ${document.getElementById('excellent-devices').textContent}\\n`;
                 csvContent += `# Good: ${document.getElementById('good-devices').textContent}\\n`;

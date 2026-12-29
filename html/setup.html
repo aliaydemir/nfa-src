@@ -3595,7 +3595,7 @@ async function previewUninstall(){
         document.getElementById('uninstall-preview-wrap').style.display = 'block';
         let status = 'Dry run complete. Review it, acknowledge the impact, then type UNINSTALL exactly.';
         if (Number.isInteger(d.expires_at)) {
-            status += ' This preview expires at ' + new Date(d.expires_at * 1000).toLocaleTimeString() + '.';
+            status += ' This preview expires at ' + new Date(d.expires_at * 1000).toLocaleTimeString('sv-SE') + '.';
         } else if (typeof d.expires_at === 'string' && d.expires_at) {
             status += ' This preview expires at ' + d.expires_at + '.';
         }

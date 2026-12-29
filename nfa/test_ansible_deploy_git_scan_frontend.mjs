@@ -95,7 +95,7 @@ for (const scan of ['silentGitScan', 'quickGitScan']) {
         assert.equal(elements['group-vars-banner'].style.display, 'none');
     });
 
-    test(`${scan}: never clears marks that came from a Fabric Scan`, async () => {
+    test(`${scan}: never clears marks that came from a Config Scan`, async () => {
         const { context, replies, marks } = page();
         context.setScanMarks(['leaf1']);
         replies.devices = { success: true, modified_devices: [], count: 0 };
@@ -109,10 +109,10 @@ for (const scan of ['silentGitScan', 'quickGitScan']) {
 
 test('the page carries the git failure banner and says what Pending means', () => {
     assert.match(source, /<div id="git-error-banner" class="group-vars-banner" style="display: none;">[\s\S]*?<span id="git-error-message"><\/span>\s*<\/div>/);
-    assert.ok(source.includes('<div class="summary-note">Pending = devices that differed in the last Fabric Scan, ' +
+    assert.ok(source.includes('<div class="summary-note">Pending = devices that differed in the last Config Scan, ' +
         'plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, ' +
-        'only show up after a Fabric Scan.</div>'));
-    assert.ok(source.includes('Synchronized counts devices checked in the last Fabric Scan with no pending changes.'));
-    // The banner that asks for a Fabric Scan keeps its wording.
-    assert.ok(source.includes('Run <strong>Fabric Scan</strong> for accurate detection'));
+        'only show up after a Config Scan.</div>'));
+    assert.ok(source.includes('Synchronized counts devices checked in the last Config Scan with no pending changes.'));
+    // The banner that asks for a Config Scan keeps its wording.
+    assert.ok(source.includes('Run <strong>Config Scan</strong> for accurate detection'));
 });

@@ -129,14 +129,14 @@ async function runScan(log, all, marked) {
     return page;
 }
 
-// ---- a failed Generate, Diff or Fabric Scan ----
+// ---- a failed Generate, Diff or Config Scan ----
 // The shape deploy-status answers for a job that exited non-zero: the log AND an error line.
 const FAILED_LOG = ['TASK [nvue_yaml : Fail on dangling profile references] *************************', 'fatal: [leaf1]: FAILED! => {}', '',
     'MSG:', '', "leaf1: dangling profile reference(s) found - vrf 'default': unknown bgp_profile 'UNDERLAY_TYPO'.", '',
     RECAP, recap('leaf1', { failed: 1 }), ''].join('\n');
 const failedJob = kind => ({ success: false, output: FAILED_LOG, error: `${kind} failed with exit code 2`, exit_code: 2 });
 
-test('a failed Generate, Diff or Fabric Scan prints the job log and then the error line', async () => {
+test('a failed Generate, Diff or Config Scan prints the job log and then the error line', async () => {
     for (const [run, kind, headline] of [['runGenerate', 'Generate', 'Generation failed!'], ['runDiff', 'Diff', 'Diff failed!'],
         ['scanFabric', 'Diff', 'Scan failed!']]) {
         const page = loadPage();
@@ -190,7 +190,7 @@ test('a clean Generate still prints its log under the success line', async () =>
 const HINT = 'The playbook exited 0 but did not print the summary box this page reads, on lines of its own. ' +
     'Until this project\'s playbooks print it, runs started here cannot update pending marks - see "Playbook output NFA reads" in the README.';
 const NO_DEPLOY_SUMMARY = '[warning] This run printed no deploy summary, so it does not say which devices were applied. ' +
-    'Pending marks were left unchanged - run Fabric Scan to refresh them.';
+    'Pending marks were left unchanged - run Config Scan to refresh them.';
 // Exit 0, clean recap, no box. ignored=1: a host the playbook skipped is "clean" too.
 const NO_BOX_LOG = ['TASK [Apply] ***', 'changed: [leaf1]', 'changed: [leaf2]', '', RECAP, recap('leaf1'), recap('leaf2', { ignored: 1 }), ''].join('\n');
 
@@ -272,7 +272,7 @@ test('the synchronous deploy path names the cause as well', async () => {
     assert.ok(!failed.output().includes('[warning] ' + HINT));
 });
 
-test('Diff and Fabric Scan without a diff summary name the cause and decide nothing', async () => {
+test('Diff and Config Scan without a diff summary name the cause and decide nothing', async () => {
     const diff = await runDiff(diffLog({ summary: false }), ['leaf1', 'leaf2']);
     const diffOutput = diff.output();
     const diffLine = diffOutput.indexOf('[warning] The diff finished but printed no summary, so nothing can be said about these devices.');
@@ -292,7 +292,7 @@ test('Diff and Fabric Scan without a diff summary name the cause and decide noth
 // ---- a listed device the diff playbook does not target ----
 const NOT_TARGETED = 'not targeted by the diff playbook (outside its host group)';
 
-test('Fabric Scan does not call a device the playbook did not target synchronized', async () => {
+test('Config Scan does not call a device the playbook did not target synchronized', async () => {
     // Three devices listed, the host group of the playbook holds two: TOTAL 2.
     const log = diffLog({ inSync: 2, ran: ['leaf1', 'leaf2'] });
     const page = await runScan(log, ['leaf1', 'leaf2', 'srv-01'], ['srv-01']);
@@ -456,7 +456,7 @@ test('a scan cache left by an earlier page version does not hide the server scan
     assert.deepEqual(deployed.marks().scan, ['leaf2']);
 });
 
-// The record without a source is also what a Fabric Scan of the earlier version stores.
+// The record without a source is also what a Config Scan of the earlier version stores.
 test('a mark of the earlier version\'s record is weighed against a deploy by the time of that record', async () => {
     const hosts = ['leaf1', 'leaf2', 'leaf3'];
     const open = async (serverCache, legacy, cleared) => {
@@ -499,7 +499,7 @@ test('a mark of the earlier version\'s record is weighed against a deploy by the
 
 test('the marks of the earlier version\'s record are as new as that record for a scan and for a deploy', async () => {
     const hosts = ['leaf1', 'leaf2', 'leaf3'];
-    // This tab took the nightly scan and ran a clean Fabric Scan two hours ago.
+    // This tab took the nightly scan and ran a clean Config Scan two hours ago.
     const page = loadPage({ serverCache: { timestamp: NOW - 8 * HOUR, pendingDevices: [] }, now: NOW - 2 * HOUR });
     page.context.setDevices(hosts);
     await page.context.applyScanCache();
@@ -540,7 +540,7 @@ test('the marks of the earlier version\'s record are as new as that record for a
     assert.deepEqual(afterDeploy.marks().scan, []);
 });
 
-test('a Fabric Scan of this page is stored with its source and still outranks an older server scan', async () => {
+test('a Config Scan of this page is stored with its source and still outranks an older server scan', async () => {
     const hosts = ['leaf1', 'leaf2', 'leaf3'];
     const serverCache = { timestamp: NOW - 7 * HOUR, pendingDevices: ['leaf1'] };
     const page = loadPage({ serverCache, store: { [SCAN_CACHE]: JSON.stringify({ timestamp: NOW - HOUR / 2, pendingDevices: [], totalDevices: 3 }) } });

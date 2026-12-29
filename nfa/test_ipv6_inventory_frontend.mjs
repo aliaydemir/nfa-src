@@ -1533,7 +1533,7 @@ test('a switch without a confirmed upgrade result is listed until it is released
     const panel = h.element('reservedUpgradeTargets');
     assert.equal(panel.hidden, false);
     assert.match(panel.innerHTML, /2 switch\(es\) reserved[\s\S]*old-leaf &lt;1&gt;[\s\S]*192\.0\.2\.20[\s\S]*5\.15\.1[\s\S]*Upgrade timeout/);
-    assert.ok(panel.innerHTML.includes(new Date(until * 1000).toLocaleString()));
+    assert.ok(panel.innerHTML.includes(new Date(until * 1000).toLocaleString('sv-SE')));
     assert.doesNotMatch(panel.innerHTML, /<1>/);
 
     h.context.releaseUpgradeTarget(0);

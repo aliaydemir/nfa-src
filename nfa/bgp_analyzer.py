@@ -4107,7 +4107,7 @@ class BGPAnalyzer:
                 const scopeLabel = window.NFALifecycleScope?.label?.() || 'All Switches';
                 let exportedRows = 0;
                 csvContent += `# BGP Analysis Summary Report\\n`;
-                csvContent += `# Generated: ${now.toLocaleString()}\\n`;
+                csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Total Neighbors: ${document.getElementById('total-neighbors').textContent}\\n`;
                 csvContent += `# Established: ${document.getElementById('established-neighbors').textContent}\\n`;

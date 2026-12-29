@@ -159,7 +159,7 @@
                 const time = Date.parse(result.modified);
                 const stamp = Number.isFinite(time) ? new Date(time) :
                     parseReportTimestamp(result.text.match(/^Created on (.*)$/m)?.[1]);
-                $('cm-updated').textContent = 'LLDP · '+(stamp ? stamp.toLocaleString() : 'Time unavailable');
+                $('cm-updated').textContent = 'LLDP · '+(stamp ? stamp.toLocaleString('sv-SE') : 'Time unavailable');
                 if (names) $('cm-updated').textContent += ' · '+window.NFAAnalysisScope.label(scope);
                 updateAliases();
                 $('cm-panel').hidden = false;

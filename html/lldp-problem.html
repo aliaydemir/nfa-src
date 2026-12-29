@@ -231,11 +231,7 @@
                 warning.style.display = 'none';
                 return;
             }
-            const options = {
-                year: 'numeric', month: '2-digit', day: '2-digit',
-                hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-            };
-            output.textContent = parsed.toLocaleString('en-US', options);
+            output.textContent = parsed.toLocaleString('sv-SE');
             warning.style.display = (Date.now() - parsed.getTime() > STALE_THRESHOLD_MS) ? '' : 'none';
         }
 

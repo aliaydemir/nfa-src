@@ -269,6 +269,7 @@
             margin-bottom: 5px;
         }
         
+        .card-sub { font-size: 10px; color: #999; margin-top: 2px; }
         .card-label {
             font-size: 11px;
             color: #888;
@@ -443,7 +444,7 @@
             <div class="section-header">
                 <h2 class="section-title" onclick="window.location.href='/monitor-results/log-analysis.html'">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm4 18H6V4h7v5h5v11zM8 12h8v2H8v-2zm0 4h8v2H8v-2z"/></svg>
-                    Log Analysis
+                    Log Analysis, last 3 hours
                 </h2>
             </div>
             <div class="section-content">
@@ -519,6 +520,7 @@
                 <div class="summary-card card-total" onclick="window.location.href='lldp.html'">
                     <div class="card-value" id="lldp-total">--</div>
                     <div class="card-label">Total Ports</div>
+                    <div class="card-sub">switch ports in the plan, two for a cable between switches</div>
                 </div>
                 <div class="summary-card card-excellent" onclick="window.location.href='lldp.html'">
                     <div class="card-value status-excellent" id="lldp-success">--</div>
@@ -586,7 +588,7 @@
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/routes-analysis.html'">
                     <div class="card-value status-info" id="routes-vrfs">--</div>
-                    <div class="card-label">VRFs</div>
+                    <div class="card-label">VRFs on Switches, with mgmt</div>
                 </div>
                 <div class="summary-card card-critical" onclick="window.location.href='monitor-results/routes-analysis.html'">
                     <div class="card-value status-critical" id="routes-anomalies">--</div>
@@ -752,7 +754,7 @@
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/link-flap-analysis.html'">
                     <div class="card-value" id="flap-ports">--</div>
-                    <div class="card-label">Total Ports</div>
+                    <div class="card-label">Ports and Bonds</div>
                 </div>
                 <div class="summary-card card-excellent" onclick="window.location.href='monitor-results/link-flap-analysis.html'">
                     <div class="card-value status-excellent" id="flap-stable">--</div>
@@ -911,6 +913,7 @@
                 <div class="summary-card card-total" onclick="window.location.href='monitor-results/fabric-check-analysis.html'">
                     <div class="card-value" id="fc-links">--</div>
                     <div class="card-label">Links Checked</div>
+                    <div class="card-sub">cables between two switches</div>
                 </div>
                 <div class="summary-card card-critical" onclick="window.location.href='monitor-results/fabric-check-analysis.html'">
                     <div class="card-value status-critical" id="fc-mtu-mismatch">--</div>
@@ -1162,17 +1165,8 @@
         function renderLastUpdated(state) {
             const completedAt = state.manifestValid && state.manifest?.completed_at;
             const reportDate = completedAt ? new Date(completedAt) : null;
-            const options = { 
-                year: 'numeric', 
-                month: '2-digit', 
-                day: '2-digit', 
-                hour: '2-digit', 
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: true
-            };
             let formattedDate = reportDate && !Number.isNaN(reportDate.getTime())
-                ? reportDate.toLocaleString('en-US', options)
+                ? reportDate.toLocaleString('sv-SE')
                 : 'N/A';
             // A report past its freshness limit still has a time. "N/A" alone
             // hid both when the last collection finished and why every card
@@ -1185,7 +1179,7 @@
                 const age = ageMinutes >= 60
                     ? Math.floor(ageMinutes / 60) + ' h ' + (ageMinutes % 60) + ' min old'
                     : (ageMinutes >= 1 ? ageMinutes + ' min old' : '');
-                formattedDate = lastDate.toLocaleString('en-US', options)
+                formattedDate = lastDate.toLocaleString('sv-SE')
                     + ' — last completed collection' + (age ? ', ' + age : '')
                     + '; not current, so the cards show N/A';
             }

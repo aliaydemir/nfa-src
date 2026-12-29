@@ -13,7 +13,7 @@ const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '
 
 const GIT_ERROR = 'fatal: not a git repository (or any of the parent directories): .git';
 const NO_REPO_NOTE = '<div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, ' +
-    'so uncommitted host_vars are not detected: Pending shows only what the last Fabric Scan found.</div>';
+    'so uncommitted host_vars are not detected: Pending shows only what the last Config Scan found.</div>';
 const UNLISTED_NOTE = '<div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>';
 const UNLISTED_TAIL = ' Each is a host_vars file without an inventory host, or a scan result for a device no longer in the inventory; ' +
     'it cannot be selected or deployed here.';
@@ -329,7 +329,7 @@ test('re-rendering with an empty search box only restores the ticks', () => {
     assert.deepEqual(rerender('', []), ['snapshot', 'rebuild', 'counts']);
 });
 
-test('Fabric Scan, the deploy outcome and the first git scan repaint through renderDeviceList', () => {
+test('Config Scan, the deploy outcome and the first git scan repaint through renderDeviceList', () => {
     for (const [start, end] of [
         ['        async function scanFabric()', '        // Ask the validator whether the generated dir'],
         ['        function applyDeployOutcome(', '        function finalizeDeploy('],

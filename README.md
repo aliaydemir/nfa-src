@@ -1643,16 +1643,16 @@ Shortcuts to **Search**, **Tracepath** and **Topology**; an admin also has
 | Row | Cards | Report |
 |-----|-------|--------|
 | **Hardware Health Analysis** | Total Devices, Excellent, Good, Warning, Critical | Hardware Health |
-| **Log Analysis** | Total Devices, Critical, Warning, Error, Info | Logs |
+| **Log Analysis, last 3 hours** | Total Devices, Critical, Warning, Error, Info | Logs |
 | **Asset Analysis** | Total Devices, Successful, Failed, Warnings, No Information | [Assets](#assets) |
 | **LLDP Topology Analysis** | Total Ports, Successful Ports, Failed Ports, Warning Ports, No Information | [LLDP Results](#02o-lldp-results-problems-and-archive) |
 | **Config Drift Analysis** | Configs Tracked, Devices Changed (24h), Devices Changed (7d), Missing Configs | Config Drift |
-| **Routes Analysis** | Routes (Fabric-wide), VRFs, Route Anomalies (24h), Stale Devices | Routes |
+| **Routes Analysis** | Routes (Fabric-wide), VRFs on Switches, with mgmt, Route Anomalies (24h), Stale Devices | Routes |
 | **BGP Neighbor Analysis** | BGP Devices, Total Neighbors, Established, Down/Problem, Health Ratio | BGP |
 | **EVPN Summary** | Unique VNIs, L2 VNIs, L3 VNIs, Type-2 Routes (MAC/IP), Type-5 Routes (IP Prefix) | the EVPN part of the BGP report |
 | **EVPN Multi-Homing Analysis** | Local Ethernet Segments, Healthy, Inactive / Down, LACP Bypass Active, BGP Inconsistent, Orphan ESI | [EVPN-MH](#02a-evpn-multi-homing-analysis) |
 | **Duplicate Address Analysis** | Active IP Duplicates, Quiesced IP Duplicates, Confirmed MAC Conflicts | [Duplicates](#02e-duplicate-address-detection) |
-| **Link Flap Detection** | Total Devices, Total Ports, Stable, Problematic, Stability Ratio | Link Flap |
+| **Link Flap Detection** | Total Devices, Ports and Bonds, Stable, Problematic, Stability Ratio | Link Flap |
 | **Optical Diagnostics Analysis** | Total Ports, Excellent, Good, Warning, Down, Critical, Unplugged, Unknown | Optical |
 | **BER Analysis** | Total Ports, Excellent, Good, Warning, Critical, Not Graded | BER |
 | **PFC/ECN Analysis** | Ports Checked, Counters Available, Ports Marking ECN, Paused by Peer (PFC RX), Asked Peer to Pause (PFC TX), Ports with Discards | [PFC/ECN](#pfcecn-report), each card with its filter |
@@ -3877,14 +3877,14 @@ attempt. When that error contains `Stale revision`, the line ends in
 - **real-time metrics**: interface throughput, errors, drops
 - **chart visualization**: time-series graphs with device filtering
 - **top interfaces**: top 20 interface utilization ranking across fabric
-- **AI ethernet stats**: TX wait, buffer utilization, pause frames, AR congestion, ECN marked packets
+- **AI ethernet stats**: TX wait, buffer utilization, pause frames, adaptive routing activity, ECN marked packets
 - **auto-refresh**: updates every 10 seconds
 
 ### available metrics
 | Metric | Description |
 |--------|-------------|
 | Interface Stats | TX/RX bytes, packets, errors, drops |
-| AI Ethernet Stats | TX wait, buffer utilization, pause frames, AR congestion, ECN marked packets |
+| AI Ethernet Stats | TX wait, buffer utilization, pause frames, adaptive routing activity, ECN marked packets |
 
 NVIDIA lists the byte, error and discard counters of a port from Cumulus Linux 5.13
 on. 5.15 and 5.16 send the received bytes under another name
@@ -4581,7 +4581,7 @@ unreachable.
 A project whose playbooks do not print these boxes can still run Generate,
 Diff and Deploy from the page and read the raw log, but the page reports no
 per-device result: a deploy leaves every pending mark as it is, Diff opens no
-result window and Fabric Scan changes no mark. The nightly
+result window and **Config Scan** changes no mark. The nightly
 `fabric-scan-cron.sh` validates the diff summary before publishing. It requires
 a positive `TOTAL`, a `With changes` count, matching device lists and a
 `PLAY RECAP`. A missing or inconsistent summary leaves the previous cache

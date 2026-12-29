@@ -1022,11 +1022,7 @@
                 target.textContent = String(timestamp);
                 return;
             }
-            const options = { 
-                year: 'numeric', month: '2-digit', day: '2-digit', 
-                hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
-            };
-            target.textContent = scanTime.toLocaleString('en-US', options);
+            target.textContent = scanTime.toLocaleString('sv-SE');
         }
         
         function switchTab(event, tabName) {
@@ -2388,7 +2384,7 @@
                     } else {
                         statusSpan.innerHTML = '<span style="color:#76b900;">' + escapeHtml(total) + ' devices</span> • ' + escapeHtml(ageText);
                     }
-                    statusSpan.title = 'Fabric cache scan: ' + new Date(data.timestamp).toLocaleString();
+                    statusSpan.title = 'Fabric cache scan: ' + new Date(data.timestamp).toLocaleString('sv-SE');
                 } else {
                     setLastUpdated(null);
                     statusSpan.innerHTML = '<span style="color:#f59e0b;">No cached data</span>';

@@ -1118,7 +1118,7 @@ class LinkFlapAnalyzer:
                 </div>
                 <div class="summary-card card-info" id="total-ports-card" data-metric-key="flap_total_ports" data-metric-value="{summary['total_ports']}">
                     <div class="metric" id="total-ports">{summary['total_ports']}</div>
-                    <div class="metric-label">Total Ports</div>
+                    <div class="metric-label">Ports and Bonds</div>
                 </div>
                 <div class="summary-card card-excellent" id="stable-card" data-metric-key="flap_stable_ports" data-metric-value="{len(summary['ok_ports'])}">
                     <div class="metric flap-excellent" id="stable-ports">{len(summary['ok_ports'])}</div>
@@ -2142,9 +2142,9 @@ class LinkFlapAnalyzer:
                 // parsers that ignore leading '#' lines still see a clean header.
                 let csvContent = '';
                 csvContent += `# Link Flap Analysis Summary Report\\n`;
-                csvContent += `# Generated: ${now.toLocaleString()}\\n`;
+                csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
-                csvContent += `# Total Ports: ${document.getElementById('total-ports').textContent}\\n`;
+                csvContent += `# Ports and Bonds: ${document.getElementById('total-ports').textContent}\\n`;
                 csvContent += `# Stable Ports: ${document.getElementById('stable-ports').textContent}\\n`;
                 csvContent += `# Problematic Ports: ${document.getElementById('problematic-ports').textContent}\\n`;
                 csvContent += `# Stability Ratio: ${document.getElementById('stability-ratio').textContent}\\n`;

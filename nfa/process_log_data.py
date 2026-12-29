@@ -288,7 +288,7 @@ class LogAnalyzer:
         
         # nvued writes its own level, and a DEBUG line prints whole settings:
         # "{'state': 'disabled', 'timeout': 600}". The `nv config diff` of the
-        # nightly Fabric Scan was a warning on every switch by that word. What
+        # nightly Config Scan was a warning on every switch by that word. What
         # it warns about ("Failed to get leakage sensors") is no error.
         nvued = re.search(r'\bnvued\[\d+\]:\s+(debug|warning|error):', line_lower)
         if nvued:
@@ -940,7 +940,7 @@ class LogAnalyzer:
     <div class="dashboard-section">
         <div class="section-header">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
-            Log Summary
+            Log Summary, last 3 hours
         </div>
         <div class="section-content">
             <div class="summary-grid">
@@ -1717,7 +1717,7 @@ class LogAnalyzer:
                 
                 // Add summary stats as comments
                 csvContent += `# Log Analysis Summary Report\\n`;
-                csvContent += `# Generated: ${now.toLocaleString()}\\n`;
+                csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Critical Issues: ${document.getElementById('critical-logs').textContent}\\n`;
                 csvContent += `# Warning Messages: ${document.getElementById('warning-logs').textContent}\\n`;

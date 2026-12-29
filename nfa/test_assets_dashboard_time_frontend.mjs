@@ -50,7 +50,7 @@ test('Last Seen is shown in the same zone as Last Updated', () => {
         const page = assetsPage(Date.UTC(2026, 10, 29, 21, 10, 42));
         assert.equal(page.context.setLastUpdated(
             '2026-11-29T21:10:02', 40, epoch(2026, 10, 29, 21, 10, 2)), true);
-        assert.equal(page.target.textContent, '11/30/2026, 00:10:02');
+        assert.equal(page.target.textContent, '2026-11-30 00:10:02');
         assert.equal(page.context.formatAssetLastSeen(
             '2026-11-29_21:10:01', epoch(2026, 10, 29, 21, 10, 1)), '2026-11-30 00:10:01');
         assert.equal(page.context.formatAssetLastSeen('Never', null), 'Never');
@@ -64,7 +64,7 @@ test('a Last Seen from the other side of a DST change keeps its hour', () => {
         // the device was last seen in summer: 08:00 EDT is 12:00 UTC.
         const page = assetsPage(Date.UTC(2026, 10, 30, 17, 5, 0));
         page.context.setLastUpdated('2026-11-30T12:00:00', 300, epoch(2026, 10, 30, 17, 0, 0));
-        assert.equal(page.target.textContent, '11/30/2026, 12:00:00');
+        assert.equal(page.target.textContent, '2026-11-30 12:00:00');
         assert.equal(page.context.formatAssetLastSeen(
             '2026-07-01 08:00:00', epoch(2026, 6, 1, 12, 0, 0)), '2026-07-01 08:00:00');
         assert.equal(page.context.formatAssetLastSeen(
@@ -77,7 +77,7 @@ test('a viewer clock that runs fast does not move the times', () => {
         // Ten minutes fast: the age alone would put the report at 12:20.
         const page = assetsPage(Date.UTC(2026, 10, 30, 12, 20, 30));
         page.context.setLastUpdated('2026-11-30T12:10:00', 30, epoch(2026, 10, 30, 12, 10, 0));
-        assert.equal(page.target.textContent, '11/30/2026, 12:10:00');
+        assert.equal(page.target.textContent, '2026-11-30 12:10:00');
         assert.equal(page.context.formatAssetLastSeen(
             '2026-11-30 11:58:07', epoch(2026, 10, 30, 11, 58, 7)), '2026-11-30 11:58:07');
     });
@@ -97,7 +97,7 @@ test('without an instant from the server the collector text is left as it is', (
     withZone('Europe/Istanbul', () => {
         const page = assetsPage(Date.UTC(2026, 10, 29, 21, 10, 42));
         assert.equal(page.context.setLastUpdated('2026-11-29T21:10:02', 40), true);
-        assert.equal(page.target.textContent, '11/30/2026, 00:10:02');
+        assert.equal(page.target.textContent, '2026-11-30 00:10:02');
         assert.equal(page.context.formatAssetLastSeen('2026-11-29_21:10:01'), '2026-11-29 21:10:01');
         assert.equal(page.context.formatAssetLastSeen('2026-11-29_21:10:01', 'x'), '2026-11-29 21:10:01');
     });
@@ -149,7 +149,7 @@ test('an outdated report keeps its time and says how old it is', () => {
         const manifest = { completed_at: '2026-11-30T02:10:02+00:00' };
         const now = Date.UTC(2026, 10, 30, 4, 15, 2);
         const text = lastUpdated({ manifestValid: false, manifest, marker: null }, now);
-        assert.match(text, /^11\/30\/2026, 02:10:02 AM — last completed collection, 2 h 5 min old; not current/);
+        assert.match(text, /^2026-11-30 02:10:02 — last completed collection, 2 h 5 min old; not current/);
         assert.match(text, /so the cards show N\/A$/);
 
         const collecting = lastUpdated(
@@ -164,9 +164,9 @@ test('a current report and a missing one read as before', () => {
         const manifest = { completed_at: '2026-11-30T02:10:02+00:00' };
         const now = Date.UTC(2026, 10, 30, 2, 15, 0);
         assert.equal(lastUpdated({ manifestValid: true, manifest, marker: null }, now),
-            '11/30/2026, 02:10:02 AM');
+            '2026-11-30 02:10:02');
         assert.equal(lastUpdated({ manifestValid: true, manifest, marker: { status: 'collecting' } }, now),
-            '11/30/2026, 02:10:02 AM — collection in progress; showing previous report');
+            '2026-11-30 02:10:02 — collection in progress; showing previous report');
         assert.equal(lastUpdated({ manifestValid: false, manifest: null, marker: null }, now), 'N/A');
         assert.equal(lastUpdated({ manifestValid: false, manifest: { completed_at: 'x' }, marker: null }, now), 'N/A');
     });
@@ -177,19 +177,19 @@ test('log errors count as open issues and look like the Logs page', () => {
     assert.match(start, /<div class="card-value status-warning" id="log-errors">/);
 });
 
-test('a 24-hour clock is asked for as h23, so midnight is 00 and not 24', () => {
-    // hour12: false leaves the choice between h23 and h24 to the locale data
-    // of the engine: older ones print 24:10:02 for ten past midnight.
-    for (const name of ['assets.html', 'lldp.html', 'lldp-problem.html']) {
-        const page = fs.readFileSync(new URL('../html/' + name, import.meta.url), 'utf8');
-        assert.equal((page.match(/hour12: *false/g) || []).length, 0, name);
-        assert.equal((page.match(/hourCycle: 'h23'/g) || []).length, 1, name);
-    }
+test('every page writes a date as the reports do, with midnight as 00', () => {
+    // 04:40:14 PM, 12/28/2026 and 2026-12-28 were one and the same scan.
     const midnight = new Date(Date.UTC(2026, 10, 29, 0, 10, 2));
-    assert.equal(midnight.toLocaleString('en-US', {
-        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-        second: '2-digit', hourCycle: 'h23', timeZone: 'UTC',
-    }), '11/29/2026, 00:10:02');
+    assert.equal(midnight.toLocaleString('sv-SE', { timeZone: 'UTC' }), '2026-11-29 00:10:02');
+    const html = new URL('../html/', import.meta.url), here = new URL('./', import.meta.url);
+    const files = [...fs.readdirSync(html).filter(name => name.endsWith('.html')).map(name => new URL(name, html)),
+        ...fs.readdirSync(new URL('css/', html)).filter(name => /^(?!.*\.min\.js$|chart\.js$).*\.js$/.test(name)).map(name => new URL('css/' + name, html)),
+        ...fs.readdirSync(here).filter(name => /^(?!test_).*\.py$/.test(name)).map(name => new URL(name, here))];
+    for (const file of files) {
+        const other = fs.readFileSync(file, 'utf8').match(
+            /toLocale(?:Date|Time)String\((?!'sv-SE')[^\n]*|toLocaleString\([^)]*(?:options|\{)[^\n]*|(?:[dD]ate(?:\([^\n]*\))?|now|stamp|parsed|generated)\.toLocaleString\((?!'sv-SE')[^\n]*/g);
+        assert.equal(other, null, file.pathname);
+    }
 });
 
 test('a zero that no switch has answered for is N/A on the dashboard', () => {

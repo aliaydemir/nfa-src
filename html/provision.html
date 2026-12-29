@@ -1977,7 +1977,7 @@ function formatTrackingDate(value) {
     if (!value) return '-';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return escHtml(String(value));
-    return escHtml(date.toLocaleString());
+    return escHtml(date.toLocaleString('sv-SE'));
 }
 
 function renderTracking() {
@@ -5110,7 +5110,7 @@ function renderGeneratedConfigsBadges() {
         generatedConfigs.map(c => {
             const mapped = mappedSet.has(c.hostname);
             const size = c.size > 1024 ? (c.size / 1024).toFixed(0) + 'K' : c.size + 'B';
-            const date = new Date(c.mtime * 1000).toLocaleDateString();
+            const date = new Date(c.mtime * 1000).toLocaleDateString('sv-SE');
             const style = mapped
                 ? 'background:#1a2e00;border:1px solid #76b900;color:#76b900;'
                 : 'background:#252526;border:1px solid #404040;color:#999;';
@@ -6598,7 +6598,7 @@ function renderReservedUpgradeTargets(reserved) {
                 <td>${escHtml(device.ip || '-')}</td>
                 <td>${escHtml(device.target_version || '-')}</td>
                 <td>${escHtml(device.error || '-')}</td>
-                <td>${device.until ? escHtml(new Date(device.until * 1000).toLocaleString()) : '-'}</td>
+                <td>${device.until ? escHtml(new Date(device.until * 1000).toLocaleString('sv-SE')) : '-'}</td>
                 <td><button class="btn btn-secondary btn-sm" onclick="releaseUpgradeTarget(${i})">Checked, release</button></td>
             </tr>`).join('')}</tbody>
         </table></div>`;

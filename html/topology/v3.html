@@ -2018,10 +2018,11 @@ void main() {
             const switches = own.filter((n) => !n.endpoint).length, ends = own.length - switches;
             const cables = STATES.reduce((sum, state) => sum + counts[state], 0);
             const countLabel = (n, one, many) => num(n) + ' ' + (n === 1 ? one : many);
-            $('status').textContent = $('status').title = [
+            $('status').textContent = [
                 countLabel(switches, 'switch', 'switches'),
                 ends ? countLabel(ends, 'endpoint', 'endpoints') : '',
                 countLabel(cables, 'link', 'links'), S.example].filter(Boolean).join(' · ');
+            $('status').title = $('status').textContent + '\nLinks: every cable once, those to servers and firewalls too';
         };
 
         // ---------- data ----------

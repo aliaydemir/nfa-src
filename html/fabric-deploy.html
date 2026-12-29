@@ -699,7 +699,7 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
                 </svg>
-                Fabric Scan
+                Config Scan
             </button>
         </div>
     </div>
@@ -723,10 +723,10 @@
             <div class="card-label">Synchronized</div>
         </div>
     </div>
-    <div class="summary-note">Pending = devices that differed in the last Fabric Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after a Fabric Scan.</div>
-    <div class="summary-note">Synchronized counts devices checked in the last Fabric Scan with no pending changes. A dash means the scan coverage is unknown.</div>
+    <div class="summary-note">Pending = devices that differed in the last Config Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after a Config Scan.</div>
+    <div class="summary-note">Synchronized counts devices checked in the last Config Scan with no pending changes. A dash means the scan coverage is unknown.</div>
     <div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>
-    <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Fabric Scan found.</div>
+    <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Config Scan found.</div>
     
     <!-- Group Vars Warning Banner -->
     <div id="group-vars-banner" class="group-vars-banner" style="display: none;">
@@ -734,7 +734,7 @@
             <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>
         </svg>
         <span id="group-vars-message">Group variables changed</span>
-        <span style="margin-left: auto; opacity: 0.8;">Run <strong>Fabric Scan</strong> for accurate detection</span>
+        <span style="margin-left: auto; opacity: 0.8;">Run <strong>Config Scan</strong> for accurate detection</span>
     </div>
     
     <!-- Git Status Unavailable Banner -->
@@ -815,7 +815,7 @@
                         <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/>
                     </svg>
                     <h2>Fabric Deployment Center</h2>
-                    <p>Click <strong>Fabric Scan</strong> to detect pending changes across all devices</p>
+                    <p>Click <strong>Config Scan</strong> to detect pending changes across all devices</p>
                     <p style="margin-top: 8px; font-size: 12px; color: #666;">Then select devices and run Generate, Diff, or Deploy</p>
                 </div>
             </div>
@@ -891,10 +891,10 @@
         // Non-empty while list-devices is refused: the list is unknown, not empty
         let deviceListError = '';
         // Pending-change devices come from two independent sources and are
-        // unioned for display: Fabric Scan / scan cache (config diff) and quick
+        // unioned for display: Config Scan / scan cache (config diff) and quick
         // git scans. A git scan must never clear scan-derived marks; only a new
-        // Fabric Scan or a clean deploy of a device clears its scan mark.
-        let scanModifiedDevices = new Set();   // from Fabric Scan or scan cache
+        // Config Scan or a clean deploy of a device clears its scan mark.
+        let scanModifiedDevices = new Set();   // from Config Scan or scan cache
         let gitModifiedDevices = new Set();    // from git status scans
         let modifiedDevices = new Set();       // union of the two (display)
         // Timestamp (ms) of the scan scanModifiedDevices was taken from; tells
@@ -945,7 +945,7 @@
             return new Promise(resolve => setTimeout(resolve, ms));
         }
         
-        // Auto-scan configuration (git status check, not Fabric Scan)
+        // Auto-scan configuration (git status check, not Config Scan)
         const AUTO_SCAN_INTERVAL = 1 * 60 * 1000;  // 1 minute - check git status periodically
         const AUTO_SCAN_MIN_AGE = 30 * 1000;       // 30 seconds - minimum time before auto-scan
         let autoScanTimer = null;
@@ -1037,8 +1037,8 @@
         // stay: a failed scan says nothing about the tree. A project that is
         // not under git has nothing uncommitted, so what an earlier answer
         // left (the repository was removed while the page was open) goes;
-        // the note says Pending is then the last Fabric Scan alone. Marks of
-        // a Fabric Scan are never a git scan's to clear.
+        // the note says Pending is then the last Config Scan alone. Marks of
+        // a Config Scan are never a git scan's to clear.
         function gitScanFailed(data) {
             const noRepository = !!(data && data.no_repository === true);
             if (noRepository) {
@@ -1102,7 +1102,7 @@
                         data.modified_devices.filter(h => h && h !== 'all'));
 
                     // Git results replace only the git-derived set; devices
-                    // marked by a Fabric Scan are never cleared by a git scan.
+                    // marked by a Config Scan are never cleared by a git scan.
                     const previousUnion = modifiedDevices;
                     const previousCount = previousUnion.size;
                     gitModifiedDevices = newPendingDevices;
@@ -1187,7 +1187,7 @@
                 pendingDevices: Array.from(pendingDevices),
                 checkedDevices: checkedDevices === null ? null : [...checkedDevices],
                 totalDevices: totalDeviceCount,
-                // Tells a Fabric Scan result from the record an earlier page
+                // Tells a Config Scan result from the record an earlier page
                 // version leaves in the same key (see loadScanMarks)
                 source: 'fabric-scan'
             };
@@ -1248,7 +1248,7 @@
         // is none or the marks are not newer than newerThan.
         async function loadScanMarks(newerThan = -1) {
             // Prefer the newer of the two scans: the nightly server scan or
-            // the last Fabric Scan run from this browser.
+            // the last Config Scan run from this browser.
             let cache = await loadServerCache();
             const local = loadScanCache();
             let legacy = null;
@@ -1268,7 +1268,7 @@
             if (!cache || !Array.isArray(cache.pendingDevices)) return null;
             const scanTime = cache.timestamp || 0;
             // The newest scan the marks are taken from. The legacy record may
-            // be a real Fabric Scan of that version, so its marks are as new
+            // be a real Config Scan of that version, so its marks are as new
             // as it is, for another scan and for a deploy alike.
             const marksTime = legacy ? legacy.timestamp : scanTime;
             if (marksTime <= newerThan) return null;
@@ -1370,7 +1370,7 @@
             }
             
             document.getElementById('last-updated').textContent = `Last scan: ${ageText}`;
-            document.getElementById('last-updated').title = new Date(timestamp).toLocaleString();
+            document.getElementById('last-updated').title = new Date(timestamp).toLocaleString('sv-SE');
         }
         
         function showStaleWarning() {
@@ -1378,8 +1378,8 @@
             const syncedEl = document.getElementById('synced-devices');
             pendingEl.style.opacity = '0.6';
             syncedEl.style.opacity = '0.6';
-            pendingEl.title = 'Data may be stale - click Fabric Scan to refresh';
-            syncedEl.title = 'Data may be stale - click Fabric Scan to refresh';
+            pendingEl.title = 'Data may be stale - click Config Scan to refresh';
+            syncedEl.title = 'Data may be stale - click Config Scan to refresh';
         }
         
         // Pending counts the marks that have a row in the device list; a mark
@@ -1410,7 +1410,7 @@
         
         // Quick git-based scan (fast - milliseconds)
         // Only detects host_vars changes. For group_vars, shows warning but doesn't mark devices
-        // (because group_vars changes require Fabric Scan to determine which devices are affected)
+        // (because group_vars changes require Config Scan to determine which devices are affected)
         async function quickGitScan() {
             try {
                 console.log('[quickGitScan] Starting...');
@@ -1430,7 +1430,7 @@
                     console.log('[quickGitScan] Detected group_vars:', Array.from(modifiedGroups));
 
                     // Update only the git-derived set and re-union: never clear
-                    // devices marked modified by a Fabric Scan / scan cache.
+                    // devices marked modified by a Config Scan / scan cache.
                     gitModifiedDevices = gitPendingDevices;
                     rebuildModifiedDevices();
                     console.log('[quickGitScan] modifiedDevices:', modifiedDevices.size);
@@ -1674,7 +1674,7 @@
         function updateLastUpdated() {
             const now = new Date();
             document.getElementById('last-updated').textContent = 
-                'Last updated: ' + now.toLocaleTimeString();
+                'Last updated: ' + now.toLocaleTimeString('sv-SE');
         }
         
         // Strip ANSI escape codes and convert to HTML with colors
@@ -1810,7 +1810,7 @@
         
         // Printed when a run exits 0 without the summary box: the cause is the
         // project's playbook (or its stdout callback), not this run, and a
-        // Fabric Scan from this page reads the same kind of box.
+        // Config Scan from this page reads the same kind of box.
         const SUMMARY_CONTRACT_HINT = 'The playbook exited 0 but did not print the summary box this page reads, on lines of its own. ' +
             'Until this project\'s playbooks print it, runs started here cannot update pending marks - see "Playbook output NFA reads" in the README.';
 
@@ -2205,7 +2205,7 @@
                         <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/>
                     </svg>
                     <h2>Fabric Deployment Center</h2>
-                    <p>Click <strong>Fabric Scan</strong> to detect pending changes across all devices</p>
+                    <p>Click <strong>Config Scan</strong> to detect pending changes across all devices</p>
                     <p style="margin-top: 8px; font-size: 12px; color: #666;">Then select devices and run Generate, Diff, or Deploy</p>
                 </div>
             `;
@@ -2768,7 +2768,7 @@
                 const summary = parseRunSummary(output, 'DEPLOY SUMMARY');
                 if (summary && !('TOTAL' in summary.counts)) {
                     appendOutput('DEPLOY SUMMARY is missing TOTAL. Pending marks were kept. Include the total target count in the playbook.', 'warning');
-                } else appendOutput('This run printed no deploy summary, so it does not say which devices were applied. Pending marks were left unchanged - run Fabric Scan to refresh them.', 'warning');
+                } else appendOutput('This run printed no deploy summary, so it does not say which devices were applied. Pending marks were left unchanged - run Config Scan to refresh them.', 'warning');
                 if (exitedClean && summary === null) appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
             } else if (outcome.applied.length < selected.length) {
                 appendOutput(`Applied: ${outcome.applied.length} of ${selected.length} device(s).`, 'warning');
@@ -2784,7 +2784,7 @@
                 appendOutput('Pending marks were kept for the devices that were not applied.', 'warning');
             }
             if (unknownStart && stillMarked.length > 0) {
-                appendOutput('The saved job has no start time. Pending marks were kept. Run Fabric Scan to verify.', 'warning');
+                appendOutput('The saved job has no start time. Pending marks were kept. Run Config Scan to verify.', 'warning');
             } else if (stillMarked.length > 0) {
                 appendOutput(`Pending mark kept on: ${stillMarked.join(', ')} - a scan that finished after this deploy started reported a difference.`, 'warning');
             }

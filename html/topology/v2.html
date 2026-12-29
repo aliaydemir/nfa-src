@@ -842,6 +842,7 @@
             });
             const cables = Object.values(S.counts).reduce((sum, n) => sum + n, 0);
             const ends = [...S.nodeEls.keys()].filter((name) => S.nodes.get(name).endpoint).length, switches = S.nodeEls.size - ends;
+            $('status').title = 'Links: every cable once, those to servers and firewalls too';
             $('status').textContent = [
                 switches + (switches === 1 ? ' switch' : ' switches'), ends ? ends + (ends === 1 ? ' endpoint' : ' endpoints') : '',
                 cables + (cables === 1 ? ' link' : ' links'), S.inferred ? 'rows from cabling' : ''].filter(Boolean).join(' · ');

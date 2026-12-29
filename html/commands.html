@@ -187,7 +187,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderGroupsBar();
     showGroup(0);
     await loadDevices();
-    applyPrefillFromURL();   // prefill from Ask AI "Run in Commands" (devices + cmd), never auto-runs
+    applyPrefillFromURL();   // prefill from Ask-AI "Run in Commands" (devices + cmd), never auto-runs
     // command preset buttons (event delegation — safe for commands containing quotes)
     document.getElementById('groupPanel').addEventListener('click', e => {
         const btn = e.target.closest('.cmd-btn');
@@ -269,7 +269,7 @@ function searchTerm() { const el = document.getElementById('deviceSearch'); retu
 function groupFilteredNames(group) { const f = searchTerm(); return (devicesByGroup[group] || []).filter(n => n.toLowerCase().includes(f)); }
 function allFilteredNames() { const f = searchTerm(); return f ? allHostnames.filter(n => n.toLowerCase().includes(f)) : allHostnames.slice(); }
 
-// Prefill from Ask AI's "Run in Commands" button: ?devices=a,b&cmd=...  (selects + fills,
+// Prefill from Ask-AI's "Run in Commands" button: ?devices=a,b&cmd=...  (selects + fills,
 // but NEVER auto-runs — the operator must review and click Run).
 function applyPrefillFromURL() {
     let params;
@@ -290,7 +290,7 @@ function applyPrefillFromURL() {
     }
     if (matched || cmd) {
         const banner = document.getElementById('targetBanner');
-        if (banner) banner.innerHTML = 'Prefilled from Ask AI — review the command and selected ' +
+        if (banner) banner.innerHTML = 'Prefilled from Ask-AI — review the command and selected ' +
             `device${matched === 1 ? '' : 's'}, then click <strong>Run</strong>.`;
     }
     // Drop the query string so a refresh won't re-apply it or leak the command in history.

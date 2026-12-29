@@ -980,8 +980,9 @@
             <div class="chart-card" id="card-arCongestion">
                 <h4>
                     <svg viewBox="0 0 24 24"><path d="M13 3v2h-2V3h2zm0 16v2h-2v-2h2zm8-8v2h-2v-2h2zM5 11v2H3v-2h2zm13.66-6.34l1.41 1.41-1.41 1.42-1.42-1.42 1.42-1.41zM5.93 17.66l1.41 1.41-1.41 1.42-1.42-1.42 1.42-1.41zm11.31 1.41l1.42-1.41 1.41 1.41-1.41 1.42-1.42-1.42zM4.52 6.07l1.42-1.41 1.41 1.41-1.41 1.42-1.42-1.42z"/></svg>
-                    AR Congestion Changes
+                    Adaptive Routing Activity
                 </h4>
+                <div style="font-size: 11px; color: #888; margin: -6px 0 8px;" title="NVIDIA's counter ar_congestion_changes">Ports that adaptive routing selects per second. It grows with the traffic and is no sign of congestion.</div>
                 <div class="chart-container">
                     <canvas id="arCongestionChart"></canvas>
                 </div>
@@ -1172,8 +1173,8 @@
                 <div class="chart-toggle-item" onclick="toggleChartCheckbox('arCongestion')">
                     <input type="checkbox" id="toggle-arCongestion" checked onchange="saveChartPreferences()">
                     <div>
-                        <label for="toggle-arCongestion">AR Congestion Changes</label>
-                        <div class="chart-desc">Adaptive Routing congestion state changes</div>
+                        <label for="toggle-arCongestion">Adaptive Routing Activity</label>
+                        <div class="chart-desc">Ports that adaptive routing selects per second</div>
                     </div>
                 </div>
                 <div class="chart-toggle-item" onclick="toggleChartCheckbox('ecn')">
@@ -1250,7 +1251,7 @@
         <div class="info-grid">
             <div class="info-item">
                 <h4>AI Ethernet Stats</h4>
-                <p>Collects Adaptive Routing (AR) congestion metrics, SRv6, and Packet Trimming statistics for AI/ML datacenter workloads.</p>
+                <p>Collects the activity of Adaptive Routing, SRv6, and Packet Trimming statistics for AI/ML datacenter workloads.</p>
             </div>
             <div class="info-item">
                 <h4>Interface Stats</h4>
@@ -1669,7 +1670,7 @@
                 options: { ...commonOptions }
             });
             
-            // AR Congestion Chart
+            // Adaptive Routing Activity
             arCongestionChart = new Chart(document.getElementById('arCongestionChart'), {
                 type: 'line',
                 data: { labels: [], datasets: [] },
@@ -1915,7 +1916,7 @@
             if (result.success && result.data?.result && result.data.result.length > 0) {
                 const timestamps = result.data.result[0].values.map(v => {
                     const date = new Date(v[0] * 1000);
-                    return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+                    return date.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
                 });
                 
                 totalThroughputChart.data.labels = timestamps;
@@ -2002,7 +2003,7 @@
             
             const result = await queryPrometheusRange(query, timeRange, '30s');
             if (result.success && result.data?.result) {
-                updateChart(arCongestionChart, result.data.result, 'changes/s');
+                updateChart(arCongestionChart, result.data.result, 'selections/s');
             }
         }
         
@@ -2140,7 +2141,7 @@
 
             const timestamps = tsAxis.map(ts => {
                 const date = new Date(ts * 1000);
-                return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+                return date.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
             });
 
             const datasets = shown.map((result, idx) => {

@@ -1635,7 +1635,7 @@
             else if (ageSeconds < 3600) ageText = `${Math.floor(ageSeconds / 60)}m ago`;
             else if (ageSeconds < 86400) ageText = `${Math.floor(ageSeconds / 3600)}h ago`;
             else ageText = `${Math.floor(ageSeconds / 86400)}d ago`;
-            return { text: `Snapshot updated ${ageText}`, title: date.toLocaleString() };
+            return { text: `Snapshot updated ${ageText}`, title: date.toLocaleString('sv-SE') };
         }
 
         function updateContentSubtitle(device, timestamp = null, state = 'ready', sources = null) {
@@ -1677,6 +1677,14 @@
             else subtitle.removeAttribute('title');
         }
         
+        // "55 devices, 1 only in Ansible": a host that NFA does not collect is
+        // not missing.
+        function deviceCountText(present, total, ansibleOnly) {
+            const known = total - ansibleOnly;
+            return (present === known ? `${known} devices` : `${present}/${known} devices`)
+                + (ansibleOnly ? `, ${ansibleOnly} only in Ansible` : '');
+        }
+
         async function loadDeviceList() {
             try {
                 // Load device list and reachability status in parallel
@@ -1730,9 +1738,9 @@
                 const totalDevices = uniqueDevices.size;
                 const reachableCount = [...uniqueDevices]
                     .filter(name => deviceStatuses.get(name) === 'OK').length;
-                document.getElementById('deviceCount').textContent = hasAssets 
-                    ? `${reachableCount}/${totalDevices} devices`
-                    : `${totalDevices} devices`;
+                const ansibleOnly = (data.ansible_only || []).length;
+                document.getElementById('deviceCount').textContent = deviceCountText(
+                    hasAssets ? reachableCount : totalDevices - ansibleOnly, totalDevices, ansibleOnly);
                 
             } catch (e) {
                 console.error('Failed to load device list:', e);
@@ -2553,7 +2561,7 @@
                     } else {
                         out.textContent = configRawOutput;
                     }
-                    status.textContent = 'Updated: ' + new Date().toLocaleString();
+                    status.textContent = 'Updated: ' + new Date().toLocaleString('sv-SE');
                     if (downloadButton) downloadButton.disabled = !configRawOutput;
                     filterConfigOutput();
                     return true;
@@ -4051,7 +4059,8 @@
             showConfirmModal(
                 'Generate cl-support',
                 `Generating a new cl-support removes any existing cl-support bundles on ${requestContext.device}. Continue?`,
-                () => executeGenerateClSupport(requestContext)
+                () => executeGenerateClSupport(requestContext),
+                'Continue'
             );
         }
 
@@ -4842,7 +4851,8 @@
             }
         }
         
-        function showConfirmModal(title, message, callback) {
+        function showConfirmModal(title, message, callback, button = 'Delete') {
+            document.getElementById('confirm-modal-button').textContent = button;
             document.getElementById('confirm-modal-title').textContent = title;
             document.getElementById('confirm-modal-message').textContent = message;
             confirmCallback = callback;
@@ -4884,7 +4894,7 @@
             </div>
             <div class="confirm-modal-footer">
                 <button type="button" class="btn-cancel" onclick="closeConfirmModal()">Cancel</button>
-                <button type="button" class="btn-danger" onclick="executeConfirm()">Delete</button>
+                <button type="button" class="btn-danger" id="confirm-modal-button" onclick="executeConfirm()">Delete</button>
             </div>
         </div>
     </div>

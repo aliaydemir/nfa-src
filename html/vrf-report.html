@@ -505,7 +505,7 @@
     <div class="summary-grid">
         <div class="summary-card card-total">
             <div class="card-value" id="total-vrfs">-</div>
-            <div class="card-label">Total VRFs</div>
+            <div class="card-label">VRFs in Ansible</div>
         </div>
         <div class="summary-card card-info">
             <div class="card-value" id="total-devices">-</div>
@@ -906,7 +906,7 @@
                     totalDeviceCount = data.device_count || 0;
                     reportWarning = data.warning || '';
                     
-                    document.getElementById('last-updated').textContent = 'Last Updated: ' + new Date().toLocaleString();
+                    document.getElementById('last-updated').textContent = 'Last Updated: ' + new Date().toLocaleString('sv-SE');
                     updateSummary();
                     renderTable();
                 } else {

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Assistant - NFA</title>
+    <title>Ask-AI - NFA</title>
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
@@ -199,7 +199,7 @@
 <div class="header">
     <div class="header-left">
         <div>
-            <div class="header-title">AI Assistant</div>
+            <div class="header-title">Ask-AI</div>
             <div class="header-subtitle">Ask anything about your network fabric</div>
         </div>
     </div>
@@ -610,7 +610,7 @@ function loadChatFromStorage() {
 
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
-    // AI Assistant is admin-only — block operators (and unauthenticated users)
+    // Ask-AI is admin-only — block operators (and unauthenticated users)
     if (window.NFAAuth) {
         const isAuth = await NFAAuth.check();
         if (!isAuth) return;
@@ -635,8 +635,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const savedJob = loadSavedChatJob();
     if (savedJob) resumeChatJob(savedJob);
 
-    // "Ask AI about this" deep-link: ?ask=<prompt> (or sessionStorage nfa_ai_ask)
-    // preloads the input and auto-sends — lets other pages hand context to Ask AI.
+    // "Ask-AI about this" deep-link: ?ask=<prompt> (or sessionStorage nfa_ai_ask)
+    // preloads the input and auto-sends — lets other pages hand context to Ask-AI.
     try {
         const params = new URLSearchParams(window.location.search);
         let ask = params.get('ask');
@@ -711,10 +711,10 @@ function removeTypingIndicator() {
 
 function exportChat() {
     if (chatHistory.length === 0) { showToast('No chat to export', 'error'); return; }
-    let md = `# NFA AI Chat Export\n# ${new Date().toLocaleString()}\n\n`;
+    let md = `# NFA AI Chat Export\n# ${new Date().toLocaleString('sv-SE')}\n\n`;
     chatHistory.forEach(msg => {
         if (msg.role === 'user') md += `## User\n${msg.content}\n\n`;
-        else md += `## AI Assistant\n${msg.content}\n\n---\n\n`;
+        else md += `## Ask-AI\n${msg.content}\n\n---\n\n`;
     });
     const blob = new Blob([md], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
@@ -1062,7 +1062,7 @@ function addMessage(role, content, info) {
 }
 
 function formatTime(date) {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return date.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
 }
 
 // Collapsible "what the agent actually ran" trace (from tools_used)
@@ -1116,9 +1116,7 @@ function formatEvidenceTimestamp(value) {
     if (typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) < 1e12) raw *= 1000;
     const date = new Date(raw);
     if (Number.isNaN(date.getTime())) return '';
-    return date.toLocaleString([], {
-        month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
-    });
+    return date.toLocaleString('sv-SE');
 }
 
 function formatEvidenceAge(value) {
@@ -2220,7 +2218,7 @@ function lastAttemptWarning(data) {
     const attempt = data && data.last_attempt;
     if (!attempt || attempt.ok !== false) return '';
     if (!(Number(attempt.ts) > Number(data.timestamp || 0))) return '';
-    const when = attempt.ts ? new Date(attempt.ts * 1000).toLocaleString() : 'unknown time';
+    const when = attempt.ts ? new Date(attempt.ts * 1000).toLocaleString('sv-SE') : 'unknown time';
     return 'Last autonomous analysis failed at ' + when
         + (attempt.error ? ': ' + attempt.error : '');
 }
@@ -2238,7 +2236,7 @@ async function loadAnalysisBadge() {
         if (label) {
             const stamp = data.timestamp ? new Date(data.timestamp * 1000) : null;
             label.textContent = stamp
-                ? 'Last ' + stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                ? 'Last ' + stamp.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' })
                 : 'Last Analysis';
             btn.title = 'Show the last saved hourly analysis (no new run, no cost)';
             // A reused report refreshed its timestamp without new LLM text;
@@ -2246,7 +2244,7 @@ async function loadAnalysisBadge() {
             if (data.reused && data.generated_at) {
                 label.textContent += ' (reused)';
                 btn.title = 'Report reused; analysis text generated at '
-                    + new Date(data.generated_at * 1000).toLocaleString();
+                    + new Date(data.generated_at * 1000).toLocaleString('sv-SE');
             }
             if (problem) {
                 label.textContent += ' (!)';
@@ -2281,8 +2279,8 @@ async function showPersistedAnalysis(event) {
     const generated = (data.reused && data.generated_at)
         ? new Date(data.generated_at * 1000) : null;
     addMessage('system', 'Last autonomous fabric health analysis' +
-        (stamp ? ` (${stamp.toLocaleString()})` : '') +
-        (generated ? ` — reused, text generated ${generated.toLocaleString()}` : '') + ':');
+        (stamp ? ` (${stamp.toLocaleString('sv-SE')})` : '') +
+        (generated ? ` — reused, text generated ${generated.toLocaleString('sv-SE')}` : '') + ':');
     const attemptWarn = lastAttemptWarning(data);
     if (attemptWarn) addMessage('system', 'Warning: ' + attemptWarn);
     addMessage('assistant', data.analysis, {

@@ -122,7 +122,7 @@
         <main class="term-main">
             <div class="hdr">
                 <div class="spacer"></div>
-                <button class="hbtn" id="askAiBtn" onclick="askAIaboutSelection()" title="Send the selected terminal output to Ask AI">Ask AI</button>
+                <button class="hbtn" id="askAiBtn" onclick="askAIaboutSelection()" title="Send the selected terminal output to Ask-AI">Ask-AI</button>
                 <button class="hbtn" id="bcastBtn" onclick="toggleBroadcast()" title="Broadcast — type once, send to ALL open tabs"><b>B</b></button>
                 <button class="hbtn" onclick="fontStep(-1)" title="Smaller font">A−</button>
                 <button class="hbtn" onclick="fontStep(1)" title="Larger font">A+</button>
@@ -190,7 +190,7 @@
         try { await document.fonts.load("14px 'JetBrains Mono'"); await document.fonts.load("700 14px 'JetBrains Mono'"); } catch(e){}
         await loadDevices();
         restoreTabs();   // reopen + reattach sessions that were open before navigating away
-        // deep-link: ?target=<hostname> (e.g. from Ask AI "Open Console") auto-opens that target
+        // deep-link: ?target=<hostname> (e.g. from Ask-AI "Open Console") auto-opens that target
         try {
             const tgt = new URLSearchParams(window.location.search).get('target');
             if (tgt) {
@@ -739,7 +739,7 @@
         copyText(s.term.getSelection());
         s.term.clearSelection();
     }
-    // Hand the current terminal selection to Ask AI ("explain this output").
+    // Hand the current terminal selection to Ask-AI ("explain this output").
     function askAIaboutSelection() {
         const s = sessions[activeId];
         const sel = s ? s.term.getSelection() : '';

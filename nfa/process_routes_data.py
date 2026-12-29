@@ -659,7 +659,7 @@ class RoutesAnalyzer:
             counts["vrfs_disappeared_24h"]
         cards = [
             ("card-info", counts["total_routes"], "ROUTES (FABRIC-WIDE)", ""),
-            ("card-info", counts["vrf_count"], "VRFS", ""),
+            ("card-info", counts["vrf_count"], "VRFS ON SWITCHES, WITH MGMT", ""),
             ("card-excellent" if not counts["devices_stale"] and
              not counts["devices_missing"] else "card-warning",
              "%d/%d" % (counts["devices_reporting"],

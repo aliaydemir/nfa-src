@@ -817,7 +817,8 @@ class FabricCheckAnalyzer:
                     mismatches, label, action)
 
         cards = [
-            ("card-info", counts["links_checked"], "LINKS CHECKED", ""),
+            ("card-info", counts["links_checked"], "LINKS CHECKED", "",
+             "cables between two switches"),
             check_card("card-critical", counts["mtu_mismatches"],
                        counts["links_mtu_compared"], "MTU MISMATCHES", "mtu"),
             check_card("card-critical", counts["speed_mismatches"],
@@ -836,11 +837,12 @@ class FabricCheckAnalyzer:
         ]
         cards_html = "".join(
             "<div class='summary-card %s%s'%s><div class='metric'>%s</div>"
-            "<div class='metric-label'>%s</div></div>" % (
+            "<div class='metric-label'>%s</div>%s</div>" % (
                 cls, ("" if action else " noclick"),
                 (" onclick=\"cardFilter('%s', this)\"" % action) if action else "",
-                "{:,}".format(value) if isinstance(value, int) else value, label)
-            for cls, value, label, action in cards)
+                "{:,}".format(value) if isinstance(value, int) else value, label,
+                "<div class='metric-sub'>%s</div>" % counted[0] if counted else "")
+            for cls, value, label, action, *counted in cards)
 
         finding_html = []
         for finding in self.findings:
@@ -990,6 +992,7 @@ body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e
 .card-critical { border-left-color:#f44336; }
 .metric { font-size:22px; font-weight:bold; color:#d4d4d4; }
 .metric-label { font-size:12px; color:#888; margin-top:4px; }
+.metric-sub { font-size:10px; color:#999; margin-top:2px; }
 table.fc-table { width:100%; border-collapse:collapse; font-size:13px; }
 .fc-table th, .fc-table td { border:1px solid #404040; padding:9px 11px; text-align:left; vertical-align:top; }
 .fc-table th { background:#333; color:#76b900; font-weight:600; font-size:12px; cursor:pointer; user-select:none; }

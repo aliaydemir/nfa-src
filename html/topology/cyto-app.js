@@ -3280,6 +3280,7 @@ function drawScan(data) {
 }
 
 function updateStatus() {
+    document.getElementById('status').title = 'Links: every cable once, those to servers and firewalls too';
     document.getElementById('status').textContent = topologyData
         ? `${cy.nodes().length} nodes, ${cy.edges().length} links` : '❌ No topology data';
     const note = document.getElementById('refreshNote');

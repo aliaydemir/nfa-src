@@ -1444,6 +1444,49 @@ class TracepathResolutionTests(unittest.TestCase):
             result = fabric.trace("10.0.0.1", "10.0.0.2", "red", "red")
         self.assertIn("switch loopback in VRF default", result["error"])
 
+    def test_the_address_of_a_vrf_is_reached_in_that_vrf(self):
+        # Many designs give the loopback address of a switch to its VRFs too.
+        with Fabric() as f:
+            for name, ip in (("leaf-01", "10.0.0.1"), ("leaf-02", "10.0.0.2"), ("leaf-03", "10.7.7.7")):
+                node = f.read(name)
+                node["vrf_loopbacks"] = {"red": [ip]}
+                f.write(name, node)
+                for other in LEAVES:
+                    if other != name:
+                        f.change(other, red=dict(prefix=ip + "/32", nexthop=LOOPBACKS[name],
+                                                 interface="vlan4001_l3", protocol="bgp", metric="20"))
+            for args in (("10.1.1.10", "10.0.0.2", "red", "red"), ("10.1.1.10", "10.0.0.2", "red"),
+                         ("10.0.0.1", "10.0.0.2", "red", "red"), ("10.0.0.1", "10.1.2.10", "red", "red"),
+                         ("10.0.0.1", "10.1.2.10", "red")):
+                with self.subTest(args):
+                    result = f.trace(*args)
+                    self.assertEqual(hop_devices(result), [
+                        args[0], "leaf-01", ["spine-01", "spine-02"], "leaf-02", args[1]], result)
+                    self.assertEqual((result["vrf"], warning_codes(result)), ("red", []))
+            # An address that only the VRF has needs no VRF to be found.
+            for args in (("10.7.7.7", "10.1.2.10"), ("10.1.2.10", "10.7.7.7")):
+                result = f.trace(*args)
+                self.assertEqual({result["source_device"], result["dest_device"]}, {"leaf-02", "leaf-03"}, result)
+            # Without a VRF the shared address is still that of lo, the tunnel endpoint.
+            self.assertEqual(f.trace("10.0.0.1", "10.0.0.2")["vrf"], "default")
+            self.assertIn("switch loopback in VRF default",
+                          f.trace("10.0.0.3", "10.0.0.2", "red", "red")["error"])
+            self.assertEqual([f.run("find_ip_vrf", ip)["vrfs"] for ip in ("10.0.0.1", "10.7.7.7", "10.0.0.3")],
+                             [["red", "default"], ["red"], ["default"]])
+            # From one switch on, hop by hop: the owner is the end.
+            result = f.run("trace_path", "10.7.7.7", "red", "leaf-01")
+            self.assertEqual(hop_devices(result), ["leaf-01", "leaf-03"])
+            self.assertTrue(result["path"][-1]["is_destination"])
+
+    def test_an_address_that_two_vrfs_have_needs_a_vrf(self):
+        with Fabric() as f:
+            node = f.read("leaf-02")
+            node["vrf_loopbacks"] = {"red": ["10.7.7.7"], "blue": ["10.7.7.7"]}
+            f.write("leaf-02", node)
+            result = f.trace("10.7.7.7", "10.1.1.10")
+            self.assertEqual(result["candidate_vrfs"], ["blue", "red"])
+            self.assertEqual(f.trace("10.7.7.7", "10.1.1.10", "red")["source_device"], "leaf-02")
+
     def test_a_tenant_host_that_shares_an_address_with_a_loopback_is_found(self):
         # Overlapping address space: 10.0.0.2 is leaf-02's loopback in the
         # default VRF and also a host behind leaf-01 in a tenant VRF.

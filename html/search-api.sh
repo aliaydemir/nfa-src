@@ -1625,6 +1625,11 @@ def read_snapshot():
                 # A neighbor entry on the switch that has its subnet
                 # connected is a host there, whatever else the address is.
                 locally_attached_vrfs.update(device_arp_vrfs & device_connected_vrfs)
+                # So is the address that a switch has on the VRF itself.
+                for vrf, addresses in (data.get('vrf_loopbacks') or {}).items():
+                    if search_ip in addresses:
+                        vrfs_found.add(vrf)
+                        locally_attached_vrfs.add(vrf)
             except:
                 pass
     return vrfs_found, locally_attached_vrfs, loopback_owned
@@ -1778,6 +1783,13 @@ def base(name):
         return ''
     return name.split(' ')[0] if ' ' in name else name
 
+def add_vrf_loopback_routes(data):
+    """The kernel does not list the address of a VRF device among the routes of the VRF."""
+    for vrf, addresses in (data.get('vrf_loopbacks') or {}).items():
+        data.setdefault('routes', {}).setdefault(vrf, []).extend(
+            {'prefix': address + '/32', 'nexthop': '', 'interface': '', 'protocol': 'kernel',
+             'metric': '', 'src': address} for address in addresses)
+
 def load_all_data():
     all_data = {}
     invalid_files = []
@@ -1789,6 +1801,7 @@ def load_all_data():
                 data = json.load(f)
             if (isinstance(data, dict) and isinstance(data.get('arp'), list)
                     and isinstance(data.get('routes'), dict)):
+                add_vrf_loopback_routes(data)
                 all_data[os.path.splitext(fn)[0]] = data
             else:
                 invalid_files.append(fn)
@@ -2474,6 +2487,11 @@ try:
     def loopback_owners(ip):
         return loopbacks.get(ip, []) if isinstance(ip, str) else []
 
+    def vrf_loopback_owners(ip):
+        """[(switch, VRF)] with this address on the VRF device itself."""
+        return [(hostname, v) for hostname in sorted(all_data)
+                for v, addresses in (all_data[hostname].get('vrf_loopbacks') or {}).items() if ip in addresses]
+
     # Routes name the address that a switch has on its own interface.
     switch_addresses = {route.get('src') for data in all_data.values()
                         for routes in (data.get('routes') or {}).values() for route in routes}
@@ -2585,7 +2603,8 @@ try:
             # there (overlapping address space), but only a neighbor entry
             # on a switch with the subnet connected in that VRF shows it.
             attached_only = True
-        candidates = []
+        candidates = [(hostname, v, False, fabric_degree(hostname)) for hostname, v in vrf_loopback_owners(ip)
+                      if not (require_vrf and prefer_vrf and v != prefer_vrf)]
         remote_vrfs = set()
         for hostname in sorted(all_data):
             data = all_data[hostname]
@@ -2835,7 +2854,7 @@ try:
     # Check if dest IP is local to the fabric (in ANY device's ARP, any VRF).
     # Must check BEFORE error handling — external IPs (8.8.8.8) won't be in
     # any device and that's OK.
-    destination_vrfs = set()
+    destination_vrfs = {v for _, v in vrf_loopback_owners(dest_ip)}
     remote_destination_vrfs = set()
     connected_destination_vrfs = set()
     destination_is_loopback = bool(loopback_owners(dest_ip))
@@ -3893,6 +3912,13 @@ def matches_summary(data, device):
             return False
     return True
 
+def add_vrf_loopback_routes(data):
+    """The kernel does not list the address of a VRF device among the routes of the VRF."""
+    for vrf, addresses in (data.get('vrf_loopbacks') or {}).items():
+        data.setdefault('routes', {}).setdefault(vrf, []).extend(
+            {'prefix': address + '/32', 'nexthop': '', 'interface': '', 'protocol': 'kernel',
+             'metric': '', 'src': address} for address in addresses)
+
 def load_all_data():
     """Read the generation and all its device statuses in one snapshot."""
     try:
@@ -3919,6 +3945,7 @@ def load_all_data():
         except (OSError, ValueError):
             problems[hostname] = 'unavailable'
             continue
+        add_vrf_loopback_routes(data)
         all_data[hostname] = data
         device = expected.get(hostname, {})
         if not matches_summary(data, device):

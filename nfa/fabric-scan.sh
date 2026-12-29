@@ -257,6 +257,8 @@ collect_device_data() {
             echo "__NFA_COLLECTION_ERROR__:LOOPBACKS"
         else
             printf "%s\n" "$_loopback_output" | awk "/inet / {print \$2}"
+            # With the interface: the parser takes those of the VRF devices.
+            /usr/sbin/ip -4 -o addr show scope global 2>/dev/null | awk "{print \$4, \$2}"
         fi
         echo "===NEXTHOPS==="
         _nexthop_output=$(/usr/sbin/ip nexthop show 2>/dev/null)
@@ -572,13 +574,17 @@ for line, members in route_blocks(sections.get('ROUTES', [])):
         entry['nexthop'] = reject
     route_entries.setdefault(current_vrf, []).append(entry)
 
-# Parse LOOPBACK IPs
+# Parse LOOPBACK IPs. The address of a VRF device is a loopback in that VRF;
+# the kernel does not list it among the routes of the VRF.
 loopback_ips = []
+vrf_loopbacks = {}
 for line in sections.get('LOOPBACKS', []):
-    line = line.strip()
+    line, _, interface = line.strip().partition(' ')
     if line and '/' in line:
         ip_part = line.split('/')[0]
-        if ip_part != '127.0.0.1':
+        if interface in vrf_list:
+            vrf_loopbacks.setdefault(interface, []).append(ip_part)
+        elif not interface and ip_part != '127.0.0.1':
             loopback_ips.append(ip_part)
 
 result = {
@@ -588,6 +594,7 @@ result = {
     'bonds': bond_members,
     'routes': route_entries,
     'loopbacks': loopback_ips,
+    'vrf_loopbacks': vrf_loopbacks,
     'lldp': [],  # Skip LLDP for now to keep it simple
     '_collection': {
         'status': 'current',

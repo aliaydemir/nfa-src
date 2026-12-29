@@ -75,6 +75,26 @@ class VrfListTests(unittest.TestCase):
                           "VRF:mgmt", "default via 192.0.2.1 dev eth0"])
 
 
+class VrfLoopbackTests(unittest.TestCase):
+    """The address of a VRF device is on no interface of lo and in no route list."""
+
+    def test_address_of_a_vrf_is_kept_with_its_vrf(self):
+        start = FABRIC_SCAN.index('        echo "===LOOPBACKS==="\n')
+        remote = FABRIC_SCAN[start:FABRIC_SCAN.index('        echo "===NEXTHOPS==="\n', start)]
+        script = ("ip() { case \"$*\" in '-4 addr show lo') printf '%s\\n' '1: lo: <LOOPBACK,UP> mtu 65536' "
+                  "'    inet 127.0.0.1/8 scope host lo' '    inet 10.0.0.1/32 scope global lo' ;; "
+                  "'-4 -o addr show scope global') printf '%s\\n' '1: lo    inet 10.0.0.1/32 scope global lo' "
+                  "'9: vlan10    inet 10.1.1.1/24 scope global vlan10' '12: red    inet 10.0.0.1/32 scope global red' "
+                  "'13: edge    inet 10.7.7.7/32 scope global edge' ;; *) return 2 ;; esac; }\n"
+                  + remote.replace("/usr/sbin/ip", "ip"))
+        lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
+                               check=True).stdout
+        data = scan(RAW + lines)
+        self.assertEqual(data["loopbacks"], ["10.0.0.1"])
+        self.assertEqual(data["vrf_loopbacks"], {"red": ["10.0.0.1"], "edge": ["10.7.7.7"]})
+        self.assertEqual(scan()["vrf_loopbacks"], {})
+
+
 class RouteGatewayTests(unittest.TestCase):
     def test_inet6_gateway_stays_scoped_to_its_interface(self):
         rows = scan("""===NEXTHOPS===

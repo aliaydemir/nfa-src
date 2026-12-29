@@ -465,6 +465,7 @@ trace the network path between any two IPs across the fabric. uses cached fabric
 - **route leaks**: a route whose next hop lies in the destination's VRF is followed inside the fabric, on whichever switch it is, without the external gateway; the header names the leak
 - **same-device detection**: local switching when source and dest are on the same leaf
 - **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
+- **loopbacks**: the loopback address of a switch leads to its owner in VRF default. An address that a VRF has itself (`nv set vrf <name> loopback ip address`) leads to its switch in that VRF, also when both are the same address
 - **ECMP link health**: shows up/down link counts on spine/core layers from LLDP data. A port that the route also uses, but where LLDP is silent, is missing in the path; a warning names it
 - **VRF auto-correct**: if user selects wrong dest VRF, auto-corrects from ARP data
 - **summary header**: source/dest IP, device, VRF, VRF path, hop count

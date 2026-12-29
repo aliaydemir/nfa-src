@@ -451,8 +451,12 @@ class PredictiveAnalyzerTests(unittest.TestCase):
         sig, raw_st, early = score_one(s_storm, "dev-a:swp1s0")
         self.assertEqual(sig.severity, "CRITICAL")
         self.assertGreaterEqual(sig.tier_scores["tier2_ml"], 70.0)
-        self.assertEqual(raw_st, "critical")
+        # "ECN + PFC" is a warning on the PFC/ECN page, only discards are red there
+        self.assertEqual(raw_st, "warning")
         self.assertFalse(early)
+        for sample in (s[-1] for s in s_storm.congestion.values()):
+            sample.signal = "loss"
+        self.assertEqual(score_one(s_storm, "dev-a:swp1s0")[1], "critical")
 
         # 4) Healthy switch + 4 minor non-critical syslog errors -> INFO
         s_log = NFASnapshot(timestamp=now)

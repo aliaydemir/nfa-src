@@ -255,9 +255,10 @@ def _build_raw_status_map(snapshot: Any) -> dict[tuple[str, str], str]:
         sig = str(getattr(latest, "signal", None) or "").strip().lower()
         if sig == "quiet":
             mapping[(FAMILY_CONGESTION, key)] = "ok"
-        elif sig in ("loss", "combined"):
+        elif sig == "loss":
             mapping[(FAMILY_CONGESTION, key)] = "critical"
-        elif sig == "pfc":
+        elif sig in ("pfc", "combined"):
+            # As on the PFC/ECN page: a lossless fabric with traffic pauses and marks
             mapping[(FAMILY_CONGESTION, key)] = "warning"
         elif sig:
             mapping[(FAMILY_CONGESTION, key)] = sig

@@ -387,9 +387,8 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(summary["device_repeats"], {
             "leaf01": {"critical": 0, "warning": 0, "error": 7197, "info": 0},
             "leaf02": {"critical": 0, "warning": 0, "error": 12, "info": 0}})
-        self.assertIn('<div class="sample-note">Not in the sample: 7,209 lines that differ only in their '
-                      "numbers from a line of the sample (it says how many more like it there were) "
-                      "on 2 device(s).", report)
+        self.assertIn('<div class="sample-note">Not in the sample: 7,209 repeats of a line below, '
+                      "which says how many there were, on 2 device(s).", report)
 
     def test_the_counts_are_the_lines_of_the_sample(self):
         with_note, _report, with_export, _root = self.analyze({"leaf01": self.sample(routing_more=7197)})

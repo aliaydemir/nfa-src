@@ -896,6 +896,7 @@
         // Config Scan or a clean deploy of a device clears its scan mark.
         let scanModifiedDevices = new Set();   // from Config Scan or scan cache
         let gitModifiedDevices = new Set();    // from git status scans
+        let gitAnswered = false;
         let modifiedDevices = new Set();       // union of the two (display)
         // Timestamp (ms) of the scan scanModifiedDevices was taken from; tells
         // whether another scan, or a deploy, is newer than these marks.
@@ -1107,7 +1108,9 @@
                     const previousCount = previousUnion.size;
                     gitModifiedDevices = newPendingDevices;
                     rebuildModifiedDevices();
-                    const hasChanges = modifiedDevices.size !== previousCount ||
+                    const firstAnswer = !gitAnswered;
+                    gitAnswered = true;
+                    const hasChanges = firstAnswer || modifiedDevices.size !== previousCount ||
                         ![...modifiedDevices].every(d => previousUnion.has(d));
                     
                     // Update UI if changes detected
@@ -1391,7 +1394,9 @@
             const syncedCount = checkedDevices === null ? '-' :
                 [...checkedDevices].filter(host => listed.has(host) && !modifiedDevices.has(host)).length;
             
-            document.getElementById('pending-changes').textContent = pendingCount;
+            // Neither git nor a Config Scan has answered: 0 would be a guess
+            document.getElementById('pending-changes').textContent =
+                pendingCount || gitAnswered || checkedDevices !== null ? pendingCount : '-';
             // No count from a list that failed to load
             document.getElementById('synced-devices').textContent = deviceListError ? '-' : syncedCount;
 
@@ -1432,6 +1437,7 @@
                     // Update only the git-derived set and re-union: never clear
                     // devices marked modified by a Config Scan / scan cache.
                     gitModifiedDevices = gitPendingDevices;
+                    gitAnswered = true;
                     rebuildModifiedDevices();
                     console.log('[quickGitScan] modifiedDevices:', modifiedDevices.size);
                     

@@ -40,7 +40,7 @@ function scanPage() {
     vm.runInContext(`let totalDeviceCount = 6, lastAutoScanTime = 0, deviceListError = '';
         let devices = { spine: [{ hostname: 'spine1' }, { hostname: 'spine2' }],
             leaf: [{ hostname: 'leaf1' }, { hostname: 'leaf2' }, { hostname: 'leaf3' }, { hostname: 'leaf4' }] };
-        let scanModifiedDevices = new Set(), gitModifiedDevices = new Set(), modifiedDevices = new Set();` +
+        let scanModifiedDevices = new Set(), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;` +
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        // Show the "git status unavailable" banner', '        async function loadDevices()') +
         fragment('        function updateSummaryCards()', '        // Device search/filter functionality') + `
@@ -198,7 +198,7 @@ function listPage(listDevicesReply, scanMarks, gitReply) {
         refreshGroupVarsBanner: async () => new Set(), escapeHtml,
     });
     vm.runInContext(`let devices = {}, totalDeviceCount = 0, deviceListError = '';
-        let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set();
+        let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;
         async function applyScanCache() { checkedDevices = new Set(Object.values(devices).flat().map(d => d.hostname)); rebuildModifiedDevices(); return scanModifiedDevices.size > 0; }` +
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        async function loadDevices()', '        // Cache management functions') +

@@ -505,7 +505,8 @@
             summary = {};
             mixedFwModels = [];
             fwByModel = {};
-            showBanner('warn', 'Collection unavailable — could not load the transceiver inventory.');
+            if (e.message === 'HTTP 404') showBanner('info', 'No transceiver inventory yet.');
+            else showBanner('warn', 'Collection unavailable — could not load the transceiver inventory.');
             cancelPendingRenderChunks();
             document.getElementById('download-csv').disabled = true;
             document.getElementById('last-updated').textContent = '';

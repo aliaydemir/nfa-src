@@ -364,8 +364,7 @@ class LogAnalyzer:
         # Not a marker of its own: the sum of what the collector wrote after
         # the lines it kept (__NFA_LOG_MORE__).
         'REPEATED_LINES': (
-            'lines that differ only in their numbers from a line of the '
-            'sample (it says how many more like it there were)'
+            'repeats of a line below, which says how many there were,'
         ),
     }
 

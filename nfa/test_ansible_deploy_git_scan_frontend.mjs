@@ -36,7 +36,7 @@ function page() {
     vm.runInContext(`let totalDeviceCount = 6, lastAutoScanTime = 0, deviceListError = '';
         let devices = { spine: [{ hostname: 'spine1' }, { hostname: 'spine2' }],
             leaf: [{ hostname: 'leaf1' }, { hostname: 'leaf2' }, { hostname: 'leaf3' }, { hostname: 'leaf4' }] };
-        let scanModifiedDevices = new Set(), gitModifiedDevices = new Set(), modifiedDevices = new Set();` +
+        let scanModifiedDevices = new Set(), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;` +
         fragment('        function rebuildModifiedDevices()', '        // Cache configuration') +
         fragment('        // Show the "git status unavailable" banner', '        async function loadDevices()') +
         fragment('        function updateSummaryCards()', '        // Device search/filter functionality') + `
@@ -68,6 +68,17 @@ for (const scan of ['silentGitScan', 'quickGitScan']) {
         await context[scan]();
         assert.deepEqual(marks(), []);
         assert.equal(elements['git-error-banner'].style.display, 'none');
+        assert.equal(elements['pending-changes'].textContent, 0);
+    });
+
+    test(`${scan}: pending changes are a dash until git or a Config Scan has answered`, async () => {
+        const { context, elements, replies } = page();
+        replies.devices = { success: false, error: GIT_ERROR };
+        await context[scan]();
+        context.updateSummaryCards();
+        assert.equal(elements['pending-changes'].textContent, '-');          // a green 0 beside "Git status unavailable"
+        replies.devices = { success: true, modified_devices: [], count: 0 };
+        await context[scan]();
         assert.equal(elements['pending-changes'].textContent, 0);
     });
 

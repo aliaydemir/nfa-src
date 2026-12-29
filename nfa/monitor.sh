@@ -3735,6 +3735,15 @@ EOF
         echo "=== DUP VNI MAP ==="
         if [ "$_nfa_evpn_vni_status" -eq 0 ]; then
             cat "$_nfa_snapshot_dir/evpn-vni"
+            # Up to Cumulus 5.10 this table has no VLAN column. Without it one
+            # conflict had two rows, one of the VNI and one of the VLAN, and no
+            # port. The MAC table names the VLAN of every local MAC.
+            case "$(head -n 1 "$_nfa_snapshot_dir/evpn-vni")" in
+                ""|*" VLAN "*) ;;
+                *) _nfa_run_bounded sudo vtysh -c "show evpn mac vni all" 2>/dev/null | awk '\''
+                    $1 == "VNI" { vni = $2 }
+                    $2 == "local" && $(NF - 1) ~ /^[1-9][0-9]*$/ && !seen[vni, $(NF - 1)]++ { print vni, "L2 - - - - -", $(NF - 1) }'\'' ;;
+            esac
             echo "__NFA_DUP_COVERAGE__:VNI_MAP:OK"
         else
             echo "__NFA_DUP_COVERAGE__:VNI_MAP:ERROR"

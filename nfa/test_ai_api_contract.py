@@ -46,6 +46,19 @@ def load_symbols(*names):
 
 
 class AskAiApiContractTest(unittest.TestCase):
+    def test_a_port_that_the_link_makes_critical_is_critical_for_ask_ai(self):
+        # The record of a run names the grade of the frames "grade" and the whole one "effective_grade"
+        ns = load_symbols("_load_json_file", "_load_ber_current_stats", "build_ber_context")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "leaf-01.json").write_text(json.dumps({"current": {
+                "leaf-01:swp1": {"grade": "excellent", "effective_grade": "critical", "raw_ber": 3e-5},
+                "leaf-01:swp2": {"grade": "excellent", "effective_grade": "excellent"},
+                "leaf-01:swp3": {"grade": "unknown", "effective_grade": "good", "sample_status": "insufficient_traffic"}}}))
+            ns.update(os=os, _mr_path=lambda *parts: folder, _capped_shard_filter=lambda hosts, name: (hosts, ""))
+            lines = ns["build_ber_context"]().splitlines()[1:]
+        self.assertEqual([(line.split(":")[1], line.split(" grade=")[1].split()[0]) for line in lines],
+                         [("swp1", "critical"), ("swp3", "good"), ("swp2", "excellent")])
+
     def test_current_pipeline_with_unavailable_devices_is_reportable(self):
         ns = load_symbols(
             "_max_collection_age_seconds",

@@ -2919,6 +2919,11 @@ def _load_ber_current_stats(hosts=None):
         payload = _load_json_file(os.path.join(shard_dir, name)) or {}
         current = payload.get('current')
         if isinstance(current, dict):
+            # "grade" is that of the frames alone; the whole one, with what
+            # the link itself measures, has another name in these records
+            for record in current.values():
+                if isinstance(record, dict) and record.get('effective_grade'):
+                    record.setdefault('status', record['effective_grade'])
             stats.update(current)
     return stats
 

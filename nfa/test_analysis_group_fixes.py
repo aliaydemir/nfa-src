@@ -10,11 +10,16 @@ failure, and empty states that read as "healthy".
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
+import textwrap
+import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nfa"))
@@ -237,10 +242,30 @@ class HardwareMemoryTests(unittest.TestCase):
 
 class DiscoveryProbeTests(unittest.TestCase):
     def test_ssh_port_probe_finishes_the_identification_exchange(self):
-        # A bare connect/close is logged by sshd as an error on every switch.
+        """A bare connect/close is logged by sshd as an error on every switch,
+        and so was a probe that did not wait for the banner of a busy one."""
         source = (ROOT / "html/provision-api.sh").read_text(encoding="utf-8")
-        self.assertEqual(source.count("conn.sendall(b'SSH-2.0-NFA_probe\\r\\n')"), 2)
-        self.assertNotRegex(source, r"with socket\.create_connection\(\(ip, 22\), timeout=0\.75\):\n")
+        for name in ("tcp_one", "tcp22_one"):
+            for delay in (0, 1.2):
+                with self.subTest(probe=name, delay=delay), socket.create_server(("127.0.0.1", 0)) as server:
+                    heard = []
+
+                    def sshd():
+                        conn, _ = server.accept()
+                        with conn:
+                            time.sleep(delay)
+                            conn.sendall(b"SSH-2.0-OpenSSH_9.2\r\n")
+                            conn.settimeout(5)
+                            heard.append(conn.recv(256))
+                    thread = threading.Thread(target=sshd)
+                    thread.start()
+                    start = source.index("    def %s(ip):\n" % name)
+                    scope = {"socket": mock.Mock(create_connection=lambda _where, timeout: socket.create_connection(
+                        server.getsockname(), timeout=timeout))}
+                    exec(textwrap.dedent(re.match(r"    def .*\n(?:(?: {8}.*)?\n)+", source[start:])[0]), scope)
+                    self.assertEqual(scope[name]("192.0.2.1"), ("192.0.2.1", True))
+                    thread.join(10)
+                    self.assertEqual(heard, [b"SSH-2.0-NFA_probe\r\n"])
 
 
 class PageExportAndEmptyStateTests(unittest.TestCase):

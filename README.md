@@ -3069,6 +3069,24 @@ What the reports say differently after the first scan, on a network that has not
   versions fails on a new switch that comes with Cumulus Linux 5.7 or older:
   open **Provision → ZTP**, press **Apply to Script** and **Save** once.
 
+### NFA 0.1.85 upgrade notes
+
+What reports and messages say differently on a network that has not changed:
+
+- **Optical**: a Warning or Critical grade ends when the reading that gave it is
+  0.5 dB, 3 °C or 3 % of the bias current inside its limit. A module at a limit
+  passed it both ways all day, each time with a message. A module that is just
+  inside its limit during the update can send one more "Recovered" and "Warning".
+- **BER**: a port whose bit error rate could not be read in one scan keeps the
+  last reading for that scan.
+- **Predictive**: a bit error rate that climbs for hours counts also when NFA
+  scans every ten minutes, from two hours after the update on. The history held
+  too short a time for it.
+- **Ask-AI**: the hourly report is told by name which switch, cable, neighbor or
+  module is in trouble. In a fabric with much RoCE traffic it hears of real
+  events again: ECN marks and pause frames had filled its timeline. It is
+  written anew less often, because an event that is a day old is no change.
+
 ## [06] dependency management
 
 `install.sh` checks and installs nginx, fcgiwrap, ISC DHCP components and the

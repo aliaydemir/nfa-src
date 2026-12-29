@@ -4230,6 +4230,7 @@ def matches_summary(data, device):
 
 def read_snapshot():
     entries = []
+    owners = []     # switches that have the searched address themselves
     svi_locations = set()
     warnings = []
     candidate_file_count = 0
@@ -4284,6 +4285,18 @@ def read_snapshot():
                 if collection_status in {'stale', 'unavailable'}:
                     warnings.append(f"{filename}: snapshot status is {collection_status}")
 
+            snapshot_status = 'mismatched' if mismatch else ''
+            for metadata in (collection, summary_devices.get(hostname)):
+                if isinstance(metadata, dict) and metadata.get('status') in ('stale', 'unavailable'):
+                    snapshot_status = metadata['status']
+                    break
+
+            if table_type == 'arp' and is_full_ip:
+                owners += [{'device': hostname, 'interface': own.get('interface'), 'vrf': own.get('vrf'),
+                            **({'snapshot_status': snapshot_status} if snapshot_status else {})}
+                           for own in data.get('addresses') or []
+                           if isinstance(own, dict) and own.get('ip') == search]
+
             if table_type not in data:
                 warnings.append(f"{filename}: snapshot is missing {table_type}")
                 continue
@@ -4295,11 +4308,6 @@ def read_snapshot():
             skipped_entries = 0
             # Use this same scan's ARP observation before applying the
             # global row limit. The browser cannot rank an omitted SVI.
-            snapshot_status = 'mismatched' if mismatch else ''
-            for metadata in (collection, summary_devices.get(hostname)):
-                if isinstance(metadata, dict) and metadata.get('status') in ('stale', 'unavailable'):
-                    snapshot_status = metadata['status']
-                    break
             if exact_mac and not snapshot_status and isinstance(data.get('arp'), list):
                 for arp in data['arp']:
                     if (not isinstance(arp, dict) or str(arp.get('mac')).lower() != search
@@ -4354,7 +4362,7 @@ def read_snapshot():
             warnings.append(f"{filename}: {exc}")
             failed_devices.add(hostname)
     return (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations)
+            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations, owners)
 
 try:
     if not os.path.exists(tables_dir):
@@ -4374,7 +4382,7 @@ try:
     else:
         raise RuntimeError("Fabric Scan changed during search. Retry after collection finishes.")
     (entries, warnings, candidate_file_count, processed_device_count,
-            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations) = snapshot
+            summary_devices, snapshot_hostnames, failed_devices, scan_time, svi_locations, owners) = snapshot
 
     for hostname, device in summary_devices.items():
         status = device.get('status', 'unknown')
@@ -4427,6 +4435,7 @@ try:
     print(json.dumps({
         "success": True,
         "entries": returned,
+        "owners": owners,
         "total": len(entries),
         "returned_total": len(returned),
         "limit": limit,

@@ -385,6 +385,23 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertFalse(result["egress_resolved"])
                     self.assertNotIn("path", result)
 
+    def test_an_address_of_a_switch_names_the_switch(self):
+        gateway = {"ip": "10.1.2.254", "interface": "vlan20-v0", "vrf": "red"}
+        with Fabric() as f:
+            for name in ("leaf-01", "leaf-02"):
+                f.write(name, {**f.read(name), "addresses": [
+                    {"ip": LOOPBACKS[name], "interface": "lo", "vrf": "default"}, gateway]})
+            self.assertEqual(f.run("search_cached_tables", "arp", LOOPBACKS["leaf-02"])["owners"],
+                             [{"device": "leaf-02", "interface": "lo", "vrf": "default"}])
+            self.assertEqual([own["device"] for own in f.run("search_cached_tables", "arp", "10.1.2.254")["owners"]],
+                             ["leaf-01", "leaf-02"])
+            for query in ("10.1.2.25", "10.1.2", "leaf-01"):
+                self.assertEqual(f.run("search_cached_tables", "arp", query)["owners"], [])
+            old = f.read("leaf-01")
+            f.write("leaf-01", {**old, "_collection": {**old.get("_collection", {}), "status": "stale"}})
+            self.assertEqual([own.get("snapshot_status") for own in f.run("search_cached_tables", "arp", "10.1.2.254")["owners"]],
+                             ["stale", None])
+
     def test_negative_neighbors_without_mac_survive_scan_and_block_local_delivery(self):
         with Fabric() as f:
             target = "10.1.2.10"

@@ -257,7 +257,7 @@ collect_device_data() {
             echo "__NFA_COLLECTION_ERROR__:LOOPBACKS"
         else
             printf "%s\n" "$_loopback_output" | awk "/inet / {print \$2}"
-            # With the interface: the parser takes those of the VRF devices.
+            # With the interface: every address of the switch itself.
             /usr/sbin/ip -4 -o addr show scope global 2>/dev/null | awk "{print \$4, \$2}"
         fi
         echo "===NEXTHOPS==="
@@ -578,10 +578,14 @@ for line, members in route_blocks(sections.get('ROUTES', [])):
 # the kernel does not list it among the routes of the VRF.
 loopback_ips = []
 vrf_loopbacks = {}
+addresses = []
 for line in sections.get('LOOPBACKS', []):
     line, _, interface = line.strip().partition(' ')
     if line and '/' in line:
         ip_part = line.split('/')[0]
+        if interface:
+            addresses.append({'ip': ip_part, 'interface': interface, 'vrf': (
+                interface if interface in vrf_list else iface_vrf.get(interface, 'default'))})
         if interface in vrf_list:
             vrf_loopbacks.setdefault(interface, []).append(ip_part)
         elif not interface and ip_part != '127.0.0.1':
@@ -595,6 +599,7 @@ result = {
     'routes': route_entries,
     'loopbacks': loopback_ips,
     'vrf_loopbacks': vrf_loopbacks,
+    'addresses': addresses,
     'lldp': [],  # Skip LLDP for now to keep it simple
     '_collection': {
         'status': 'current',

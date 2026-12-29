@@ -85,11 +85,18 @@ class VrfLoopbackTests(unittest.TestCase):
                   "'    inet 127.0.0.1/8 scope host lo' '    inet 10.0.0.1/32 scope global lo' ;; "
                   "'-4 -o addr show scope global') printf '%s\\n' '1: lo    inet 10.0.0.1/32 scope global lo' "
                   "'9: vlan10    inet 10.1.1.1/24 scope global vlan10' '12: red    inet 10.0.0.1/32 scope global red' "
+                  "'10: vlan10-v0    inet 10.1.1.254/24 metric 1024 scope global vlan10-v0' "
+                  "'11: swp31    inet 10.254.1.8/31 scope global swp31' "
                   "'13: edge    inet 10.7.7.7/32 scope global edge' ;; *) return 2 ;; esac; }\n"
                   + remote.replace("/usr/sbin/ip", "ip"))
         lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
                                check=True).stdout
-        data = scan(RAW + lines)
+        data = scan((RAW + lines).replace("vlan10 red\n", "vlan10 red\nvlan10-v0 red\n"))
+        # The Search page names the switch behind each of its own addresses
+        self.assertEqual([(own["ip"], own["interface"], own["vrf"]) for own in data["addresses"]], [
+            ("10.0.0.1", "lo", "default"), ("10.1.1.1", "vlan10", "red"), ("10.0.0.1", "red", "red"),
+            ("10.1.1.254", "vlan10-v0", "red"), ("10.254.1.8", "swp31", "default"), ("10.7.7.7", "edge", "edge")])
+        self.assertEqual(scan()["addresses"], [])
         self.assertEqual(data["loopbacks"], ["10.0.0.1"])
         self.assertEqual(data["vrf_loopbacks"], {"red": ["10.0.0.1"], "edge": ["10.7.7.7"]})
         self.assertEqual(scan()["vrf_loopbacks"], {})

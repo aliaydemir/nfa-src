@@ -170,3 +170,23 @@ test('subnet lookup leads with current local ARP, retaining other devices and VR
         assert.match(text, /leaf-02 .*leaf-04 .*leaf-01 \(remote\).*leaf-03 \(stale\)/);
     }
 });
+
+test('an address of a switch itself is named first, a shared gateway as one line', async () => {
+    const found = owners => search(ip, { response: action => (action === 'search-cached-arp' ? { owners } : {}) });
+    assert.match(await found([{ device: 'spine-01', interface: 'lo', vrf: 'default' }]),
+        /Switch Address 10\.1\.2\.10 → spine-01 , lo default/);
+    const shared = await found([1, 2, 3, 4, 5, 6, 7].map(number => ({
+        device: `leaf-0${number}`, interface: 'vlan20-v0', vrf: 'red' })));
+    assert.match(shared, /→ leaf-01, leaf-02, leaf-03, leaf-04, leaf-05 and 2 more , vlan20-v0 red/);
+    assert.equal(shared.match(/→/g).length, 1);
+    // The same loopback address in three VRFs of one switch
+    const several = await found([['lo', 'default'], ['red', 'red'], ['blue', 'blue']].map(([port, vrf]) => ({
+        device: 'leaf-01', interface: port, vrf })));
+    assert.equal(several.match(/→/g).length, 3);
+    assert.doesNotMatch(several, /No results found/);
+    assert.match(await found([{ device: 'leaf-01', interface: 'lo', vrf: 'default', snapshot_status: 'stale' },
+        { device: 'leaf-02', interface: 'lo', vrf: 'default' }]), /→ leaf-02, leaf-01 \(stale\) , lo default/);
+    const none = await found([]);
+    assert.doesNotMatch(none, /Switch Address/);
+    assert.match(none, /No results found/);
+});

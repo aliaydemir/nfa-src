@@ -1560,7 +1560,29 @@
                 
                 let html = renderDataWarnings(macData, arpData, { warnings: crossRefWarnings });
                 let displayedRows = 0;
-                
+
+                // An address of the switches themselves. A gateway that many
+                // of them share is one line.
+                const owners = arpData.success && Array.isArray(arpData.owners) ? arpData.owners : [];
+                if (owners.length > 0) {
+                    const places = new Map();
+                    owners.sort((a, b) => Number(!!a.snapshot_status) - Number(!!b.snapshot_status)).forEach(own => {
+                        const key = JSON.stringify([own.interface || '-', own.vrf || 'default']);
+                        if (!places.has(key)) places.set(key, []);
+                        places.get(key).push(own.device + (own.snapshot_status ? ' (' + own.snapshot_status + ')' : ''));
+                    });
+                    html += '<div style="margin-bottom: 12px; padding: 10px 15px; background: linear-gradient(90deg, #2d4a1c, #1e1e1e); border-left: 3px solid #76b900; border-radius: 4px;">';
+                    html += '<div style="color: #76b900; font-weight: 600; margin-bottom: 8px;">Switch Address</div>';
+                    places.forEach((devices, key) => {
+                        const [port, vrf] = JSON.parse(key);
+                        const shown = devices.slice(0, 5).join(', ') + (devices.length > 5 ? ' and ' + (devices.length - 5) + ' more' : '');
+                        html += '<div style="margin: 3px 0;"><span class="ip">' + escapeHtml(searchTerm) + '</span> <span style="color: #888;">→</span> ' +
+                            '<span class="device" title="' + escapeHtml(devices.join(', ')) + '">' + escapeHtml(shown) + '</span>, ' + escapeHtml(port) +
+                            ' <span class="badge ' + getVrfBadgeClass(vrf) + '">' + escapeHtml(vrf) + '</span></div>';
+                    });
+                    html += '</div>';
+                }
+
                 // Cross-reference summary - show only unique IP ↔ MAC pairs
                 if (crossRefInfo.length > 0) {
                     // Deduplicate - only show unique IP ↔ MAC mappings
@@ -1805,7 +1827,7 @@
                             html += '<div class="best-match-container" style="margin-bottom: 15px; padding: 12px 16px; background: linear-gradient(90deg, #3d3a1c, #1e1e1e); border-left: 3px solid #f0ad4e; border-radius: 4px;">';
                             html += '<div style="color: #f0ad4e; font-weight: 600; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">';
                             html += '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>';
-                            html += (directMatchTotal > 0
+                            html += (directMatchTotal > 0 || owners.length > 0
                                 ? 'Best matching route(s) for <span class="ip">' + escapeHtml(searchTerm) + '</span>:'
                                 : 'No exact MAC/ARP match for <span class="ip">' + escapeHtml(searchTerm) + '</span>. Showing best matching route(s):');
                             html += '</div>';
@@ -1898,7 +1920,7 @@
                     }
                 }
                 
-                if (directMatchTotal === 0 && crossRefInfo.length === 0 && !hasRouteBestMatch) {
+                if (directMatchTotal === 0 && crossRefInfo.length === 0 && !hasRouteBestMatch && owners.length === 0) {
                     html += '<div class="status-message">No results found for "' + escapeHtml(searchTerm) + '"</div>';
                 } else if (directMatchTotal > 0 || crossRefInfo.length > 0) {
                     let summaryText = directMatchTotal + ' direct API match' + (directMatchTotal === 1 ? '' : 'es') + ' found';

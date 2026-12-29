@@ -366,6 +366,8 @@ access via web UI: `http://<server>/search.html`
 
 ### global search
 - search IP or MAC across **all devices** at once
+- **switch address**: an address of a switch itself (loopback, SVI, virtual
+  gateway, routed port, management) is named first, with switch, interface and VRF
 - **cross-reference**: IP → finds associated MAC, MAC → finds associated IP
 - **bond expansion**: shows physical ports for bond interfaces
 - **vxlan filtering**: excludes vxlan interfaces for real physical data

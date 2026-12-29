@@ -6109,6 +6109,32 @@ def run_audit_dispatch(target, pack, devices, cookie, max_devices=60, pool=6,
     return targets, results
 
 
+def _series_names(series):
+    """Switch and port of each series, and what else tells one from the next (lane, tc, state, ...)."""
+    metrics = [r.get('metric') or {} for r in series]
+    same = {'net_host_name', 'instance', 'swp', 'interface', 'job', 'exported_job', 'source',
+            'service_name', 'deployment_environment'}
+    if len({m.get('__name__') for m in metrics}) < 2:
+        same.add('__name__')
+    names = []
+    for m in metrics:
+        host = m.get('net_host_name') or m.get('instance') or ''
+        iface = m.get('swp') or m.get('interface') or ''
+        more = ', '.join(f'{key}="{value}"' for key, value in sorted(m.items())
+                         if key not in same and not key.startswith('otel_scope_'))
+        names.append(f"{host} {iface}" + (f" {{{more}}}" if more else ''))
+    return names
+
+
+def _promql_range_parts(spec):
+    """Query, range and step of [PROMQLRANGE: <PromQL> | <range> | <step>].
+
+    The query may hold "|" itself: net_host_name=~"leaf-01|leaf-02"."""
+    query, window, step = re.fullmatch(
+        r"""(.*?)(?:\|([^|"'(){}\[\]]*))?(?:\|([^|"'(){}\[\]]*))?""", spec.strip(), re.DOTALL).groups()
+    return query.strip(), (window or '').strip() or '15m', (step or '').strip() or '60s'
+
+
 def run_promql(query, cookie, max_rows=60):
     """Live streaming-telemetry query via fabric-api.sh prometheus-query (read-only).
     Returns (ok, text). Degrades gracefully when telemetry/Prometheus is unavailable."""
@@ -6135,13 +6161,14 @@ def run_promql(query, cookie, max_rows=60):
         if not d.get('success'):
             return False, (d.get('error') or 'query failed')
         res = ((d.get('data') or {}).get('result')) or []
+        if (d.get('data') or {}).get('resultType') in ('scalar', 'string'):
+            return True, f"  = {res[1]}"  # one value without a series: [time, "5"]
         rows = []
-        for r in res[:max_rows]:
-            m = r.get('metric', {}) or {}
-            host = m.get('net_host_name') or m.get('instance') or ''
-            iface = m.get('swp') or m.get('interface') or ''
+        for name, r in zip(_series_names(res[:max_rows]), res):
             val = (r.get('value') or [None, ''])[1]
-            rows.append(f"  {host} {iface} = {val}")
+            rows.append(f"  {name} = {val}")
+        if len(res) > max_rows:
+            rows.append(f"  ({len(res) - max_rows} more of {len(res)} series are not shown: use topk() or a label filter)")
         return True, ('\n'.join(rows) if rows else '(no series matched)')
     except subprocess.TimeoutExpired:
         return False, 'promql timed out'
@@ -6219,10 +6246,7 @@ def run_promql_range(query, rng, step, cookie, max_series=30):
             return False, (d.get('error') or 'range query failed')
         res = ((d.get('data') or {}).get('result')) or []
         rows = []
-        for r in res[:max_series]:
-            m = r.get('metric', {}) or {}
-            host = m.get('net_host_name') or m.get('instance') or ''
-            iface = m.get('swp') or m.get('interface') or ''
+        for name, r in zip(_series_names(res[:max_series]), res):
             try:
                 vals = [float(v[1]) for v in (r.get('values') or []) if v and v[1] not in ('NaN', None)]
             except Exception:
@@ -6230,8 +6254,10 @@ def run_promql_range(query, rng, step, cookie, max_series=30):
             if not vals:
                 continue
             arrow = '^' if vals[-1] > vals[0] else ('v' if vals[-1] < vals[0] else '=')
-            rows.append(f"  {host} {iface}: first={vals[0]:.3g} min={min(vals):.3g} "
+            rows.append(f"  {name}: first={vals[0]:.3g} min={min(vals):.3g} "
                         f"max={max(vals):.3g} last={vals[-1]:.3g} {arrow}")
+        if len(res) > max_series:
+            rows.append(f"  ({len(res) - max_series} more of {len(res)} series are not shown: use topk() or a label filter)")
         return True, ('\n'.join(rows) if rows else '(no series matched)')
     except subprocess.TimeoutExpired:
         return False, 'range query timed out'
@@ -7819,7 +7845,7 @@ def action_chat():
                 lines.append(f"--- {h} [{'OK' if ok else 'FAIL'}] ---\n{out}")
             results.append('\n'.join(lines))
         # Live telemetry (PromQL) queries
-        for q in promqls[:2]:
+        for q in promqls[:MAX_TOOLS_PER_ROUND]:
             if (round_tools >= MAX_TOOLS_PER_ROUND or total_tools >= MAX_TOTAL_TOOLS
                     or promql_used >= MAX_PROMQL or time.monotonic() > deadline
                     or _job_cancelled()):
@@ -7832,15 +7858,12 @@ def action_chat():
             tools_used.append({'promql': q, 'ok': ok})
             results.append(f"[PROMQL: {q}]\n{out}")
         # Live telemetry trend (PromQL range)
-        for spec in promranges[:2]:
+        for spec in promranges[:MAX_TOOLS_PER_ROUND]:
             if (round_tools >= MAX_TOOLS_PER_ROUND or total_tools >= MAX_TOTAL_TOOLS
                     or promql_used >= MAX_PROMQL or time.monotonic() > deadline
                     or _job_cancelled()):
                 break
-            parts = [p.strip() for p in spec.split('|')]
-            q = parts[0] if parts else ''
-            rng = parts[1] if len(parts) > 1 else '15m'
-            step = parts[2] if len(parts) > 2 else '60s'
+            q, rng, step = _promql_range_parts(spec)
             total_tools += 1
             round_tools += 1
             ok, out = run_promql_range(q, rng, step, cookie)
@@ -7848,7 +7871,7 @@ def action_chat():
             tools_used.append({'promqlrange': q, 'range': rng, 'ok': ok})
             results.append(f"[PROMQLRANGE: {q} | {rng} | {step}]\n{out}")
         # Path discovery (graph-based tracepath)
-        for src, dst, path_vrf in paths[:2]:
+        for src, dst, path_vrf in paths[:MAX_TOOLS_PER_ROUND]:
             if (round_tools >= MAX_TOOLS_PER_ROUND or total_tools >= MAX_TOTAL_TOOLS
                     or time.monotonic() > deadline or _job_cancelled()):
                 break
@@ -8024,7 +8047,19 @@ def action_chat():
                 'devices': 0,
                 'ok': False,
             })
-            results.append("[TOOL LIMIT] No more tool calls are available for this request.")
+            spent = ((promqls or promranges) and promql_used >= MAX_PROMQL
+                     or runalls and dispatches_used >= MAX_DISPATCHES
+                     or searches and searches_used >= MAX_SEARCH
+                     or diffs and diffs_used >= MAX_DIFF)
+            if (total_tools >= MAX_TOTAL_TOOLS or _round + 1 >= MAX_ROUNDS
+                    or deadline - time.monotonic() < FINALIZE_RESERVE_SECONDS):
+                results.append("[TOOL LIMIT] No more tool calls are available for this request.")
+            elif spent and round_tools < MAX_TOOLS_PER_ROUND:
+                results.append("[TOOL LIMIT] No more tool calls of this kind are available for this request.")
+            else:
+                results.append(
+                    f"[TOOL LIMIT] {round_requested - round_tools} of these requests did not run: at most "
+                    f"{MAX_TOOLS_PER_ROUND} per turn. Ask for them again if you still need them.")
         elif not results:
             # Defensive fallback: reaching here means a parsed tool request did
             # not produce any observation even though it consumed a slot.

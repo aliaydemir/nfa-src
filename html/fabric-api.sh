@@ -12697,6 +12697,13 @@ try:
             print(json.dumps({'success': True, 'data': result.get('data', {})}))
         else:
             print(json.dumps({'success': False, 'error': result.get('error', 'Query failed')}))
+except urllib.error.HTTPError as e:
+    # What is wrong with the query stands in the answer of Prometheus.
+    try:
+        error = json.loads(e.read().decode()).get('error')
+    except Exception:
+        error = None
+    print(json.dumps({'success': False, 'error': error or f'Prometheus answered HTTP {e.code}'}))
 except urllib.error.URLError as e:
     print(json.dumps({'success': False, 'error': f'Connection error: {str(e)}'}))
 except Exception as e:
@@ -12787,6 +12794,13 @@ try:
             print(json.dumps({'success': True, 'data': result.get('data', {})}))
         else:
             print(json.dumps({'success': False, 'error': result.get('error', 'Query failed')}))
+except urllib.error.HTTPError as e:
+    # What is wrong with the query stands in the answer of Prometheus.
+    try:
+        error = json.loads(e.read().decode()).get('error')
+    except Exception:
+        error = None
+    print(json.dumps({'success': False, 'error': error or f'Prometheus answered HTTP {e.code}'}))
 except urllib.error.URLError as e:
     print(json.dumps({'success': False, 'error': f'Connection error: {str(e)}'}))
 except Exception as e:

@@ -137,8 +137,28 @@ class SuppressCommandTests(unittest.TestCase):
                 fields, error = parse("leaf-01 %s swp1 flapped ttl=2d because planned work" % written)
                 self.assertEqual((error, fields["scope"], fields["category"], fields["description_match"], fields["reason"]),
                                  ("", "leaf-01", "BGP", "swp1 flapped", "planned work"))
+        for written in ("leaf-01 [BGP]", "* [bgp] ttl=2d because planned work"):  # nearly every finding holds a b, a g or a p
+            with self.subTest(written=written):
+                fields, error = parse(written)
+                self.assertIsNone(fields)
+                self.assertIn("a non-empty description regex is required", error)
+        self.assertEqual(parse("leaf-01 BGP")[0]["description_match"], "BGP")
         fields, _error = parse("* [0-9]+ sessions down")  # a pattern stays one
         self.assertEqual((fields["category"], fields["description_match"]), ("*", "[0-9]+ sessions down"))
+
+    def test_a_category_that_does_not_exist_is_no_pattern(self):
+        ns = load_symbols("_parse_suppress_command", "FINDING_CATEGORIES",
+                          "SUPPRESSION_DEFAULT_TTL_SECONDS", "SUPPRESSION_MAX_TTL_SECONDS")
+        # As a pattern "[LOG]" is one letter: it hid nearly every finding of the switch.
+        for word in ("[LOG]", "[OPTICS]", "[BGP,EVPN]", "[link state]"):
+            for rest in ("", " swp1 flapped"):
+                with self.subTest(word=word, rest=rest):
+                    fields, error = ns["_parse_suppress_command"]("leaf-01 " + word + rest)
+                    self.assertIsNone(fields)
+                    self.assertIn("unknown category " + word + "; the categories are BGP, ", error)
+        for pattern in ("[a-z]+ is down", "[Ss]wp1 flapped", "swp[12] flapped"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(ns["_parse_suppress_command"]("leaf-01 " + pattern)[0]["description_match"], pattern)
 
 
 if __name__ == "__main__":

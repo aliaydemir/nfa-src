@@ -3598,10 +3598,14 @@ def _parse_suppress_command(text):
     rest = parts[1].strip()
     category = '*'
     head = rest.split(None, 1)
-    # "[BGP]", too: the usage line has the brackets, and as a pattern they match nothing.
-    if len(head) == 2 and head[0].strip('[]').upper() in FINDING_CATEGORIES:
+    # "[BGP]", too: the usage line has the brackets. As a pattern they match any one of
+    # these letters, so without a description they would silence nearly everything.
+    if head[0].strip('[]').upper() in FINDING_CATEGORIES and (len(head) == 2 or head[0][0] == '['):
         category = head[0].strip('[]').upper()
-        rest = head[1].strip()
+        rest = head[1].strip() if len(head) == 2 else ''
+    elif re.match(r'\[[A-Za-z_/, -]+\](\s|$)', rest):
+        return None, ('unknown category ' + rest[:rest.index(']') + 1] + '; the categories are '
+                      + ', '.join(FINDING_CATEGORIES) + '; ' + usage)
     pattern = rest[:300]
     if not pattern:
         # A blank match pattern would silently mute every finding in scope.

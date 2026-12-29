@@ -44,6 +44,37 @@ def payload_for(priority):
     }
 
 
+class PortWideEcnMarksTests(unittest.TestCase):
+    """Cumulus Linux 5.7 to 5.9: no "ecn-marked-frames" per queue, only a count of the port."""
+
+    def payload(self, marks, frames, queue=None):
+        egress = {"tx-frames": frames, "tx-bytes": 0, "tx-uc-buffer-discards": 0, "wred-discards": 0}
+        if queue is not None:
+            egress["ecn-marked-frames"] = queue
+        return {"egress-queue-stats": {"3": egress},
+                "pfc-stats": {"3": {"rx-pause-frames": 0, "tx-pause-frames": 0}},
+                "port-stats": {"ECN Marked Packets": {"receive": "n/a", "transmit": marks},
+                               "Pause Frames": {"receive": 0, "transmit": 0}}}
+
+    def record(self, before, after):
+        counters = [analyzer.extract_counters(self.payload(*sample), "3") for sample in (before, after)]
+        previous = {"counters": counters[0], "timestamp": 1000.0}
+        return analyzer.build_port_record("leaf-01", "swp1", counters[1], previous, 1600.0)
+
+    def test_marks_of_the_port_are_seen(self):
+        record = self.record((1000, 50000), (6000, 150000))
+        self.assertEqual((record["signal"], record["deltas"]["ecn_marked_frames"], record["ecn_share_percent"]),
+                         ("ecn", 5000, 5.0))
+        # Marks of other classes, too: no share of more than everything.
+        record = self.record((1000, 50000), (6000, 50100))
+        self.assertEqual((record["signal"], record["ecn_share_percent"]), ("ecn", None))
+
+    def test_the_count_of_the_queue_wins(self):
+        record = self.record((1000, 50000, 0), (6000, 150000, 0))
+        self.assertEqual((record["signal"], record["deltas"]["ecn_marked_frames"]), ("quiet", 0))
+        self.assertIsNone(analyzer.extract_counters(self.payload(5000, 1, "unknown"), "3")["ecn_marked_frames"])
+
+
 class ConfiguredPriorityTests(unittest.TestCase):
     def test_defaults_to_three_when_unset(self):
         with mock.patch.dict(os.environ, {}, clear=False):

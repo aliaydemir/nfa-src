@@ -458,6 +458,12 @@ def extract_counters(
         group = groups[group_name]
         if group is not None:
             result[name] = _counter_number(group.get(field))
+    if groups["egress-queue-stats"] is not None and "ecn-marked-frames" not in groups["egress-queue-stats"]:
+        # Until Cumulus Linux 5.9 the marks are counted for the whole port only.
+        ports = _find_group(payload, "port-stats")
+        marks = ports.get("ECN Marked Packets") if isinstance(ports, Mapping) else None
+        if isinstance(marks, Mapping):
+            result["ecn_marked_frames"] = _counter_number(marks.get("transmit"))
     return result
 
 
@@ -557,6 +563,7 @@ def build_port_record(
     ecn_share = (
         ecn_delta / tx_delta * 100.0
         if ecn_delta is not None and tx_delta is not None and tx_delta > 0
+        and ecn_delta <= tx_delta
         and same_window("ecn_marked_frames", "tx_frames")
         else None
     )

@@ -288,7 +288,8 @@ is now in the group `www-data`, and a shell that was open before is not.
 The report distinguishes quiet, ECN, PFC, combined ECN+PFC, discard,
 baseline, reset, missing-data, and collection-failure states. It includes a
 Metric Guide, device/status/text filters, clickable summary filters, sortable
-columns, and CSV export of the visible rows.
+columns, and CSV export of the visible rows. Until Cumulus Linux 5.9 a switch
+counts ECN marks for the whole port, not per queue; the report shows that count.
 
 ## [02a] EVPN multi-homing analysis
 

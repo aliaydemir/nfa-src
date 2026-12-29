@@ -136,7 +136,9 @@ class LogAnalyzer:
                 r'\b(kernel panic|segmentation fault|out of memory|disk full)\b',
                 # Network-specific critical patterns
                 r'\b(bgp.*down|ospf.*down|routing.*failed|switching.*failed)\b',
-                r'\b(mlag.*failed|clag.*conflict|spanning.*tree.*blocked)\b',
+                # clagd also says when a conflict is over or of no account
+                r'\b(mlag.*failed|clag.*conflict(?! (?:cleared|ignored))|spanning.*tree.*blocked)\b',
+                r'\bpeer switch is no longer active\b',
                 r'\b(switchd.*died|nvued.*crashed|frr.*stopped)\b',
                 r'\b(hardware.*fault|transceiver.*failed|port.*failed)\b',
             ],
@@ -149,6 +151,7 @@ class LogAnalyzer:
                 r'\b(bgp.*flap|neighbor.*timeout|routing.*convergence)\b',
                 r'\b(stp.*topology.*change|vlan.*inconsistent)\b',
                 r'\b(mlag.*mismatch|bond.*degraded|link.*unstable)\b',
+                r'\b(no longer dual connected|backup connection lost)\b',
                 r'\b(high.*utilization|buffer.*full|queue.*overflow)\b',
                 r'\b(authentication.*failed|permission.*denied)\b',
             ],

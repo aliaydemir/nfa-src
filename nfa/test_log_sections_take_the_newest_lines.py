@@ -195,7 +195,7 @@ class NewestLinesTests(unittest.TestCase):
     def test_each_daemon_section_holds_its_newest_lines(self):
         cases = (("switchd", "SWITCHD_LOGS", "switchd[900]: port swp%d link down event %d"),
                  ("mstpd", "MSTPD_STP_LOGS", "mstpd[700]: port swp%d state change %d"),
-                 ("clagd", "CLAGD_MLAG_LOGS", "clagd[800]: PEER bond%d backup check %d"),
+                 ("clagd", "CLAGD_MLAG_LOGS", "clagd[800]: Peer bond%d backup check %d"),
                  ("nvued", "NVUE_CONFIG_LOGS", "nvued[600]: config apply of swp%d revision %d"))
         journal = []
         for index in range(120):
@@ -207,6 +207,16 @@ class NewestLinesTests(unittest.TestCase):
             with self.subTest(section=name):
                 got = numbers(section(lines, name), text.split("[")[0] + "[")
                 self.assertEqual(got, list(range(70, 120)))
+
+    def test_what_clagd_says_about_the_other_switch_is_kept(self):
+        # Its messages are in small letters, and no bond has to be named "bond"
+        kept = ["Peer link is down; checking if the peer switch is alive.", "The peer switch is no longer active",
+                "Role is now secondary; sent goodbye to peer", "host-01 is no longer dual connected.",
+                "HealthCheck: backup connection lost; timeout", "Conflict (host-01): Allowed vlan mismatch"]
+        journal = [("clagd.service", 6, "%s leaf01 clagd[1717]: %s" % (stamp(index), text))
+                   for index, text in enumerate(kept + ["Initial config loaded", "clean exit"])]
+        lines, _asked = collect(self, journal)
+        self.assertEqual([line.split("]: ")[1] for line in section(lines, "CLAGD_MLAG_LOGS") if "clagd[" in line], kept)
 
     def test_what_a_section_does_not_show_does_not_use_up_its_room(self):
         # A commit an hour ago, then what nvued writes for the nv show calls

@@ -115,6 +115,29 @@ class SyslogPriorityFieldTests(unittest.TestCase):
         self.assertIsNone(self.analyzer.categorize_log_line(
             "Dec 29 04:29:30 leaf-01 sudo[7]:  cumulus : PWD=/home/cumulus ; USER=root ; COMMAND=/usr/sbin/ethtool -m swp1"))
 
+    def test_what_clagd_says_about_an_mlag(self):
+        # Its own words. A switch that came back wrote "Conflict cleared" for
+        # every bond, each a critical line; the loss of the peer was information.
+        for message, severity in (
+                ("The peer switch is no longer active", "critical"),
+                ("Peer link is down; checking if the peer switch is alive.", "critical"),
+                ("Conflict (bond1): matching clag-id (1) not configured on peer", "critical"),
+                ("Conflict: Anycast IP mismatch between clag peers", "critical"),
+                ("Conflict reset (all-interfaces): peer connectivity lost", "critical"),
+                ("Peer communication timeout. No data has been received from the peer for 20 seconds.", "warning"),
+                ("bond1 is no longer dual connected.", "warning"),
+                ("HealthCheck: backup connection lost; no response from the peer", "warning"),
+                ("Conflict cleared (bond1): matching clag-id (1) detected on peer", "info"),
+                ("Conflict cleared (bond1): vni-vlan mapping is no longer mismatched between clag peers", "info"),
+                ("Conflict cleared: Peerlink vlans no longer mismatched between clag peers", "info"),
+                ("Conflict ignored: Peerlink MTU mismatch between clag peers", "info"),
+                ("The peer switch is active.", "info"),
+                ("bond1 is now dual connected.", "info"),
+                ("Peerlink: role is now primary; elected", "info")):
+            with self.subTest(message=message):
+                self.assertEqual(self.analyzer.categorize_log_line(
+                    "Dec 29 04:29:30 leaf-01 clagd[1717]: " + message, "CLAGD_MLAG_LOGS"), severity)
+
     def test_known_critical_patterns_still_classify(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(self.analyzer.categorize_log_line(line), "critical")

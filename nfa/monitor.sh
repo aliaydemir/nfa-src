@@ -4681,10 +4681,12 @@ EOF
             echo "MSTPD log not found"
         fi
 
-        # MLAG coordination logs
+        # MLAG coordination logs. clagd writes "The peer switch is no longer
+        # active" and "Peer link is down" in small letters.
+        _nfa_clagd_want="(ERROR|WARN|FAIL|[Cc]onflict|[Pp]eer|[Rr]ole|dual connected|bond|backup|primary)"
         echo "CLAGD_MLAG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet clagd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "(ERROR|WARN|FAIL|CONFLICT|PEER|bond|backup|primary)" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "$_nfa_clagd_want" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent MLAG issues"
@@ -4696,7 +4698,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "(ERROR|WARN|FAIL|CONFLICT|PEER|bond|backup|primary)" || echo "No recent MLAG issues"
+                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "$_nfa_clagd_want" || echo "No recent MLAG issues"
             else
                 _nfa_log_status CLAGD ERROR
             fi

@@ -1686,9 +1686,13 @@ def dhcp_hosts_bindings_unlocked(*, with_source=False):
 
 _server_ip_cache = None
 
-def get_server_ip():
-    """Try to determine this server's IP for ZTP URL.
-    Falls back to reading from existing dhcpd.conf or hosts file.
+def get_server_ip(device_ips=()):
+    """The address under which these switches reach this server.
+
+    One that somebody set for ZTP stays: a name, a virtual address or one
+    behind NAT is not ours to judge. Of our own addresses it is the one that
+    packets to the switches carry. The first one, which the installer puts
+    into dhcpd.conf, can belong to a network card that no switch reaches.
     Result is cached for the duration of the request.
     """
     global _server_ip_cache
@@ -1702,40 +1706,35 @@ def get_server_ip():
             return _server_ip_cache
     except ipaddress.AddressValueError:
         pass
-    
-    # Try to get from dhcpd.conf
-    conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
-    if os.path.exists(conf_path):
-        with open(conf_path, 'r') as f:
-            content = f.read()
-        m = re.search(r'cumulus-provision-url\s+"https?://([^/]+)/', content)
-        if m:
-            _server_ip_cache = m.group(1)
-            return _server_ip_cache
-    
-    # Try existing hosts file
-    hosts_path = get_dhcp_hosts_path()
-    if os.path.exists(hosts_path):
-        with open(hosts_path, 'r') as f:
-            content = f.read()
-        m = re.search(r'cumulus-provision-url\s+"https?://([^/]+)/', content)
-        if m:
-            _server_ip_cache = m.group(1)
-            return _server_ip_cache
-    
-    # Fallback: try to get our own IP
+
+    # From dhcpd.conf, else from the existing hosts file
+    configured = ''
+    for path in (os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf'), get_dhcp_hosts_path()):
+        if not configured and os.path.exists(path):
+            with open(path, 'r') as f:
+                m = re.search(r'cumulus-provision-url\s+"https?://([^/]+)/', f.read())
+            configured = m.group(1) if m else ''
+
+    own = []
     try:
-        result = subprocess.run(
+        own = subprocess.run(
             ['hostname', '-I'], capture_output=True, text=True, timeout=5
-        )
-        ips = result.stdout.strip().split()
-        if ips:
-            _server_ip_cache = ips[0]
-            return _server_ip_cache
+        ).stdout.split()
     except Exception:
         pass
-    
-    _server_ip_cache = '127.0.0.1'
+    _server_ip_cache = configured or (own[0] if own else '127.0.0.1')
+    if _server_ip_cache not in own:
+        return _server_ip_cache
+    for device_ip in device_ips[:5]:
+        try:
+            route = subprocess.run(['ip', '-4', 'route', 'get', device_ip],
+                                   capture_output=True, text=True, timeout=5).stdout.split()
+            towards = route[route.index('src') + 1]
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            continue
+        if towards in own:
+            _server_ip_cache = towards
+            break
     return _server_ip_cache
 
 def is_valid_server_ref(value):
@@ -6894,7 +6893,8 @@ def action_upgrade_candidates():
             }) + '\n')
             sys.stdout.flush()
     candidates.sort(key=lambda x: x.get('hostname', ''))
-    result_json({'success': True, 'devices': candidates, 'images': list_os_image_objects(), 'server_ip': get_server_ip(), 'done': True})
+    result_json({'success': True, 'devices': candidates, 'images': list_os_image_objects(),
+                 'server_ip': get_server_ip([device['ip'] for device in devices]), 'done': True})
 
 def check_upgrade_image_download(device, image_url):
     """Read-only, bounded HTTP check from the switch that will fetch the image."""

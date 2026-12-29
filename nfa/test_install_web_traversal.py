@@ -363,7 +363,7 @@ class WebApiProbeTests(unittest.TestCase):
         harness = r'''
 set -euo pipefail
 BACKUP_DIR=''
-hostname(){ echo 192.0.2.5; }
+first_usable_ipv4(){ echo 192.0.2.5; }
 grep(){ return 1; }
 sleep(){ :; }
 curl(){

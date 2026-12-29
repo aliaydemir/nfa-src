@@ -384,7 +384,7 @@ class ProvisionDeviceListTests(ProvisionFixture):
             "sys": sys,
             "get_device_version": lambda device: dict(device, reachable=False),
             "list_os_image_objects": lambda: [],
-            "get_server_ip": lambda: "192.0.2.1",
+            "get_server_ip": lambda device_ips: "192.0.2.1",
         })
         with contextlib.redirect_stdout(io.StringIO()):
             payload = self.emitted("action_upgrade_candidates")

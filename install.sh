@@ -104,6 +104,16 @@ NFA_LIFECYCLE_LOCK="/etc/nfa.lifecycle.lock"
 NFA_UNINSTALL_ACTIVE_MARKER="/run/nfa-uninstall.active"
 INSTALL_LIFECYCLE_LOCK_FD=""
 
+# The first address of this server that another machine can use. The first one
+# of all can be link-local: a virtual lab gives such a one to its own network card.
+first_usable_ipv4() {
+    hostname -I 2>/dev/null | tr ' ' '\n' | awk '
+        !/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { next }
+        !/^169\.254\./ { print; found = 1; exit }
+        other == "" { other = $0 }
+        END { if (!found && other != "") print other }'
+}
+
 # Create shared transaction locks without ever following a pre-existing
 # symlink. Existing lock inodes are retained so an in-flight flock cannot be
 # split from a newly installed process during an update.
@@ -7182,7 +7192,7 @@ sudo touch /var/lib/dhcp/dhcpd.leases
 # does not authorize replacing it; only --replace-dhcp-config does.  New or
 # explicitly replaced templates are syntax-checked before activation and an
 # existing file is always copied to a timestamped backup first.
-OUR_IP=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print; exit}')
+OUR_IP=$(first_usable_ipv4)
 OUR_IP="${OUR_IP:-127.0.0.1}"
 _dhcp_status=0
 prepare_default_dhcp_config \
@@ -7965,7 +7975,8 @@ if [[ -n "$_api_warning" ]]; then
     echo "      curl -i http://127.0.0.1:${_api_port}/auth-api?action=check"
 fi
 echo ""
-echo "  Web interface: http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo 'localhost')"
+_web_address=$(first_usable_ipv4)
+echo "  Web interface: http://${_web_address:-localhost}"
 echo ""
 
 if [[ "$INSTALL_MODE" == "fresh" ]]; then

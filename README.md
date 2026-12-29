@@ -2636,8 +2636,12 @@ connected or static return path to the collector. An unsupported or missing
 recovery path blocks installation with a reason in the device row.
 
 Precheck is read-only. The install worker downloads the image and ZTP hook
-to a private directory under `/var/tmp` on each switch. Allow space there
-for both files in addition to the space ONIE needs for installation.
+to a private directory under `/var/tmp` on each switch. `onie-install` makes a
+copy in `/tmp` and moves it to `/var/lib/cumulus`. The worker stops before it
+installs anything when there is no room for all of them: where `/var` is a file
+system of its own, twice the image there and once in `/`. With SecureBoot, up
+to Cumulus Linux 5.17, the installer needs room for three more in `/var/tmp`
+to check the signature.
 The worker checks both SHA-256 digests against the approved job, then
 passes those local files to `onie-install`. A mismatch stops the installation.
 The HTTP aliases used by ONIE fallback discovery remain available.

@@ -7821,9 +7821,23 @@ for resource in "$IMAGE_URL" "$ZTP_URL"; do
 done
 # Check staging space before changing NVUE or creating an operation marker.
 # Round up the two payloads and leave 1 MiB for metadata and filesystem blocks.
-available_kib=$(LC_ALL=C df -Pk /var/tmp | awk 'END {print $4}')
-if ! [[ "$available_kib" =~ ^[0-9]+$ ]] || (( available_kib < __NFA_STAGE_KIB__ )); then
-  echo "Insufficient or unknown free space on /var/tmp (need __NFA_STAGE_KIB__ KiB for verified upgrade staging)" >&2
+# Beside our copy onie-install makes one in /tmp and moves it to
+# /var/lib/cumulus. It does not notice a copy that was cut off by a full disk:
+# the switch would restart into half an installer. With SecureBoot its check of
+# the signature, up to Cumulus Linux 5.17, splits the image into three more in
+# /var/tmp, and calls it unsigned when they do not fit.
+split=0
+if LC_ALL=C mokutil --sb-state 2>/dev/null | grep -q "SecureBoot enabled" &&
+   grep -q "^[^#]*> .tmpdir/unsigned-image" /usr/cumulus/bin/check-secure-boot 2>/dev/null; then split=3; fi
+short=$({ LC_ALL=C df -Pk /var/tmp /tmp /var/lib/cumulus || true; } | awk -v need=__NFA_STAGE_KIB__ -v split_need=$split '
+  NR > 1 { at = $NF; free[at] = $4; if (NR < 4 || at != copy && at != split_at) sum[at] += need; if (NR == 3) copy = at }
+  NR == 2 && split_need { sum[at] += split_need * need; split_at = at }     # gone before the third row fills
+  END {
+    if (NR != 4) print "/var/tmp, /tmp or /var/lib/cumulus cannot be read"
+    else for (at in sum) if (free[at] !~ /^[0-9]+$/ || free[at] + 0 < sum[at]) print at " has " free[at] " KiB, needs " sum[at]
+  }')
+if [ -n "$short" ]; then
+  echo "Insufficient or unknown free space for the upgrade: $short" >&2
   exit 1
 fi
 __NFA_SAVE_AND_MANAGEMENT_GUARD__

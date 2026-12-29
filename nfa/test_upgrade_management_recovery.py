@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -345,11 +346,39 @@ class IntegrationGuardTests(unittest.TestCase):
             self.api['_start_upgrade_for_device'](
                 dict(self.device, ip='192.0.2.10'), 'http://server/image', 'http://server/hook', 'job123')
         remote = self.calls[0][1]['input']
-        space = remote[remote.index('available_kib='):remote.index('sudo nv config save')]
-        for value, sufficient in [('100000000', True), ('1', False), ('', False), ('N/A', False)]:
-            process = subprocess.run(['/bin/bash', '-c', f'df() {{ echo "disk 100 1 {value} 5% /"; }}\n' + space],
-                                     capture_output=True, timeout=5)
-            self.assertEqual(process.returncode == 0, sufficient)
+        space = remote[remote.index('split=0'):remote.index('sudo nv config save')]
+        # NFA's copy in /var/tmp, that of onie-install in /tmp and the staged one in /var/lib/cumulus.
+        need = int(re.search(r'need=(\d+)', space).group(1))
+        one, two = need, 2 * need
+        for name, rows, short in [
+                ('one file system', [('/', two)] * 3, ''),
+                ('one file system, room for one copy', [('/', two - 1)] * 3, f'/ has {two - 1} KiB, needs {two}'),
+                ('/var apart', [('/var', two), ('/', one), ('/var', two)], ''),
+                ('/var apart, room for one copy', [('/var', two - 1), ('/', one), ('/var', two - 1)], f'/var has {two - 1} KiB, needs {two}'),
+                ('/tmp too small: its cut-off copy would be installed', [('/var', two), ('/', one - 1), ('/var', two)], f'/ has {one - 1} KiB, needs {one}'),
+                ('/tmp in memory', [('/', two), ('/tmp', one), ('/', two)], ''),
+                ('no number', [('/', 'N/A')] * 3, '/ has N/A KiB'), ('nothing', [], 'cannot be read')]:
+            with self.subTest(name):
+                table = ''.join(f'echo "disk 100 1 {free} 5% {at}"; ' for at, free in rows)
+                process = subprocess.run(['/bin/bash', '-c', 'set -e\ndf() { echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; ' + table + '}\n' + space],
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode == 0, not short, process.stderr)
+                self.assertIn(short, process.stderr)
+        # The signature check of an old installer needs three more, only with
+        # SecureBoot. They are gone before the copy in /var/lib/cumulus is made.
+        writes, pipes = 'cat $tmpdir/header $tmpdir/payload > $tmpdir/unsigned-image', '# Use unsigned_image() instead of cat ... > $tmpdir/unsigned-image'
+        for name, state, check, var_apart, enough in [
+                ('on, up to 5.17', 'enabled', writes, False, 5 * need), ('on, up to 5.17, /var apart', 'enabled', writes, True, 4 * need),
+                ('on, 5.18', 'enabled', pipes, False, two), ('off', 'disabled', writes, False, two), ('no such program', None, writes, True, two)]:
+            for free in (enough, enough - 1):
+                with self.subTest(name, free=free), tempfile.TemporaryDirectory() as tmp:
+                    (Path(tmp) / 'check').write_text('#!/bin/bash\n        ' + check + '\n')
+                    known = f'mokutil() {{ echo "SecureBoot {state}"; }}\n' if state else 'mokutil() { return 127; }\n'
+                    rows = [('/var', free), ('/', one), ('/var', free)] if var_apart else [('/', free)] * 3
+                    table = ''.join(f'echo "disk 100 1 {size} 5% {at}"; ' for at, size in rows)
+                    process = subprocess.run(['/bin/bash', '-c', 'set -e\n' + known + 'df() { echo Filesystem; ' + table + '}\n'
+                                              + space.replace('/usr/cumulus/bin/check-secure-boot', tmp + '/check')], capture_output=True, text=True, timeout=5)
+                    self.assertEqual(process.returncode == 0, free == enough, process.stderr)
 
     @unittest.skipUnless(shutil.which('sha256sum') and shutil.which('curl'), 'needs sha256sum and curl')
     def test_installer_receives_only_verified_local_artifacts(self):

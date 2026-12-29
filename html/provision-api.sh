@@ -3083,11 +3083,16 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                  f"|| test -f /etc/lldpq-base-deployed; }} "
                  "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
                  f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
+                 # Not "ztp -s": it prints this word too, and leaves an empty
+                 # folder in the /tmp of the switch each time it is asked.
                  f"if test -f {ZTP_STATE_FILE}; then "
-                 f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled "
-                 "&& state=$(sudo ztp -s 2>/dev/null); then "
-                 "case $(printf '%s\\n' \"$state\" | awk 'tolower($1) ~ /^state:?$/ {print $2}') in "
-                 "disabled) echo NFA_ZTP_DISABLED=1;; enabled) echo NFA_ZTP_DISABLED=0;; "
+                 f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled; then "
+                 "case $(systemctl is-enabled ztp.service 2>/dev/null) in "
+                 "disabled) echo NFA_ZTP_DISABLED=1;; "
+                 # Switched on again and at work: "ztp -d" would stop it. ztp
+                 # notes its process there and looks for it in the same way.
+                 "enabled) if test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" = ztp; "
+                 "then echo NFA_ZTP_DISABLED=unknown; else echo NFA_ZTP_DISABLED=0; fi;; "
                  "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
                  "else echo NFA_ZTP_DISABLED=unknown; fi; "
                  "elif test -f /etc/lldpq-ztp-disabled; then echo NFA_ZTP_DISABLED=1; "
@@ -6036,12 +6041,12 @@ LEGACY_BASE_MARKER = '/etc/nfa-base-deployed'
 def disable_ztp_shell():
     """Run under set -e. Publish the marker only after verifying live state.
 
-    "ztp -s" prints "state: disabled" in every release. NVIDIA's guide shows
-    "State   disabled": only that was looked for, and no switch ever passed."""
+    "ztp -s" prints what systemctl says about its service, in every release
+    "state: disabled". The form of NVIDIA's guide, "State   disabled", was
+    looked for, and no switch ever passed."""
     return (
         "sudo ztp -d; "
-        "state=$(sudo ztp -s); "
-        "test \"$(printf '%s\\n' \"$state\" | awk 'tolower($1) ~ /^state:?$/ {print $2}')\" = disabled; "
+        "test \"$(systemctl is-enabled ztp.service 2>/dev/null)\" = disabled; "
         f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
         f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled"
     )

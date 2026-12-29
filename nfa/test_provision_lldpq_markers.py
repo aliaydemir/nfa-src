@@ -13,14 +13,9 @@ from unittest import mock
 from nfa.test_dhcp_multi_pool import ApiFixture, extract_source
 
 SWITCH = '192.0.2.10'
-# What "ztp -s" prints (the program of Cumulus Linux 5.0 to 5.19), and what NVIDIA's guide shows.
-ZTP_PRINTS = "printf 'Last ZTP INFO:\\n\\nmethod: ZTP DHCP\\nresult: success\\nstate: %s\\nversion: 1.0\\n' "
-ZTP_GUIDE = "printf 'ZTP INFO:\\n\\nState              %s\\nVersion            1.0\\nResult             success\\n' "
 
 
 class LldpqMarkerTests(ApiFixture):
-    ztp_says = ZTP_PRINTS
-
     def setUp(self):
         super().setUp()
         self.switch_etc = self.root / 'switch-etc'
@@ -61,9 +56,16 @@ class LldpqMarkerTests(ApiFixture):
         start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
         checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
         checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
-        checks = checks.replace('sudo ztp -s', self.ztp_says + getattr(self, 'live_ztp', 'disabled'))
-        return self.real_run(['bash', '-c', checks], capture_output=True,
+        checks = checks.replace('/var/run/', f'{self.switch_etc}/')
+        self.assertNotIn('sudo ', checks)
+        return self.real_run(['bash', '-c', self.systemctl() + checks], capture_output=True,
                              text=True, check=True).stdout
+
+    def systemctl(self):
+        """As on a switch: the word, and success only for "enabled"."""
+        state = getattr(self, 'live_ztp', 'disabled')
+        return (f'systemctl() {{ [ "$*" = "is-enabled ztp.service" ] || exit 9; echo {state}; '
+                f'[ {state} = enabled ]; }}; ')
 
     def scan(self, *, arp='', ssh=True):
         self.real_run = subprocess.run
@@ -84,10 +86,9 @@ class LldpqMarkerTests(ApiFixture):
                     reply += self.marker_output(command[-1])
                 elif 'sudo ztp -d' in command[-1]:
                     check = command[-1].replace('sudo ztp -d', 'true').replace(
-                        'sudo ztp -s', self.ztp_says + getattr(self, 'live_ztp', 'disabled')
-                    ).replace('sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
+                        'sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
                     self.assertNotIn('sudo ', check)
-                    return self.real_run(['bash', '-c', check], capture_output=True, text=True)
+                    return self.real_run(['bash', '-c', self.systemctl() + check], capture_output=True, text=True)
                 return subprocess.CompletedProcess(command, 0, reply, '')
             raise AssertionError(command)
 
@@ -226,14 +227,30 @@ class LldpqMarkerTests(ApiFixture):
         note.unlink()
         self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
 
-    def test_the_state_is_read_as_the_switch_and_as_the_guide_write_it(self):
-        note = self.switch_etc / 'nfa-ztp-disabled'
-        for self.ztp_says in (ZTP_PRINTS, ZTP_GUIDE):
-            with self.subTest(form=self.ztp_says):
-                note.unlink(missing_ok=True)
-                self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
-                entry = self.scan()
-                self.assertEqual((entry['ztp_disabled'], entry['ztp_unverified']), (True, False))
+    def test_the_state_is_asked_of_systemd_and_not_of_ztp(self):
+        # Every "ztp -s" leaves an empty folder in the /tmp of the switch
+        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+        entry = self.scan()
+        self.assertEqual((entry['ztp_disabled'], entry['ztp_unverified']), (True, False))
+        asked = [command[-1] for command in self.commands if 'ssh' in command]
+        self.assertTrue(any('systemctl is-enabled ztp.service' in text for text in asked))
+        self.assertFalse(any('ztp -s' in text for text in asked))
+
+    def test_a_run_of_ztp_that_was_started_again_is_not_stopped(self):
+        (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')
+        self.live_ztp = 'enabled'
+        ztp = self.root / 'ztp'
+        ztp.write_text('#!/bin/sh\nread wait\n')
+        ztp.chmod(0o755)
+        with subprocess.Popen([ztp], stdin=subprocess.PIPE) as running:
+            (self.switch_etc / 'ztp.run').write_text(f'{running.pid}\n')
+            entry = self.scan()
+            self.assertEqual((entry['ztp_unverified'], entry['post_provision_actions']['ztp_disable']), (True, 'blocked'))
+            self.assertFalse(self.ztp_disable_commands())
+            running.stdin.close()
+        # Its note can outlive it
+        self.scan()
+        self.assertEqual(len(self.ztp_disable_commands()), 1)
 
     def test_current_marker_damage_beats_aggregate_marker(self):
         (self.switch_etc / 'nfa-base-deployed').touch()

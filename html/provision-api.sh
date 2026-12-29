@@ -3137,16 +3137,18 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         f"|| test -f /etc/lldpq-base-deployed; }} "
         "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
         f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
+        # ztp notes its process there and looks for it in the same way. Our
+        # script has its folder while it works.
+        "ztp=; test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" != ztp || ztp=runs; "
+        "test -z \"$ztp\" || ! ls -d /tmp/nfa-ztp.* >/dev/null 2>&1 || echo NFA_ZTP_SCRIPT=1; "
         # Not "ztp -s": it prints this word too, and leaves an empty
         # folder in the /tmp of the switch each time it is asked.
         f"if test -f {ZTP_STATE_FILE}; then "
         f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled; then "
         "case $(systemctl is-enabled ztp.service 2>/dev/null) in "
         "disabled) echo NFA_ZTP_DISABLED=1;; "
-        # Switched on again and at work: "ztp -d" would stop it. ztp
-        # notes its process there and looks for it in the same way.
-        "enabled) if test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" = ztp; "
-        "then echo NFA_ZTP_DISABLED=unknown; else echo NFA_ZTP_DISABLED=0; fi;; "
+        # Switched on again and at work: "ztp -d" would stop it.
+        "enabled) if test -n \"$ztp\"; then echo NFA_ZTP_DISABLED=unknown; else echo NFA_ZTP_DISABLED=0; fi;; "
         "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
         "else echo NFA_ZTP_DISABLED=unknown; fi; "
         "elif test -f /etc/lldpq-ztp-disabled; then echo NFA_ZTP_DISABLED=1; "
@@ -3177,6 +3179,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                 'base_hash': '' if bad_hash else base_hash,
                 'base_marker_invalid': bad_hash,
                 'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
+                'ztp_script_runs': values.get('NFA_ZTP_SCRIPT') == '1',
                 # Modern installs also touch the aggregate marker. Never
                 # let that compatibility file hide a damaged manifest.
                 'legacy_base': not bad_hash and values.get('NFA_LEGACY_BASE') == '1',
@@ -3288,6 +3291,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             'base_manifest': probe.get('base_hash', ''),
             'base_marker_invalid': bool(probe.get('base_marker_invalid')),
             'ztp_unverified': bool(probe.get('ztp_unverified')),
+            'ztp_script_runs': bool(probe.get('ztp_script_runs')),
             'legacy_base': bool(probe.get('legacy_base')),
             'ztp_disabled': bool(probe.get('ztp_disabled')),
             'actual_hostname': probe.get('actual_hostname', ''),
@@ -3382,14 +3386,16 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             e for e in entries
             if not e['monitor_only'] and not e['automation_disabled']
             and e['device_type'] == 'provisioned' and e['has_binding']
-            and e.get('identity_verified')
+            and e.get('identity_verified') and not e['ztp_script_runs']
             and has_pending_post_provision_action(e)
         ]
+        # The ZTP script lets us in before it applies the configuration. To
+        # disable ZTP, or to set the hostname, would stop it half way.
         blocked_entries = [
             e for e in entries
             if not e['monitor_only'] and not e['automation_disabled']
             and e['device_type'] == 'provisioned' and e['has_binding']
-            and not e.get('identity_verified')
+            and (not e.get('identity_verified') or e['ztp_script_runs'])
             and has_pending_post_provision_action(e)
         ]
 
@@ -3519,7 +3525,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             actions, _pending = initial_post_provision_actions(
                 entry, block_pending=True
             )
-            post_results[entry['ip']] = 'failed'
+            if entry['ztp_script_runs']:
+                entry['post_provision_error'] = 'ZTP is still at work on this switch. Scan again when it has finished.'
+            post_results[entry['ip']] = 'waiting' if entry['identity_verified'] else 'failed'
             post_action_results[entry['ip']] = actions
         if provisioned_entries:
             with ThreadPoolExecutor(max_workers=10) as executor:

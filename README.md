@@ -4103,6 +4103,9 @@ verified completion state:
 | Disable ZTP | `/etc/nfa-ztp-disabled` and live ZTP state agree |
 | Set hostname | `/etc/nfa-hostname-target` and the running hostname match the inventory target |
 
+None of them is applied while the ZTP script of NFA still works on the switch;
+its row says **ZTP runs**. Scan again when it has finished.
+
 The legacy `/etc/nfa-base-deployed` marker remains compatible, but new work
 does not rely on one aggregate marker. A later Base Config manifest change is
 not silently rolled out by discovery; deploy it explicitly from **Base

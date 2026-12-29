@@ -4047,6 +4047,8 @@ function applyDiscoveryResult(data, interactive, fromCache = false) {
     let msg = `Scan: ${data.reachable || 0}/${data.total_ips || 0} reachable, ${prov} provisioned`;
     if (deployed > 0) msg += `, ${deployed} newly configured`;
     if (failed > 0) msg += `, ${failed} failed`;
+    const waiting = overall.filter(s => s === 'waiting').length;
+    if (waiting > 0) msg += `, ${waiting} still in ZTP: scan again when it has finished`;
     const resultType = failed > 0 ? 'error' : 'success';
     if (data.warning) {
         showToast(data.warning, 'error');
@@ -4322,9 +4324,13 @@ function renderPostProvisionBadge(device) {
         .map(([name]) => actionLabels[name] || name);
     const completedActions = Object.values(actions)
         .filter(status => status === 'success' || status === 'already').length;
+    if (device.post_provision_overall === 'waiting') {
+        return `<span class="badge badge-info" style="font-size:10px;" title="${escHtml(device.post_provision_error)}">ZTP runs</span>`;
+    }
     if (device.post_provision_overall === 'failed' || failedActions.length > 0) {
         const label = completedActions > 0 && failedActions.length > 0 ? 'Partial' : 'Failed';
-        const detail = device.identity_error || device.post_provision_error || `Failed: ${failedActions.join(', ') || 'post-provision action'}`;
+        // For a verified device it is how it was verified, "Verified by MAC"
+        const detail = (!device.identity_verified && device.identity_error) || device.post_provision_error || `Failed: ${failedActions.join(', ') || 'post-provision action'}`;
         return `<span class="badge badge-error" style="font-size:10px;" title="${escHtml(detail)}">${label}</span>`;
     }
     if (device.post_provision === 'deployed') return '<span class="badge badge-match" style="font-size:10px;">Just Now</span>';

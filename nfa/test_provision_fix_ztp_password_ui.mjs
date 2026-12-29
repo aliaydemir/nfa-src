@@ -153,6 +153,17 @@ test('a saved script that gives a config to every installer gets the check, and 
     for (const script of [current, '#!/bin/bash\necho custom\n']) assert.equal(h.context.withOldInstallerCheck(script), script);
 });
 
+test('a switch whose ZTP script still works has not failed, and a failure names its own reason', () => {
+    const { context } = harness(savedScript(HASHED_LINE));
+    const device = { ip: '192.0.2.10', device_type: 'provisioned', identity_verified: true, identity_error: 'Verified by MAC' };
+    const waits = context.renderPostProvisionBadge({ ...device, ztp_script_runs: true, post_provision: 'failed', post_provision_overall: 'waiting',
+        post_provision_error: 'ZTP is still at work', post_provision_actions: { base_config: 'blocked', ztp_disable: 'blocked' } });
+    assert.match(waits, /title="ZTP is still at work">ZTP runs</);
+    const failed = { post_provision_overall: 'failed', post_provision_error: 'No answer', post_provision_actions: { ztp_disable: 'failed' } };
+    assert.match(context.renderPostProvisionBadge({ ...device, ...failed }), /title="No answer">Failed</);
+    assert.match(context.renderPostProvisionBadge({ ...device, ...failed, identity_verified: false, identity_error: 'MAC mismatch' }), /title="MAC mismatch"/);
+});
+
 test('a stored hash is reported as set and never put into the field', () => {
     const h = harness(savedScript(HASHED_LINE));
     assert.equal(h.element('ztpPassword').value, '');

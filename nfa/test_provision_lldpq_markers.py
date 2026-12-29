@@ -56,7 +56,7 @@ class LldpqMarkerTests(ApiFixture):
         start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
         checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
         checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
-        checks = checks.replace('/var/run/', f'{self.switch_etc}/')
+        checks = checks.replace('/var/run/', f'{self.switch_etc}/').replace('/tmp/nfa-ztp.', f'{self.switch_etc}/nfa-ztp.')
         self.assertNotIn('sudo ', checks)
         return self.real_run(['bash', '-c', self.systemctl() + checks], capture_output=True,
                              text=True, check=True).stdout
@@ -237,21 +237,47 @@ class LldpqMarkerTests(ApiFixture):
         self.assertTrue(any('systemctl is-enabled ztp.service' in text for text in asked))
         self.assertFalse(any('ztp -s' in text for text in asked))
 
-    def test_a_run_of_ztp_that_was_started_again_is_not_stopped(self):
-        (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')
-        self.live_ztp = 'enabled'
+    @contextlib.contextmanager
+    def ztp_at_work(self):
         ztp = self.root / 'ztp'
         ztp.write_text('#!/bin/sh\nread wait\n')
         ztp.chmod(0o755)
         with subprocess.Popen([ztp], stdin=subprocess.PIPE) as running:
+            # The note can outlive the process
             (self.switch_etc / 'ztp.run').write_text(f'{running.pid}\n')
+            yield
+            running.stdin.close()
+
+    def test_a_run_of_ztp_that_was_started_again_is_not_stopped(self):
+        (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')
+        self.live_ztp = 'enabled'
+        with self.ztp_at_work():
             entry = self.scan()
             self.assertEqual((entry['ztp_unverified'], entry['post_provision_actions']['ztp_disable']), (True, 'blocked'))
             self.assertFalse(self.ztp_disable_commands())
-            running.stdin.close()
-        # Its note can outlive it
         self.scan()
         self.assertEqual(len(self.ztp_disable_commands()), 1)
+
+    def test_a_new_switch_is_left_alone_until_its_ztp_script_has_ended(self):
+        # The script installs the key first and applies the configuration after it
+        folder = self.switch_etc / 'nfa-ztp.Ab12Cd'
+        folder.mkdir()
+        self.live_ztp = 'enabled'
+        with self.ztp_at_work():
+            entry = self.scan()
+            self.assertEqual(entry['post_provision_actions'], {'base_config': 'blocked', 'ztp_disable': 'blocked', 'hostname': 'already'})
+            self.assertIn('still at work', entry['post_provision_error'])
+            self.assertEqual(entry['post_provision_overall'], 'waiting')
+            self.api['_deploy_to_device'].assert_not_called()
+            self.assertFalse(self.ztp_disable_commands())
+            # ztp that only looks for a script is what "Disable ZTP" is for
+            folder.rmdir()
+            self.scan()
+            self.assertEqual(len(self.ztp_disable_commands()), 1)
+        folder.mkdir()      # left behind by a script that was killed
+        self.commands.clear()
+        self.live_ztp = 'disabled'
+        self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
 
     def test_current_marker_damage_beats_aggregate_marker(self):
         (self.switch_etc / 'nfa-base-deployed').touch()

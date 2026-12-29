@@ -80,6 +80,7 @@ class SecretPatternTests(unittest.TestCase):
             f"vault_private_key: {FIRST}",
             f"ssh_key_passphrase: {FIRST}",
             f"webhook https://hooks.example.invalid/services/{FIRST}",
+            f"curl -d @text 'https://hooks.slack.com/services/T0/B0/{FIRST}'",
             f"bind_pw: {FIRST}",
             f"slack_webhook_url: https://hooks.example.invalid/services/{FIRST}",
             f"    ntp:\n      key:\n        '5':\n          type: sha1\n          value: {FIRST}\n        '6':\n          value: {SECOND}",
@@ -92,11 +93,21 @@ class SecretPatternTests(unittest.TestCase):
 
     def test_an_empty_key_does_not_hide_the_secret_behind_it(self):
         # What the pattern takes for its value is masked, and not the rest
-        for name in ("webhook_url:", "passphrase:", "tacacs_key =", "encryption_key: ''", "# SSH key passphrase", "# Slack webhook", '"privacy_key": "",'):
+        for name in ("auth_key:", "bgp_password:", "    secret:", "community =", "mka_cak:", "password 7", "webhook_url:", "passphrase:", "tacacs_key =", "encryption_key: ''", "# SSH key passphrase", "# Slack webhook", '"privacy_key": "",'):
             for secret in (f"smtp_password: {FIRST}", f"ansible_become_pass: {FIRST}", f'"mka_cak": "{FIRST}"', f"    '5':\n      type: md5\n      value: {FIRST}"):
                 text = f"{name}\n{secret}" if "value" not in secret else f"{name}\nntp:\n  key:\n{secret}"
                 with self.subTest(text=text):
-                    self.assert_masked(text)
+                    self.assertNotIn(FIRST, self.redact(text))
+
+    def test_what_stands_behind_the_end_of_a_line(self):
+        for text in (f'secret\n"bgp_password":"{FIRST}"', f"auth_key:\nbgp_password 7 {FIRST}",
+                     f"# user and password\ncreateUser monitor SHA {FIRST} AES {SECOND}",
+                     f"secret:\n  -----BEGIN RSA PRIVATE KEY-----\n  {FIRST}\n  -----END RSA PRIVATE KEY-----"):
+            with self.subTest(text=text):
+                for value in (FIRST, SECOND):
+                    self.assertNotIn(value, self.redact(text))
+        listed = "ip bgp community\n community 65000:100"
+        self.assertEqual(self.redact(listed), listed)
 
     def test_words_of_a_question_are_no_secrets(self):
         for line in ("Why does the Slack webhook not work?", "Which webhook URL do I need?",

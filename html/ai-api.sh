@@ -470,21 +470,19 @@ def redact_secrets(text):
     so they are never sent to a cloud LLM."""
     if not text:
         return text
+    # First: behind "secret:" its first word would be taken for the value
+    text = re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----',
+                  '***PRIVATE KEY REDACTED***', text, flags=re.DOTALL)
     # "ntp key 5 value X", since Cumulus Linux 5.15: the word before the key
-    # of an NTP server says nothing by itself. First, or the type "md5" takes
-    # that word for its value. "+" and "-" begin the lines of a difference.
+    # of an NTP server says nothing by itself. Before the others, or the type
+    # "md5" takes that word for its value. "+" and "-" begin the lines of a difference.
     text = re.sub(r'(?i)(\bntp[ \t]+key[ \t]+\S+[ \t]+value[ \t]+)' + _SECRET_VALUE_PATTERN,
                   r'\1***REDACTED***', text)
     text = re.sub(r'(?m)^([+-]?[ \t]*)ntp:[ \t]*\n(?:\1[ \t]+.*(?:\n|\Z))+', lambda m: re.sub(
         r'(?m)^([+-]?[ \t]+value:[ \t]*)\S.*$', r'\1***REDACTED***', m.group(0)), text)
     text = re.sub(r'(?i)("type"\s*:\s*"(?:md5|sha\d+)"\s*,\s*"value"\s*:\s*")[^"]+',
                   r'\1***REDACTED***', text)
-    # Network CLIs commonly encode a password/hash type before the value
-    # (for example: ``password 0 cleartext`` or ``secret 5 hash``). Remove
-    # both fields so the numeric type is never mistaken for the secret itself.
-    text = _TYPED_SECRET_RE.sub(
-        lambda m: "%s%s***REDACTED***" % (m.group(1), m.group(2)), text
-    )
+
     def keeps_value(match, key, value):
         """Text the patterns match that is not a credential: a BGP community
         is routing data, and "output-token limit" is this program's own
@@ -507,19 +505,6 @@ def redact_secrets(text):
             return match.group(0)
         return "%s%s***REDACTED***" % (key, separator)
 
-    text = _SECRET_RE.sub(mask_legacy_key, text)
-    text = re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----',
-                  '***PRIVATE KEY REDACTED***', text, flags=re.DOTALL)
-    text = _BEARER_RE.sub(r'\1***REDACTED***', text)
-    text = _URI_CREDENTIAL_RE.sub(r'\1***REDACTED***\3', text)
-    text = _URL_KEY_RE.sub(r'\1***REDACTED***', text)
-    # Up to here this is the 4.2.x result. The passes below only replace more
-    # text in it, so a value masked above cannot come back.
-    text = _SNMP_CREATEUSER_RE.sub(
-        lambda m: m.group(1) + '***REDACTED***'
-        + (m.group(2) + '***REDACTED***' if m.group(2) else ''), text
-    )
-
     def mask_added_key(match):
         key, json_separator, separator, value = match.group(1, 3, 4, 5)
         if json_separator:
@@ -531,9 +516,9 @@ def redact_secrets(text):
             return match.group(0)
         return key + separator + '***REDACTED***'
 
-    # The pattern stays inside the function (re caches the compiled form) so
+    # The patterns stay inside the function (re caches the compiled forms) so
     # that loading redact_secrets needs no further module-level name.
-    text = re.sub(
+    added_keys = re.compile(
         # The key is the last part of a name: it follows "_" (bgp_password,
         # ansible_become_password) or any character but a letter or digit.
         r'(?i)(?<![a-z0-9])('
@@ -554,21 +539,68 @@ def redact_secrets(text):
         # arrays under such a key (BGP communities) keep their content.
         r'("\s*:\s*")(?:[^"\\\r\n]|\\.)+"'
         r'|\b(\s*(?::|=)\s*|\s+)(?(2)(?:[0-9]{1,2}\s+)?)('
-        + _SECRET_VALUE_PATTERN + r'))',
-        mask_added_key, text,
+        + _SECRET_VALUE_PATTERN + r'))'
     )
-    # Last, and within a line: an empty "webhook_url:" would take the name in
-    # the next line for its value, and the password behind it would stay.
     # "webhook" and "passphrase" are words of questions, too: only what stands
     # behind ":" or "=" is a secret, or the address itself.
-    return re.sub(
+    named_keys = re.compile(
         r'(?i)(?<![a-z0-9])((passphrase|webhook(?:[-_]url)?)|bind[-_]?pw'
         r'|(?:privacy|tacacs|radius|encryption|access|secret|private|shared)[-_]key)(?:'
         r'("\s*:\s*")(?:[^"\\\r\n]|\\.)+"'
         r'|\b([ \t]*[:=][ \t]*|[ \t]+(?(2)(?=["\']?https?:)))('
-        + _SECRET_VALUE_PATTERN + r'))',
-        mask_added_key, text,
+        + _SECRET_VALUE_PATTERN + r'))'
     )
+    settings = [re.compile(pattern.pattern.replace(r'\s', r'[ \t]'))
+                for pattern in (_SECRET_RE, added_keys, named_keys)]
+
+    behind = '\x01'  # stands in no text that anybody reads
+    text = text.replace(behind, '')
+
+    def mask_values(pattern, how, text):
+        """pattern.sub. A key without a value ("auth_key:") takes the name in
+        the next line for one; when that line is such a setting itself, a mark
+        stands behind the name until the last pass has masked its secret."""
+        def masked(match):
+            if behind in match.group(0):
+                done = how(match)  # unchanged: the mark stays where it is
+                return done if done == match.group(0) else done.replace(behind, '') + behind
+            if '\n' not in match.group(0):
+                return how(match)
+            name = match.start() + re.search(_SECRET_VALUE_PATTERN + r'\Z', match.group(0)).start()
+            if re.match(r'(?i)createUser[ \t]', text[name:name + 40]):
+                return match.group(0)  # the passes below know these lines
+            line_end = text.find('\n', name)
+            for setting in settings:
+                own = setting.search(text, name, line_end if line_end >= 0 else len(text))
+                if own and own.start() < match.end() < own.end():
+                    done = how(match)
+                    return done if done == match.group(0) else done + behind
+            return how(match)
+        return pattern.sub(masked, text)
+
+    # Network CLIs commonly encode a password/hash type before the value
+    # (for example: ``password 0 cleartext`` or ``secret 5 hash``). Remove
+    # both fields so the numeric type is never mistaken for the secret itself.
+    text = mask_values(
+        _TYPED_SECRET_RE, lambda m: "%s%s***REDACTED***" % (m.group(1), m.group(2)), text
+    )
+    text = mask_values(_SECRET_RE, mask_legacy_key, text)
+    text = _BEARER_RE.sub(r'\1***REDACTED***', text)
+    text = _URI_CREDENTIAL_RE.sub(r'\1***REDACTED***\3', text)
+    text = _URL_KEY_RE.sub(r'\1***REDACTED***', text)
+    # Who has the address of a Slack webhook can write into the channel
+    text = re.sub(r'(?i)(https?://hooks\.slack(?:-gov)?\.com/)[^\s"\'<>]+', r'\1***REDACTED***', text)
+    # Up to here this is the 4.2.x result. The passes below only replace more
+    # text in it, so a value masked above cannot come back.
+    text = _SNMP_CREATEUSER_RE.sub(
+        lambda m: m.group(1) + '***REDACTED***'
+        + (m.group(2) + '***REDACTED***' if m.group(2) else ''), text
+    )
+    text = mask_values(added_keys, mask_added_key, text)
+    text = named_keys.sub(mask_added_key, text)
+    return re.sub(
+        behind + r'((?:[ \t]*[:=])?[ \t]*)(?:[0-9]{1,2}[ \t]+)?' + _SECRET_VALUE_PATTERN, r'\1***REDACTED***', text
+    ).replace(behind, '')
 
 
 def maybe_redact(text):

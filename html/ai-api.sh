@@ -1964,7 +1964,8 @@ def build_fabric_summary():
         bgp = _load_json_cached(_mr_path('bgp_history.json'))
         if bgp is not None:
             total_sessions = 0
-            down_sessions = []
+            down_sessions = {}      # neighbor -> {device: ["neighbor: state", ...]}
+            down_rows = 0
             # A session has one row per address family and each row repeats
             # its flap counts: key them by session so nothing is counted twice.
             flapping = {}
@@ -1981,7 +1982,19 @@ def build_fabric_summary():
                         info.get('neighbor_name') or info.get('neighbor_ip') or '?'
                     )
                     if not _bgp_state_established(state):
-                        down_sessions.append(f"{device} → {neighbor}: {state}")
+                        down_rows += 1
+                        vrf = info.get('vrf') or 'default'
+                        text = f"{neighbor}: {state}" + (
+                            ' (administratively shut down)' if info.get('admin_down') else '') + (
+                            '' if vrf == 'default' else f" in VRF {vrf}")
+                        # An interface alone names another neighbor on every switch
+                        name, named, _ = str(neighbor).partition('(')
+                        # An address is the same neighbor everywhere in its VRF, but not a link-local one
+                        address = re.fullmatch(r'(?!(?i:fe[89ab])|169\.254\.)[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]+', name)
+                        lost = down_sessions.setdefault(
+                            name if named else f"{name} in VRF {vrf}" if address else f"{device} {name}", {}).setdefault(device, [])
+                        if text not in lost:
+                            lost.append(text)
                     # A session that is Established again after dropping looks
                     # healthy by state alone; the flap counts say otherwise.
                     flaps_1h = _nonnegative_int(info.get('flaps_1h'))
@@ -1998,12 +2011,25 @@ def build_fabric_summary():
             flapping = list(flapping.values())
             summary.append(
                 f"BGP: {total_sessions} session rows (one per address family), "
-                f"{len(down_sessions)} not established, "
+                f"{down_rows} not established, "
                 f"{sum(1 for row in flapping if row[0])} sessions flapped in the last hour, "
                 f"{sum(row[1] for row in flapping)} session flaps in 24h"
             )
             if down_sessions:
-                summary.append("BGP ISSUES:\n" + '\n'.join(down_sessions[:10]))
+                # A spine that is gone is one line, not one for each of its leaves
+                lines = []
+                for neighbor, lost_on in sorted(down_sessions.items(), key=lambda item: (-len(item[1]), item[0])):
+                    if len(lost_on) > 2:
+                        # Not "the spine is gone": one of two cables of each leaf can be
+                        texts = [text for found in lost_on.values() for text in found]
+                        how = (f" ({texts[0]})" if len(set(texts)) == 1 else ' (administratively shut down)'
+                               if all('(administratively shut down)' in text for text in texts) else '')
+                        lines.append(f"{neighbor}: {len(texts)} sessions not established on "
+                                     f"{len(lost_on)} switches{how}: {_names(lost_on)}")
+                    else:
+                        lines += [f"{device} → {text}" for device, texts in sorted(lost_on.items()) for text in texts]
+                more = [f"... and {len(lines) - 25} more"] if len(lines) > 25 else []
+                summary.append("BGP ISSUES:\n" + '\n'.join(lines[:25] + more))
             if flapping:
                 flapping.sort(key=lambda row: (-row[0], -row[1], row[2]))
                 summary.append(

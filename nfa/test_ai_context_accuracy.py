@@ -196,7 +196,9 @@ class FabricSummaryTests(unittest.TestCase):
             "build_collection_metadata": lambda devices, health: {},
             "format_collection_metadata": lambda metadata: "",
         })
-        return ns["build_fabric_summary"]()[0]
+        text, devices, _health, _metadata = ns["build_fabric_summary"]()
+        self.assertEqual([device["hostname"] for device in devices.values()], ["alpha", "zulu"])
+        return text
 
     @staticmethod
     def neighbor(name, **extra):
@@ -225,6 +227,62 @@ class FabricSummaryTests(unittest.TestCase):
         text = self.summary()
         self.assertIn("1 sessions flapped in the last hour, 30 session flaps in 24h", text)
         self.assertEqual(text.count("zulu → swp7: 2 in 1h, 30 in 24h"), 1)
+
+    def test_a_spine_that_is_gone_is_one_line(self):
+        def fabric(leaves, *odd):
+            stats = {f"leaf-{n:02}": {"total_neighbors": 4, "neighbors": [
+                self.neighbor(f"spine-{spine}(10.0.{spine}.{2 * n})", address_family=family, state="Active" if spine == 2 else "Established")
+                for spine in (1, 2) for family in ("IPv4 Unicast", "L2VPN EVPN")]} for n in range(1, leaves + 1)}
+            for device in odd:
+                stats[device] = {"total_neighbors": 1, "neighbors": [self.neighbor(f"host-of-{device}(10.9.0.1)", state="Idle")]}
+            self.write("bgp_history.json", {"current_bgp_stats": stats})
+            return self.summary()
+        text = fabric(3, "border-01", "border-02")
+        self.assertIn("BGP: 14 session rows (one per address family), 8 not established", text)
+        self.assertIn("""BGP ISSUES:
+spine-2: 3 sessions not established on 3 switches: leaf-01, leaf-02, leaf-03
+border-01 → host-of-border-01(10.9.0.1): Idle
+border-02 → host-of-border-02(10.9.0.1): Idle
+""", text + "\n")
+        text = fabric(24, *(f"access-{n:02}" for n in range(30)))
+        self.assertIn("leaf-19, leaf-20 and 4 more\naccess-00 → ", text)
+        self.assertIn("... and 6 more", text)
+
+    def test_what_all_switches_lost_is_said_once(self):
+        def lost(*rows):
+            self.write("bgp_history.json", {"current_bgp_stats": {f"leaf-{n:02}": {"total_neighbors": 1, "neighbors": [
+                self.neighbor(name, **more) for name, more in rows]} for n in range(1, 31)}})
+            return self.summary().split("BGP ISSUES:\n")[1].split("\n\n")[0].splitlines()
+        # A route reflector without a name, in two VRFs
+        lines = lost(("192.0.2.1", {"state": "Active"}), ("192.0.2.1", {"state": "Active", "vrf": "red"}))
+        self.assertEqual([line.split(": leaf")[0] for line in lines], [
+            "192.0.2.1 in VRF default: 30 sessions not established on 30 switches (192.0.2.1: Active)",
+            "192.0.2.1 in VRF red: 30 sessions not established on 30 switches (192.0.2.1: Active in VRF red)"])
+        # A link-local address is another neighbor on every cable
+        for address in ("fe80::1", "169.254.1.1"):
+            self.assertEqual(lost((address, {"state": "Active"}))[0], f"leaf-01 → {address}: Active")
+        # One of two cables to a spine; both, shut down on purpose
+        self.assertIn("spine-1: 30 sessions not established on 30 switches (spine-1(swp51): Active): leaf-01, ", lost(("spine-1(swp51)", {"state": "Active"}))[0])
+        self.assertIn("spine-1: 60 sessions not established on 30 switches (administratively shut down): leaf-01, ", lost(
+            *((f"spine-1(swp{port})", {"state": "Idle", "admin_down": True}) for port in (51, 52)))[0])
+
+    def test_every_lost_session_is_named(self):
+        # Two cables to one spine, one firewall in two VRFs, and an interface
+        # that leads to another host on every switch
+        lost = [self.neighbor("spine-1(swp51)", interface="swp51", state="Active"), self.neighbor("spine-1(swp52)", interface="swp52", state="Active"),
+                self.neighbor("fw-01(192.0.2.10)", vrf="red", state="Connect"), self.neighbor("fw-01(192.0.2.20)", vrf="blue", state="Idle", admin_down=True)]
+        self.write("bgp_history.json", {"current_bgp_stats": {
+            "border-01": {"total_neighbors": 8, "neighbors": [{**row, "address_family": family} for row in lost for family in ("IPv4 Unicast", "L2VPN EVPN")]},
+            **{f"leaf-{n}": {"total_neighbors": 1, "neighbors": [self.neighbor("swp7", interface="swp7", state="Active")]} for n in (1, 2, 3)}}})
+        self.assertIn("""BGP ISSUES:
+border-01 → fw-01(192.0.2.10): Connect in VRF red
+border-01 → fw-01(192.0.2.20): Idle (administratively shut down) in VRF blue
+leaf-1 → swp7: Active
+leaf-2 → swp7: Active
+leaf-3 → swp7: Active
+border-01 → spine-1(swp51): Active
+border-01 → spine-1(swp52): Active
+""", self.summary() + "\n")
 
     def test_a_session_that_dropped_and_is_still_down_is_not_called_established(self):
         rows = [self.neighbor("swp7", interface="swp7", flaps_1h=1, flaps_24h=1, state=state)

@@ -364,12 +364,22 @@ class BERAnalyzer:
                 pass
             raise
 
+    @staticmethod
+    def _l1_ber(coef: int, magnitude: int) -> float:
+        """coef x 10^-magnitude, as the SDK of the switch defines it.
+
+        l1-show prints 5e-8 as coef 5, magnitude -8 since Cumulus Linux 5.12
+        and as coef -5, magnitude 8 before. Taken as they stood, the numbers
+        of the older releases made every link GOOD, whatever its fibre.
+        """
+        return abs(coef) * 10.0 ** -abs(magnitude)
+
     def _parse_raw_phy_ber_for_device(self, hostname: str) -> Dict[str, float]:
         """Parse RAW PHY BER per interface for given device.
 
         Sources (in order):
           1) monitor-results/ber-data/<hostname>_l1_show.txt (direct l1-show output)
-             - Use raw_ber_coef × 10^(raw_ber_magnitude)
+             - Use raw_ber_coef × 10^-raw_ber_magnitude
              - Fallback to corrected_bits/received_bits
           2) monitor-results/ber-data/<hostname>_detailed_counters.txt (legacy combined extract)
         """
@@ -392,9 +402,7 @@ class BERAnalyzer:
                     return
                 if current_raw_coef is not None and current_raw_mag is not None:
                     try:
-                        raw_ber = float(current_raw_coef) * (10.0 ** float(current_raw_mag))
-                        if raw_ber >= 0:
-                            result[current_if] = raw_ber
+                        result[current_if] = self._l1_ber(current_raw_coef, current_raw_mag)
                     except Exception:
                         pass
                 elif (current_received_bits is not None and
@@ -469,7 +477,7 @@ class BERAnalyzer:
     def _l1_extras(l1: str) -> Dict[str, Dict[str, Any]]:
         """Parse Effective (post-FEC) PHY BER and PHY symbol errors per interface from l1-show.
 
-        Effective BER = effective_ber_coef * 10^effective_ber_magnitude (same encoding as raw BER).
+        Effective BER = effective_ber_coef * 10^-effective_ber_magnitude (same encoding as raw BER).
         Symbol errors = phy_symbol_errors (direct counter). Both come from the same
         `l1-show all -p` output already collected per cycle -- no extra collection needed.
         Returns { interface: {'effective_ber': float|None, 'symbol_errors': int|None} }.
@@ -486,7 +494,7 @@ class BERAnalyzer:
                     d: Dict[str, Any] = {}
                     if eff_coef is not None and eff_mag is not None:
                         try:
-                            d['effective_ber'] = float(eff_coef) * (10.0 ** float(eff_mag))
+                            d['effective_ber'] = BERAnalyzer._l1_ber(eff_coef, eff_mag)
                         except Exception:
                             pass
                     if sym is not None:
@@ -2451,7 +2459,7 @@ class BERAnalyzer:
             <ul style="margin-left: 20px; line-height: 1.8;">
                 <li><strong style="color: #d4d4d4;">Frame Error Density</strong>: The worse RX/TX <code>/proc/net/dev</code> error-event count divided by that direction's observed bit volume. It is an operational density indicator, not a physical bit-error rate.</li>
                 <li><strong style="color: #d4d4d4;">Physical BER</strong>: Physical layer bit error rate from l1-show/PCS layer. Shows actual fiber and optics health including FEC-corrected errors.</li>
-                <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^effective_ber_magnitude</code>). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
+                <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^-effective_ber_magnitude</code>). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
                 <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline. Any new symbol error is a Warning. Critical is judged by the delta's rate per ten minutes when the previous sample is older than that, so a long gap between two collections does not make a slow count Critical.</li>
                 <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Error Density. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
                 <li><strong style="color: #d4d4d4;">Idle</strong>: A port without new packets, errors or drops since the previous collection, and whose L1 data shows no sign of a live link, is unused or down. It is listed as <code>IDLE</code> under Not Graded and is not waiting for a traffic sample.</li>

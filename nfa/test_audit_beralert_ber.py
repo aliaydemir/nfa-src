@@ -205,6 +205,34 @@ class PhysicalPortTests(BerSiteTestCase):
         )
 
 
+class SignOfTheMagnitudeTests(BerSiteTestCase):
+    """l1-show before Cumulus Linux 5.12 writes the minus before the coefficient."""
+
+    def test_a_bad_link_is_bad_on_every_release(self):
+        # A healthy link, a fibre that FEC still repairs, one it does not, a port without a link.
+        links = {"swp1": (2, 10, 15, 255), "swp2": (5, 5, 15, 255),
+                 "swp3": (3, 4, 4, 9), "swp4": (1, 0, 1, 0)}
+        for release, coef, magnitude in (("5.11", "-%d", "%d"), ("5.12", "%d", "-%d")):
+            capture = "".join(
+                f"Port:  {name}\n  PCS error counters:\n"
+                "      phy_symbol_errors       : 0\n"
+                f"      raw_ber_magnitude       : {magnitude % raw_magnitude}\n"
+                f"      raw_ber_coef            : {coef % raw_coef}\n"
+                f"      effective_ber_magnitude : {magnitude % effective_magnitude}\n"
+                f"      effective_ber_coef      : {coef % effective_coef}\n\n"
+                for name, (raw_coef, raw_magnitude, effective_coef, effective_magnitude) in links.items())
+            with self.subTest(release=release), mock.patch(f"{__name__}.l1_show", lambda _ports: capture):
+                for sample in (1, 2):
+                    self.collect({name: (sample * BUSY, sample * BUSY, 0, 0) if name != "swp4" else (0, 0, 0, 0)
+                                  for name in links}, l1=links, host=release)
+                rows = {row["interface"]: row for row in self.read_json("export/ber.json")["rows"] if row["device"] == release}
+                self.assertEqual({name: row["status"] for name, row in rows.items()},
+                                 {"swp1": "GOOD", "swp2": "CRITICAL", "swp3": "CRITICAL", "swp4": "UNKNOWN"})
+                self.assertEqual([rows["swp4"][key] for key in ("raw_ber", "effective_ber")], [None, None])
+                for key, value in (("raw_ber", 3e-4), ("effective_ber", 4e-9)):
+                    self.assertAlmostEqual(rows["swp3"][key] / value, 1)
+
+
 class DepartedPortTests(BerSiteTestCase):
     def _run_split_and_merge(self, merged_packets):
         clean = (1, -9, 0)

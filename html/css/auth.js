@@ -129,12 +129,14 @@ const NFAAuth = {
         }
     },
 
-    // A map opened by a link someone sent: the login page goes on to it.
-    // From everywhere else a login leads to the start page.
+    // A map or a page of the shell opened by a link someone sent, or left when
+    // the session ended: the login page goes on to it. From everywhere else a
+    // login leads to the start page.
     noteMapLink(topWin) {
         try {
-            const { pathname, search } = topWin.location;
+            const { pathname, search, hash } = topWin.location;
             if (pathname.startsWith('/topology/') && search) sessionStorage.setItem('nfa.next', pathname + search);
+            else if (/^\/(index\.html)?$/.test(pathname) && /^#\//.test(hash)) sessionStorage.setItem('nfa.next', '/' + hash);
             else sessionStorage.removeItem('nfa.next');
         } catch (e) { /* no storage: the start page */ }
     },

@@ -455,15 +455,23 @@
             return window;
         }
         
-        // Where a login leads: to the map a link was opened for, which auth.js
-        // noted in this tab, otherwise to the start page.
+        // Where a login leads: to the map or the page a link was opened for,
+        // which auth.js noted in this tab, otherwise to the start page.
         function landing() {
             let next = '';
             try {
                 next = sessionStorage.getItem('nfa.next') || '';
                 sessionStorage.removeItem('nfa.next');
             } catch (e) { /* no storage: the start page */ }
-            return /^\/topology\/[\w-]+\.html\?/.test(next) ? next : '/';
+            return /^\/(topology\/[\w-]+\.html\?|#\/[^\/\\])/.test(next) ? next : '/';
+        }
+
+        // This page stands in the frame of the shell when the session ended
+        // before a click there: the shell opens the page of its address again.
+        function goOn() {
+            const shell = getTopWindow();
+            if (shell !== window && /^#\/[^\/\\]/.test(shell.location.hash)) shell.location.reload();
+            else shell.location.href = landing();
         }
 
         // Cable Check is on unless the server says it is switched off. What
@@ -569,7 +577,7 @@
                     } catch (e) {
                     }
                     if (kept) {
-                        getTopWindow().location.href = landing();
+                        goOn();
                     } else {
                         errorDiv.textContent = 'Signed in, but this browser did not keep the session cookie. ' +
                             (window.location.protocol === 'http:'

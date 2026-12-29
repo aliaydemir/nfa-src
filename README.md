@@ -177,6 +177,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   fail in the next 24 to 72 hours, before an analyzer reports them
 - optional **NetAgent** add-on, the AI agent for the fabric, installed from Setup
 - responsive web UI with an off-canvas mobile navigation sidebar
+- the address bar names the open page (`/#/monitor-results/bgp-analysis.html`): F5 stays on it,
+  and a bookmark or a link that is sent leads to it, after a login when one is needed
 - the **Guide**: this README and the Docker guide inside the web UI, searchable,
   with a link from every page to the part that describes it
 - dark, light or system-following theme, chosen with the button at the foot of the

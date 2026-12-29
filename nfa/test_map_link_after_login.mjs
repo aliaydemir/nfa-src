@@ -16,7 +16,7 @@ const storage = (kept = {}) => ({ kept, getItem: key => kept[key] ?? null, setIt
 // A page of NFA whose session has ended, or is one of Cable Check.
 async function refused(address, tab, session = { authenticated: false }) {
     const url = new URL('http://nfa.test' + address);
-    const location = { pathname: url.pathname, search: url.search, href: url.href };
+    const location = { pathname: url.pathname, search: url.search, hash: url.hash, href: url.href };
     const window = { location };
     window.top = window;
     const context = vm.createContext({
@@ -27,11 +27,11 @@ async function refused(address, tab, session = { authenticated: false }) {
     await vm.runInContext(auth + ';NFAAuth.check()', context);
     return location.href;
 }
-async function signIn(tab, { already = false } = {}) {
+async function signIn(tab, { already = false, shell = null } = {}) {
     const element = { value: 'x', checked: false, classList: { add() {}, remove() {} } };
     const location = { protocol: 'http:', href: '/login.html' };
     const window = { location };
-    window.top = window;
+    window.top = shell ? { location: shell } : window;
     let checks = 0;
     const context = vm.createContext({
         window, sessionStorage: tab, encodeURIComponent,
@@ -41,7 +41,7 @@ async function signIn(tab, { already = false } = {}) {
     vm.runInContext(login, context);
     await new Promise(resolve => setImmediate(resolve));
     if (!already) await context.handleLogin({ preventDefault() {} });
-    return location.href;
+    return (shell || location).href;
 }
 
 test('a login leads on to the view a link was opened for, once', async () => {
@@ -78,4 +78,25 @@ test('a browser that keeps no storage signs in as before', async () => {
     const none = new Proxy({}, { get() { throw new Error('denied'); } });
     assert.equal(await refused('/topology/v3.html?device=leaf-07', none), '/login.html');
     assert.equal(await signIn(none), '/');
+});
+
+test('a login inside the frame opens the page again that the shell has in its address', async () => {
+    const shell = hash => ({ pathname: '/', hash, href: 'still here', reload() { this.href = 'loaded again'; } });
+    assert.equal(await signIn(storage(), { shell: shell('#/monitor-results/bgp-analysis.html') }), 'loaded again');
+    assert.equal(await signIn(storage(), { shell: shell('') }), '/');
+    // Signed in already, and the page is refused all the same: no endless reload
+    assert.equal(await signIn(storage(), { shell: shell('#/setup.html'), already: true }), '/');
+});
+
+test('a page of the shell is opened again after the login, too', async () => {
+    const tab = storage(), page = '/#/monitor-results/bgp-analysis.html?state=down';
+    assert.equal(await refused(page, tab), '/login.html');
+    assert.equal(await signIn(tab), page);
+    assert.equal(await signIn(tab), '/');
+    await refused('/', tab);
+    assert.equal(await signIn(tab), '/');
+    // What stands in the storage of the tab is not believed
+    for (const next of ['/#//evil.example', '/#/\\evil.example', '//evil.example/', '/ai-api.sh']) {
+        assert.equal(await signIn(storage({ 'nfa.next': next })), '/');
+    }
 });

@@ -53,6 +53,23 @@ async function mount({admin = true, pathname = '/start.html', offline = false} =
     return {el, ctx, visits, frame, click, choose, api: ctx.NFAAnalysisScope, open: () => click('tracking-view-button')};
 }
 
+test('the page of the address is covered before it is loaded when a scope is active', async () => {
+    const cover = index.slice(index.indexOf('        if (scopedReportPath(new URL('), index.indexOf('        // Add active state management'));
+    const covered = async (page, scope) => {
+        const h = await mount();
+        h.api.save(scope);
+        h.ctx.URL = URL;
+        h.ctx.location = {origin: 'http://nfa.example'};
+        h.ctx.pageInAddress = () => page;
+        vm.runInContext(cover, h.ctx);
+        return !h.el('scope-progress').hidden;
+    };
+    const compute = {fabric: 'ew', plane: '', state: ''};
+    assert.equal(await covered('/monitor-results/ber-analysis.html', compute), true);
+    assert.equal(await covered('/monitor-results/ber-analysis.html', {}), false);
+    assert.equal(await covered('/start.html', compute), false);
+});
+
 test('draft counts, plane reset and Cancel do not change the applied report scope', async () => {
     const h = await mount({pathname:'/matrix.html'});
     h.open();

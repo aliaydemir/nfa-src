@@ -891,7 +891,24 @@
         </footer>
     </dialog>
     <div id="scope-progress" role="status" hidden></div>
-    <iframe id="content-iframe" name="content-iframe" src="start.html"></iframe>
+    <iframe id="content-iframe" name="content-iframe"></iframe>
+    <script>
+        // The address names the page in the frame: /#/monitor-results/bgp-analysis.html
+        // So F5 stays on it, and a bookmark or a link that is sent leads to it.
+        function pageInAddress() {
+            try {
+                const page = new URL(location.hash.slice(1) || '/start.html', location.origin);
+                // These act on what comes with their address, for a click in
+                // NFA. This address can be a link on any other site. No page
+                // has a "%" in its name: the server would read %61i as "ai".
+                if (/\/(ai|console|commands)\.html$/.test(page.pathname)) page.search = '';
+                if (page.origin === location.origin && /^[^%]+\.html$/.test(page.pathname)
+                        && !/\/(index|login|cable)\.html$/.test(page.pathname)) return page.href;
+            } catch (e) { /* no address at all */ }
+            return '/start.html';
+        }
+        document.getElementById('content-iframe').src = pageInAddress();
+    </script>
     
     <script>
         // Sidebar Toggle Function
@@ -979,9 +996,9 @@
         const SELF_SCOPED_REPORTS = new Set(['/lldp.html', '/matrix.html', '/bmc.html']);
 
         // Named-target navigation changes the frame location, not its src.
-        function scopedReportPath() {
+        function scopedReportPath(address) {
             try {
-                const path = document.getElementById('content-iframe').contentWindow.location.pathname.toLowerCase();
+                const path = (address || document.getElementById('content-iframe').contentWindow.location).pathname.toLowerCase();
                 return Array.from(LIFECYCLE_SCOPED_REPORTS).find(suffix => path.endsWith(suffix));
             } catch (_) { return null; }
         }
@@ -1088,6 +1105,11 @@
             
             // Hide admin-only menus for operators
             if (NFAAuth.isOperator()) {
+                // The page of an admin whose session ended in this tab
+                const opened = new URL(pageInAddress(), location.origin).pathname;
+                if ([...document.querySelectorAll('a.admin-only-menu, #ansible-menu a')].some(item => new URL(item.href).pathname === opened)) {
+                    document.getElementById('content-iframe').src = '/start.html';
+                }
                 const ansibleMenu = document.getElementById('ansible-menu');
                 if (ansibleMenu) ansibleMenu.remove();
                 document.querySelectorAll('.admin-only-menu').forEach(el => el.remove());
@@ -1121,6 +1143,11 @@
         
         // Run auth check
         initAuth();
+
+        // The first page is covered until its rows are filtered, as one that is
+        // opened from the menu.
+        if (scopedReportPath(new URL(pageInAddress(), location.origin))
+                && window.NFAAnalysisScope?.active(NFAAnalysisScope.read())) showScopeProgress('Loading…');
         
         // Add active state management
         document.querySelectorAll('.menu-item').forEach(item => {
@@ -1144,9 +1171,25 @@
             if (open) document.querySelectorAll('.menu-item').forEach(item => item.classList.toggle('active', item === open));
         }
 
+        // A page can change its own address without being loaded again: a map
+        // its view, the guide its chapter. Questions and commands that came with
+        // the address of a page are gone from it by then, and F5 repeats none.
+        function keepAddress() {
+            let at;
+            try { at = document.getElementById('content-iframe').contentWindow.location; } catch (e) { return; }
+            if (at.origin !== location.origin || !/\.html$/.test(at.pathname)) return;
+            const page = at.pathname + at.search + at.hash;
+            const kept = page === '/start.html' ? '' : '#' + page;
+            if (kept !== location.hash) history.replaceState(null, '', location.pathname + location.search + kept);
+        }
+        setInterval(keepAddress, 1000);
+        // Another address typed into the tab, or a link followed in it
+        window.addEventListener('hashchange', () => { document.getElementById('content-iframe').src = pageInAddress(); });
+
         // Set initial active state
         document.querySelector('a[href="start.html"]').classList.add('active');
         document.getElementById('content-iframe').addEventListener('load', markOpenPage);
+        document.getElementById('content-iframe').addEventListener('load', keepAddress);
         document.getElementById('content-iframe').addEventListener('load', installLifecycleScope);
         window.addEventListener('pageshow', event => {
             if (event.persisted) installLifecycleScope();

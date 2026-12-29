@@ -187,14 +187,15 @@ class PairTest(unittest.TestCase):
 
     def test_vxlan_interface_of_a_pair_needs_no_bonding_file(self):
         # clagctl lists the VXLAN interface next to the bonds, with id 0
-        entries = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual"},
-                   "vxlan48": {"clagId": 0, "operstate": "up", "peerIf": "vxlan48", "status": "dual"}}
-        first = device(clag(interfaces=entries))
-        second = device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
-                             interfaces=entries))
-        self.assertEqual(evpn_mh.mlag_coverage_failure({"mlag": first}), "")
-        row, = pair(first=first, second=second)
-        self.assertEqual((row["severity"], row["reasons"], row["dual"]), ("healthy", [], 2))
+        for operstate in ("up", "unknown"):  # unknown: the kernel's word for a device without one
+            entries = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual"},
+                       "vxlan48": {"clagId": 0, "operstate": operstate, "peerIf": "vxlan48", "status": "dual"}}
+            first = device(clag(interfaces=entries))
+            second = device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",
+                                 interfaces=entries))
+            self.assertEqual(evpn_mh.mlag_coverage_failure({"mlag": first}), "")
+            row, = pair(first=first, second=second)
+            self.assertEqual((row["severity"], row["reasons"], row["dual"]), ("healthy", [], 2))
         # A bond of the pair that has none is still a gap
         entries["bond2"] = {"clagId": 2, "operstate": "up", "peerIf": "bond2", "status": "dual"}
         first = device(clag(interfaces=entries))
@@ -263,15 +264,25 @@ class PairTest(unittest.TestCase):
         self.assertEqual((correct["key"], correct["severity"]), ("c|b", "healthy"))
 
     def test_pair_that_lost_its_peer_is_still_one_row(self):
-        # Neither switch names the other any more; they share the system MAC
-        rows = mlag_analysis.correlate({
-            "border-01": device(clag(peer="", alive=False)),
-            "border-02": device(clag("secondary", our="48:b0:2d:00:02:5c", peer="", alive=False)),
-            "leaf-01": device(clag(our="aa", peer="", sys_mac="44:38:39:ff:00:77")),
-        })
-        self.assertEqual([[side["hostname"] for side in row["sides"]] for row in rows],
-                         [["border-01", "border-02"], ["leaf-01"]])
-        self.assertEqual(rows[0]["severity"], "critical")
+        # Neither switch names the other any more (clagd writes zeros); they share the system MAC
+        for nobody in ("", "00:00:00:00:00:00"):
+            with self.subTest(nobody):
+                rows = mlag_analysis.correlate({
+                    "border-01": device(clag(peer=nobody, alive=False)),
+                    "border-02": device(clag("secondary", our="48:b0:2d:00:02:5c", peer=nobody, alive=False)),
+                    "leaf-01": device(clag(our="aa", peer=nobody, sys_mac="44:38:39:ff:00:77")),
+                })
+                self.assertEqual([[side["hostname"] for side in row["sides"]] for row in rows],
+                                 [["border-01", "border-02"], ["leaf-01"]])
+                self.assertEqual(rows[0]["severity"], "critical")
+
+    def test_two_switches_that_lost_each_other_and_both_lead_are_named(self):
+        nobody = "00:00:00:00:00:00"
+        level, reasons = self.grade(
+            first=device(clag(peer=nobody, alive=False, backup=False)),
+            second=device(clag("primary", our="48:b0:2d:00:02:5c", peer=nobody, alive=False, backup=False)))
+        self.assertEqual(level, "critical")
+        self.assertIn("both switches are primary", reasons)
 
     def test_peer_outside_the_collection(self):
         rows = mlag_analysis.correlate({"border-01": device()})

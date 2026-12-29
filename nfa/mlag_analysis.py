@@ -29,6 +29,9 @@ _BOND_MARKER_RE = re.compile(r"^@@BOND (\S+)(?: (\d*))?$")
 _SHORT_TIMEOUT = 0x02
 _SYNCHRONIZED = 0x08 | 0x10 | 0x20  # in sync, collecting, distributing
 
+# What clagd writes for the id of a peer it does not see
+_NO_PEER = "00:00:00:00:00:00"
+
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -213,13 +216,14 @@ def _side(hostname: str, device: Mapping[str, Any]) -> Dict[str, Any]:
     peer_if = str(status.get("peerIf") or "")
     peerlink = peer_if.split(".")[0]
     backup_ip = str(status.get("backupIp") or "")
+    peer_id = str(status.get("peerId") or "").lower()
     return {
         "hostname": hostname,
         "collection_error": device.get("error"),
         "role": str(status.get("ourRole") or ""),
         "priority": status.get("ourPriority", ""),
         "id": str(status.get("ourId") or "").lower(),
-        "peer_id": str(status.get("peerId") or "").lower(),
+        "peer_id": "" if peer_id == _NO_PEER else peer_id,
         "peer_alive": _truthy(status.get("peerAlive")),
         "backup_ip": backup_ip,
         "backup_vrf": str(status.get("backupVrf") or ""),
@@ -278,7 +282,8 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
         raise_to("warning", "MLAG interface status unavailable")
     if second is not None and len(present) == 1:
         raise_to("warning", "configured on one switch of the pair only")
-    if any(side["operstate"].lower() not in ("", "up") for side in present):
+    # "unknown" is the state of a VXLAN interface that works: its driver sets none
+    if any(side["operstate"].lower() not in ("", "up", "unknown") for side in present):
         raise_to("warning", "down on a switch of the pair")
     elif any(side["status"].lower() == "single" for side in present):
         raise_to("warning", "single connected")

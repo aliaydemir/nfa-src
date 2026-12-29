@@ -101,11 +101,13 @@ class SyslogPriorityFieldTests(unittest.TestCase):
         for command in ("PWD=/home/ops ; USER=root ; COMMAND=/usr/bin/systemctl reset-failed collector.service",
                         "TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/grep -i 'link down' /var/log/syslog",
                         "PWD=/ ; USER=root ; COMMAND=/usr/bin/journalctl PRIORITY=2 -n 5",
+                        "PWD=/home/ops/failed-update ; USER=root ; COMMAND=/usr/bin/ls",
                         "(command continued) ; echo failed; exit 1"):
             with self.subTest(command=command):
                 self.assertEqual(self.analyzer.categorize_log_line(start + command, "AUTH_SECURITY_LOGS"), "info")
         # What sudo refuses is one, whatever was to be run.
         for refused in ("user NOT in sudoers ; TTY=pts/0 ; PWD=/home/ops ; USER=root ; COMMAND=/usr/bin/id",
+                        "command not allowed ; TTY=pts/0 ; PWD=/home/ops ; USER=root ; COMMAND=/usr/bin/id",
                         "3 incorrect password attempts ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id"):
             with self.subTest(refused=refused):
                 self.assertEqual(self.analyzer.categorize_log_line(start + refused, "AUTH_SECURITY_LOGS"), "error")

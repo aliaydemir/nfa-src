@@ -160,7 +160,7 @@ class LogAnalyzer:
                 r'\b(invalid|illegal|unauthorized|forbidden|denied)\b',
                 r'\b(corrupt|damaged|broken|malformed)\b',
                 r'\b(cannot|unable|refused|rejected)\b',
-                r'\b(not in sudoers|incorrect password attempts?)\b',
+                r'\b(not in sudoers|incorrect password attempts?|command not allowed)\b',
                 # Network-specific error patterns
                 r'\b(config.*error|nv.*set.*failed|commit.*failed)\b',
                 r'\b(route.*unreachable|arp.*failed|mac.*learning.*failed)\b',
@@ -257,6 +257,7 @@ class LogAnalyzer:
         # systemctl reset-failed" was an error. A refusal stands before it.
         if re.search(r'\bsudo(?:\[\d+\])?: ', line):
             line = re.split(r'COMMAND=|\(command continued\)', line, maxsplit=1)[0]
+            line = re.sub(r'\bPWD=[^;]*', '', line)     # nor by the folder it is run in
             line_lower = line.lower()
 
         # An explicit syslog priority is authoritative.  In particular,

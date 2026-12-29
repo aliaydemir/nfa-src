@@ -4716,7 +4716,7 @@ EOF
             # case-sensitively, so "Failed password" and "Invalid user" never
             # matched at all. Newest first, so the limit that follows the
             # noise filter keeps the latest lines; tac restores the order.
-            _nfa_auth_pattern="fail|invalid|denied|unauthorized|incorrect|not in sudoers|illegal|maximum authentication"
+            _nfa_auth_pattern="fail|invalid|denied|unauthorized|incorrect|not in sudoers|not allowed|illegal|maximum authentication"
             if [ "$_nfa_journal_greps" = true ]; then
                 _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="$_nfa_auth_pattern" --no-pager --quiet --reverse --lines=300 --until="$_nfa_log_until" 2>/dev/null)
                 _source_status=$?

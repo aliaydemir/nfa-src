@@ -185,6 +185,28 @@ class SectionFloorTests(unittest.TestCase):
             self.analyzer.categorize_log_line(line, "FRR_LOGS"), "info"
         )
 
+    def test_a_line_keeps_the_highest_verdict_of_its_sections(self):
+        # The section of the daemon comes first and goes by the words of the line. The same line
+        # among the errors of the switch was passed over there, and shown as information.
+        lines = {"error": "Dec 29 07:00:01 leaf01 clagd[1717]: The system ID of the peer does not match our system ID",
+                 "warning": "Dec 29 07:00:02 leaf01 clagd[1717]: host-01: peer LACP partner MAC mismatch",
+                 "critical": "Dec 29 07:00:03 leaf01 clagd[1717]: The peer switch is no longer active",
+                 "info": "Dec 29 07:00:04 leaf01 clagd[1717]: Role is now primary; elected"}
+        # The section of the ports goes by the words, too: a warning of the switch stays one
+        port = "Dec 29 07:00:05 leaf01 lldpd[1717]: unable to send packet on real device for swp3: No buffer space available"
+        with tempfile.TemporaryDirectory() as folder:
+            log_file = os.path.join(folder, "leaf01_logs.txt")
+            Path(log_file).write_text("\n".join([
+                "CLAGD_MLAG_LOGS:", *lines.values(), lines["error"], "JOURNALCTL_PRIORITY_LOGS:", lines["error"], lines["error"],
+                "JOURNALCTL_WARNING_LOGS:", lines["warning"], lines["critical"], port, "NETWORK_INTERFACE_LOGS:", port, ""]), encoding="utf-8")
+            instance = analyzer(folder)
+            self.assertTrue(instance.process_device_logs("leaf01", log_file))
+        found = {severity: [row["message"] for row in rows] for severity, rows in instance.log_analysis["leaf01"].items() if rows}
+        self.assertEqual({severity: sorted(rows) for severity, rows in found.items()},
+                         {"error": [lines["error"]] * 2, "warning": [lines["warning"], port], "critical": [lines["critical"]], "info": [lines["info"]]})
+        self.assertEqual({severity: count for severity, count in instance.log_counts["leaf01"].items() if count},
+                         {"error": 2, "warning": 2, "critical": 1, "info": 1})
+
     def test_floor_never_lowers_a_higher_severity(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(

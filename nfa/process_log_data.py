@@ -630,6 +630,16 @@ class LogAnalyzer:
                     if (section_name, index) in more_alike:
                         extras[normalized_line] = more_alike[section_name, index]
                     if occurrences[normalized_line] <= len(rows):
+                        # The section of the daemon went by the words of the
+                        # line; the switch itself may have filed it higher.
+                        row = rows[occurrences[normalized_line] - 1]
+                        filed = section_name == self.WARNING_SECTION or section_name in self.SEVERITY_FLOOR_BY_SECTION
+                        if filed and self.SEVERITY_RANK[severity] > self.SEVERITY_RANK[row['severity']]:
+                            self.log_analysis[device_name][row['severity']].remove(row)
+                            self.log_counts[device_name][row['severity']] -= 1
+                            row['severity'] = severity
+                            self.log_analysis[device_name][severity].append(row)
+                            self.log_counts[device_name][severity] += 1
                         continue
                     
                     timestamp = self.parse_timestamp(line)

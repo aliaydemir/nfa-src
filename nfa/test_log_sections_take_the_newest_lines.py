@@ -24,6 +24,7 @@ passed over before its lines are counted.
 from __future__ import annotations
 
 import atexit
+from datetime import datetime, timezone
 import functools
 import os
 from pathlib import Path
@@ -47,7 +48,11 @@ MONITOR = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
 JOURNAL_STAND_IN = r"""#!/bin/sh
 case " $* " in
     *" journalctl "*) ;;
-    *" systemctl is-active "*) exit 0 ;;
+    *" systemctl is-active "*)
+        for unit do :; done
+        case " $NFA_STOPPED " in *" $unit "*) exit 3 ;; esac
+        exit 0 ;;
+    *" sudo cat /"*) for file do :; done; exec cat "$file" ;;
     *" dmesg --level"*) if [ -n "$NFA_OLD_TOOLS" ]; then exec dmesg "--${*#*dmesg --}"; fi; exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
     *) exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
 esac
@@ -133,9 +138,10 @@ awk '{ printf "[%12.6f] swp1: too old\\n[%12.6f] switch-asic: fan of the last ho
 }
 
 
-def collect(test, journal, fail="", virt="none", old_tools=False):
+def collect(test, journal, fail="", virt="none", old_tools=False, stopped=None):
     """The log section of the collector over this journal: (lines, how the
-    journal was asked: "<what> <--lines> <reverse|forward>" per read)."""
+    journal was asked: "<what> <--lines> <reverse|forward>" per read). stopped:
+    {unit: the lines of its file} for services that do not run."""
     temporary = tempfile.TemporaryDirectory()
     test.addCleanup(temporary.cleanup)
     root = Path(temporary.name)
@@ -151,10 +157,15 @@ def collect(test, journal, fail="", virt="none", old_tools=False):
     for name, text in OLD_TOOLS.items() if old_tools else ():
         (root / "tools" / name).write_text(text, encoding="utf-8")
         (root / "tools" / name).chmod(0o755)
+    script = collector.remote_script("logs")
+    for unit, lines in (stopped or {}).items():
+        test.assertIn(f"/var/log/{unit}.log", script)
+        script = script.replace(f"/var/log/{unit}.log", str(root / f"{unit}.log"))
+        (root / f"{unit}.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     ran = subprocess.run(
-        ["/bin/sh"], input=collector.remote_script("logs"),
+        ["/bin/sh"], input=script,
         env={"PATH": os.pathsep.join((str(root / "tools"), str(stand_in_bin()), str(harness), "/usr/bin:/bin")),
-             "NFA_OLD_TOOLS": "yes" if old_tools else "",
+             "NFA_OLD_TOOLS": "yes" if old_tools else "", "NFA_STOPPED": " ".join(stopped or ()),
              "NFA_HARNESS_TIMEOUT": str(harness / "timeout"),
              "NFA_JOURNAL": str(root / "journal"), "NFA_JOURNAL_CALLS": str(root / "calls"),
              "NFA_CLOCK": str(root / "clock"), "NFA_IP_LINK": str(root / "ip-link.txt"),
@@ -233,7 +244,9 @@ class NewestLinesTests(unittest.TestCase):
         for unit, name, kept, other in (
             ("mstpd", "MSTPD_STP_LOGS", [
                 "error, MSTP_IN_rx_bpdu: br_default:swp5 Recvd BPDU on BPDU Guard Port - Port Down",
-                "error, PISM_run: br_default:swp6:0 Bridge assurance inconsistent"], "clag_send_stp_dump: ClagD Dump Done"),
+                "error, PISM_run: br_default:swp6:0 Bridge assurance inconsistent",
+                "PVRST_IN_rx_bpdu: PVRST Port swp7 is suspended due to vlan inconsistencies on peer. Deleting the PTP for vlan 10"],
+             "clag_send_stp_dump: ClagD Dump Done"),
             ("switchd", "SWITCHD_LOGS", ["switchd.c:2210 SIGTERM received. Switchd terminating."], "switchd.c:4773 Startup complete."),
         ):
             with self.subTest(daemon=unit):
@@ -241,6 +254,16 @@ class NewestLinesTests(unittest.TestCase):
                            for index, text in enumerate(kept + [other])]
                 lines, _asked = collect(self, journal)
                 self.assertEqual([line.split("]: ")[1] for line in section(lines, name) if unit + "[" in line], kept)
+
+    def test_the_last_words_of_a_service_that_is_stopped(self):
+        # Then its file is read. rsyslog of the switch writes the first form.
+        said = ["switchd[7806]: hal_mlx_platform.c:812 CRIT [event] Firmware boot failure returned from the SDK (5)",
+                "switchd[7806]: switchd.c:5470 Startup complete.", "switchd[7806]: switchd.c:2210 [event] SIGTERM signal received. Switchd terminating"]
+        for now, before in (("%Y-%m-%dT05:00:00.123456+00:00", "2020-01-01T05:00:00.123456+00:00"), ("%b %d 05:00:00", "Jan 99 05:00:00")):
+            with self.subTest(form=now):
+                now = datetime.now(timezone.utc).strftime(now)
+                lines, _asked = collect(self, [], stopped={"switchd": [f"{before} leaf01 switchd[1]: a.c:1 CRIT of long ago"] + [f"{now} leaf01 {text}" for text in said]})
+                self.assertEqual([line.split("leaf01 ")[1] for line in section(lines, "SWITCHD_LOGS") if "switchd[" in line], [said[0], said[2]])
 
     def test_what_clagd_says_about_the_other_switch_is_kept(self):
         # Its messages are in small letters, and no bond has to be named "bond"

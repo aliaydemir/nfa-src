@@ -4599,6 +4599,11 @@ EOF
             if [ "$_source_status" -eq 1 ] && [ -z "$_nfa_log_kept" ]; then _source_status=0; fi
         }
 
+        # The file of a service that is stopped is read, not the journal. rsyslog
+        # starts its lines with "2026-12-29T05:00:00"; "Dec 29", which was looked
+        # for alone, is the form of an image with another rsyslog.conf.
+        _nfa_log_today="$(date "+%b %d")|$(date "+%b %e")|$(date "+%Y-%m-%d")T"
+
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet frr 2>/dev/null; then
@@ -4614,7 +4619,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status FRR OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -Ei "(error|warn|crit|fail|down|bgp)" || echo "No recent FRR routing issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -Ei "(error|warn|crit|fail|down|bgp)" || echo "No recent FRR routing issues"
             else
                 _nfa_log_status FRR ERROR
             fi
@@ -4638,7 +4643,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status SWITCHD OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -Ei "(error|warn|crit|fail|except)" || echo "No recent switchd issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -Ei "(error|warn|crit|fail|except|switchd terminating)" || echo "No recent switchd issues"
             else
                 _nfa_log_status SWITCHD ERROR
             fi
@@ -4662,7 +4667,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status NVUE OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" || echo "No recent NVUE config issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -E "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" || echo "No recent NVUE config issues"
             else
                 _nfa_log_status NVUE ERROR
             fi
@@ -4674,7 +4679,7 @@ EOF
         # Spanning Tree Protocol logs. mstpd starts an error with "error, " and
         # files it as information: "error, MSTP_IN_rx_bpdu: br_default:swp5
         # Recvd BPDU on BPDU Guard Port - Port Down".
-        _nfa_mstpd_want="(error, |ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)"
+        _nfa_mstpd_want="(error, |ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge|suspended)"
         echo "MSTPD_STP_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet mstpd 2>/dev/null; then
             _nfa_log_read_newest 50 "" "$_nfa_mstpd_want" "" sudo journalctl -u mstpd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
@@ -4689,7 +4694,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status MSTPD OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "$_nfa_mstpd_want" || echo "No recent STP issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -E "$_nfa_mstpd_want" || echo "No recent STP issues"
             else
                 _nfa_log_status MSTPD ERROR
             fi
@@ -4716,7 +4721,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "$_nfa_clagd_want" || echo "No recent MLAG issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -E "$_nfa_clagd_want" || echo "No recent MLAG issues"
             else
                 _nfa_log_status CLAGD ERROR
             fi
@@ -4758,7 +4763,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status AUTH OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "(FAIL|ERROR|INVALID|DENIED|ATTACK|authentication|unauthorized)" | grep -v -E "(journalctl|monitor\.sh|--since|swp|bond|vlan|carrier|link|vtysh|sudo.*authentication.*grantor=pam_permit|USER_AUTH.*res=success)" || echo "No recent auth issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -E "(FAIL|ERROR|INVALID|DENIED|ATTACK|authentication|unauthorized)" | grep -v -E "(journalctl|monitor\.sh|--since|swp|bond|vlan|carrier|link|vtysh|sudo.*authentication.*grantor=pam_permit|USER_AUTH.*res=success)" || echo "No recent auth issues"
             else
                 _nfa_log_status AUTH ERROR
             fi
@@ -4780,7 +4785,7 @@ EOF
             _source_output=$(_nfa_run_bounded sudo cat /var/log/syslog 2>/dev/null)
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
-                CRITICAL_LOGS=$(printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | grep -v -E "$_nfa_log_noise" | tail -50 | grep -E "(ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault)" || true)
+                CRITICAL_LOGS=$(printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | grep -v -E "$_nfa_log_noise" | tail -50 | grep -E "(ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault)" || true)
             fi
         else
             _source_status=2

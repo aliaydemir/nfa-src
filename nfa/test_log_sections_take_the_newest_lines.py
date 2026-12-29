@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 import functools
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -361,6 +362,14 @@ class NewestLinesTests(unittest.TestCase):
         self.assertEqual(len(asked), 11)
         self.assertEqual([call for call in asked if not call.endswith(" reverse")], [])
         self.assertEqual([call for call in asked if " 200000 " not in call], ["auth 300 reverse"])
+
+    def test_every_section_looks_back_as_far_as_the_page_says(self):
+        # Seven of them read two hours: a BGP drop left the page after two of
+        # its "last 3 hours", and its other lines changed from error to warning.
+        windows = re.findall(r'--since="?([^" ]+ hours) ago"', MONITOR)
+        self.assertGreaterEqual(len(windows), 13)
+        self.assertEqual(set(windows), {"3 hours"})
+        self.assertIn("Log Summary, last 3 hours", (SCRIPT_DIR / "process_log_data.py").read_text(encoding="utf-8"))
 
     def test_no_journal_read_counts_from_the_start_of_its_window(self):
         start = MONITOR.index('echo "=== COMPREHENSIVE SYSTEM LOGS ==="')

@@ -4638,7 +4638,7 @@ EOF
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet frr 2>/dev/null; then
-            _nfa_log_read_newest 200 "" "(ERROR|WARN|CRIT|FAIL|DOWN|BGP|neighbor|peer)" "" sudo journalctl -u frr --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 200 "" "(ERROR|WARN|CRIT|FAIL|DOWN|BGP|neighbor|peer)" "" sudo journalctl -u frr --since="3 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status FRR OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent FRR routing issues"
@@ -4662,7 +4662,7 @@ EOF
         # Switch daemon logs
         echo "SWITCHD_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet switchd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan|Switchd terminating)" "" sudo journalctl -u switchd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan|Switchd terminating)" "" sudo journalctl -u switchd --since="3 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status SWITCHD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent switchd issues"
@@ -4686,7 +4686,7 @@ EOF
         # NVUE configuration logs
         echo "NVUE_CONFIG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet nvued 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" "" sudo journalctl -u nvued --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" "" sudo journalctl -u nvued --since="3 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status NVUE OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent NVUE config issues"
@@ -4713,7 +4713,7 @@ EOF
         _nfa_mstpd_want="(error, |ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge|suspended)"
         echo "MSTPD_STP_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet mstpd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "$_nfa_mstpd_want" "" sudo journalctl -u mstpd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "$_nfa_mstpd_want" "" sudo journalctl -u mstpd --since="3 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status MSTPD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent STP issues"
@@ -4740,7 +4740,7 @@ EOF
         _nfa_clagd_want="(ERROR|WARN|FAIL|[Cc]onflict|[Pp]eer|[Rr]ole|dual connected|bond|backup|primary)"
         echo "CLAGD_MLAG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet clagd 2>/dev/null; then
-            _nfa_log_read_newest 200 "" "$_nfa_clagd_want" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 200 "" "$_nfa_clagd_want" "" sudo journalctl -u clagd --since="3 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent MLAG issues"
@@ -4772,10 +4772,10 @@ EOF
             # noise filter keeps the latest lines; tac restores the order.
             _nfa_auth_pattern="fail|invalid|denied|unauthorized|incorrect|not in sudoers|not allowed|illegal|maximum authentication"
             if [ "$_nfa_journal_greps" = true ]; then
-                _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --grep="$_nfa_auth_pattern" --no-pager --quiet --reverse --lines=300 --until="$_nfa_log_until" 2>/dev/null)
+                _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" -t sshd -t sudo -t su -t login --grep="$_nfa_auth_pattern" --no-pager --quiet --reverse --lines=300 --until="$_nfa_log_until" 2>/dev/null)
                 _source_status=$?
             else
-                _source_output=$(_nfa_run_bounded sudo journalctl --since="2 hours ago" -t sshd -t sudo -t su -t login --no-pager --quiet --reverse --lines="$_nfa_log_read" --until="$_nfa_log_until" 2>/dev/null)
+                _source_output=$(_nfa_run_bounded sudo journalctl --since="3 hours ago" -t sshd -t sudo -t su -t login --no-pager --quiet --reverse --lines="$_nfa_log_read" --until="$_nfa_log_until" 2>/dev/null)
                 _source_status=$?
                 _source_output=$(printf "%s\n" "$_source_output" | _nfa_journal_find "$_nfa_auth_pattern" | head -n 300)
             fi
@@ -4807,9 +4807,9 @@ EOF
         echo "SYSTEM_CRITICAL_LOGS:"
         CRITICAL_LOGS=""
         if _nfa_run_bounded systemctl is-active --quiet systemd-journald 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "" "" sudo journalctl --since="2 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "" "" sudo journalctl --since="3 hours ago" --priority=0..3 --grep="ERROR|CRIT|ALERT|EMERG|FAIL|kernel|oom|segfault" --no-pager --reverse --lines="$_nfa_log_read"
             # journalctl --grep says so and exits 1 when nothing matched: a
-            # switch without an error in two hours was a failed source.
+            # switch without an error in that time was a failed source.
             if [ "$_nfa_log_kept" = "-- No entries --" ]; then _nfa_log_kept="" _source_status=0; fi
             CRITICAL_LOGS=$_nfa_log_kept
         elif [ -f "/var/log/syslog" ]; then

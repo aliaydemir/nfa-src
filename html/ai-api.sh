@@ -4851,7 +4851,7 @@ Raw sensors/thermal/PSU/fan/memory/load text. High temp, failed PSU/fan, or high
 
 ## Live telemetry (Prometheus, only when telemetry is enabled)
 Query cumulus_nvswitch_* metrics with the [PROMQL: <expr>] tool for rate / top-N over
-time (in/out discards, errors, AR congestion, rx-buffer, FEC corrections, traffic, flaps).
+time (in/out discards, errors, rx-buffer, FEC corrections, traffic, flaps).
 
 # NVUE COMMAND REFERENCE
 
@@ -5733,7 +5733,11 @@ For a fabric-wide check, fan ONE command out to many devices IN PARALLEL:
 For live streaming-telemetry metrics (only when telemetry is enabled), query Prometheus:
 [PROMQL: <PromQL expression>]
   - Cumulus telemetry metrics are named cumulus_nvswitch_* (interface in/out errors,
-    in/out discards, AR congestion, rx-buffer, drops, traffic, FEC corrections, flaps).
+    in/out discards, rx-buffer, drops, traffic, FEC corrections, flaps). Received bytes:
+    cumulus_nvswitch_interface_if_in_octets, on Cumulus 5.15 and 5.16 only
+    cumulus_nvswitch_interface_ether_stats_octets with the same count.
+    cumulus_nvswitch_ar_congestion_changes_total counts the ports adaptive routing
+    selects: it grows with the traffic and is no sign of congestion.
     Example: [PROMQL: topk(10, rate(cumulus_nvswitch_interface_if_in_discards[5m]))]
   - Read-only; ideal for "last N minutes", rate, and top-N questions. If telemetry is
     off you'll get an error — fall back to the collected observations.

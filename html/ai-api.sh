@@ -1784,6 +1784,42 @@ def _log_sample_lines(recent, counts_by_device, total_devices=0):
     return out
 
 
+def _cable_problem_lines(limit=40):
+    """The rows of the LLDP page's Problems, one line each. A port that is down
+    comes first, then a wrong neighbor; a switch that could not be read is one
+    line, or its ports would leave no room for the others."""
+    rows, silent, device = [], {}, ''
+    try:
+        with open(os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), encoding='utf-8') as f:
+            ports = json.load(f)['ports']
+    except Exception:
+        ports = {}
+    with open(os.path.join(WEB_ROOT, 'problems-lldp_results.ini'), 'r') as f:
+        for line in f:
+            heading = re.match(r'=+ (\S+) =+$', line)
+            device = heading.group(1) if heading else device
+            cells = line.split(None, 6)
+            if not device or len(cells) < 7 or cells[1] not in ('Fail', 'No-Info'):
+                continue
+            port, status, wanted, wanted_port, found, found_port, state = cells
+            state = state.strip()
+            if state == 'N/A' and device not in ports:
+                silent[device] = silent.get(device, 0) + 1
+                continue
+            text = f"  {device} {port}: " + (
+                'not in the plan' if wanted == 'None' else f"expected {wanted} {wanted_port}") + ", found " + (
+                'nothing' if found == 'None' else f"{found} {found_port}") + (
+                ", the switch has no such port" if state == 'N/A' else f", port {state}")
+            try:
+                text += f", shut by the switch itself: {ports[device][port]['shut_by']}"
+            except (KeyError, TypeError):
+                pass
+            rows.append(((state != 'DOWN', status != 'Fail'), text))
+    lines = [text for _rank, text in sorted(rows, key=lambda row: row[0])] + [
+        f"  {name}: its ports could not be read, {count} expected links are unknown" for name, count in silent.items()]
+    return lines[:limit] + ([f"  ... and {len(lines) - limit} more"] if len(lines) > limit else [])
+
+
 def _analysis_file(folder, domain):
     """The JSON of an analysis; nothing of one that is switched off, whose last
     files stay where they are."""
@@ -1906,35 +1942,22 @@ def build_fabric_summary():
     summary.append(f"HEALTH: {online}/{len(device_health)} devices responding")
     
     # 3. LLDP status
-    lldp_problems = 0
-    lldp_total = 0
+    states = []
     try:
-        lldp_file = os.path.join(WEB_ROOT, 'lldp_results.ini')
-        if os.path.exists(lldp_file):
-            with open(lldp_file, 'r') as f:
-                for line in f:
-                    if 'Pass' in line or 'Fail' in line or 'No-Info' in line:
-                        lldp_total += 1
-                    if 'Fail' in line:
-                        lldp_problems += 1
+        with open(os.path.join(WEB_ROOT, 'lldp_results.ini'), 'r') as f:
+            states = re.findall(r'(?m)^\S+ +(Pass|Fail|No-Info) ', f.read())
     except Exception:
         pass
     
-    problems_file = os.path.join(WEB_ROOT, 'problems-lldp_results.ini')
-    problem_details = []
     try:
-        if os.path.exists(problems_file):
-            with open(problems_file, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#') and not line.startswith('['):
-                        problem_details.append(line)
+        problem_details = _cable_problem_lines()
     except Exception:
-        pass
+        problem_details = []
     
-    summary.append(f"LLDP: {lldp_total} links checked, {lldp_problems} problems")
+    summary.append(f"LLDP: {len(states)} links checked, {states.count('Fail')} failed (wrong neighbor or port down), "
+                   f"{states.count('No-Info')} without a neighbor (port up and nobody answers, or the switch was not read)")
     if problem_details:
-        summary.append(f"LLDP PROBLEMS:\n" + '\n'.join(problem_details[:20]))
+        summary.append(f"LLDP PROBLEMS:\n" + '\n'.join(problem_details))
     
     # 4. BGP history
     try:
@@ -4917,8 +4940,8 @@ Format: {{hostname: {{neighbor_ip: {{state, prefixes, uptime}}}}}}
 
 ## lldp_results.ini
 Format: [hostname] port = neighbor(port) Status
-- Pass = expected match. Fail = wrong cabling. No-Info = port down or no LLDP.
-- Many No-Info on one device = device isolated or ports admin-down.
+- Pass = expected match. Fail = wrong neighbor or port down. No-Info = port up and nobody answers, or the switch was not read.
+- Only No-Info on one device = the switch was not read, or its LLDP does not run.
 
 ## discovery-cache.json
 - device_type: "provisioned" (SSH key OK), "not_provisioned" (no SSH key), "other" (not Cumulus), "unreachable".

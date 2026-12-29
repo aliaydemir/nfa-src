@@ -185,7 +185,7 @@ class FabricSummaryTests(unittest.TestCase):
 
     def summary(self):
         ns = load_symbols(
-            "build_fabric_summary", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
+            "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
@@ -420,6 +420,36 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertIn("flap: collection_status=current, total_ports=810, problematic_ports=3", headlines)
         self.assertIn("duplicate: confirmed_ip_active=2", headlines)
         self.assertNotIn("nested", headlines)
+
+    def test_a_silent_switch_does_not_hide_the_cables_of_the_others(self):
+        row = "%-10s %-10s %-28s %-16s %-28s %-12s %s\n"
+        section = lambda device, *rows: f"\n{' ' + device + ' ':=^95}\n{'-' * 122}\n" + row % (
+            "Port", "Status", "Exp-Nbr", "Exp-Nbr-Port", "Act-Nbr", "Act-Nbr-Port", "Port-Status") + "-" * 122 + "\n" + "".join(row % cells for cells in rows)
+        problems = self.root / "www" / "problems-lldp_results.ini"
+        silent = [(f"swp{n}", "No-Info", f"spine-{n:02}", "swp1", "None", "None", "N/A") for n in range(1, 31)]
+        problems.write_text("Created on 2026-12-29 15-05-50\n" + section("alpha", *silent) + section(
+            "beta", ("swp1", "Fail", "spine-01", "swp2", "spine-02", "swp2", "UP"), ("swp2", "No-Info", "host-01", "eth1", "None", "None", "UP"),
+            ("swp3", "Fail", "None", "None", "alpha", "swp3", "UP"), ("swp4s0", "No-Info", "host-02", "eth1", "None", "None", "N/A"))
+            + section("gamma", ("swp20", "Fail", "host-09", "eth17", "None", "None", "DOWN"), ("swp21", "Fail", "host-10", "eth17", "None", "None", "DOWN")))
+        (self.root / "nfa" / "lldp-results").mkdir()
+        (self.root / "nfa" / "lldp-results" / "lldp_neighbors.json").write_text(json.dumps(
+            {"ports": {"beta": {"swp1": {"oper": "UP"}}, "gamma": {"swp20": {"shut_by": "link flap protection"}, "swp21": {"mtu": 9216}}}}))
+        (self.root / "www" / "lldp_results.ini").write_text(problems.read_text() + section(
+            "delta", ("swp1", "Pass", "Failover-01", "swp1", "Failover-01", "swp1", "UP"), ("swp2", "Pass", "spine-01", "swp9", "spine-01", "swp9", "UP")))
+        text = self.summary()
+        self.assertIn("LLDP: 38 links checked, 4 failed (wrong neighbor or port down), 32 without a neighbor "
+                      "(port up and nobody answers, or the switch was not read)\n", text)
+        self.assertIn("""LLDP PROBLEMS:
+  gamma swp20: expected host-09 eth17, found nothing, port DOWN, shut by the switch itself: link flap protection
+  gamma swp21: expected host-10 eth17, found nothing, port DOWN
+  beta swp1: expected spine-01 swp2, found spine-02 swp2, port UP
+  beta swp3: not in the plan, found alpha swp3, port UP
+  beta swp2: expected host-01 eth1, found nothing, port UP
+  beta swp4s0: expected host-02 eth1, found nothing, the switch has no such port
+  alpha: its ports could not be read, 30 expected links are unknown
+""", text + "\n")
+        problems.write_text(section("gamma", *((f"swp{n}", "Fail", "host", "eth1", "None", "None", "DOWN") for n in range(50))))
+        self.assertIn("  ... and 10 more", self.summary())
 
     def test_what_is_wrong_now_has_the_name_of_its_switch(self):
         self.assertNotIn("OPEN PROBLEMS", self.summary())

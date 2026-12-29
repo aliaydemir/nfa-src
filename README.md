@@ -245,7 +245,9 @@ is now in the group `www-data`, and a shell that was open before is not.
 - **event timeline**: one chronological, cross-domain feed (`/timeline.html`)
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count
   transitions and ISO-stamped critical/error log lines, with an activity
-  histogram, range/domain/device filters and CSV export. Analyzers publish
+  histogram, range/domain/device filters and CSV export. A BGP drop stands at
+  the time FRR gives for it, beside its log lines; most other events have the
+  time of the scan that saw them. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
   events / 30 days per domain; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail

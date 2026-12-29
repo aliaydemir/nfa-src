@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import json
+import math
 import time
 import html
 import tempfile
@@ -978,6 +979,21 @@ class BGPAnalyzer:
                 }
         return details
 
+    @staticmethod
+    def reset_age(printed, since, established):
+        """Seconds since the last reset, None where the timer does not say it.
+
+        Up to Cumulus Linux 5.14 FRR prints it without the whole days. A
+        session that came up ``since`` seconds ago was reset before that, so
+        the days that are missing are added; one that is down can have been
+        reset again since then.
+        """
+        if printed is None or since is None or since < 86400 or printed >= since - 60:
+            return printed
+        if established:
+            return printed + 86400 * math.ceil((since - printed) / 86400)
+        return printed if printed >= 86400 else None
+
     def mark_pending_timers(self):
         """Mark the sessions that still run with the timers of an older configuration.
 
@@ -1025,7 +1041,7 @@ class BGPAnalyzer:
 
     def update_bgp_flap_stats(self, hostname, bgp_json_data, now=None, reset_reasons=None,
                               comparisons=None, text_sessions=None, family_states=None,
-                              descriptions=None, sample_id=None):
+                              descriptions=None, sample_id=None, reset_ages=None):
         """Detect session flaps for one CURRENT host from the JSON summary.
 
         Counter path: delta of monotonic connectionsDropped against the
@@ -1167,8 +1183,14 @@ class BGPAnalyzer:
                     hostname, vrf, neighbor, now=now, window_seconds=3600)
                 severity = self.flap_severity(recent) or "info"
                 reason = (reset_reasons or {}).get(key)
+                # The Timeline has the time FRR gives for the last drop. It
+                # stands beside the log lines then, not at the next scan.
+                age = self.reset_age((reset_ages or {}).get(key), record["uptime_seconds"],
+                                     record["state"] == "established")
+                if age is None and record["state"] and record["state"] != "established":
+                    age = record["uptime_seconds"]
                 self.cycle_events.append({
-                    "ts": int(now),
+                    "ts": int(now - age if age is not None and 0 <= age <= elapsed else now),
                     **({"sample_id": sample_id} if sample_id is not None else {}),
                     "severity": severity,
                     "device": hostname,
@@ -1413,6 +1435,7 @@ class BGPAnalyzer:
                     key: detail["last_reset"] for key, detail in neighbor_details.items()
                     if detail.get("last_reset")
                 },
+                reset_ages={key: detail["last_reset_age"] for key, detail in neighbor_details.items()},
             )
 
             json_valid = comparisons.pop("json_sessions", None) is not None
@@ -1559,8 +1582,11 @@ class BGPAnalyzer:
                 for name in ("keepalive", "hold_time", "configured_keepalive",
                              "configured_hold_time", "last_reset", "peer_hostname", "bfd"):
                     setattr(neighbor, name, detail[name])
-                if detail["last_reset"] and detail["last_reset_age"] is not None:
-                    neighbor.last_reset_at = max(0.0, current_time - detail["last_reset_age"])
+                since = self.parse_uptime(neighbor.uptime)
+                age = self.reset_age(detail["last_reset_age"], since.total_seconds() if since is not None else None,
+                                     neighbor.state == BGPState.ESTABLISHED)
+                if detail["last_reset"] and age is not None:
+                    neighbor.last_reset_at = max(0.0, current_time - age)
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
@@ -1720,9 +1746,18 @@ class BGPAnalyzer:
                 })
                 previous_down = max(0, previous_down - retired)
             current_down = history_entry["down_count"] + unmeasured_down(unresolved)
+            captured_before = prior.get("captured_ns")
+
+            def changed_at(times, pick):
+                """By the uptime of the sessions, if that is after the last sample."""
+                known = [moment for moment in times if isinstance(captured_before, int)
+                         and captured_before / 1e9 <= moment <= current_time]
+                return int(pick(known) if known else time.time())
+
             if current_down > previous_down:
                 self.cycle_events.append({
-                    "ts": int(time.time()),
+                    "ts": changed_at([n.down_since for n in neighbors
+                                      if n.state != BGPState.ESTABLISHED and n.down_since], min),
                     "severity": "critical" if critical_neighbors else "warning",
                     "device": hostname,
                     "object": "bgp",
@@ -1733,7 +1768,8 @@ class BGPAnalyzer:
                 })
             elif current_down < previous_down:
                 self.cycle_events.append({
-                    "ts": int(time.time()),
+                    "ts": changed_at([current_time - up.total_seconds() for up in (
+                        self.parse_uptime(n.uptime) for n in neighbors if n.state == BGPState.ESTABLISHED) if up], max),
                     "severity": "info",
                     "device": hostname,
                     "object": "bgp",

@@ -641,7 +641,7 @@
             if (typeof window.nfaTransceiverFields === 'function') return window.nfaTransceiverFields(row);
             return Array.from(row.cells).map(function (cell) { return canonicalText(cell).trim(); });
         })).map(function (row) { return row.map(csvEscape).join(','); });
-        var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+        var blob = nfaCSV(lines.join('\n') + '\n');
         var url = URL.createObjectURL(blob);
         var link = document.createElement('a');
         link.href = url;

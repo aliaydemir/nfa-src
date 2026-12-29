@@ -33,6 +33,7 @@
     <script src="/wiring-report.js?v=20261221-1"></script>
     <script src="/cabling-quality.js?v=20261226-1"></script>
     <script src="/cabling-matrix.js?v=20261225-1"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
     <script>
     'use strict';
@@ -215,7 +216,7 @@
         exportButton.onclick = ()=>{
             if (!ready || exportButton.disabled) return;
             const csv = buildLLDPCSV(matrix.exportRows());
-            const url = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+            const url = URL.createObjectURL(nfaCSV(csv));
             const link = document.createElement('a');
             link.href = url;
             link.download = 'NFA-Matrix-'+new Date().toISOString().slice(0,10)+'.csv';

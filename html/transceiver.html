@@ -929,7 +929,7 @@
         meta.push('#');
 
         const csv = [...meta, headers.join(','), ...rows].join('\n');
-        const blob = new Blob([csv], {type: 'text/csv'});
+        const blob = nfaCSV(csv);
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
         a.download = 'transceiver_inventory.csv';
@@ -966,6 +966,7 @@
 <script src="/css/analysis-guard.js"></script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/row-window.js?v=20261205-rw-1"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 const page = fs.readFileSync(new URL('../html/provision.html', import.meta.url), 'utf8');
 const addresses = fs.readFileSync(new URL('../html/css/ip-address.js', import.meta.url), 'utf8');
+const csvFile = fs.readFileSync(new URL('../html/css/csv-file.js', import.meta.url), 'utf8');
 const start = page.indexOf('// ===================== GLOBAL STATE');
 const script = page.slice(start, page.indexOf('</script>', start));
 const utils = {};
@@ -24,7 +25,7 @@ function harness(bindings = []) {
     const context = vm.createContext({
         document: { getElementById: element, addEventListener() {}, querySelectorAll() { return []; }, querySelector: element, createElement: element },
         window: { addEventListener() {} }, console, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
-        Blob, URL: { createObjectURL(blob) { blobs.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
+        nfaCSV: (text) => new Blob([text]), URL: { createObjectURL(blob) { blobs.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
     });
     vm.runInContext(addresses, context);
     vm.runInContext(script, context);
@@ -1188,15 +1189,22 @@ test('the mapping table names lines ZTP refuses and says why it could not load',
 });
 
 test('CSV round-trips disabled, planned rows without addresses', async () => {
-    const h = harness([{hostname:'leaf3',ip:'',serial:'SN33',mac:'-',role:'spine',dhcp:true,commented:true}]);
-    h.context.downloadBindingsCSV();
-    const loaded = harness();
-    loaded.import(await h.blobs[0].text());
-    const [row] = loaded.state();
-    assert.equal(row.ip, '');
-    assert.equal(row.serial, 'SN33');
-    assert.equal(row.commented, true);
-    assert.equal(row.role, 'spine');
+    for (const language of ['en-US', 'tr-TR']) {
+        const h = harness([{hostname:'leaf3',ip:'',serial:'SN33',mac:'-',role:'spine',dhcp:true,commented:true}]);
+        const window = { navigator: { language }, Blob };
+        vm.runInNewContext(csvFile, { window });
+        h.context.nfaCSV = window.nfaCSV;
+        h.context.downloadBindingsCSV();
+        const csv = await h.blobs[0].text();
+        assert.match(csv, language === 'tr-TR' ? /^Hostname;MAC;/ : /^Hostname,MAC,/);
+        const loaded = harness();
+        loaded.import(csv);
+        const [row] = loaded.state();
+        assert.equal(row.ip, '');
+        assert.equal(row.serial, 'SN33');
+        assert.equal(row.commented, true);
+        assert.equal(row.role, 'spine');
+    }
 });
 
 test('tab navigation preserves the script, serial and DHCP drafts without a save', async () => {

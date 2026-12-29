@@ -95,7 +95,7 @@ async function page(data) {
         console, setTimeout, clearTimeout,
         requestAnimationFrame: () => 0, cancelAnimationFrame() {},
         fetch: async () => ({ json: async () => structuredClone(data) }),
-        Blob: class { constructor(parts) { this.text = parts.join(''); } },
+        nfaCSV: (text) => ({ text }),
         URL: { createObjectURL: blob => { downloads.push(blob.text); return 'blob:test'; }, revokeObjectURL() {} },
         document: {
             getElementById: element, addEventListener() {}, querySelectorAll: () => [],

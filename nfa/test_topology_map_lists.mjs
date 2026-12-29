@@ -52,7 +52,7 @@ function browser() {
         getElementById: id => document.head.kids.find(node => node.attributes.id === id) || null, get activeElement() { return page.active; } };
     const self = { TopologyMapTools: T };
     vm.runInNewContext(source, { self, document, Number, setTimeout: () => 0,
-        Blob: class { constructor(parts) { page.saved.push(parts.join('')); } }, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} } });
+        nfaCSV: (csv) => { page.saved.push(csv); }, URL: { createObjectURL: () => 'blob:1', revokeObjectURL() {} } });
     return Object.assign(page, { Element, document, lists: self.TopologyMapLists });
 }
 

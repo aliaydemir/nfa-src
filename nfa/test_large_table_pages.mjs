@@ -261,7 +261,7 @@ test('transceiver: the export of an Analysis Scope has the rows behind the windo
             RowWindow: { isWindowed: item => item.classList.contains('rw-hidden') },
             nfaTransceiverCSVHeaders: () => ['Device'], nfaTransceiverFields: item => [item.name],
         },
-        Blob: class { constructor(parts) { csv = parts.join(''); } },
+        nfaCSV: (text) => { csv = text; },
         URL: { createObjectURL: () => '', revokeObjectURL() {} },
         document: { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } },
     });

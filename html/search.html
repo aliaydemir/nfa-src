@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/ui-dialogs.js"></script>
     <script src="/css/theme.js"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/auth.js"></script>
     <style>
         :root {
@@ -2290,7 +2291,7 @@
                 });
             }
             
-            const blob = new Blob([csv], { type: 'text/csv' });
+            const blob = nfaCSV(csv);
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;

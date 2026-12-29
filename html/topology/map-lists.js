@@ -221,7 +221,7 @@
         });
         save.addEventListener('click', () => {
             const table = kind === 'problems' ? [T.PROBLEM_COLUMNS, T.problemTable(shownRows)] : [T.CHANGE_COLUMNS, T.changeTable(shownRows)];
-            const url = URL.createObjectURL(new Blob([T.csv(table[0], table[1])], { type: 'text/csv;charset=utf-8' }));
+            const url = URL.createObjectURL(nfaCSV(T.csv(table[0], table[1])));
             const link = el('a', { href: url, download: KINDS[kind].file + '-' + T.clock(Date.now() / 1000).replace(' ', '_').replace(':', '-') + '.csv' });
             document.body.appendChild(link);
             link.click();

@@ -678,7 +678,7 @@ function downloadMlagCSV(){{
     row.interfaces.forEach(i=>{{const s=i.sides[n];if(s&&s.present)line(s.name||i.name,s.clag_id,s.status,s.bond||{{}},i.severity);}});
   }}));
   const csv=lines.map(line=>line.map(v=>`"${{String(v??'').replace(/"/g,'""')}}"`).join(',')).join('\\n');
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{{type:'text/csv'}}));a.download='mlag-analysis.csv';a.click();URL.revokeObjectURL(a.href);
+  const a=document.createElement('a');a.href=URL.createObjectURL(nfaCSV(csv));a.download='mlag-analysis.csv';a.click();URL.revokeObjectURL(a.href);
 }}
 </script>
 """

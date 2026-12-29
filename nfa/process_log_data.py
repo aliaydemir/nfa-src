@@ -1782,7 +1782,7 @@ class LogAnalyzer:
                 });
                 
                 // Create and trigger download
-                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const blob = nfaCSV(csvContent);
                 const link = document.createElement('a');
                 const objectUrl = URL.createObjectURL(blob);
                 link.href = objectUrl;
@@ -1804,6 +1804,7 @@ class LogAnalyzer:
     <script src="/css/local-time.js?v=20261226-2"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

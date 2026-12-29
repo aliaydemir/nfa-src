@@ -905,7 +905,7 @@ publish; use the index when that state is expected.
 |---|---|---|---|
 | `/export_json` | JSON | Generated on request | Discovery/freshness index; no CSV form |
 | `/lldp_results/export_json` | JSON | Generated on request from published `lldp_results.ini` | Counts and classified wiring rows |
-| `/lldp_results/export_csv` | CSV | Generated on request | Byte-equivalent to the LLDP page's default problems-first Download CSV, except that the P2P design columns of a three-part breakout port can name another design line (see [03a]); optional `?p2p=1` renders the display-alias labels |
+| `/lldp_results/export_csv` | CSV | Generated on request | The rows of the LLDP page's default problems-first Download CSV, except that the P2P design columns of a three-part breakout port can name another design line (see [03a]); optional `?p2p=1` renders the display-alias labels |
 | `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary |
 | `/evpn-mh/export_json`, `/evpn-mh/export_csv` | JSON / CSV | Atomic monitor artifact | Ethernet Segment/PE/LACP/DF findings |
 | `/duplicate/export_json`, `/duplicate/export_csv` | JSON / CSV | Atomic monitor artifact | IP, MAC and APIPA findings |
@@ -1213,6 +1213,11 @@ The complete version-1 registry is:
   `nfa_transceiver_export.csv`; LLDP uses
   `LLDP_Report_<report-created>.csv`, or
   `LLDP_Report_P2P_<report-created>.csv` for `?p2p=1`.
+- These addresses always have commas and decimal points. A **Download CSV**
+  button of a page makes a file for a spreadsheet: it starts with a UTF-8 mark,
+  and in a browser whose language writes a decimal comma (Turkish, German,
+  French) it has semicolons and decimal commas, so that Excel opens it in
+  columns.
 
 ```bash
 base=http://<host>

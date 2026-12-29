@@ -867,7 +867,7 @@ function downloadCSV(){
   var csv=out.map(function(r){ return r.map(csvEsc).join(','); }).join('\\n');
   var d=new Date(), pad=function(n){ return (n<10?'0':'')+n; };
   var ts=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'_'+pad(d.getHours())+'-'+pad(d.getMinutes());
-  var blob=new Blob([csv],{type:'text/csv;charset=utf-8;'}); var a=document.createElement('a');
+  var blob=nfaCSV(csv); var a=document.createElement('a');
   a.href=URL.createObjectURL(blob); a.download='Config_Drift_Analysis_'+ts+'.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
 document.addEventListener('DOMContentLoaded', function(){
@@ -885,6 +885,7 @@ document.addEventListener('DOMContentLoaded', function(){
 <script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>
 </body>

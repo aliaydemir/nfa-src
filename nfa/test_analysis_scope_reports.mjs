@@ -62,7 +62,7 @@ function frame({scope = selected, cable = false, failed = false} = {}) {
             getItem:key=>key === 'nfa_analysis_scope' ? JSON.stringify(scope) : null, removeItem(){}
         },
         NFAAuth:{checkWithRetry:async()=>true, isAdmin:()=>false, isCable:()=>cable, inCableCheck:()=>cable},
-        Blob:class { constructor(parts) {this.csv = parts.join('');} },
+        nfaCSV: csv => ({csv}),
         URL:{createObjectURL:blob=>{exports.push(blob.csv); return 'blob:fake';},revokeObjectURL(){}},
         fetch:async path=>{
             requests.push(path);

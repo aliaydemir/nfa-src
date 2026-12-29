@@ -109,7 +109,7 @@
         node.addEventListener('click', handler); return node;
     }
     function download(name, text) {
-        const url = URL.createObjectURL(new Blob(['\uFEFF', text], { type:'text/csv;charset=utf-8' }));
+        const url = URL.createObjectURL(nfaCSV(text));
         const a = el('a'); a.href = url; a.download = name; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }

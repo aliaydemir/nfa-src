@@ -45,7 +45,7 @@ function frame() {
         document, window:{}, allRows:rows, URLSearchParams, HIDDEN_CLASS:'nfa-lifecycle-hidden',
         GLOBAL_CLASS:'nfa-lifecycle-global-only', console:{log(){}, error:console.error},
         state:{selected:new Set([selected]), byName:new Map([selected,other].map(d=>[d,d]))},
-        Blob:class {constructor(parts){ctx.csv = parts.join('');}},
+        nfaCSV:csv => {ctx.csv = csv;},
         URL:{createObjectURL:()=>'', revokeObjectURL(){}}
     });
     vm.runInContext(scope, ctx);

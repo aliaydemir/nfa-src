@@ -1196,7 +1196,7 @@ function downloadCSV(){{
     lines.push(Array.from(row.cells).map(cell=>(window.NFAP2P?.canonicalText(cell)||cell.textContent).trim()));
   }});
   const csv=lines.map(line=>line.map(v=>`"${{String(v).replace(/"/g,'""')}}"`).join(',')).join('\\n');
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{{type:'text/csv'}}));a.download='evpn-mh-analysis.csv';a.click();URL.revokeObjectURL(a.href);
+  const a=document.createElement('a');a.href=URL.createObjectURL(nfaCSV(csv));a.download='evpn-mh-analysis.csv';a.click();URL.revokeObjectURL(a.href);
 }}
 async function runAnalysis(source){{
   const button=source||document.getElementById('run-analysis'),original=button.innerHTML;
@@ -1232,6 +1232,7 @@ recountSeverityCards();
 <script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260710-evpn-mh"></script>
 </body></html>"""

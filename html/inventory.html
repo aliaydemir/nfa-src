@@ -6,6 +6,7 @@
     <title>NFA Inventory</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <script src="/css/theme.js"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/auth.js"></script>
     <style>
         * { box-sizing: border-box; }
@@ -496,7 +497,7 @@ async function downloadLocationTemplate() {
     try {
         const data = await apiGet('location-template');
         if (!data.success || typeof data.content !== 'string') throw new Error(data.error || 'Template is unavailable');
-        const url = URL.createObjectURL(new Blob([data.content], { type: 'text/csv;charset=utf-8;' }));
+        const url = URL.createObjectURL(nfaCSV(data.content));
         const link = document.createElement('a');
         link.href = url;
         link.download = data.filename || 'rack-unit-template.csv';

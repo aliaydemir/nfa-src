@@ -492,7 +492,7 @@ globalThis.document = {
     : (cards[id] || (cards[id] = { textContent: '', classList: { add() {}, remove() {} }, addEventListener() {} })),
   createElement: () => ({ click() {}, set href(value) {}, set download(value) {} }),
 };
-globalThis.Blob = function (parts) { saved = parts.join(''); };
+globalThis.nfaCSV = (csv) => { saved = csv; };
 globalThis.URL = { createObjectURL: () => 'blob:', revokeObjectURL() {} };
 globalThis.esc = value => String(value);
 __SCRIPT__

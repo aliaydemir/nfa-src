@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
     <script src="css/analysis-scope.js?v=20261220-1"></script>
     <style>
@@ -2961,7 +2962,7 @@ function downloadBindingsCSV() {
                    !NFAIP.isIPv6(b.ip) && b.dhcp !== false, b.commented === true].join(','));
     const header = 'Hostname,MAC,IP,Serial,Role,DHCP,Disabled';
     const content = header + '\n' + lines.join('\n') + '\n';
-    const blob = new Blob([content], { type: 'text/csv' });
+    const blob = nfaCSV(content);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -4548,7 +4549,7 @@ function downloadDiscoveredCSV() {
         ].join(','));
     const header = 'Hostname,MAC,IP,Serial,Role';
     const content = header + '\n' + lines.join('\n') + '\n';
-    const blob = new Blob([content], { type: 'text/csv' });
+    const blob = nfaCSV(content);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

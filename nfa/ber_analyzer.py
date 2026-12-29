@@ -3267,7 +3267,7 @@ class BERAnalyzer:
                 // Create and trigger download
                 csvContent = '# Analysis Scope: ' + scopeLabel.replace(/[\\r\\n]+/g, ' ') +
                     '\\n# Exported rows: ' + exportedRows + '\\n' + csvContent;
-                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const blob = nfaCSV(csvContent);
                 const link = document.createElement('a');
                 link.href = URL.createObjectURL(blob);
                 link.download = filename;
@@ -3331,6 +3331,7 @@ class BERAnalyzer:
     <script src="/css/local-time.js?v=20261226-2"></script>
     <script src="/p2p-alias.js"></script>
     <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+    <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
     <script src="/css/row-window.js?v=20261205-rw-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>

@@ -2027,7 +2027,7 @@
                 const csvContent = buildLLDPCSV(renderedConnectionsInTableOrder());
                 
                 // Create and trigger download
-                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const blob = nfaCSV(csvContent);
                 const link = document.createElement('a');
                 const objectUrl = URL.createObjectURL(blob);
                 link.href = objectUrl;
@@ -2532,6 +2532,7 @@
     </script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
 <script src="/css/row-window.js?v=20261205-rw-1"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 </body>
 </html>

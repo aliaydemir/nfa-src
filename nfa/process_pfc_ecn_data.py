@@ -1704,7 +1704,7 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
       headers.map(cleanHeader),
       ...visibleRows.map(row => [...row.cells].map(canonicalCell))
     ].map(row => row.map(value => '"' + value.replaceAll('"', '""') + '"').join(','));
-    const blob = new Blob([lines.join('\\n') + '\\n'], {{type: 'text/csv;charset=utf-8'}});
+    const blob = nfaCSV(lines.join('\\n') + '\\n');
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -1988,6 +1988,7 @@ async function runAnalysis() {{
 <script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
 <script src="/css/table-filter.js?v=20261226-tf-8"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/row-window.js?v=20261205-rw-1"></script>
 <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>

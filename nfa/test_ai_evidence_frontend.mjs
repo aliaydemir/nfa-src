@@ -186,7 +186,7 @@ test('async chat submit/poll/stop path keeps the sync fallback intact', () => {
 test('chat persistence and prompt chips include evidence and timeline fields', () => {
   assert.match(aiHtml, /const limits = \{ tools: 20, fixes: 10, followups: 8, consoles: 20, evidence: 40 \}/);
   assert.match(aiHtml, /MAX_STORED_CHAT_CHARS = 1500000/);
-  assert.match(aiHtml, /timeline\.events\.slice\(0, 120\)/);
+  assert.match(aiHtml, /timeline\.events\.slice\(-120\)/);
   assert.match(aiHtml, /confidence: data\.confidence/);
   assert.match(aiHtml, /timeline: data\.timeline/);
   assert.match(aiHtml, /chip: 'What changed \(1h\)'/);

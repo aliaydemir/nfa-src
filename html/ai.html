@@ -551,7 +551,7 @@ function sanitizeStoredChatMessage(msg) {
             from: timeline.from,
             to: timeline.to,
             truncated: timeline.truncated === true,
-            events: Array.isArray(timeline.events) ? timeline.events.slice(0, 120) : [],
+            events: Array.isArray(timeline.events) ? timeline.events.slice(-120) : [],  // the newest come last
             correlations: Array.isArray(timeline.correlations) ? timeline.correlations.slice(0, 40) : [],
             coverage: Array.isArray(timeline.coverage) ? timeline.coverage.slice(0, 30) : timeline.coverage,
             limitations: Array.isArray(timeline.limitations) ? timeline.limitations.slice(0, 10) : [],

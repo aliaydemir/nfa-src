@@ -1887,10 +1887,11 @@ def build_fabric_summary():
                     if flaps_1h or flaps_24h:
                         session = (device, info.get('vrf') or 'default',
                                    info.get('interface') or neighbor)
-                        previous = flapping.get(session, (0, 0, ''))
+                        previous = flapping.get(session, (0, 0, '', ''))
                         flapping[session] = (
                             max(previous[0], flaps_1h), max(previous[1], flaps_24h),
                             f"{device} → {neighbor}",
+                            previous[3] or ('' if _bgp_state_established(state) else state),
                         )
             flapping = list(flapping.values())
             summary.append(
@@ -1904,10 +1905,10 @@ def build_fabric_summary():
             if flapping:
                 flapping.sort(key=lambda row: (-row[0], -row[1], row[2]))
                 summary.append(
-                    "BGP FLAPPING SESSIONS (worst first; Established now but dropped recently):\n"
+                    "BGP FLAPPING SESSIONS (worst first; dropped recently, with the state now):\n"
                     + '\n'.join(
-                        f"  {name}: {last_hour} in 1h, {day} in 24h"
-                        for last_hour, day, name in flapping[:15]
+                        f"  {name}: {last_hour} in 1h, {day} in 24h, {down or 'Established'}"
+                        for last_hour, day, name, down in flapping[:15]
                     )
                 )
     except Exception:

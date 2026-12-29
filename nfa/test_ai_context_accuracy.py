@@ -226,6 +226,17 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertIn("1 sessions flapped in the last hour, 30 session flaps in 24h", text)
         self.assertEqual(text.count("zulu → swp7: 2 in 1h, 30 in 24h"), 1)
 
+    def test_a_session_that_dropped_and_is_still_down_is_not_called_established(self):
+        rows = [self.neighbor("swp7", interface="swp7", flaps_1h=1, flaps_24h=1, state=state)
+                for state in ("Established", "Active", "Established")]
+        self.write("bgp_history.json", {"current_bgp_stats": {
+            "alpha": {"total_neighbors": 1, "neighbors": [self.neighbor("swp1", flaps_1h=1, flaps_24h=4)]},
+            "zulu": {"total_neighbors": 3, "neighbors": rows}}})
+        flapping = self.summary().split("BGP FLAPPING SESSIONS", 1)[1].split("\n\n")[0]
+        self.assertIn("zulu → swp7: 1 in 1h, 1 in 24h, Active\n", flapping + "\n")
+        self.assertIn("alpha → swp1: 1 in 1h, 4 in 24h, Established\n", flapping + "\n")
+        self.assertNotIn("Established now", flapping)
+
     def samples(self, counts, recent, total=None):
         """The lines under LOG SAMPLES for one log summary."""
         rows = [row for row in counts.values() if isinstance(row, dict)]

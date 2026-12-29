@@ -343,8 +343,8 @@ def _paired_interfaces(first: Mapping[str, Any],
     return sorted(pairs, key=lambda pair: (pair[0] or pair[1]).lower())
 
 
-def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
-    """One row per MLAG pair of the collection."""
+def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False) -> List[Dict[str, Any]]:
+    """One row per MLAG pair. ``unread``: a switch of the inventory is missing here."""
     sides = {
         hostname: _side(hostname, device) for hostname, device in devices.items()
         if _mapping(device.get("clag")).get("status")
@@ -385,13 +385,13 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             first, second = second, first
         seen.update(side["hostname"] for side in (first, second) if side)
         reasons: List[str] = []
-        severity = "healthy"
+        severity, cause = "healthy", ""
 
         def raise_to(level: str, reason: str) -> None:
-            nonlocal severity
+            nonlocal severity, cause
             reasons.append(reason)
-            if level == "critical" or severity == "healthy":
-                severity = level
+            if severity != level and (level == "critical" or severity == "healthy"):
+                severity, cause = level, reason
 
         both = [side for side in (first, second) if side]
         for side in both:
@@ -400,7 +400,7 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             if not side["peer_alive"]:
                 raise_to("critical", f"{side['hostname']} does not see its peer alive")
         if second is None:
-            if first["peer_alive"]:
+            if first["peer_alive"] and not unread:
                 raise_to("warning", "the peer switch is not in the collection")
         else:
             for side, peer in ((first, second), (second, first)):
@@ -441,6 +441,10 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
                                "sides": [left, right] if right else [left]})
             if level != "healthy":
                 raise_to(level, f"{name}: {'; '.join(why)}")
+        if second is None and unread:
+            reasons.append("the peer switch was not read in this scan")
+            if severity == "healthy":
+                severity = "partial_data"
         dual = sum(
             1 for item in interfaces
             if len(item["sides"]) == 2
@@ -454,8 +458,9 @@ def correlate(devices: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
             "dual": dual,
             "severity": severity,
             "reasons": reasons,
+            "cause": cause,
         })
-    order = {"critical": 0, "warning": 1, "healthy": 2}
+    order = {"critical": 0, "warning": 1, "partial_data": 2, "healthy": 3}
     rows.sort(key=lambda row: (order[row["severity"]], row["key"].lower()))
     return rows
 
@@ -472,6 +477,15 @@ def summary_counts(rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
             any(side["status"].lower() == "single" for side in item["sides"]) for item in interfaces
         ),
     }
+
+
+def open_pairs(rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The pairs that are not healthy, each with the first reason of its grade."""
+    return [
+        {"switches": sorted(side["hostname"] for side in row["sides"]),
+         "severity": row["severity"], "cause": row["cause"]}
+        for row in rows if row["severity"] in ("critical", "warning")
+    ]
 
 
 def _h(value: Any) -> str:
@@ -518,7 +532,7 @@ def _row_html(index: int, row: Mapping[str, Any]) -> str:
         f'<td><code>{_h(peerlink.get("name") or "—")}</code> {_h(peerlink.get("lacp") or "")}</td>'
         f'<td>{_h(" / ".join(rates) or "—")}</td>'
         f'<td>{row["dual"]} / {len(row["interfaces"])}</td>'
-        f'<td><span class="status-badge badge-{_h(status)}">{_h(status.upper())}</span></td>'
+        f'<td><span class="status-badge badge-{_h(status)}">{_h(status.replace("_", " ").upper())}</span></td>'
         "</tr>"
     )
 
@@ -568,7 +582,8 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
  <div class="modal-card"><div class="modal-head"><span>MLAG Health Rules</span><span class="close" onclick="closeMlagRules()">×</span></div>
  <div class="modal-body"><ul>
    <li><b>Healthy:</b> both switches see the peer alive, the backup link is active, the peerlink is up and every MLAG interface is dual connected.</li>
-   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch outside the collection.</li>
+   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch that is not in the inventory.</li>
+   <li><b>Partial data:</b> the peer switch was not read in this scan, and the other one sees it and has no finding.</li>
    <li><b>Critical:</b> the peer is not alive, both switches hold the same role, the system MAC differs, the peerlink is down, or clagd reports a conflict or proto-down.</li>
    <li><b>LACP rate:</b> fast expects a partner frame every second and gives up after 3 seconds, slow every 30 seconds and gives up after 90. "partner" is what the far end asked for.</li>
    <li><b>Bond downs / link failures:</b> counters since boot. A bond that went down more often than its member links failed was lost to LACP timeouts (or a restart of the far end), not to the links.</li>

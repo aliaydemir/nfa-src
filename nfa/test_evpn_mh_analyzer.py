@@ -15,6 +15,7 @@ from process_evpn_mh_data import (
     correlate_snapshots,
     parse_snapshot,
     render_report,
+    summary_counts,
 )
 from collection_bundle import SECTIONS
 
@@ -394,6 +395,18 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertNotIn("VNI membership mismatch", rows[0]["reason"])
         self.assertNotIn("BGP ES record missing", rows[0]["reason"])
         self.assertIn("partial BGP collection", rows[0]["reason"])
+
+    def test_the_segments_of_a_switch_that_was_not_read_are_no_orphans(self):
+        alone = {"leaf-05": snapshot("leaf-05", df=False)}
+        row, = correlate_snapshots(alone, unread=True)
+        self.assertEqual((row["status"], row["orphan"], row["reason"]), ("partial_data", False, "peer PE not read in this scan"))
+        counts = summary_counts([row])
+        self.assertEqual({name: count for name, count in counts.items() if count}, {"total": 1, "partial": 1})
+        # Every switch was read, or the other one is gone from BGP as well
+        for snapshots, unread in ((alone, False), ({"leaf-05": snapshot("leaf-05", df=False, remote=False)}, True)):
+            row, = correlate_snapshots(snapshots, unread)
+            self.assertEqual((row["status"], row["orphan"]), ("warning", True))
+            self.assertIn("peer PE not found", row["reason"])
 
     def test_partial_bgp_keeps_independent_esi_and_evi_checks(self):
         left = snapshot("leaf1", df=True)

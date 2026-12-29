@@ -212,6 +212,7 @@ class SummaryJsonTests(unittest.TestCase):
             ("warning_es", "data-warning-es"),
             ("inconsistent_es", "data-inconsistent-es"),
             ("orphan_es", "data-orphan-es"),
+            ("partial_es", "data-partial-es"),
         ):
             self.assertEqual(summary[field], int(meta[attribute]))
 

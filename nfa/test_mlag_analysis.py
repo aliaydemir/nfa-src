@@ -289,6 +289,14 @@ class PairTest(unittest.TestCase):
         self.assertEqual(rows[0]["dual"], 0)
         self.assertEqual((rows[0]["severity"], rows[0]["reasons"], len(rows[0]["sides"])),
                          ("warning", ["the peer switch is not in the collection"], 1))
+        # A switch of the inventory was not read: that is the peer
+        (row,) = mlag_analysis.correlate({"border-01": device()}, unread=True)
+        self.assertEqual((row["severity"], row["reasons"]), ("partial_data", ["the peer switch was not read in this scan"]))
+        self.assertEqual({name: count for name, count in mlag_analysis.summary_counts([row]).items() if count},
+                         {"pairs": 1, "interfaces": 1})
+        self.assertIn('badge-partial_data">PARTIAL DATA<', mlag_analysis.render_view([row], updated=""))
+        (row,) = mlag_analysis.correlate({"border-01": device(clag(alive=False))}, unread=True)
+        self.assertEqual(row["severity"], "critical")
 
     def test_interface_on_one_switch_only(self):
         row, = pair(second=device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04",

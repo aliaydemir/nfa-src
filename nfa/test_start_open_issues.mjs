@@ -74,6 +74,17 @@ test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
     assert.equal(context.openIssues(data).find(row => row.source === 'MLAG Critical').critical, true);
 });
 
+test('segments of which one switch was not read leave the card its numbers', () => {
+    const context = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), context);
+    const counts = { total_es: 30, healthy_es: 10, inactive_es: 0, bypass_es: 0, bypass_issue_es: 0, critical_es: 0, warning_es: 0,
+        inconsistent_es: 0, orphan_es: 0, collection_status: 'partial', coverage_expected: 10, coverage_current: 9 };
+    const read = more => context.summaryDataFromDomainJson('evpn-mh', { ...counts, ...more });
+    assert.equal(read({ partial_es: 20 }).healthy, 10);
+    assert.equal(read({ healthy_es: 30 }).healthy, 30);            // a report of an earlier version
+    assert.equal(read({}), null);
+});
+
 test('every line leads to its page', () => {
     const { context, tooltip } = shell();
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));

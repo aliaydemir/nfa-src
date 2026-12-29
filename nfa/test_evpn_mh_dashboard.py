@@ -38,7 +38,7 @@ class EvpnMhDashboardTests(unittest.TestCase):
         for metric in (
             "totalEs", "healthyEs", "inactiveEs", "bypassEs",
             "bypassIssueEs", "criticalEs", "warningEs",
-            "inconsistentEs", "orphanEs",
+            "inconsistentEs", "orphanEs", "partialEs",
         ):
             self.assertIn(f"metadataNumber('{metric}')", SOURCE)
         for element_id in (

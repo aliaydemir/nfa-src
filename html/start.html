@@ -1822,11 +1822,12 @@
                     criticalEs: number(payload.critical_es),
                     warningEs: number(payload.warning_es),
                     inconsistentEs: number(payload.inconsistent_es),
-                    orphanEs: number(payload.orphan_es)
+                    orphanEs: number(payload.orphan_es),
+                    partialEs: number(payload.partial_es) || 0
                 };
                 const partitionTotal = requiredMetrics.healthyEs +
                     requiredMetrics.inactiveEs + requiredMetrics.bypassIssueEs +
-                    requiredMetrics.criticalEs + requiredMetrics.warningEs;
+                    requiredMetrics.criticalEs + requiredMetrics.warningEs + requiredMetrics.partialEs;
                 const metricsValid =
                     Object.values(requiredMetrics).every(value =>
                         Number.isInteger(value) && value >= 0
@@ -2320,11 +2321,12 @@
                                 criticalEs: metadataNumber('criticalEs'),
                                 warningEs: metadataNumber('warningEs'),
                                 inconsistentEs: metadataNumber('inconsistentEs'),
-                                orphanEs: metadataNumber('orphanEs')
+                                orphanEs: metadataNumber('orphanEs'),
+                                partialEs: metadataNumber('partialEs') || 0
                             };
                             const partitionTotal = requiredMetrics.healthyEs +
                                 requiredMetrics.inactiveEs + requiredMetrics.bypassIssueEs +
-                                requiredMetrics.criticalEs + requiredMetrics.warningEs;
+                                requiredMetrics.criticalEs + requiredMetrics.warningEs + requiredMetrics.partialEs;
                             const metricsValid =
                                 reportMeta?.dataset?.analysisSummary === 'evpn-mh' &&
                                 Object.values(requiredMetrics).every(value =>

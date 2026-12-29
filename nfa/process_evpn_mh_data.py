@@ -515,8 +515,9 @@ def build_attachment(
 
 
 def correlate_snapshots(
-    snapshots: Mapping[str, Mapping[str, Any]]
+    snapshots: Mapping[str, Mapping[str, Any]], unread: bool = False
 ) -> List[Dict[str, Any]]:
+    """One row per segment. ``unread``: a switch of the inventory is missing here."""
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     conflicts: Dict[str, List[str]] = {}
     for hostname, source in snapshots.items():
@@ -547,7 +548,10 @@ def correlate_snapshots(
     rows: List[Dict[str, Any]] = []
     for esi, attachments in sorted(grouped.items()):
         attachments.sort(key=lambda item: item["hostname"].lower())
-        orphan = len(attachments) == 1
+        # The other PE of a segment that still has one is the switch that
+        # was not read, not a missing PE.
+        unread_peer = unread and len(attachments) == 1 and attachments[0]["remote"]
+        orphan = len(attachments) == 1 and not unread_peer
         # An Ethernet Segment may be attached to more than two switches
         # (the two-switch limit applies to Spectrum A1 only), so its size is
         # no fault; exactly one of its active PEs must be the DF.
@@ -595,10 +599,10 @@ def correlate_snapshots(
             status = "bypass"
         elif not all_oper:
             status = "inactive"
-        elif (orphan or not all_remote or lacp_degraded or vni_mismatch or bgp_missing
+        elif (not (all_remote or unread_peer) or lacp_degraded or vni_mismatch or bgp_missing
               or esi in conflicts or warnings):
             status = "warning"
-        elif suppressed_bgp_checks or incomplete:
+        elif suppressed_bgp_checks or incomplete or unread_peer:
             # Informational, not a warning: the coverage banner already
             # discloses the partial collection.
             status = "partial_data"
@@ -623,6 +627,8 @@ def correlate_snapshots(
             reasons.append("one or more local bonds inactive")
         if orphan:
             reasons.append("peer PE not found")
+        if unread_peer:
+            reasons.append("peer PE not read in this scan")
         if len(attachments) >= 2 and not all_remote and not bypass_active:
             reasons.append("remote ES peer not operational")
         if lacp_degraded:
@@ -801,6 +807,7 @@ def summary_counts(rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
         "bypass_status": sum(row["status"] == "bypass" for row in rows),
         "critical": sum(row["status"] == "critical" for row in rows),
         "warning": sum(row["status"] == "warning" for row in rows),
+        "partial": sum(row["status"] == "partial_data" for row in rows),
         "inconsistent": sum(bool(row["inconsistent"]) for row in rows),
         "orphan": sum(bool(row["orphan"]) for row in rows),
     }
@@ -942,7 +949,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
      data-bypass-es="{counts['bypass']}" data-bypass-issue-es="{counts['bypass_status']}"
      data-critical-es="{counts['critical']}"
      data-warning-es="{counts['warning']}" data-inconsistent-es="{counts['inconsistent']}"
-     data-orphan-es="{counts['orphan']}" data-metric-key="total_es"
+     data-orphan-es="{counts['orphan']}" data-partial-es="{counts['partial']}" data-metric-key="total_es"
      data-metric-value="{counts['total']}"></div>
 <div id="view-evpn-mh">
 <div class="page-header">
@@ -1335,7 +1342,8 @@ def process_evpn_mh_data_files(
             pass
         snapshots[hostname] = snapshot
 
-    rows = correlate_snapshots(snapshots)
+    unread = bool(coverage_failures)
+    rows = correlate_snapshots(snapshots, unread)
     for row in rows:
         for attachment in row["attachments"]:
             host = attachment["hostname"]
@@ -1343,7 +1351,7 @@ def process_evpn_mh_data_files(
                 coverage_failures[host] = attachment["bond"] + " " + ", ".join(attachment["incomplete"])
     mlag_rows = mlag_analysis.correlate({
         hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
-    })
+    }, unread)
     coverage_status = "partial" if coverage_failures else "current"
     generated_at = datetime.now(timezone.utc)
     report = render_report(
@@ -1371,9 +1379,17 @@ def process_evpn_mh_data_files(
         "warning_es": counts["warning"],
         "inconsistent_es": counts["inconsistent"],
         "orphan_es": counts["orphan"],
+        "partial_es": counts["partial"],
         "mlag_pairs": mlag_counts["pairs"],
         "mlag_critical": mlag_counts["critical"],
         "mlag_warning": mlag_counts["warning"],
+        # For the alerts: only a switch that was read can close its pair, and
+        # one alone cannot say that all is well while its peer was not read
+        "mlag_open": mlag_analysis.open_pairs(mlag_rows),
+        "mlag_read": sorted(
+            {hostname for hostname, snapshot in snapshots.items()
+             if snapshot["coverage"].get("MLAG") and not mlag_coverage_failure(snapshot)}
+            - {side["hostname"] for row in mlag_rows if row["severity"] == "partial_data" for side in row["sides"]}),
     }
     try:
         _atomic_write(result_dir / "evpn-mh-analysis.html", report)
@@ -1383,7 +1399,8 @@ def process_evpn_mh_data_files(
         )
         export_counts = {
             key: value for key, value in summary_payload.items()
-            if key not in ("domain", "generated_at", "collection_status")
+            if key not in ("domain", "generated_at", "collection_status",
+                           "mlag_open", "mlag_read")
         }
         export_artifacts.write_export(
             result_dir,

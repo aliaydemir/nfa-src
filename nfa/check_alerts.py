@@ -2848,6 +2848,8 @@ class NFAAlerts:
         self._deliver_held()
         if not self.check_lldp_alerts():
             self.had_error = True
+        if not self.check_mlag_alerts():
+            self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
         manifest_skipped = (
             set(run_manifest.get("skipped", []))
@@ -2974,6 +2976,13 @@ class NFAAlerts:
             warning_issues.append(
                 f"BGP: {bgp_stats['unresolved']} unresolved neighbors missing from this collection"
             )
+        mlag_open, mlag_state, _closed, _told = self._open_mlag_pairs()
+        self.record_state_without_delivery("_fabric", "mlag", mlag_state)
+        for issues, severity, what in ((critical_issues, "critical", "broken"),
+                                       (warning_issues, "warning", "with a warning")):
+            pairs = [pair for pair in mlag_open if pair["severity"] == severity]
+            if pairs:
+                issues.append(f"MLAG: {len(pairs)} pair{'s'[:len(pairs) > 1]} {what} ({self._mlag_text(pairs)})")
         if bgp_stats.get('stale', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['stale']} device collections stale")
         if bgp_stats.get('unknown', 0) > 0:
@@ -3143,6 +3152,8 @@ class NFAAlerts:
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
             summary_signature += "_" + lldp_stats["issue_signature"]
+        if mlag_open:
+            summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
         if unreachable_names:
             # A recovered host and a newly unreachable host can cancel
             # numerically. Track all names, including those beyond the preview.
@@ -3409,6 +3420,80 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
             "lldp_topology", state,
+        )
+
+    @staticmethod
+    def _mlag_text(pairs):
+        text = "; ".join(f"{' / '.join(pair['switches'])}: {pair['cause']}" for pair in pairs[:3])
+        return text + (f" (+{len(pairs) - 3} more)" if len(pairs) > 3 else "")
+
+    def _open_mlag_pairs(self):
+        """(pairs, state, closed, told) of the MLAG pairs with a finding.
+
+        The state names every pair: "CRITICAL:leaf-01/leaf-02=critical". A
+        pair stays open until its switches are read without a finding;
+        ``closed`` says that one was. Pairs that are new come first. ``told``
+        is the state of the last run under the names of today: a pair that
+        was first seen from one side has the name of the other now, too.
+        """
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "evpn-mh" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        stats = self._load_domain_summary("evpn-mh-summary.json") or {}
+        read = set(stats.get("mlag_read") or [])
+        before, _, listed = self.get_alert_state("_fabric", "mlag").partition(":")
+        reported = dict(item.split("=") for item in listed.split(",") if "=" in item)
+        open_pairs = {}
+        for pair in stats.get("mlag_open") or []:
+            # One switch alone, its peer was not read: still the pair reported
+            switches = set(pair["switches"])
+            name = next((name for name in reported
+                         if switches <= set(name.split("/")) or set(name.split("/")) <= switches),
+                        "/".join(pair["switches"]))
+            if set(name.split("/")) < switches:
+                reported["/".join(pair["switches"])] = reported.pop(name)
+                name = "/".join(pair["switches"])
+            open_pairs[name] = pair
+        inventory = set(self.get_inventory_devices())
+        for name, severity in reported.items():
+            unread = set(name.split("/")) & inventory - read
+            if name not in open_pairs and unread:
+                open_pairs[name] = {"switches": sorted(name.split("/")), "severity": severity,
+                                    "cause": "not read completely in this scan", "unread": True}
+        names = sorted(open_pairs, key=lambda name: (
+            reported.get(name) == open_pairs[name]["severity"], open_pairs[name]["severity"], name))
+        state = "OK"
+        if names:
+            state = min(pair["severity"] for pair in open_pairs.values()).upper() + ":" + ",".join(
+                f"{name}={open_pairs[name]['severity']}" for name in sorted(names))
+        closed = any(name not in open_pairs and set(name.split("/")) & read for name in reported)
+        told = before + ":" + ",".join(f"{name}={reported[name]}" for name in sorted(reported))
+        return [open_pairs[name] for name in names], state, closed, told
+
+    def check_mlag_alerts(self):
+        """Send one fabric-wide stateful alert for the MLAG pairs."""
+        if not self.config.get('alert_types', {}).get('network_alerts', True):
+            return True
+        pairs, state, closed, told = self._open_mlag_pairs()
+        severity = state.partition(":")[0]
+        # Whole in between, which could not be told yet: broken again is news
+        again = (self._alert_marker_file("_fabric", "mlag", "rearmed").is_file()
+                 and any(not pair.get("unread") for pair in pairs))
+        if state == told and not again:
+            return self.set_alert_state("_fabric", "mlag", state)
+        if not pairs and not (closed and self.config.get('frequency', {}).get('send_recovery', True)):
+            # Its switches left the inventory, or no recovery is wanted
+            return self.record_state_without_delivery("_fabric", "mlag", state)
+        if not self.should_send_alert("_fabric", "mlag", state):
+            return True
+        title, message = {
+            "CRITICAL": ("MLAG Pair Broken", self._mlag_text(pairs)),
+            "WARNING": ("MLAG Pair Warning", self._mlag_text(pairs)),
+            "OK": ("MLAG Pairs Recovered", "No MLAG pair has a finding any more"),
+        }[severity]
+        return self.send_stateful_notification(
+            title, message + ". See the MLAG page.",
+            "RECOVERED" if severity == "OK" else severity, "_fabric", "mlag", state,
         )
 
     def check_duplicate_alerts(self):

@@ -461,7 +461,9 @@ def extract_counters(
     if groups["egress-queue-stats"] is not None and "ecn-marked-frames" not in groups["egress-queue-stats"]:
         # Until Cumulus Linux 5.9 the marks are counted for the whole port only.
         ports = _find_group(payload, "port-stats")
-        marks = ports.get("ECN Marked Packets") if isinstance(ports, Mapping) else None
+        marks = next((row for name, row in ports.items()    # "ecn-marked-packets" in 5.6
+                      if str(name).lower().replace(" ", "-") == "ecn-marked-packets"), None
+                     ) if isinstance(ports, Mapping) else None
         if isinstance(marks, Mapping):
             result["ecn_marked_frames"] = _counter_number(marks.get("transmit"))
     return result

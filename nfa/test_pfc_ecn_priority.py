@@ -65,6 +65,9 @@ class PortWideEcnMarksTests(unittest.TestCase):
         record = self.record((1000, 50000), (6000, 150000))
         self.assertEqual((record["signal"], record["deltas"]["ecn_marked_frames"], record["ecn_share_percent"]),
                          ("ecn", 5000, 5.0))
+        payload = self.payload(6000, 150000)    # as the guide of 5.6 prints it
+        payload["port-stats"] = {"ecn-marked-packets": payload["port-stats"]["ECN Marked Packets"]}
+        self.assertEqual(analyzer.extract_counters(payload, "3")["ecn_marked_frames"], 6000)
         # Marks of other classes, too: no share of more than everything.
         record = self.record((1000, 50000), (6000, 50100))
         self.assertEqual((record["signal"], record["ecn_share_percent"]), ("ecn", None))

@@ -12,6 +12,7 @@ import sys
 import time
 import zlib
 from datetime import datetime
+import analysis_events
 import export_artifacts
 from ber_analyzer import BERAnalyzer, one_in
 from collection_freshness import (
@@ -446,6 +447,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     # repeated mutation of current history records.
     summary = ber_analyzer.get_ber_summary()
     anomalies = ber_analyzer.detect_ber_anomalies(summary)
+    problem_events = ber_analyzer.problem_events()
     # L1 reads occur during classification. Leave both baselines untouched
     # on read failure so the next run sees the original measurement window.
     if not ber_analyzer.save_baseline_data():
@@ -459,6 +461,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     # cannot read a stale collection as current.  History survives.
     if not ber_analyzer.clear_stale_shard_current(hosts_with_interfaces):
         return False
+    # Timeline sidecar (best-effort; publish_events never raises).
+    analysis_events.publish_events(result_dir, "ber", problem_events)
 
     baseline_state = os.path.join(result_dir, "ber_baseline.json")
     if not os.path.isfile(baseline_state) or os.path.getsize(baseline_state) == 0:

@@ -586,8 +586,10 @@ class BERAnalyzer:
         combined_status = record.get("status") or record.get("effective_grade")
         if record.get("kept_grade"):
             slim["kept_grade"] = record["kept_grade"]
-        elif combined_status and combined_status != slim["grade"]:
+        if combined_status and combined_status != slim["grade"] and not record.get("graded_at"):
             slim["status"] = combined_status
+        if record.get("problem"):
+            slim["problem"] = record["problem"]
         if record.get("pending_phy"):
             slim["pending_phy"] = record["pending_phy"]
             if record.get("pending_phy_since"):
@@ -610,8 +612,10 @@ class BERAnalyzer:
                 delta_errors = None
         if isinstance(delta_errors, int) and delta_errors > 0:
             slim["delta_errors"] = delta_errors
-        if record.get("frame_error_share"):
-            slim["frame_error_share"] = record["frame_error_share"]
+            # Records from before 0.1.84 have errors and no share at all
+            for key in ("frame_error_share", "frame_error_side"):
+                if key in record:
+                    slim[key] = record[key]
         return slim
 
     def _write_history_shard(self, shard_dir: str, host: str,
@@ -852,6 +856,11 @@ class BERAnalyzer:
                     if isinstance(entry, dict)
                     and isinstance(entry.get('timestamp'), (int, float))
                     and current_time - entry['timestamp'] <= retention_seconds
+                    # A problem on the Timeline ends there, also when the
+                    # switch was not read for more than a day
+                    or entry is entries[-1] and isinstance(entry, dict) and entry.get("problem")
+                    and isinstance(entry.get('timestamp'), (int, float))
+                    and current_time - entry['timestamp'] <= 7 * retention_seconds
                 ]
                 self.ber_history[port_name] = self._bound_port_history(retained)
                 
@@ -1296,21 +1305,24 @@ class BERAnalyzer:
             return True
 
     def _kept_grade(self, previous, now) -> Optional[list]:
-        """[grade, time] of the last complete sample, while the next one fills up.
+        """[grade, time, grade of the frames, its reason] of the last complete sample,
+        and when that grade was read: l1-show may have answered since.
 
         ``previous`` is the sample before this one. A link that was down or
         counters that were reset in between end it, and so does a day.
         """
         kept = previous.get("kept_grade")
         if previous.get("sample_status", "analyzed") == "analyzed":
-            kept = [previous.get("status") or previous.get("effective_grade") or previous.get("grade"),
+            frames, share = previous.get("grade"), previous.get("frame_error_share")
+            kept = [previous.get("status") or previous.get("effective_grade") or frames, previous.get("timestamp"), frames,
+                    f"{one_in(share, previous.get('frame_error_side'))} with errors"
+                    if share and frames in (BERGrade.WARNING.value, BERGrade.CRITICAL.value) else None,
                     previous.get("timestamp")]
         try:
-            grade, graded_at = kept
-            fresh = 0 <= float(now) - float(graded_at) < self.config["history_retention_hours"] * 3600
-        except (TypeError, ValueError):
+            fresh = 0 <= float(now) - float(kept[1]) < self.config["history_retention_hours"] * 3600
+        except (TypeError, ValueError, IndexError):
             return None
-        return [grade, graded_at] if fresh and self._grade_priority(grade) >= 0 else None
+        return kept if fresh and len(kept) == 5 and self._grade_priority(kept[0]) >= 0 else None
 
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
@@ -1476,11 +1488,6 @@ class BERAnalyzer:
         status = (max(grades, key=self._grade_priority)
                   if grades else BERGrade.UNKNOWN.value)
 
-        if frame_share is None and error_delta:
-            reasons.append("Interface errors without measurable traffic in the affected direction")
-            if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
-                status = BERGrade.UNKNOWN.value
-
         # An ungraded sample without a single packet, error or drop belongs
         # to an unused or down port.  It keeps its row under its own sample
         # state, but it is not waiting for traffic to complete a sample.
@@ -1488,23 +1495,39 @@ class BERAnalyzer:
         # (link down after a few packets): its deltas against the retained
         # baseline stay above zero for good, so the comparison with the
         # previous collection decides.
-        if (not grades
-                and sample_status in ('insufficient_traffic', 'idle')
-                and (counters_static or (
-                    stats.get('delta_packets', 0) <= 0
-                    and error_delta <= 0
-                    and (stats.get('delta_rx_dropped', 0)
-                         + stats.get('delta_tx_dropped', 0)) <= 0))):
+        silent = counters_static or (
+            stats.get('delta_packets', 0) <= 0
+            and error_delta <= 0
+            and (stats.get('delta_rx_dropped', 0)
+                 + stats.get('delta_tx_dropped', 0)) <= 0)
+        if (not grades and silent
+                and sample_status in ('insufficient_traffic', 'idle')):
             sample_status = 'idle'
             stats['sample_status'] = sample_status
 
         prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
                       if entry is not stats and isinstance(entry, dict)), {})
-        kept = None
-        if not grades and sample_status == 'insufficient_traffic':
+        # Until its next sample is complete a port keeps the last grade. Where
+        # l1-show measured the link now, only the frames are graded from then:
+        # without them a port with errors was clean in every partial sample.
+        kept = graded_at = None
+        if sample_status == 'insufficient_traffic' and not silent:
             kept = self._kept_grade(prior, stats.get("timestamp"))
-            if kept:
-                status = kept[0]
+        if kept:
+            before, read_at = (kept[2], kept[1]) if grades else (kept[0], kept[4])
+            if self._grade_priority(before) > self._grade_priority(status):
+                status, graded_at = before, read_at
+            if kept[3]:
+                reasons.append(f"{kept[3]} in the last complete sample")
+            if grades:
+                # The link was measured since: its older reading does not come
+                # back with the next sample in which l1-show does not answer
+                kept = [status, *kept[1:4], graded_at or stats.get("timestamp")]
+
+        if frame_share is None and error_delta:
+            reasons.append("Interface errors without measurable traffic in the affected direction")
+            if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
+                status = BERGrade.UNKNOWN.value
 
         # A healthy frame counter cannot clear a PHY incident. Remember
         # only failed measurements until a comparable grade arrives, even
@@ -1549,7 +1572,8 @@ class BERAnalyzer:
             'symbol_errors': symbol_errors,
             'symbol_error_delta': symbol_delta,
             'effective_grade': status,
-            'kept_grade': kept if kept and kept[0] == status else None,
+            'kept_grade': kept,
+            'graded_at': graded_at if status != BERGrade.UNKNOWN.value else None,
             'severity_reasons': reasons,
             'calculated_grades': [frame_grade, raw_grade, effective_grade, symbol_grade],
         })
@@ -1577,7 +1601,7 @@ class BERAnalyzer:
             "symbol_error_delta": stats["symbol_error_delta"],
             "symbol_grade": symbol_grade,
             "status": stats["effective_grade"],
-            "graded_at": (stats.get("kept_grade") or (None, None))[1],
+            "graded_at": stats.get("graded_at"),
             "severity_reasons": stats["severity_reasons"],
             "sample_status": stats.get("sample_status", "analyzed"),
             "sample_duration_seconds": stats.get('sample_duration_seconds', 0),
@@ -1621,6 +1645,66 @@ class BERAnalyzer:
         
         return summary
     
+    def _was_fine(self, port_name, stats, frames) -> bool:
+        """Whether an earlier sample shows the port without its problem of now.
+
+        ``frames``: the problem is in the frames, a complete sample must show it.
+        """
+        for entry in reversed(self.ber_history.get(port_name, ())):
+            if entry is stats or not isinstance(entry, dict):
+                continue
+            if entry.get("delta_errors") and "frame_error_share" not in entry:
+                return False
+            if entry.get("sample_status") == "idle":
+                return True
+            wrong = (entry.get("status") == BERGrade.CRITICAL.value
+                     or {"raw BER", "effective BER"} & set(self._legacy_phy_faults(port_name, entry)))
+            if wrong or entry.get("sample_status", "analyzed") == "analyzed":
+                return not wrong and entry.get("grade") not in (BERGrade.WARNING.value, BERGrade.CRITICAL.value)
+            if not frames and entry.get("status") in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
+                return True
+        return False
+
+    def problem_events(self) -> List[Dict[str, Any]]:
+        """Ports that began to give errors, or stopped, in this run (Timeline).
+
+        A problem stays with the records of the port until it ends, with a
+        complete sample without any new error and with bit error rates well
+        below their limits: a port at a limit would begin and end at every
+        scan. Told are its begin, once when it gets critical, and its end. A
+        few symbol errors are no problem of their own. What was wrong before
+        NFA measured it began at an unknown time and is not told.
+        """
+        events = []
+        rank = self._grade_priority
+        bad = rank(BERGrade.WARNING.value)
+        for port_name, stats in self.current_ber_stats.items():
+            frames, raw, effective, symbols = stats["calculated_grades"]
+            now = max(frames, raw, effective, key=rank)
+            if symbols == BERGrade.CRITICAL.value:
+                now = symbols
+            told = next((entry.get("problem") for entry in reversed(self.ber_history.get(port_name, ()))
+                         if entry is not stats and isinstance(entry, dict)), None)
+            stats["problem"] = told
+            if rank(now) >= bad and rank(now) > rank(told):
+                stats["problem"] = now
+                if not told and not self._was_fine(port_name, stats, rank(frames) >= bad):
+                    continue
+                severity, kind, detail = now, "link-errors", "; ".join(stats["severity_reasons"])
+            elif (told and stats.get("sample_status") == "analyzed" and 0 <= rank(stats["effective_grade"]) < bad
+                    and not stats.get("delta_rx_errors") and not stats.get("delta_tx_errors")
+                    and not stats["symbol_error_delta"]
+                    and rank(self.get_raw_phy_ber_grade(2 * (stats["raw_ber"] or 0)).value) < bad
+                    and rank(self.get_effective_phy_ber_grade(2 * (stats["effective_ber"] or 0)).value) < bad):
+                stats["problem"] = None
+                severity, kind, detail = "info", "link-errors-ended", "No new errors in a complete sample"
+            else:
+                continue
+            device, _, interface = port_name.partition(":")
+            events.append({"ts": int(stats["timestamp"]), "severity": severity, "device": device,
+                           "object": interface, "kind": kind, "detail": detail})
+        return events
+
     @staticmethod
     def idle_port_count(summary: Dict[str, Any]) -> int:
         """Ungraded ports that are unused or down, not awaiting a sample."""
@@ -3137,7 +3221,7 @@ class BERAnalyzer:
                     + '<div class="detail-title">' + berEsc(device) + ' : ' + berEsc(iface) + '</div>'
                     + '<div class="detail-kv">'
                     + '<span>Status</span><span>' + berEsc(String(details.effective_grade || row.dataset.status || '').toUpperCase())
-                    + (details.kept_grade ? ' (sample of ' + new Date(details.kept_grade[1] * 1000).toLocaleTimeString('sv-SE') + ')' : '') + '</span>'
+                    + (details.graded_at ? ' (sample of ' + new Date(details.graded_at * 1000).toLocaleTimeString('sv-SE') + ')' : '') + '</span>'
                     + '<span>Sample State</span><span>' + berEsc(String(details.sample_status || 'analyzed')) + '</span>'
                     + '<span>Frame Errors</span><span>' + berFmtShare(details) + '</span>'
                     + '<span>Physical BER (pre-FEC)</span><span>' + berFmtBer(details.raw_ber) + '</span>'

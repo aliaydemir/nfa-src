@@ -246,7 +246,9 @@ is now in the group `www-data`, and a shell that was open before is not.
 - **topology validation**: lldp neighbor verification against expected topology
 - **event timeline**: one chronological, cross-domain feed (`/timeline.html`)
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count
-  transitions and ISO-stamped critical/error log lines, with an activity
+  transitions, ISO-stamped critical/error log lines, and when a problem began
+  and ended: a switch that does not answer, a fan, a supply, a temperature, a
+  port with errored frames; with an activity
   histogram, range/domain/device filters and CSV export. A BGP drop stands at
   the time FRR gives for it, beside its log lines; most other events have the
   time of the scan that saw them. Analyzers publish

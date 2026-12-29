@@ -27,6 +27,7 @@ body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e
 .card-flap { border-left-color:#ff9800; }
 .card-bgp { border-left-color:#f44336; }
 .card-log { border-left-color:#9ccc65; }
+.card-ber { border-left-color:#ffd54f; }
 .metric { font-size:22px; font-weight:bold; color:#d4d4d4; }
 .metric-label { font-size:12px; color:#888; margin-top:4px; }
 table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
@@ -47,6 +48,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
 .badge-gray { background:rgba(158,158,158,0.2); color:#999; }
 .badge-blue { background:rgba(79,195,247,0.2); color:#4fc3f7; }
 .badge-purple { background:rgba(186,104,200,0.2); color:#ba68c8; }
+.badge-yellow { background:rgba(255,213,79,0.2); color:#ffd54f; }
 .tag-deploy { margin-left:6px; text-transform:none; font-weight:500; }
 .tl-table tr.incident { cursor:pointer; border-left:3px solid #ffb74d; }
 .tl-table tr.incident td:first-child::before { content:'\25B8'; color:#ffb74d; margin-right:6px; }
@@ -140,6 +142,7 @@ var EVENT_SOURCES = [
   { domain: 'routes',       label: 'Routes',       badge: 'badge-blue',   card: 'card-routes' },
   { domain: 'config-drift', label: 'Config Drift', badge: 'badge-purple', card: 'card-config-drift' },
   { domain: 'flap',         label: 'Link Flap',    badge: 'badge-orange', card: 'card-flap' },
+  { domain: 'ber',          label: 'Link Errors',  badge: 'badge-yellow', card: 'card-ber' },
   { domain: 'bgp',          label: 'BGP',          badge: 'badge-red',    card: 'card-bgp' },
   { domain: 'system',       label: 'System',       badge: 'badge-gray',   card: 'card-system' },
   { domain: 'log',          label: 'Logs',         badge: 'badge-green',  card: 'card-log' }
@@ -150,7 +153,9 @@ var KIND_LABELS = {
   'bgp-neighbors-down': 'BGP neighbors down',
   'bgp-neighbors-recovered': 'BGP neighbors recovered',
   'bgp-session-flap': 'BGP session flap', 'bgp-update-storm': 'BGP update storm',
-  'device-reboot': 'Device reboot',
+  'device-reboot': 'Device reboot', 'service-restart': 'Service restart', 'device-silent': 'Switch silent', 'device-answers': 'Switch answers again',
+  'hardware-problem': 'Hardware problem', 'hardware-recovered': 'Hardware recovered',
+  'link-errors': 'Link errors', 'link-errors-ended': 'Link errors ended',
   'config-deploy': 'Config deployed', 'config-deploy-failed': 'Config deploy failed',
   'log-critical': 'Log critical', 'log-error': 'Log error'
 };
@@ -283,13 +288,9 @@ function renderRetentionBanner(){
   var truncated = truncatedDomains();
   if (!truncated.length) { banner.style.display = 'none'; return; }
   banner.style.display = 'block';
-  banner.innerHTML = 'Only the newest events of each domain are kept, so this range is not ' +
+  banner.innerHTML = 'Only the newest events of each kind are kept, so this range is not ' +
     'complete for: ' + truncated.map(function(source){
-      var oldest = Math.min.apply(null, allEvents.filter(function(event){
-        return event.domain === source.domain;
-      }).map(function(event){ return event.ts; }));
-      return '<b>' + esc(source.label) + '</b>' +
-        (Number.isFinite(oldest) ? ' (kept since ' + esc(fmtTime(oldest)) + ')' : '');
+      return '<b>' + esc(source.label) + '</b> (complete since ' + esc(fmtTime(domainDroppedThrough[source.domain] + 1)) + ')';
     }).join(', ') + '. Earlier activity is not shown here; the analysis pages keep their own history.';
 }
 

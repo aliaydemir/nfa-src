@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import analysis_events
 import deploy_events
 import export_artifacts
+import open_problems
 from analysis_state import past_events
 from report_time import local_time
 from hardware_environment import (
@@ -973,6 +974,58 @@ def _sys_watchdog_timeline_event(host, event):
     }
 
 
+def _hardware_problems(device_name, power_status, fan_health):
+    """(found, good, complete) of the parts of one switch, for open_problems."""
+    path = f"monitor-results/hardware-data/{device_name}_hardware.txt"
+    found, good, complete = {}, set(), set()
+    for evidence, kinds in ((power_status, {"psu": "psus", "redundancy": "redundancy", "led": "leds"}),
+                            (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"})):
+        for issue in evidence["issues"]:
+            found[f"{issue['kind']} {issue['name']}"] = (issue["severity"].lower(), issue["message"])
+        if evidence["complete"]:
+            complete.update(kinds)
+            good.update(f"{kind} {row['name']}" for kind, key in kinds.items() for row in evidence[key])
+    for name, value, key in zip(("CPU", "ASIC"), parse_temperature_from_hardware_file(device_name),
+                                ("cpu_temp_c", "asic_temp_c")):
+        grade = grade_high_is_bad(value, key)
+        if grade in ("WARNING", "CRITICAL"):
+            found[f"temperature {name}"] = (grade.lower(), f"{name} temperature {value:.0f} °C")
+        elif grade:
+            good.add(f"temperature {name}")
+    return found, good, complete
+
+
+def _problem_events(device_infos, asset_statuses, expected_hosts):
+    """What began and what ended since the last run: switches, fans, supplies, temperatures."""
+    samples = {info["device"]: _hardware_problems(info["device"], info["power_status"], info["fan_health"])
+               for info in device_infos}
+    silent = {"UNREACHABLE": "does not answer: ping and SSH failed", "SSH-FAILED": "answers ping, but SSH failed"}
+    for host, status in asset_statuses.items():
+        found, good, complete = samples.setdefault(host, ({}, set(), set()))
+        if status == "OK":
+            good.add("switch")
+        else:
+            found["switch"] = ("critical", silent.get(status, "has never answered"))
+    events = []
+    for host, changed in open_problems.update(samples, expected_hosts).items():
+        try:
+            at = os.path.getmtime(f"monitor-results/hardware-data/{host}_hardware.txt")
+        except OSError:
+            at = time.time()
+        for part, severity, text in changed:
+            if part == "switch":
+                event = {"ts": int(time.time()), "object": "system",
+                         "kind": "device-silent" if severity else "device-answers",
+                         "detail": f"{host} {text if severity else 'answers again'}"}
+            else:
+                name = part.partition(" ")[2]
+                event = {"ts": int(at), "object": name,
+                         "kind": "hardware-problem" if severity else "hardware-recovered",
+                         "detail": text if severity else f"{name} {text}"}
+            events.append({**event, "device": host, "severity": severity or "info"})
+    return events
+
+
 def update_system_watchdog(samples, expected_hosts,
                            state_path=SYS_WATCHDOG_STATE_FILE, now=None):
     """Detect reboots/service restarts and persist per-host baselines.
@@ -1356,6 +1409,13 @@ def generate_hardware_html(collection_unavailable=False):
             "monitor-results", "system", watchdog_timeline)
     except Exception as e:
         print(f"⚠️  Warning: system watchdog detection failed: {e}")
+    # Since when a switch is silent, a fan has failed, a temperature is over
+    # its limit. Apart from the others for the same reason.
+    try:
+        analysis_events.publish_events("monitor-results", "system", _problem_events(
+            [info for infos in summary.values() for info in infos], asset_statuses, all_expected_hosts))
+    except Exception as e:
+        print(f"⚠️  Warning: hardware events not published: {e}")
     # Fabric Deploy runs of the Ansible project, in the same sidecar. Apart
     # from the watchdog: a failure there must not hide them.
     try:

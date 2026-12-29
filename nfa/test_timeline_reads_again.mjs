@@ -43,15 +43,15 @@ const refused = status => () => ({ ok: false, status, json: async () => { throw 
 
 test('events that were read stay when the server gives no answer', async () => {
     const timeline = await open(events);
-    assert.equal(timeline.events(), 12);
+    assert.equal(timeline.events(), 14);
     assert.equal(timeline.banner(), '');
     for (const nothing of [refused(502), () => { throw new TypeError('Failed to fetch'); }]) {
         await timeline.again(nothing);
-        assert.equal(timeline.events(), 12);
+        assert.equal(timeline.events(), 14);
         assert.match(timeline.banner(), /could not be read \((HTTP 502|Failed to fetch)\), what is shown here was read before/);
     }
     await timeline.again(events);
-    assert.equal(timeline.events(), 12);
+    assert.equal(timeline.events(), 14);
     assert.equal(timeline.banner(), '');
     assert.equal(timeline.checks, 0);
 });
@@ -60,7 +60,7 @@ test('an ended session leads to the login page', async () => {
     const timeline = await open(events);
     await timeline.again(refused(401));
     assert.equal(timeline.checks, 1);
-    assert.equal(timeline.events(), 12);
+    assert.equal(timeline.events(), 14);
 });
 
 test('only an answer that there is none says so', async () => {

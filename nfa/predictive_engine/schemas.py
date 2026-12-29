@@ -128,6 +128,8 @@ class PhysicalPortSample:
     crc_errors_rate: float = 0.0
     fcs_errors_rate: float = 0.0
     ber_grade: str = "unknown"
+    # (time, BER) of the last day, one an hour: the BER history has two hours
+    ber_hours: list[tuple[float, float]] = field(default_factory=list)
     # Flaps (flap_history.json & export/flap.json)
     flaps_5m: int = 0
     flaps_1h: int = 0

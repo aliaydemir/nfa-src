@@ -20,6 +20,7 @@ from array import array
 import bisect
 from dataclasses import dataclass, field
 from datetime import datetime
+import itertools
 import json
 import math
 import os
@@ -158,7 +159,7 @@ def _num(value: Any) -> float | None:
         return None
     try:
         res = float(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     return res if math.isfinite(res) else None
 
@@ -1375,6 +1376,10 @@ class NFASnapshotLoader:
                             s.frame_error_density = _num(
                                 entry.get("frame_error_density", entry.get("ber_value"))
                             )
+                        if isinstance(entry.get("ber_hours"), list):
+                            hours = [(_num(point[0]), _num(point[1])) for point in entry["ber_hours"]
+                                     if isinstance(point, list) and len(point) == 2]
+                            s.ber_hours = [(at, ber) for at, ber in hours if at is not None and ber is not None]
                         sym = _int(entry.get("symbol_errors"))
                         if sym is not None:
                             s.symbol_errors = sym
@@ -2631,10 +2636,23 @@ class FeatureExtractor:
                                     for s in reversed(series) if s.rx_power_dbm is not None), None)
             # The BER trend is that of the link as it now is: a link that
             # came up again starts another.
+            #
+            # Its history has the last dozen scans only. Ten minutes apart
+            # they span less than a slope per day needs, and no BER climbed
+            # ever; the newest sample brings one reading an hour of the day.
+            last_flap = snapshot.last_flap.get(key)
+            readings = [
+                (s.timestamp, reading) for s in since_the_last_flap(lit, last_flap)
+                for reading in (s.raw_ber if s.raw_ber is not None else s.effective_ber,) if reading is not None
+            ]
+            before = (readings[0][0] if readings else latest.timestamp) - SAME_COLLECTION_SECONDS
             ber_pts = [
-                (s.timestamp, safe_log10_ber(reading))
-                for s in since_the_last_flap(lit, snapshot.last_flap.get(key))
-                for reading in (s.raw_ber if s.raw_ber is not None else s.effective_ber,)
+                (at, safe_log10_ber(reading))
+                for at, reading in [
+                    *((at, reading) for at, reading in next(
+                        (s.ber_hours for s in itertools.islice(reversed(series), 4) if s.ber_hours), ())
+                      if at < before and (last_flap is None or at >= last_flap - SAME_COLLECTION_SECONDS)),
+                    *readings]
                 if ber_was_measured(reading, floor=BER_TREND_FLOOR)
             ]
 

@@ -601,6 +601,8 @@ class BERAnalyzer:
         symbol_errors = record.get("symbol_errors")
         if isinstance(symbol_errors, int):
             slim["symbol_errors"] = symbol_errors
+        if record.get("ber_hours"):
+            slim["ber_hours"] = record["ber_hours"]
         for ber_key in ("raw_ber", "effective_ber"):
             val = record.get(ber_key)
             if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val >= 0:
@@ -663,11 +665,15 @@ class BERAnalyzer:
                 bucket = by_host.setdefault(
                     host, {"history": {}, "current": {}}
                 )
-                bucket["history"][port_name] = [
+                records = [
                     self._history_record(entry) for entry in entries
                     if isinstance(entry, dict)
                     and isinstance(entry.get("timestamp"), (int, float))
                 ]
+                # Only the newest one needs them
+                for record in [record for record in records if "ber_hours" in record][:-1]:
+                    del record["ber_hours"]
+                bucket["history"][port_name] = records
             for port_name, record in self.current_ber_stats.items():
                 host = port_name.split(":", 1)[0]
                 bucket = by_host.setdefault(
@@ -1679,8 +1685,28 @@ class BERAnalyzer:
             'graded_at': graded_at if status != BERGrade.UNKNOWN.value else None,
             'severity_reasons': reasons,
             'calculated_grades': [frame_grade, raw_grade, effective_grade, symbol_grade],
+            'ber_hours': self._ber_hours(
+                port_name, stats, (raw_ber if raw_ber is not None else effective_ber) if link_active else None),
         })
         return self._port_summary(port_name, stats)
+
+    def _ber_hours(self, port_name, stats, reading) -> List[List[float]]:
+        """One bit error rate an hour of the last day, with the newest record.
+
+        The history of a port ends with its last dozen scans, two hours at the
+        usual ten minutes. Whether the rate climbs, Predictive sees in a day.
+        """
+        now = stats.get('timestamp') or 0
+        last = next((entry['ber_hours'] for entry in reversed(self.ber_history.get(port_name, ()))
+                     if entry is not stats and isinstance(entry, dict) and isinstance(entry.get('ber_hours'), list)), [])
+        hours = [point for point in last if isinstance(point, list) and len(point) == 2
+                 and all(isinstance(value, (int, float)) and abs(value) < 1e12 for value in point)
+                 and 0 <= now - point[0] <= 25 * 3600 and 0 < point[1] < self.config['phy_ber_invalid_floor']]
+        # A scan that is some seconds early is that hour's all the same
+        if (isinstance(reading, (int, float)) and 0 < reading < self.config['phy_ber_invalid_floor']
+                and (not hours or now - hours[-1][0] >= 3300)):
+            hours.append([round(now), reading])
+        return hours
 
     @staticmethod
     def _port_summary(port_name, stats):

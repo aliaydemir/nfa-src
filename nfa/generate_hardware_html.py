@@ -337,6 +337,10 @@ def parse_temperature_from_hardware_file(device_name):
 # Below a fifth of what a supply can deliver its efficiency falls by itself; the
 # 80 PLUS classes begin there, too.
 PSU_LIGHT_LOAD = 0.2
+# The SN5600D and the liquid-cooled models get DC from the rack through a hot-swap
+# controller. They have no supply whose efficiency could be told: what is left are
+# the regulators on the board.
+BUSBAR_FEED = re.compile(r'^[^\n:]*\bHSC\d*\b[^\n:]*Pwr\s*\(in\):', re.MULTILINE)
 
 
 def psu_power(content):
@@ -386,6 +390,8 @@ def parse_psu_efficiency_from_hardware_file(device_name, judged=False):
             # A value above 100% is invalid telemetry, not an excellent PSU.
             return efficiency if efficiency <= 100.0 else None
 
+        if BUSBAR_FEED.search(content):
+            return None
         # 2) Fallback (legacy): aggregate PMIC/VR in/out if PSU rails are unavailable
         total_input_power = 0.0
         total_output_power = 0.0
@@ -462,6 +468,8 @@ def parse_psu_power_in_out_from_hardware_file(device_name):
                 return None, None
             return total_psu_in, total_psu_out
 
+        if BUSBAR_FEED.search(content):
+            return None, None
         # Fallback: PMIC/VR and generic PSU Pwr(in/out)
         total_input_power = 0.0
         total_output_power = 0.0

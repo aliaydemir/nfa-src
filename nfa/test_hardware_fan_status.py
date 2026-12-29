@@ -84,6 +84,18 @@ PSU2/FAN ok 1800  20000 2000 F2B''')
             self.assertEqual((result['grade'], result['complete'], result['summary']),
                              ('CRITICAL', True, f'PSU2/FAN: 1800 RPM (state: {state})'))
 
+    def test_the_fan_table_of_the_first_releases(self):
+        # "Fan Name" until 5.3, beside a table that has names only until 5.5: no fan could be read.
+        names = '          operational  applied\n--------  -----------  -------\n[fan]     Fan1\n[fan]     Fan2\n[led]     System\n[led]     Fan\n[psu]     PSU1'
+        table = '''Fan Name  Limit variance  Max Speed  Min Speed  Current Speed (RPM)  Fan State
+--------  --------------  ---------  ---------  -------------------  ---------
+Fan1                      29000      2500       9100                 ok
+Fan2                      29000      2500       8300                 ok'''
+        result = evaluate_fan_health(section(names) + fan_section(table))
+        self.assertEqual((result['grade'], result['complete'], [f['name'] for f in result['fans']]), ('EXCELLENT', True, ['FAN1', 'FAN2']))
+        result = evaluate_fan_health(section(names) + fan_section(table.replace('8300                 ok', '0                    bad')))
+        self.assertEqual((result['grade'], result['summary']), ('CRITICAL', 'FAN2: bad'))
+
     def test_the_tables_of_cumulus_linux_before_5_9(self):
         # Other columns in another order, one of them empty until 5.5, and other
         # names. "15" was read as the speed and "F2B" as the state.

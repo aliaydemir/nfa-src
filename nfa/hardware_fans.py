@@ -4,9 +4,9 @@ import statistics
 from pathlib import Path
 
 try:
-    from .hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, environment_row, parse_platform_environment
+    from .hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, NAMES_ONLY, environment_row, parse_platform_environment
 except ImportError:
-    from hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, environment_row, parse_platform_environment
+    from hardware_environment import START, END, SOURCE, BAD_STATES, ABSENT_STATES, NAMES_ONLY, environment_row, parse_platform_environment
 
 GRADE_PRIORITY = {"CRITICAL": 4, "WARNING": 3, "GOOD": 2, "EXCELLENT": 1}
 FAN_START = "__NFA_PLATFORM_FANS_START__"
@@ -139,9 +139,11 @@ def _fan_rows(table):
             spans = list(zip(starts, starts[1:] + [None]))
             columns = None if header.split()[1:3] == ["Fan", "State"] else {
                 header[a:b].strip().lower(): slice(a, b) for a, b in spans}
+            if columns and "fan name" in columns:     # until 5.3
+                columns["name"] = columns["fan name"]
         header = line
         parts = line.split()
-        if not parts or parts[0] == 'Name' or parts[0].startswith(('---', '__')):
+        if not parts or parts[0] == 'Name' or parts[:2] == ['Fan', 'Name'] or parts[0].startswith(('---', '__')):
             continue
         if columns:
             parts = [line[columns.get(title, slice(0))].strip() for title in (
@@ -161,7 +163,7 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
     detailed, detailed_ok, detailed_present = _section(content, FAN_START, FAN_END, FAN_SOURCE)
     rows = {}
     malformed = False
-    for line in general.splitlines():
+    for line in NAMES_ONLY.sub('', general).splitlines():
         found = environment_row(line)
         if found and found[1].lower() == 'fan':
             name, _, detail = found

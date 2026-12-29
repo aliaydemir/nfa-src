@@ -93,7 +93,45 @@ class PowerParsingTests(unittest.TestCase):
                          ('EXCELLENT', True, ['PSU1', 'PSU2']))
         result = parse_platform_environment(section(table.replace('PSU2          ok', 'PSU2          bad')))
         self.assertEqual((result['grade'], result['summary']), ('CRITICAL', 'PSU2: bad'))
+        # "bad" is every colour of the light but green up to 5.8: a warm sensor makes it amber
+        light = parse_platform_environment(section('PSU1  ok\nPSU2  ok\nPsu  ok\nSystem  bad\nTemp2  high'))
+        self.assertEqual((light['grade'], light['summary']), ('WARNING', 'SYSTEM LED: bad'))
         self.assertFalse(parse_platform_environment(section(table.replace('PSU2          ok', 'PSU2')))['complete'])
+
+    def test_the_table_of_cumulus_linux_5_7_and_5_8_without_the_brackets(self):
+        # By their program the name stands alone; "Psu2" is the LED of "PSU2".
+        table = ('[TYPE] Name  State\n-----------  -----\nFan          ok\nFan1         ok\nPSU1         ok\nPsu1         ok\n'
+                 'PSU1Temp1    ok\nPSU2         ok\nPsu2         ok\nSystem       ok\nTemp1        ok')
+        result = parse_platform_environment(section(table))
+        self.assertEqual((result['grade'], result['complete'], [p['name'] for p in result['psus']]), ('EXCELLENT', True, ['PSU1', 'PSU2']))
+        self.assertTrue(parse_sensor_alarms(section(table))['complete'])
+        result = parse_platform_environment(section(table.replace('PSU2         ok', 'PSU2         bad')))
+        self.assertEqual((result['grade'], result['summary']), ('CRITICAL', 'PSU2: bad'))
+        result = parse_sensor_alarms(section(table.replace('Temp1        ok', 'Temp1        high')))
+        self.assertEqual((result['grade'], result['summary']), ('WARNING', 'TEMP1: high'))
+
+    def test_the_led_that_took_the_place_of_its_supply(self):
+        # SN2010 and SN2100 with 5.9 to 5.13: both are "PSU1", and one row is left.
+        table = 'FAN1/1  fan  ok\nPSU1    led  green\nPSU2    led  green\nSYSTEM  led  green'
+        result = parse_platform_environment(section(table))
+        self.assertEqual((result['grade'], result['complete'], result['summary']), ('EXCELLENT', True, 'PSU status OK'))
+        for color in ('amber', 'orange', 'red'):        # 5.13 does not turn the last two into amber
+            result = parse_platform_environment(section(table.replace('PSU2    led  green', f'PSU2    led  {color}')))
+            self.assertEqual((result['grade'], result['summary']), ('CRITICAL', 'PSU2: bad'))
+        self.assertFalse(parse_platform_environment(section(table.replace('PSU2    led  green', 'PSU2    led  off')))['complete'])
+        # Beside the row of the supply its LED says nothing new.
+        result = parse_platform_environment(section(table + '\nPSU1  psu  ok\nPSU2  psu  ok').replace('PSU2    led  green', 'PSU2    led  amber'))
+        self.assertEqual(result['grade'], 'EXCELLENT')
+        result = parse_platform_environment(section('PSU1  psu  ok\nSYSTEM  led  orange'))
+        self.assertEqual((result['grade'], result['summary']), ('WARNING', 'SYSTEM LED: orange'))
+
+    def test_names_without_a_state_say_nothing(self):
+        # Until 5.5; until 5.3 the first of each kind has a description: "The" was the state of PSU1.
+        for about in ('', '           The PSUs on the switch.'):
+            table = (f'          operational       applied{about and "  description"}\n--------  ----------------  -------\n'
+                     f'[fan]     Fan1\n[led]     System{about}\n[led]     Fan\n[psu]     PSU1{about}\n[psu]     PSU2\n[sensor]  PSU1 Temp Sensor')
+            result = parse_platform_environment(section(table))
+            self.assertEqual((result['summary'], result['psus'], result['leds']), ('PSU status unavailable', [], []))
 
     def test_good_supply_count_is_not_hardcoded_to_four(self):
         power = parse_platform_environment(section('PSU1 psu ok\nPSU2 psu ok\nps_r_policy_check ps_r_policy ok : Good PSUs - 2 :: Required PSUs - 2'))
@@ -181,6 +219,13 @@ class PowerPipelineTests(unittest.TestCase):
         # One that takes power and delivers none does not make the load of the other a light one.
         self.assertEqual(self.efficiency(supply('1', '400.00', '368.00') + supply('2', '100.00', '0.00')), (73.6, (500.0, 368.0)))
         self.assertEqual(hardware.parse_psu_efficiency_from_hardware_file('leaf04', judged=True), 73.6)
+
+    def test_the_regulators_of_a_switch_without_supplies_are_no_supplies(self):
+        # Labels of the SN5600D, fed by the rack: 76 % here would be a warning for a healthy switch.
+        regulators = 'PMIC-1 13V5 VDD_M (in):            105.00 W\nPMIC-1 VDD_M Rail Pwr (out1):       79.80 W\n'
+        self.assertEqual(self.efficiency(regulators), (76.0, (105.0, 79.8)))
+        for feed in ('HSC1 VinDC Pwr (in):  224.49 W\n', 'PDB-1 HSC VinDC Pwr (in):  1.20 kW\n'):
+            self.assertEqual(self.efficiency(regulators + feed), (None, (None, None)))
 
     def test_supplies_without_labels(self):
         # An SN2700, as lm-sensors prints it. It was "Unknown" for good.

@@ -15,6 +15,13 @@ ABSENT_STATES = {"absent", "not-present", "not_present"}
 ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage|leakage)\s+(\S.*?)\s*$", re.I)
 # Cumulus Linux 5.6 to 5.8: "[PSU] PSU1          ok", "[SENSOR] TEMP1  ok"
 OLD_ROW = re.compile(r"^\s*\[(psu|led|fan|sensor)\]\s+(\S+)\s+(\S.*?)\s*$", re.I)
+# Until 5.5 the table has the parts and not their state: "[psu]  PSU1", the first of
+# each kind with a description. The words of it are no state.
+NAMES_ONLY = re.compile(r"^\[(?:fan|led|psu|sensor)\]\s.*$", re.M)
+# 5.7 and 5.8, by their program: the name alone. A supply is "PSU1", its LED "Psu1".
+BARE_ROWS = [(kind, re.compile(rf"^\s*({name})\s+(\S+)\s*$")) for kind, name in (
+    ("psu", r"PSU\d+"), ("fan", r"(?:PSU\d+)?Fan\d+"), ("temperature", r"(?:PSU\d+)?Temp\d+"),
+    ("led", r"System|Psu\d*|Fan(?: Tray \d+)?"))]
 
 
 def environment_row(line):
@@ -23,7 +30,13 @@ def environment_row(line):
     if match:
         return match[2], "temperature" if match[1].lower() == "sensor" else match[1], match[3]
     match = ROW.match(line)
-    return match.groups() if match else None
+    if match:
+        return match.groups()
+    for kind, form in BARE_ROWS:
+        match = form.match(line)
+        if match:
+            return match[1].upper(), kind, match[2]
+    return None
 
 
 # Boundaries between EXCELLENT, GOOD, WARNING and CRITICAL, in that order.
@@ -161,11 +174,12 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
         return result
     block = content.split(START, 1)[1]
     closed = END in block
-    block = block.split(END, 1)[0]
+    block = NAMES_ONLY.sub("", block.split(END, 1)[0])
     source_states = re.findall(r"^" + re.escape(SOURCE) + r"(\S+)\s*$", block, re.M)
     source_ok = source_states == ["OK"]
     policy = None
     malformed = False
+    supply_leds = []
     for line in block.splitlines():
         found = environment_row(line)
         if not found:
@@ -188,6 +202,14 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
             policy = row
         elif kind == "led" and name.upper() in {"POWER", "SYSTEM"}:
             result["leds"].append(row)
+        elif kind == "led" and re.fullmatch(r"PSU\d+", name, re.I):
+            supply_leds.append(row)
+    if not result["psus"]:
+        # SN2010 and SN2100: from 5.9 to 5.13 NVUE writes the LED of a supply
+        # over the supply, because both have the name "PSU1".
+        for row in supply_leds:
+            row["state"] = {"green": "ok", "amber": "bad", "orange": "bad", "red": "bad"}.get(row["state"], row["state"])
+            result["psus"].append(row)
 
     issues = result["issues"]
     def issue(kind, row, severity, message):
@@ -227,9 +249,11 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
 
     for row in result["leds"]:
         state = row["state"]
-        if state == "red" or state in BAD_STATES:
+        # Up to 5.8 NVUE writes "bad" for every colour but green, amber too. A
+        # supply or a fan that has failed is a row of its own.
+        if state == "red" or state in BAD_STATES - {"bad"}:
             issue("led", row, "CRITICAL", f"{row['name']} LED: {state}")
-        elif state in {"amber", "yellow", "warning", "warn"}:
+        elif state in {"bad", "amber", "orange", "yellow", "warning", "warn"}:     # 5.13 says orange
             issue("led", row, "WARNING", f"{row['name']} LED: {state}")
         elif state not in {"green", "ok"}:
             known = False
@@ -271,7 +295,7 @@ def parse_sensor_alarms(content):
     result = {"sensors": [], "unread": [], "issues": [], "grade": None, "complete": False,
               "summary": "Sensors OK"}
     block, closed, _ = content.partition(START)[2].partition(END)
-    for line in block.splitlines():
+    for line in NAMES_ONLY.sub("", block).splitlines():
         found = environment_row(line)
         if not found or found[1].lower() not in ("temperature", "leakage"):
             continue

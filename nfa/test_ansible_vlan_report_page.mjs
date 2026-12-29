@@ -208,6 +208,45 @@ test('create: fifty switches that found the project locked are sent again', asyn
     }
 });
 
+// Another job holds the project, and the wait for it can take minutes.
+async function createWhileLocked(times, meanwhile) {
+    const p = open({ 'assign-vlans': call => times-- > 0
+        ? { success: false, locked: true, error: 'Another operation is in progress' }
+        : { success: true, results: call.body.devices.map(device => ({ device, success: true })) } });
+    p.element('create-modal').classList.add('visible');
+    p.checkDevices(['edge-1', 'edge-2']);
+    for (const [id, value] of [['vlan-description', 'test'], ['vlan-id', '330'], ['vlan-gateway-ip', '10.33.0.1/24']]) p.set(id, { value });
+    for (const id of ['vlan-svi-enabled', 'vlan-leaking-enabled']) p.set(id, { checked: true });
+    p.choose('vlan-vrf', 'red');
+    p.choose('vlan-leak-target-vrf', 'blue', 'IMPORT_X');
+    p.run('setTimeout = done => { meanwhile(); done(); }; var meanwhile = () => {};');
+    p.run('(given => { meanwhile = given; })')(() => meanwhile(p));
+    await p.run('createVlan()');
+    return p;
+}
+const isOpen = p => p.element('create-modal').classList.contains('visible');
+
+test('create: closing the dialog while it waits for another job ends the job', async () => {
+    // It went away, and the VLAN came to the switches minutes later.
+    const p = await createWhileLocked(Infinity, page => { page.run('closeCreateModal()'); assert.ok(isOpen(page)); });
+    assert.deepEqual([p.posts('assign-vlans').length, p.posts('add-subnet-leak').length, isOpen(p)], [1, 0, false]);
+    assert.equal(p.alerts.at(-1), 'VLAN created successfully!\nFailed to assign on: edge-1 (stopped), edge-2 (stopped)' +
+        '\nWarning: Leaking was NOT configured: stopped.\nRun Deploy to apply changes.');
+    p.element('create-modal').classList.add('visible');
+    p.run('closeCreateModal()');
+    assert.equal(isOpen(p), false);
+});
+
+test('create: what the form said when the job began counts, not what is typed during the wait', async () => {
+    const p = await createWhileLocked(1, page => {
+        page.set('vlan-gateway-ip', { value: '10.44.0.1/24' });
+        page.set('vlan-leaking-enabled', { checked: false });
+        page.checkDevices(['edge-9']);
+    });
+    assert.deepEqual(p.posts('assign-vlans').at(-1).devices, ['edge-1', 'edge-2']);
+    assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.33.0.0/24', route_map: 'IMPORT_X' }]);
+});
+
 test('create: a refused leak is shown, not dropped', async () => {
     const p = await createVlan({ 'add-subnet-leak': NO_PREFIX_LIST });
     assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.33.0.0/24', route_map: 'IMPORT_X' }]);

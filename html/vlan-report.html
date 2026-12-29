@@ -1768,7 +1768,16 @@
             document.querySelectorAll('input[id^="group-"]').forEach(cb => cb.checked = all);
         }
         
+        let createStopped = false;
+
         function closeCreateModal() {
+            const button = document.getElementById('btn-create');
+            if (button.disabled) {
+                // The switches on their way are the last ones; the dialog closes with the result.
+                createStopped = true;
+                button.textContent = 'Stopping...';
+                return;
+            }
             document.getElementById('create-modal').classList.remove('visible');
         }
         
@@ -1931,12 +1940,13 @@
         // minute, and whoever leaves the page ends it half way.
         async function assignToDevices(devices, profileName, button) {
             const failedDevices = [];
+            const failed = (device, error) => failedDevices.push(device + (error ? ' (' + error + ')' : ''));
             onbeforeunload = (event) => event.preventDefault();
             let waited = 0;
             for (let start = 0; start < devices.length; start += 50) {
                 const some = devices.slice(start, start + 50);
+                if (createStopped) { some.forEach(device => failed(device, 'stopped')); continue; }
                 button.textContent = `Assigning ${start + 1} to ${start + some.length} of ${devices.length}...`;
-                const failed = (device, error) => failedDevices.push(device + (error ? ' (' + error + ')' : ''));
                 try {
                     const response = await fetch('/fabric-api.sh?action=assign-vlans', {
                         method: 'POST',
@@ -1944,7 +1954,7 @@
                         body: JSON.stringify({ devices: some, vlans: [profileName] })
                     });
                     const result = await response.json();
-                    if (result.locked && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
+                    if (result.locked && !createStopped && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
                         button.textContent = `Waiting for another job, ${start} of ${devices.length} done...`;
                         await new Promise(done => setTimeout(done, 2000));
                         start -= 50;
@@ -1969,6 +1979,7 @@
             }
             
             createBtn.disabled = true;
+            createStopped = false;
             
             if (isRangeMode) {
                 // Range mode - create multiple VLANs
@@ -2007,6 +2018,7 @@
                 
                 createBtn.textContent = `Creating ${count} VLANs...`;
                 
+                const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
                 try {
                     const response = await fetch('/fabric-api.sh?action=bulk-create-vlans', {
                         method: 'POST',
@@ -2018,12 +2030,12 @@
                     
                     if (result.success) {
                         // Assign to selected devices
-                        const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
                         const createdVlans = result.created_vlans || [];
                         const createdCount = createdVlans.length || count;
                         const { assignedCount, failedDevices } = await assignToDevices(
                             createdVlans.length > 0 ? selectedDevices : [], profileName, createBtn);
 
+                        createBtn.disabled = false;
                         closeCreateModal();
                         let msg = `${createdCount} VLAN${createdCount !== 1 ? 's' : ''} created`;
                         if (selectedDevices.length > 0) msg += ` and assigned to ${assignedCount} device(s)`;
@@ -2082,6 +2094,12 @@
                 }
             }
             
+            const leakingEnabled = document.getElementById('vlan-leaking-enabled').checked;
+            const leakTargetSelect = document.getElementById('vlan-leak-target-vrf');
+            const leakTargetVrf = leakTargetSelect.value;
+            const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
+            const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
+
             createBtn.textContent = 'Creating...';
             
             try {
@@ -2095,30 +2113,20 @@
                 
                 if (result.success) {
                     // Assign to selected devices
-                    const selectedDevices = Array.from(document.querySelectorAll('input[name="create-vlan-devices"]:checked')).map(cb => cb.value);
                     const profileName = data.profile_name;
                     
                     const { assignedCount, failedDevices } = await assignToDevices(selectedDevices, profileName, createBtn);
                     
                     // Handle leaking if enabled
                     let leakingMsg = '';
-                    const leakingEnabled = document.getElementById('vlan-leaking-enabled').checked;
-                    const leakTargetSelect = document.getElementById('vlan-leak-target-vrf');
-                    const leakTargetVrf = leakTargetSelect.value;
-                    const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
                     // A requested leak the backend does not confirm is reported, not dropped
                     let leakingWarn = (leakingEnabled && sviEnabled)
-                        ? ((leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.')
+                        ? (createStopped ? 'stopped.' : (leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.')
                         : '';
                     
-                    if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled) {
+                    if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && !createStopped) {
                         // Get the subnet from IP
-                        let subnet = '';
-                        if (vrrEnabled) {
-                            subnet = document.getElementById('vlan-vrr-vip').value.trim();
-                        } else {
-                            subnet = document.getElementById('vlan-gateway-ip').value.trim();
-                        }
+                        const subnet = vrrEnabled ? data.vrr_vip : data.gateway_ip;
                         
                         if (subnet) {
                             // Convert IP to network (e.g., 192.168.175.1/24 -> 192.168.175.0/24)
@@ -2163,6 +2171,7 @@
                         }
                     }
                     
+                    createBtn.disabled = false;
                     closeCreateModal();
                     let msg = assignedCount > 0
                         ? `VLAN created and assigned to ${assignedCount} device(s)!${leakingMsg}`

@@ -510,3 +510,20 @@ test('switches that found the project locked are sent again, and not for ever', 
         assert.equal(/Another operation is in progress/.test(p.alerts.at(-1)), has === 1, p.alerts.at(-1));
     }
 });
+
+test('closing the dialog while it waits for another job ends the job', async () => {
+    // It went away, and the VRF came to the switches minutes later.
+    const p = open(() => added);
+    p.state.locked = Infinity;
+    p.run('setTimeout = done => { closeAssignVrfModal(); state.openThen = document.getElementById("assign-vrf-modal").classList.contains("visible"); done(); }');
+    await p.openDialog('blue', 'leaf-1', 'leaf-4', 'leaf-5');
+    await p.apply();
+    assert.deepEqual([p.state.openThen, p.dialogOpen(), p.state.has, p.calls], [true, false, ['leaf-1', 'leaf-9'], []]);
+    for (const line of ['Add leaf-4: stopped', 'Add leaf-5: stopped', 'Remove leaf-9: stopped']) assert.ok(p.alerts.at(-1).includes(line), p.alerts.at(-1));
+    assert.deepEqual([p.button.disabled, p.button.textContent], [false, 'Apply Changes']);
+    // The next opening works as ever.
+    p.state.locked = 0;
+    await p.openDialog('blue', 'leaf-1', 'leaf-4', 'leaf-9');
+    await p.apply();
+    assert.deepEqual([p.state.has, p.dialogOpen()], [['leaf-1', 'leaf-9', 'leaf-4'], false]);
+});

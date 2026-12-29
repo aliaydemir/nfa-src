@@ -1525,7 +1525,11 @@
             document.querySelectorAll('input[name="assign-vrf-devices"]').forEach(cb => cb.checked = all);
         }
         
+        let stopAssigning = null;    // while switches get or lose the VRF
+
         function closeAssignVrfModal() {
+            // The switches on their way are the last ones; the dialog closes with the result.
+            if (stopAssigning) return stopAssigning();
             document.getElementById('assign-vrf-modal').classList.remove('visible');
             const unanswered = assignSourceChoice, vrfName = assigningVrfName;
             assigningVrfName = '';
@@ -1580,6 +1584,8 @@
             btn.textContent = 'Applying...';
             // A request for every fifty switches: whoever leaves the page now ends it half way
             onbeforeunload = (event) => event.preventDefault();
+            let stopped = false;
+            stopAssigning = () => { stopped = true; btn.textContent = 'Stopping...'; };
             
             // A pass that follows a choice adds to the results of the pass before it
             let errors = answered ? answered.done.errors : [];
@@ -1600,6 +1606,7 @@
             let waited = 0;
             for (let start = 0; start < toAdd.length; start += 50) {
                 const some = toAdd.slice(start, start + 50);
+                if (stopped) { some.forEach(device => errors.push(`Add ${device}: stopped`)); continue; }
                 btn.textContent = `Adding ${start + 1} to ${start + some.length} of ${toAdd.length}...`;
                 try {
                     const request = { devices: some, vrfs: [vrfName] };
@@ -1615,7 +1622,7 @@
                         body: JSON.stringify(request)
                     });
                     const answer = await resp.json();
-                    if (answer.locked && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
+                    if (answer.locked && !stopped && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
                         btn.textContent = `Waiting for another job, ${start} of ${toAdd.length} done...`;
                         await new Promise(done => setTimeout(done, 2000));
                         start -= 50;
@@ -1645,6 +1652,7 @@
             // very definition that is offered (a VRF that moves from one
             // device to another), so the removals follow the choice.
             for (const [index, device] of (waiting.length > 0 ? [] : toRemove).entries()) {
+                if (stopped) { errors.push(`Remove ${device}: stopped`); continue; }
                 btn.textContent = `Removing ${index + 1} of ${toRemove.length}...`;
                 try {
                     const resp = await fetch('/fabric-api.sh?action=unassign-vrf', {
@@ -1666,10 +1674,10 @@
                 }
             }
             
-            onbeforeunload = null;
+            onbeforeunload = stopAssigning = null;
             const done = { added: addedCount, removed: removedCount, alreadyThere, errors, notes, leakCleanupFailed };
-            // The dialog stays open to ask, unless it was closed meanwhile
-            if (waiting.length > 0 && assigningVrfName === vrfName) {
+            // The dialog stays open to ask, unless somebody wanted it closed
+            if (waiting.length > 0 && !stopped) {
                 assignSourceChoice = { devices: waiting, ...question, done, toRemove };
                 renderAssignSourceChoice(vrfName);
                 loadData();

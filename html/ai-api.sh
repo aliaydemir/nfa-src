@@ -1243,7 +1243,7 @@ def _reference_source_freshness(path):
     """
     record = _source_freshness(path, required=False)
     if record.get('available') and record.get('complete') is not False:
-        record['current'] = True
+        record['current'] = record['reference'] = True
     return record
 
 
@@ -1569,6 +1569,10 @@ def format_collection_metadata(metadata):
         else:
             state = 'current'
         age = source.get('age_seconds')
+        if source.get('reference'):
+            # Not old when nobody had to change it for weeks
+            source_bits.append(f"{name}=as saved by the user")
+            continue
         source_bits.append(f"{name}={state}" + (f"({age}s)" if age is not None else ''))
     warning = '' if metadata.get('complete') else (
         "\nIMPORTANT: Collection coverage is incomplete or stale. Treat absent/healthy-looking "
@@ -2050,8 +2054,17 @@ def build_fabric_summary():
             critical = _nonnegative_int(totals.get('critical'))
             errors = _nonnegative_int(totals.get('error'))
             warnings = _nonnegative_int(totals.get('warning'))
-            if critical or errors or warnings:
-                summary.append(f"LOGS: {critical} critical, {errors} errors, {warnings} warnings across all devices")
+            coverage = logs.get('coverage') or {}
+            expected = set(coverage.get('expected_devices') or ())
+            partial = set(coverage.get('partial_devices') or ())
+            # A switch with one section of a dozen that failed was read, too
+            read = expected & set(coverage.get('current_devices') or expected - partial)
+            repeats = sum(_nonnegative_int(count) for counts in (logs.get('device_repeats') or {}).values() for count in counts.values())
+            if totals and expected:
+                summary.append(f"LOGS of the last three hours, read from {len(read)} of {len(expected)} devices" + (
+                    f" ({len(read & partial)} of them not completely)" if read & partial else '') + (
+                    f": {critical} critical, {errors} errors, {warnings} warnings" if read or critical or errors or warnings else '')
+                    + (f", and {repeats} repeats of these lines" if repeats else ''))
             if critical > 0:
                 crit_devices = []
                 device_counts = logs.get('device_counts', logs)
@@ -2104,10 +2117,17 @@ def build_fabric_summary():
     try:
         ber_stats = _load_ber_current_stats()
         if ber_stats:
-            _SEVERITY_ORDER = {'critical': 0, 'warning': 1, 'good': 2, 'excellent': 3, 'unknown': 4}
+            _SEVERITY_ORDER = {'critical': 0, 'warning': 1, 'good': 2, 'excellent': 3,
+                               'without traffic': 4, 'with too little traffic for a grade so far': 5}
             ber_by_grade = {}
             for v in ber_stats.values():
                 g = str(v.get('status', v.get('grade', 'unknown'))).lower()
+                if g == 'unknown':
+                    sample, why = v.get('sample_status'), v.get('severity_reasons')
+                    g = ('without traffic' if sample == 'idle'
+                         else f"not graded ({why[0]})" if why
+                         else 'with too little traffic for a grade so far' if sample == 'insufficient_traffic'
+                         else 'not graded yet (first reading of the counters)')
                 ber_by_grade[g] = ber_by_grade.get(g, 0) + 1
             ber_parts = ', '.join(
                 f"{ber_by_grade[g]} {g}"
@@ -2116,19 +2136,12 @@ def build_fabric_summary():
             )
             if ber_parts:
                 summary.append(f"BER/INTERFACE-ERRORS: {sum(ber_by_grade.values())} ports monitored — {ber_parts}")
-            critical_ports = sorted(
-                (k for k, v in ber_stats.items()
-                 if str(v.get('status', v.get('grade', ''))).lower() == 'critical'),
-                key=lambda k: (k.split(':')[0], k)
-            )
-            if critical_ports:
-                summary.append(
-                    "BER CRITICAL PORTS (%d): %s" % (
-                        len(critical_ports),
-                        ', '.join(critical_ports[:40])
-                        + (' ...' if len(critical_ports) > 40 else ''),
-                    )
-                )
+            for level in ('critical', 'warning'):
+                ports = sorted(k for k, v in ber_stats.items()
+                               if str(v.get('status', v.get('grade', ''))).lower() == level)
+                if ports:
+                    summary.append("BER %s PORTS (%d): %s" % (
+                        level.upper(), len(ports), ', '.join(ports[:40]) + (' ...' if len(ports) > 40 else '')))
     except Exception:
         pass
 
@@ -2170,7 +2183,8 @@ def build_fabric_summary():
             mismatches = sum(1 for e in entries if e.get('mac_status') == 'mismatch')
             age = int(time.time() - disc.get('timestamp', 0))
             age_str = f"{age//60}m ago" if age < 3600 else f"{age//3600}h ago"
-            summary.append(f"DISCOVERY ({age_str}): {provisioned} provisioned, {not_prov} no-key, {unreachable} unreachable, {other} other")
+            if disc.get('timestamp'):  # it has run
+                summary.append(f"DISCOVERY ({age_str}): {provisioned} provisioned, {not_prov} no-key, {unreachable} unreachable, {other} other")
             if mismatches:
                 summary.append(f"  MAC MISMATCHES: {mismatches}")
     except Exception:

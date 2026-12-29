@@ -185,7 +185,7 @@ class FabricSummaryTests(unittest.TestCase):
 
     def summary(self):
         ns = load_symbols(
-            "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
+            "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
@@ -508,6 +508,51 @@ border-01 → spine-1(swp52): Active
 """, text + "\n")
         problems.write_text(section("gamma", *((f"swp{n}", "Fail", "host", "eth1", "None", "None", "DOWN") for n in range(50))))
         self.assertIn("  ... and 10 more", self.summary())
+
+    def test_what_is_known_is_not_left_out(self):
+        logs = {"totals": {"critical": 0, "error": 0, "warning": 0}, "recent_messages": {},
+                "coverage": {"expected_devices": ["alpha", "beta", "zulu"], "partial_devices": ["zulu"]}}
+        self.write("log_summary.json", logs)
+        (self.results / "ber-history").mkdir()
+        self.write("ber-history/alpha.json", {"current": {
+            "alpha:swp1": {"effective_grade": "excellent", "sample_status": "analyzed"},
+            "alpha:swp2": {"effective_grade": "unknown", "sample_status": "idle"},
+            "alpha:swp3": {"effective_grade": "unknown", "sample_status": "insufficient_traffic", "severity_reasons": []},
+            "alpha:swp5": {"effective_grade": "unknown", "sample_status": "baseline", "severity_reasons": []},
+            "alpha:swp6": {"effective_grade": "unknown", "sample_status": "analyzed", "severity_reasons": ["Awaiting PHY measurement: raw BER"]},
+            "alpha:swp4": {"effective_grade": "warning", "sample_status": "analyzed"}}})
+        (self.root / "www" / "discovery-cache.json").write_text('{"entries": []}')
+        text = self.summary()
+        self.assertIn("LOGS of the last three hours, read from 2 of 3 devices: 0 critical, 0 errors, 0 warnings\n", text)
+        self.assertIn("6 ports monitored — 1 warning, 1 excellent, 1 without traffic, 1 with too little traffic for a grade so far, "
+                      "1 not graded yet (first reading of the counters), 1 not graded (Awaiting PHY measurement: raw BER)", text)
+        self.assertIn("BER WARNING PORTS (1): alpha:swp4", text)
+        self.assertNotIn("DISCOVERY", text)             # it never ran, and not "499599h ago"
+        (self.root / "www" / "discovery-cache.json").write_text(json.dumps({"timestamp": time.time() - 600, "entries": []}))
+        self.assertIn("DISCOVERY (10m ago): 0 provisioned", self.summary())
+        self.write("log_summary.json", {**logs, "totals": {"critical": 3}, "device_repeats": {"alpha": {"critical": 4997, "error": 0}}})
+        self.assertIn("read from 2 of 3 devices: 3 critical, 0 errors, 0 warnings, and 4997 repeats of these lines\n", self.summary())
+        # One section of a dozen could not be read on alpha; zulu was not read at all
+        self.write("log_summary.json", {**logs, "coverage": {**logs["coverage"], "current_devices": ["alpha", "beta"], "partial_devices": ["alpha", "zulu"]}})
+        self.assertIn("read from 2 of 3 devices (1 of them not completely): 0 critical, 0 errors, 0 warnings\n", self.summary())
+        logs["coverage"]["partial_devices"] = logs["coverage"]["expected_devices"]
+        self.write("log_summary.json", logs)
+        self.assertIn("LOGS of the last three hours, read from 0 of 3 devices\n", self.summary())
+        self.write("log_summary.json", {"totals": None})
+        self.assertNotIn("LOGS", self.summary())
+
+    def test_a_file_of_the_user_is_not_old_data(self):
+        ns = load_symbols("format_collection_metadata", "_reference_source_freshness", "_source_freshness")
+        ns.update({"os": __import__("os"), "_max_collection_age_seconds": lambda: 1800})
+        saved = self.root / "www" / "topology.dot"
+        saved.write_text("graph {}")
+        __import__("os").utime(saved, (time.time() - 19 * 86400,) * 2)
+        source = ns["_reference_source_freshness"](str(saved))
+        self.assertIs(source["current"], True)
+        text = ns["format_collection_metadata"]({"complete": True, "sources": {
+            "topology": source, "bgp": {"available": True, "current": True, "age_seconds": 20}}})
+        self.assertIn("sources: topology=as saved by the user, bgp=current(20s)", text)
+        self.assertIs(ns["_reference_source_freshness"](str(saved) + "x")["available"], False)
 
     def test_a_loss_of_routes_says_what_is_there_now(self):
         for folder in ("export", "events"):

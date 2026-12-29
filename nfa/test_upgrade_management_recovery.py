@@ -76,6 +76,14 @@ class RecoveryValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'VRF does not match'):
             self.validate(vrf='default')
 
+    def test_the_vrf_stands_at_the_interface_since_5_15(self):
+        config = [{'set': {'interface': {'swp1': {'vrf': 'mgmt', 'ipv6': {'address': {'2001:db8::10/64': {}}}}}}}]
+        self.validate(config, interface='swp1')
+        with self.assertRaisesRegex(ValueError, 'VRF does not match'):
+            self.validate(config, interface='swp1', vrf='default')
+        config[0]['set']['interface']['swp1'].pop('vrf')
+        self.validate(config, interface='swp1', vrf='default')
+
     def test_eth0_implicit_mgmt_default_is_allowed(self):
         config = config_for()
         config[0]['set']['interface']['eth0']['ip'].pop('vrf')

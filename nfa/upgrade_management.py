@@ -245,8 +245,10 @@ def validate_snapshot(snapshot, target):
             if value is False or (isinstance(value, str) and value.lower() in ('disabled', 'off', 'down')):
                 raise ValueError('IPv6 is disabled on the saved management interface')
     # eth0 belongs to mgmt in the Cumulus default configuration; other
-    # interfaces use the default VRF unless NVUE explicitly assigns one.
-    saved_vrf = _mapping(interface_config.get('ip')).get('vrf', 'mgmt' if interface == 'eth0' else 'default')
+    # interfaces use the default VRF unless NVUE explicitly assigns one: under
+    # "ip" up to Cumulus 5.14, of the interface itself since 5.15.
+    saved_vrf = (interface_config.get('vrf') or _mapping(interface_config.get('ip')).get('vrf')
+                 or ('mgmt' if interface == 'eth0' else 'default'))
     vrf = snapshot.get('vrf')
     if saved_vrf != vrf:
         raise ValueError('Saved management VRF does not match the active SSH interface')

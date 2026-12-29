@@ -89,10 +89,14 @@ NEIGH_WEAK_STATES = frozenset(("STALE", "FAILED", "INCOMPLETE", "NONE"))
 # The NUD state follows the lladdr, after any flags ("extern_learn", "router").
 _NEIGH_TAIL_RE = re.compile(r'\blladdr\s+' + MAC_RE.pattern + r'\s+(.*)$')
 SEQ_RE = re.compile(r'(\d+)\s*/\s*(\d+)\s*$')
+# A line without "IP" is about a duplicate MAC. "from VTEP" stands where the last
+# move was an update of the other switch: always so with an even max-moves. The
+# addresses of a duplicate MAC get a line each, "inherit duplicate from MAC":
+# those name no VTEP and are not read, the line of the MAC counts.
 LOG_RE = re.compile(
     r'(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2}))'
-    r'.*?VNI\s+(?P<vni>\d+):\s+MAC\s+(?P<mac>[0-9a-fA-F:]+)\s+IP\s+(?P<ip>\S+)\s+'
-    r'detected as duplicate.*?last VTEP\s+(?P<vtep>\S+)'
+    r'.*?VNI\s+(?P<vni>\d+):\s+MAC\s+(?P<mac>[0-9a-fA-F:]+)(?:\s+IP\s+(?P<ip>\S+))?\s+'
+    r'detected as duplicate.*?(?:last|from) VTEP\s+(?P<vtep>\S+)'
 )
 
 # Severity thresholds
@@ -830,21 +834,21 @@ class DuplicateAnalyzer:
             if self._recency(ts) is None:
                 continue
             vni = m.group("vni")
-            ip = _ip_key(m.group("ip"))
             mac = m.group("mac").lower()
             vtep = m.group("vtep")
-            ev = self.log_events.setdefault((vni, ip), {"count": 0, "latest": None, "macs": set(), "vteps": set()})
-            ev["count"] += 1
-            ev["macs"].add(mac)
-            ev["vteps"].add(vtep)
             evm = self.log_events_mac.setdefault((vni, mac), {"count": 0, "latest": None, "vteps": set(), "ips": set()})
-            evm["count"] += 1
-            evm["vteps"].add(vtep)
-            evm["ips"].add(ip)
-            if ts:
-                for e in (ev, evm):
-                    if e["latest"] is None or ts > e["latest"]:
-                        e["latest"] = ts
+            events = [evm]
+            if m.group("ip"):
+                ip = _ip_key(m.group("ip"))
+                ev = self.log_events.setdefault((vni, ip), {"count": 0, "latest": None, "macs": set(), "vteps": set()})
+                ev["macs"].add(mac)
+                evm["ips"].add(ip)
+                events.append(ev)
+            for e in events:
+                e["count"] += 1
+                e["vteps"].add(vtep)
+                if ts and (e["latest"] is None or ts > e["latest"]):
+                    e["latest"] = ts
 
     def _parse_mac_mobility(self, host, lines):
         """Parse non-zero-seq lines from 'show evpn mac vni all' (works even with DAD off)."""

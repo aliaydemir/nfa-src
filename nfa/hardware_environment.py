@@ -316,6 +316,60 @@ def parse_sensor_alarms(content):
     return result
 
 
+# The limits of the switch's own sysmonitor. It writes a line to the log when
+# / passes one of them, and none for as long as the disk stays full.
+DISK_LIMITS = ((95, "CRITICAL"), (90, "WARNING"))
+# A time service needs some minutes to set the clock.
+CLOCK_PATIENCE_SECONDS = 30 * 60
+
+
+def parse_upkeep(content):
+    """The disks and the clock of the switch, in the shape of its other parts.
+
+    Nothing says whether PTP has set the clock, so such a switch has none in
+    the result. The disks are judged without it.
+    """
+    result = {"disks": [], "clocks": [], "unread": [], "issues": [], "grade": None, "complete": False,
+              "summary": "Disk OK"}
+    for name, used in re.findall(r"^DISK_USE: (\S+) (\d+)$", content, re.M):
+        severity = next((grade for limit, grade in DISK_LIMITS if int(used) >= limit), None)
+        result["disks"].append({"name": name, "used": int(used)})
+        if severity:
+            result["issues"].append({"kind": "disk", "name": name, "severity": severity,
+                                     "message": f"disk {name} is {used}% full"})
+    clock = re.search(r"^CLOCK: (yes|no|unknown) (\S+)(?: (\d+))?$", content, re.M)
+    if clock:
+        uptime = re.search(r"^UPTIME_SECONDS:(\d+)", content, re.M)
+        synced, service, running = clock[1], clock[2], int(clock[3] or (uptime[1] if uptime else 0))
+        message = None
+        if running >= CLOCK_PATIENCE_SECONDS:
+            if service == "none":
+                message = "no time service sets the clock"
+            elif synced == "no" and service not in ("unknown", "ptp4l", "phc2sys"):
+                message = "the clock is not synchronized"
+        if message:
+            result["issues"].append({"kind": "clock", "name": "clock", "severity": "WARNING", "message": message})
+        if message or (synced == "yes" and service not in ("none", "unknown")):
+            result["clocks"].append({"name": "clock"})
+            result["summary"] = "Disk and clock OK"
+        elif service not in ("ptp4l", "phc2sys"):
+            result["unread"].append({"name": "clock"})
+    result["complete"] = bool(result["disks"])
+    if result["issues"]:
+        result["grade"] = max((i["severity"] for i in result["issues"]), key=("WARNING", "CRITICAL").index)
+        result["summary"] = "; ".join(i["message"] for i in result["issues"])
+    elif result["complete"]:
+        result["grade"] = "EXCELLENT"
+    return result
+
+
+def read_upkeep(path):
+    try:
+        return parse_upkeep(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return parse_upkeep("")
+
+
 def read_sensor_alarms(path):
     try:
         return parse_sensor_alarms(Path(path).read_text(encoding="utf-8", errors="replace"))

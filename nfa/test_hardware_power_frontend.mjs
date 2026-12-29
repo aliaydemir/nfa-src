@@ -47,7 +47,7 @@ test('hardware details show failed supplies and redundancy alongside 95% efficie
   for (const name of ['PSU1', 'PSU2', 'PSU3', 'PSU4', 'POWER', 'SYSTEM']) {
     assert.ok(panel.includes(`<span>${name}</span>`));
   }
-  assert.match(panel, /colspan="10"/);
+  assert.match(panel, /colspan="11"/);
   assert.doesNotMatch(panel, /could not be fully verified/);
 });
 

@@ -113,6 +113,19 @@ class PublishEventsTests(unittest.TestCase):
             self.assertEqual(len(payload["events"]), 2000)
             self.assertEqual(payload["dropped_through"], self.NOW - 2000)
 
+    def test_an_outage_of_every_switch_leaves_the_other_kinds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            analysis_events.publish_events(tmp, "system", [_event(self.NOW - 9000, kind="device-reboot")], now=self.NOW)
+            for outage in range(4):
+                for kind in ("device-silent", "device-answers"):
+                    analysis_events.publish_events(tmp, "system", [
+                        _event(self.NOW - 8000 + 600 * outage, device=f"leaf-{n}", kind=kind) for n in range(600)], now=self.NOW)
+            events = self._read(tmp, "system")["events"]
+            self.assertEqual([sum(event["kind"] == kind for event in events)
+                              for kind in ("device-reboot", "device-silent", "device-answers")], [1, 2000, 2000])
+            self.assertEqual([event["ts"] for event in events], sorted(event["ts"] for event in events))
+            self.assertEqual(self._read(tmp, "system")["dropped_through"], self.NOW - 8000)
+
     def test_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             blocker = Path(tmp) / "blocker"

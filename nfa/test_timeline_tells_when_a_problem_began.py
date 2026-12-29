@@ -31,8 +31,8 @@ GOOD = section("PSU1 psu ok\nPSU2 psu ok\nAsic-Temp-Sensor temperature ok") + fa
 class ChangesTests(unittest.TestCase):
     def run_all(self, *samples, before=None):
         told = []
-        for found, good, complete in samples:
-            before, changed = open_problems.changes(before, found, good, complete)
+        for sample in samples:
+            before, changed = open_problems.changes(before, *sample)
             told.append([(part, severity) for part, severity, _text in changed])
         return told, before
 
@@ -46,7 +46,7 @@ class ChangesTests(unittest.TestCase):
         told, left = self.run_all((warm, set(), set()), (warm, set(), set()), (hot, set(), set()), (hot, set(), set()),
                                   (warm, set(), set()), (hot, set(), set()), ({}, {"temperature CPU"}, set()), before={})
         self.assertEqual([[severity for _part, severity in changed] for changed in told],
-                         [["warning"], [], ["critical"], [], [], ["critical"], [""]])
+                         [["warning"], [], ["critical"], [], [], [], [""]])
         self.assertEqual(left, {})
 
     def test_a_part_that_is_not_seen_is_waited_for(self):
@@ -56,6 +56,8 @@ class ChangesTests(unittest.TestCase):
                          [[("fan 1", "critical")], [], [], [], [], [], [], [("fan 1", "")]])
         # Seen again in between, it was never gone
         self.assertEqual(self.run_all(bad, nothing, nothing, bad, nothing, nothing, before={})[0][1:], [[]] * 5)
+        # The switch lists it and cannot read it
+        self.assertEqual(self.run_all(bad, *[(*nothing, {"fan 1"})] * 9, before={})[0][1:], [[]] * 9)
 
 
 class HardwareEventTests(unittest.TestCase):
@@ -103,6 +105,26 @@ class HardwareEventTests(unittest.TestCase):
             ("leaf-01", "system", "device-answers", "info", "leaf-01 answers again")])
         self.assertEqual([event[1:3] for event in self.scan(GOOD)],
                          [("CPU", "hardware-recovered"), ("FAN3/1", "hardware-recovered")])
+
+    def test_a_sensor_without_a_reading_and_a_temperature_at_its_limit(self):
+        self.scan(GOOD)
+        sensor = "Asic-Temp-Sensor temperature "
+        self.assertEqual([event[1:4] for event in self.scan(GOOD.replace(sensor + "ok", sensor + "critical"))],
+                         [("Asic-Temp-Sensor", "hardware-problem", "critical")])
+        for _scan in range(4):
+            self.assertEqual(self.scan(GOOD.replace(sensor + "ok", sensor + "bad")), [])
+        self.assertEqual([event[1:3] for event in self.scan(GOOD)], [("Asic-Temp-Sensor", "hardware-recovered")])
+        _excellent, limit, _critical = hardware.HARDWARE_THRESHOLDS["cpu_temp_c"]
+        told = [[event[1:4] for event in self.scan(GOOD.replace("CPU ACPI temp: +50.0", f"CPU ACPI temp: +{limit + over}"))]
+                for over in (0.5, -0.5, 0.5, -2.5, 0.5, -3.5)]
+        self.assertEqual(told, [[("CPU", "hardware-problem", "warning")], [], [], [], [], [("CPU", "hardware-recovered", "info")]])
+
+    def test_a_disk_at_its_limit(self):
+        def disk(used):
+            return GOOD + f"DISK_USE: / {used}\nCLOCK: yes ntpd 99999\n"
+        self.scan(disk(60))
+        told = [[event[1:3] for event in self.scan(disk(used))] for used in (90, 89, 90, 88, 89, 87, 96, 94, 86)]
+        self.assertEqual(told, [[("/", "hardware-problem")], [], [], [], [], [], [("/", "hardware-problem")], [], [("/", "hardware-recovered")]])
 
     def test_an_update_of_nfa_tells_no_old_problem_as_new(self):
         self.assertEqual(self.scan(GOOD.replace("PSU2 psu ok", "PSU2 psu bad")), [])

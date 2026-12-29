@@ -225,7 +225,10 @@ is now in the group `www-data`, and a shell that was open before is not.
   judged where a supply reports it and delivers at least a fifth of its rating;
   below that it stands on the page only, and is empty in the export.
   Temperature sensors that the switch calls `high` are a warning, `critical`
-  ones and a leak of the coolant are critical
+  ones and a leak of the coolant are critical. A disk (`/` or `/var`) is a
+  warning from 90 % and critical from 95 %, the limits the switch has for its
+  own log; a clock that is not synchronized, or that no time service sets, is a
+  warning after 30 minutes
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
@@ -1196,7 +1199,8 @@ The complete version-1 registry is:
   `memory_pct`, `load_raw`, `load_per_core`, `cores`, `psu_efficiency`,
   `psu_in_w`, `psu_out_w`, `fans`, `psu_status`, `psu_status_complete`,
   `psu_status_detail`, `psus`, `psu_redundancy`, `power_leds`, `fan_status`,
-  `fan_status_complete`, `fan_status_detail`, `fan_states`, `sensor_alarms`
+  `fan_status_complete`, `fan_status_detail`, `fan_states`, `sensor_alarms`,
+  `disk_pct`, `clock`
 - **Log:** `device`, `severity`, `age`, `timestamp`, `section`,
   `message`, `repeats`. Each retained row represents one occurrence plus
   `repeats` additional occurrences omitted from the sample. Overlapping
@@ -3766,7 +3770,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, MLAG pairs, excessive link flaps, optical health, and BER
-- **system**: normalized 5-minute CPU load per core
+- **system**: normalized 5-minute CPU load per core, disk usage, and a clock that is not synchronized
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage

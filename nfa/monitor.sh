@@ -4432,6 +4432,16 @@ EOF
             echo "No CPU info"
         fi
         echo "CPU_CORES: $(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 0)"
+        # The file systems a switch writes to, and who sets its clock. The kernel
+        # calls a clock synchronized for nine hours after the time service has
+        # stopped, so the service is looked for as well, with its age in seconds.
+        _nfa_run_bounded env LC_ALL=C df -Pk / /var 2>/dev/null |
+            awk "NR > 1 && !seen[\$6]++ {print \"DISK_USE: \" \$6, \$5 + 0}"
+        _clock_synced=$(_nfa_run_bounded timedatectl show -p NTPSynchronized --value 2>/dev/null)
+        _clock_service=$(ps -eo comm=,etimes= 2>/dev/null | awk "
+            \$1 ~ /^(ntpd|chronyd|systemd-timesyn|ptp4l|phc2sys)\$/ && !name {name = \$1; age = \$2}
+            END {print name ? name \" \" age : NR ? \"none\" : \"unknown\"}")
+        echo "CLOCK: ${_clock_synced:-unknown} $_clock_service"
         # System watchdog sub-section (reboot + service-restart detection).
         # It lives INSIDE the HARDWARE_DATA markers because
         # collection_bundle.py validates a fixed top-level section layout;

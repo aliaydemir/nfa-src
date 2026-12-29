@@ -26,6 +26,8 @@ import time
 from analysis_state import past_events
 
 EVENTS_SUBDIR = "events"
+# Events of one kind: a network that is cut off for a minute has two for every
+# switch, and they must not push out the reboots and deploys of a month.
 EVENTS_CAP = 2000
 # The cap before it was raised; a file from then that is full has been cut.
 LEGACY_EVENTS_CAP = 500
@@ -153,12 +155,17 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
             key=lambda item: item["ts"],
         )
         limit = max(1, int(cap))
-        events = retained[-limit:]
+        events, seen = [], {}
         # The cap keeps the newest events only. Remember how far the dropped
         # part reaches so the Timeline can say that a busy domain does not
         # cover the whole range instead of showing a quiet past.
-        if len(retained) > limit:
-            dropped_through = max(dropped_through, retained[-limit - 1]["ts"])
+        for event in reversed(retained):
+            seen[event["kind"]] = seen.get(event["kind"], 0) + 1
+            if seen[event["kind"]] <= limit:
+                events.append(event)
+            else:
+                dropped_through = max(dropped_through, event["ts"])
+        events.reverse()
         if dropped_through < cutoff:
             dropped_through = 0
         _atomic_write(path, json.dumps({

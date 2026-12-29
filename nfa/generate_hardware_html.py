@@ -26,8 +26,8 @@ import open_problems
 from analysis_state import past_events
 from report_time import local_time
 from hardware_environment import (
-    DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
-    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms,
+    DEFAULT_METRIC_THRESHOLDS, DISK_LIMITS, finite_threshold as _finite_number, metric_thresholds,
+    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_upkeep,
 )
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
@@ -261,6 +261,13 @@ def threshold_reference_rows():
             f"<td>&ge; {a}{unit} and &lt; {b}{unit}</td>"
             f"<td>&lt; {a}{unit}</td></tr>"
         )
+    (critical, _), (warning, _) = DISK_LIMITS
+    rows.append(
+        f"<tr><td>Disk Usage (/ and /var)</td><td>&lt; {warning}%</td><td>&mdash;</td>"
+        f"<td>&ge; {warning}% and &lt; {critical}%</td><td>&ge; {critical}%</td></tr>"
+        "<tr><td>Clock</td><td>Set by a time server</td><td>&mdash;</td>"
+        "<td>Not synchronized, or no time service, for 30 minutes</td><td>&mdash;</td></tr>"
+    )
     rows.append(
         "<tr><td>PSU State / Redundancy</td>"
         "<td>Reported supplies healthy; reported redundancy policy satisfied</td>"
@@ -975,24 +982,30 @@ def _sys_watchdog_timeline_event(host, event):
 
 
 def _hardware_problems(device_name, power_status, fan_health):
-    """(found, good, complete) of the parts of one switch, for open_problems."""
+    """(found, good, complete, unread) of the parts of one switch, for open_problems."""
     path = f"monitor-results/hardware-data/{device_name}_hardware.txt"
-    found, good, complete = {}, set(), set()
+    found, good, complete, unread = {}, set(), set(), set()
+    upkeep = read_upkeep(path)
     for evidence, kinds in ((power_status, {"psu": "psus", "redundancy": "redundancy", "led": "leds"}),
-                            (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"})):
+                            (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"}),
+                            (upkeep, {"disk": "disks", "clock": "clocks"})):
         for issue in evidence["issues"]:
             found[f"{issue['kind']} {issue['name']}"] = (issue["severity"].lower(), issue["message"])
+        unread.update(f"{kind} {row['name']}" for kind in kinds for row in evidence.get("unread", ()))
         if evidence["complete"]:
             complete.update(kinds)
             good.update(f"{kind} {row['name']}" for kind, key in kinds.items() for row in evidence[key])
+    # At its limit a disk or a temperature passes it both ways all day
+    near = {f"disk {disk['name']}" for disk in upkeep["disks"] if disk["used"] >= DISK_LIMITS[-1][0] - 3}
+    good, unread = good - near, unread | near
     for name, value, key in zip(("CPU", "ASIC"), parse_temperature_from_hardware_file(device_name),
                                 ("cpu_temp_c", "asic_temp_c")):
         grade = grade_high_is_bad(value, key)
         if grade in ("WARNING", "CRITICAL"):
             found[f"temperature {name}"] = (grade.lower(), f"{name} temperature {value:.0f} °C")
-        elif grade:
+        elif grade and grade_high_is_bad(value + 3, key) not in ("WARNING", "CRITICAL"):
             good.add(f"temperature {name}")
-    return found, good, complete
+    return found, good, complete, unread
 
 
 def _problem_events(device_infos, asset_statuses, expected_hosts):
@@ -1001,7 +1014,7 @@ def _problem_events(device_infos, asset_statuses, expected_hosts):
                for info in device_infos}
     silent = {"UNREACHABLE": "does not answer: ping and SSH failed", "SSH-FAILED": "answers ping, but SSH failed"}
     for host, status in asset_statuses.items():
-        found, good, complete = samples.setdefault(host, ({}, set(), set()))
+        found, good, *_rest = samples.setdefault(host, ({}, set(), set(), set()))
         if status == "OK":
             good.add("switch")
         else:
@@ -1182,6 +1195,11 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
         f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
     if sensor_grade in ("WARNING", "CRITICAL"):
         health_grades.append(sensor_grade)
+
+    # A sample without them, of an older collector for example, is no gap
+    upkeep_grade = read_upkeep(f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
+    if upkeep_grade in ("WARNING", "CRITICAL"):
+        health_grades.append(upkeep_grade)
 
     # ASIC Temperature grade
     asic_grade = grade_high_is_bad(asic_temp, "asic_temp_c")
@@ -1655,10 +1673,11 @@ def generate_hardware_html(collection_unavailable=False):
                         <th class="sortable" data-column="3" data-type="number">ASIC <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="4" data-type="number">Mem% <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="5" data-type="number" title="Shows raw 5-minute load; health is evaluated as raw load divided by logical CPU cores">Load <span class="sort-arrow"></span></th>
-                        <th class="sortable" data-column="6" data-type="hardware-status">Fan <span class="sort-arrow"></span></th>
-                        <th class="sortable" data-column="7" data-type="number">PSU% <span class="sort-arrow"></span></th>
-                        <th class="sortable" data-column="8" data-type="power">PSU Power / Status <span class="sort-arrow"></span></th>
-                        <th class="sortable" data-column="9" data-type="string">Model <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="6" data-type="number" title="The fuller one of / and /var">Disk% <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="7" data-type="hardware-status">Fan <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="8" data-type="number">PSU% <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="9" data-type="power">PSU Power / Status <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="10" data-type="string">Model <span class="sort-arrow"></span></th>
                     </tr>
                 </thead>
                 <tbody id="hardware-data">
@@ -1826,6 +1845,14 @@ def generate_hardware_html(collection_unavailable=False):
             watchdog_bits.append(watchdog_reboot)
         if watchdog_restarts:
             watchdog_bits.append(f"service restarts: {watchdog_restarts}")
+        upkeep = read_upkeep(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
+        clock_problem = next((i["message"] for i in upkeep["issues"] if i["kind"] == "clock"), None)
+        if clock_problem:
+            watchdog_bits.append(clock_problem)
+        disk_used = max((disk["used"] for disk in upkeep["disks"]), default=None)
+        disk_title = ", ".join(f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"])
+        disk_cell_suffix = dot_for(next((
+            grade for limit, grade in DISK_LIMITS if disk_used is not None and disk_used >= limit), None))
         if watchdog_bits:
             watchdog_title = html.escape("; ".join(watchdog_bits), quote=True)
             watchdog_suffix = (
@@ -1882,6 +1909,9 @@ def generate_hardware_html(collection_unavailable=False):
             "fan_health": fan_health,
             "sensor_alarms": "; ".join(alarm["message"] for alarm in read_sensor_alarms(
                 os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))["issues"]) or None,
+            "disk_used": disk_used,
+            "disks": disk_title or None,
+            "clock": clock_problem or ("synchronized" if upkeep["clocks"] else None),
             "rebooted": watchdog_reboot,
             "service_restarts": watchdog_restarts,
         }
@@ -1894,6 +1924,7 @@ def generate_hardware_html(collection_unavailable=False):
                     <td>{asic_temp_str}{asic_cell_suffix}</td>
                     <td>{memory_usage_str}{mem_cell_suffix}</td>
                     <td title="{load_title}">{cpu_load_str}{load_cell_suffix}</td>
+                    <td title="{html.escape(disk_title, quote=True)}">{'N/A' if disk_used is None else f'{disk_used}%'}{disk_cell_suffix}</td>
                     <td><span class="{fan_badge_class}">{fan_status}</span>{fan_cell_suffix}</td>
                     <td>{psu_efficiency_str}{psu_cell_suffix}</td>
                     <td>{psu_in_out_str}<br> {power_status_badge}</td>
@@ -1912,7 +1943,7 @@ def generate_hardware_html(collection_unavailable=False):
             empty_message = "All monitored devices are healthy - nothing to flag."
             empty_class = "empty-row"
         html_content += (
-            f'                <tr class="{empty_class}"><td colspan="10">'
+            f'                <tr class="{empty_class}"><td colspan="11">'
             f'{empty_message}</td></tr>\n'
         )
 
@@ -2017,6 +2048,8 @@ def generate_hardware_html(collection_unavailable=False):
                 ['PSU Power In / Out', (d.psu_in === null || d.psu_in === undefined)
                     ? '—' : hwEsc(d.psu_in) + 'W / ' + fmtNum(d.psu_out, 'W')],
             ];
+            if (d.disks) { rows.push(['Disk Usage', hwEsc(d.disks)]); }
+            if (d.clock) { rows.push(['Clock', hwEsc(d.clock)]); }
             if (d.sensor_alarms) { rows.push(['Reported by the switch', hwEsc(d.sensor_alarms)]); }
             // System-watchdog annotations only render for affected devices.
             if (d.rebooted) { rows.push(['Rebooted', hwEsc(d.rebooted)]); }
@@ -2067,7 +2100,7 @@ def generate_hardware_html(collection_unavailable=False):
             }
             powerCard += '</div>';
 
-            return '<td colspan="10"><div class="detail-panel">'
+            return '<td colspan="11"><div class="detail-panel">'
                 + '<div class="detail-title">' + hwEsc(d.device) + ' — ' + hwEsc(d.health) + '</div>'
                 + '<div class="detail-grid">'
                 + '<div class="detail-card"><h4>Sensors &amp; Resources</h4>' + sensorRows + '</div>'
@@ -2499,6 +2532,7 @@ def generate_hardware_html(collection_unavailable=False):
                     'ASIC Temp (°C)',
                     'Memory (%)',
                     'CPU Load',
+                    'Disk Usage',
                     'Fan Status',
                     'PSU Efficiency (%)',
                     'PSU Power (IN/OUT) / Status',
@@ -2536,7 +2570,7 @@ def generate_hardware_html(collection_unavailable=False):
                 rows.forEach(row => {
                     if (row.style.display !== 'none' && !row.classList.contains('tf-hidden')) {
                         const cells = row.querySelectorAll('td');
-                        if (cells.length >= 10) {
+                        if (cells.length >= 11) {
                             const rowData = [
                                 cells[0].textContent.trim(), // Device
                                 cells[1].querySelector('span') ? cells[1].querySelector('span').textContent.trim() : cells[1].textContent.trim(), // Health
@@ -2544,10 +2578,11 @@ def generate_hardware_html(collection_unavailable=False):
                                 cells[3].textContent.trim(), // ASIC Temp
                                 cells[4].textContent.trim(), // Memory
                                 cells[5].textContent.trim(), // CPU Load
-                                cells[6].querySelector('span') ? cells[6].querySelector('span').textContent.trim() : cells[6].textContent.trim(), // Fan Status
-                                cells[7].textContent.trim(), // PSU Efficiency
-                                cells[8].textContent.trim(), // PSU Power
-                                cells[9].textContent.trim()  // Model
+                                cells[6].textContent.trim(), // Disk
+                                cells[7].querySelector('span') ? cells[7].querySelector('span').textContent.trim() : cells[7].textContent.trim(), // Fan Status
+                                cells[8].textContent.trim(), // PSU Efficiency
+                                cells[9].textContent.trim(), // PSU Power
+                                cells[10].textContent.trim()  // Model
                             ];
                             
                             // Escape commas and quotes in data
@@ -2695,6 +2730,8 @@ def generate_hardware_html(collection_unavailable=False):
                 "fan_status_detail": details['fan_health']['summary'],
                 "fan_states": "; ".join(f"{f['name']}={f['state']}" for f in details['fans']) or None,
                 "sensor_alarms": details["sensor_alarms"],
+                "disk_pct": details["disk_used"],
+                "clock": details["clock"],
                 "fans": " ".join(
                     f"{fan['name']}={fan['grade'] or 'N/A'}"
                     for fan in details["fans"]

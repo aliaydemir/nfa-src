@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""A full disk and a clock that nobody sets are on the Hardware page.
+
+A switch writes one line to its log when its disk passes 90 % and one at 95 %,
+and none while it stays full: after three hours no page knew. A time service
+that had stopped was shown nowhere.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import generate_hardware_html as hardware  # noqa: E402
+import test_alert_delivery_rules as rules  # noqa: E402
+from hardware_environment import parse_upkeep  # noqa: E402
+
+HOUR = 3600
+
+
+def sample(root=39, var=19, synced="yes", service=f"ntpd {9 * HOUR}", uptime=10 * HOUR):
+    """The part of a raw hardware file that this is read from."""
+    return (f"DISK_USE: / {root}\nDISK_USE: /var {var}\nCLOCK: {synced} {service}\n"
+            f"===SYS_WATCHDOG_START===\nUPTIME_SECONDS:{uptime}.25\n===SYS_WATCHDOG_END===\n")
+
+
+class CollectorTests(unittest.TestCase):
+    """The lines of monitor.sh, run beside commands that answer like a switch."""
+
+    def collect(self, **commands):
+        script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        lines = script[script.index("        # The file systems a switch writes to"):
+                       script.index("        # System watchdog sub-section")]
+        self.assertNotIn("'", lines)            # the whole script stands inside single quotes
+        with tempfile.TemporaryDirectory() as folder:
+            for name, answer in commands.items():
+                command = Path(folder) / name
+                command.write_text("#!/bin/sh\n" + (f"cat <<'END'\n{answer}\nEND\n" if answer else "exit 1\n"))
+                command.chmod(0o755)
+            return subprocess.run(
+                ["bash", "-c", '_nfa_run_bounded() { timeout 20 "$@"; }\n' + lines], text=True, check=True,
+                capture_output=True, env={**os.environ, "PATH": folder + ":" + os.environ["PATH"]}).stdout
+
+    DF = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+          "/dev/sda4 8154588 7746859 0 100% /\n/dev/sda6 3714240 644364 2860724 19% /var")
+
+    def test_what_a_switch_answers(self):
+        self.assertEqual(self.collect(df=self.DF, timedatectl="yes", ps="systemd 99\nntpd 43211\nps 0"),
+                         "DISK_USE: / 100\nDISK_USE: /var 19\nCLOCK: yes ntpd 43211\n")
+
+    def test_var_on_the_root_disk_is_one_disk(self):
+        both = self.DF.replace("/dev/sda6 3714240 644364 2860724 19% /var", "/dev/sda4 8154588 7746859 0 100% /")
+        self.assertIn("DISK_USE: / 100\nCLOCK: no none\n", self.collect(df=both, timedatectl="no", ps="systemd 99"))
+
+    def test_a_command_that_fails_says_nothing_about_the_switch(self):
+        self.assertEqual(self.collect(df="", timedatectl="", ps=""), "CLOCK: unknown unknown\n")
+
+
+class VerdictTests(unittest.TestCase):
+    def verdict(self, **changes):
+        found = parse_upkeep(sample(**changes))
+        return found["grade"], found["summary"]
+
+    def test_the_disk_has_the_limits_of_the_switch(self):
+        self.assertEqual(self.verdict(root=89), ("EXCELLENT", "Disk and clock OK"))
+        self.assertEqual(self.verdict(root=90), ("WARNING", "disk / is 90% full"))
+        self.assertEqual(self.verdict(var=94), ("WARNING", "disk /var is 94% full"))
+        self.assertEqual(self.verdict(root=100, var=91),
+                         ("CRITICAL", "disk / is 100% full; disk /var is 91% full"))
+
+    def test_the_clock(self):
+        minute = 60
+        for changes, message in (
+                ({"service": "none"}, "no time service sets the clock"),
+                ({"service": "none", "synced": "no"}, "no time service sets the clock"),
+                ({"service": "none", "synced": "no", "uptime": 20 * minute}, None),       # still starting
+                ({"synced": "no"}, "the clock is not synchronized"),
+                ({"synced": "no", "service": f"ntpd {20 * minute}"}, None),               # asks its servers
+                ({"synced": "no", "service": f"phc2sys {9 * HOUR}"}, None),               # PTP does not tell the kernel
+                ({"synced": "unknown", "service": "unknown"}, None)):
+            with self.subTest(**changes):
+                found = parse_upkeep(sample(**changes))
+                self.assertEqual([issue["message"] for issue in found["issues"]], [message] if message else [])
+                self.assertEqual(found["grade"], "WARNING" if message else "EXCELLENT")
+                if not message:
+                    self.assertEqual((found["summary"], found["clocks"]), ("Disk OK", []))
+
+    def test_a_sample_of_an_older_collector_says_nothing(self):
+        found = parse_upkeep("MEMORY_INFO:\nCPU_CORES: 4\n")
+        self.assertEqual((found["grade"], found["complete"], found["issues"]), (None, False, []))
+
+
+class PageTests(unittest.TestCase):
+    def test_health_table_details_export_and_timeline(self):
+        from test_hardware_power_status import SENSORS
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as folder:
+            os.chdir(folder)
+            raw = Path("monitor-results/hardware-data")
+            raw.mkdir(parents=True)
+            virtual = SENSORS.replace("PLATFORM_VIRT: none", "PLATFORM_VIRT: kvm")
+            hosts = ["leaf-clock", "leaf-full", "leaf-ok", "leaf-old"]
+            with mock.patch.object(hardware, "read_asset_snapshot",
+                                   return_value=({host: "OK" for host in hosts}, 0, True)), \
+                    mock.patch.object(hardware, "read_collection_outcomes", return_value=None), \
+                    mock.patch.object(hardware, "is_current_collection", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                for changed in ({}, {"leaf-full": sample(var=96), "leaf-clock": sample(service="none")}):
+                    for name in hosts:
+                        text = changed.get(name, "" if name == "leaf-old" else sample())
+                        (raw / f"{name}_hardware.txt").write_text(virtual + text)
+                    hardware.generate_hardware_html()
+            page = Path("monitor-results/hardware-analysis.html").read_text()
+            rows = {row["device"]: row for row in
+                    json.loads(Path("monitor-results/export/hardware.json").read_text())["rows"]}
+            events = json.loads(Path("monitor-results/events/system.json").read_text())["events"]
+        details = json.loads(re.search(r"window\.HW_DETAILS = (.*?);</script>", page)[1])
+        self.assertEqual({name: row["health"] for name, row in rows.items()} | {"leaf-ok": 0, "leaf-old": 0},
+                         {"leaf-full": "CRITICAL", "leaf-clock": "WARNING", "leaf-ok": 0, "leaf-old": 0})
+        self.assertEqual(rows["leaf-ok"]["health"], rows["leaf-old"]["health"])
+        self.assertEqual([(rows[name]["disk_pct"], rows[name]["clock"]) for name in hosts],
+                         [(39, "no time service sets the clock"), (96, "synchronized"), (39, "synchronized"), (None, None)])
+        self.assertEqual(details["leaf-full"]["disks"], "/ 39%, /var 96%")
+        self.assertIn('<td title="/ 39%, /var 96%">96%<span class="status-dot critical"', page)
+        self.assertIn('leaf-clock<span class="status-dot warning" title="no time service sets the clock">', page)
+        self.assertIn("<td>Disk Usage (/ and /var)</td><td>&lt; 90%</td>", page)
+        self.assertEqual({(event["device"], event["object"], event["severity"], event["detail"])
+                          for event in events if event["kind"] == "hardware-problem"},
+                         {("leaf-full", "/var", "critical", "disk /var is 96% full"),
+                          ("leaf-clock", "clock", "warning", "no time service sets the clock")})
+        # The head, a row and the CSV have the same columns
+        head = re.findall(r'<th class="sortable" data-column="(\d+)"', page)
+        self.assertEqual(head, [str(number) for number in range(11)])
+        row = re.search(r'<tr class="hw-row".*?</tr>', page, re.S)[0]
+        self.assertEqual(len(re.findall(r"<td", row)), 11)
+        titles = re.search(r"const headers = \[(.*?)\];", page, re.S)[1].split(",\n")
+        cells = re.findall(r"^\s+cells\[(\d+)\]", page, re.M)
+        self.assertEqual((len(titles), cells), (11, head))
+
+
+class AlertTests(rules.AlertSite):
+    def scan(self, **changes):
+        folder = self.root / "monitor-results" / "hardware-data"
+        folder.mkdir(exist_ok=True)
+        (folder / "leaf-01_hardware.txt").write_text(sample(**changes))
+        checker = self.alerts()
+        checker.send_notification = lambda title, message, severity, device, alert_type="": (
+            self.sent.append((severity, title, message)) or True)
+        before = len(self.sent)
+        checker.check_system_alerts("leaf-01")
+        self.assertFalse(checker.had_error)
+        for marker in (self.root / "alert-states").glob("leaf-01_upkeep.timestamp"):
+            marker.write_text(str(time.time() - HOUR))
+        return self.sent[before:]
+
+    def test_told_once_and_closed_by_a_reading_only(self):
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.scan(root=92), [("WARNING", "Switch Disk or Clock Warning", "disk / is 92% full")])
+        self.assertEqual(self.scan(root=93), [])
+        self.assertEqual(self.scan(root=97), [("CRITICAL", "Switch Disk or Clock Critical", "disk / is 97% full")])
+        self.assertEqual(self.scan(), [("RECOVERED", "Switch Disk and Clock Recovered", "Disk and clock OK")])
+        self.assertEqual(self.scan(service="none"),
+                         [("WARNING", "Switch Disk or Clock Warning", "no time service sets the clock")])
+        for _scan in range(4):
+            self.assertEqual(self.scan(synced="unknown", service="unknown"), [])
+        self.assertEqual(self.scan(), [("RECOVERED", "Switch Disk and Clock Recovered", "Disk and clock OK")])
+
+    def test_a_disk_is_closed_where_ptp_sets_the_clock(self):
+        ptp = {"synced": "no", "service": f"phc2sys {9 * HOUR}"}
+        self.scan(**ptp)
+        self.assertEqual(self.scan(root=92, **ptp), [("WARNING", "Switch Disk or Clock Warning", "disk / is 92% full")])
+        self.assertEqual(self.scan(**ptp), [("RECOVERED", "Switch Disk and Clock Recovered", "Disk OK")])
+        # PTP is the time service that was missing
+        self.scan(service="none")
+        self.assertEqual([self.scan(**ptp) for _scan in range(3)],
+                         [[], [], [("RECOVERED", "Switch Disk and Clock Recovered", "Disk OK; no longer reported: clock")]])
+
+
+if __name__ == "__main__":
+    unittest.main()

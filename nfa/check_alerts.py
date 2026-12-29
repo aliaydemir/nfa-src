@@ -27,6 +27,7 @@ try:
     from . import bgp_thresholds
     from .hardware_environment import (
         metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
+        parse_upkeep,
     )
     from .hardware_fans import evaluate_fan_health
     from .lldp_report import LLDPReportError, parse_lldp_report
@@ -38,6 +39,7 @@ except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
     from hardware_environment import (
         metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
+        parse_upkeep,
     )
     from hardware_fans import evaluate_fan_health
     from lldp_report import LLDPReportError, parse_lldp_report
@@ -1123,6 +1125,10 @@ class NFAAlerts:
             )
             self.had_error = True
             return
+
+        self.check_component_alert(device, parse_upkeep(hardware_data), 'upkeep',
+                                   (('disk', 'disks'), ('clock', 'clocks')),
+                                   'Switch Disk or Clock', 'Switch Disk and Clock Recovered')
 
         # Grade and notify on the same normalized 5-minute load used by the
         # hardware report. Absolute load is retained only as message context.
@@ -2340,7 +2346,7 @@ class NFAAlerts:
         "bgp_update_storm", "cpu_fault_cores", "cpu_load_per_core", "cpu_temp",
         "device_reboot", "fan_speed", "link_flaps", "memory_usage",
         "optical_health", "power_supply", "reachability", "sensor_alarm",
-        "service_restart", "system_logs",
+        "service_restart", "system_logs", "upkeep",
     )
 
     def _forget_removed_devices(self, devices):

@@ -134,9 +134,11 @@ fi
 # duplicate generation back-to-back. Waiting behind Fabric Scan leaves the
 # manifest older than this request and proceeds normally. So does a manifest
 # dated in the future: it was published while the clock of this server was
-# ahead, and would skip every run until that time comes.
+# ahead, and would skip every run until that time comes. A run by hand (Run NFA
+# in Setup) is no duplicate: the pipeline it waited for began before the change
+# it was started for, and the page called the skipped run a failed one.
 CURRENT_MANIFEST="$NFA_DIR/monitor-results/.nfa-current.json"
-if (( LOCK_WAIT_SECONDS > 0 )) && [[ -f "$CURRENT_MANIFEST" ]]; then
+if [[ "$QUIET" == "true" ]] && (( LOCK_WAIT_SECONDS > 0 )) && [[ -f "$CURRENT_MANIFEST" ]]; then
     CURRENT_MANIFEST_MTIME=$(stat -c '%Y' "$CURRENT_MANIFEST" 2>/dev/null || echo 0)
     if [[ "$CURRENT_MANIFEST_MTIME" =~ ^[0-9]+$ ]] && \
        (( CURRENT_MANIFEST_MTIME >= LOCK_REQUESTED_AT &&

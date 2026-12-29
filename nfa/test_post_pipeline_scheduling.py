@@ -200,5 +200,50 @@ printf '{"success":true,"persisted":true}\\n'
             self.assertTrue(json.loads((state / "last-attempt.json").read_text(encoding="utf-8"))["ok"])
 
 
+class RunBehindAnotherRunTests(unittest.TestCase):
+    """bin/nfa, a stand-in for every stage, started while a full run holds the lock."""
+
+    def run_behind_a_full_run(self, *arguments):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        nfa, web, ran, lock = root / "nfa", root / "www", root / "ran", root / "lock"
+        manifest = nfa / "monitor-results" / ".nfa-current.json"
+        manifest.parent.mkdir(parents=True)
+        web.mkdir()
+        ran.write_text("", encoding="utf-8")
+
+        def stub(path, body):
+            path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+            path.chmod(0o755)
+
+        stub(root / "nfa-config", f"echo 'NFA_DIR={nfa}'\necho 'WEB_ROOT={web}'\n"
+             f"echo 'NFA_USER={os.environ.get('USER', 'nobody')}'\n")
+        for stage in ("assets.sh", "check-lldp.sh", "monitor.sh", "fabric-scan.sh"):
+            stub(nfa / stage, f'echo "{stage}" >> "{ran}"\nrm -f "{manifest.parent}/.nfa-stale"\n')
+        (nfa / "check_alerts.py").write_text("", encoding="utf-8")
+        # It publishes its result and lets go of the lock while the other waits.
+        other = subprocess.Popen(
+            ["bash", "-c", 'exec 9>"$1"; flock 9; echo held; sleep 2; touch "$2"', "-", str(lock), str(manifest)],
+            stdout=subprocess.PIPE)
+        self.addCleanup(other.stdout.close)
+        self.addCleanup(other.wait)
+        self.assertEqual(other.stdout.readline(), b"held\n")
+        completed = subprocess.run(
+            ["bash", str(ROOT / "bin/nfa"), *arguments], cwd=nfa, capture_output=True, text=True, timeout=60,
+            env=dict(os.environ, NFA_CONFIG_HELPER=str(root / "nfa-config"), NFA_MONITOR_LOCK_FILE=str(lock),
+                     NFA_MONITOR_LOCK_WAIT_SECONDS="30", NFA_AI_ANALYZER=str(root / "missing-analyzer")))
+        return completed, ran.read_text(encoding="utf-8").split()
+
+    def test_the_schedule_does_not_repeat_the_run_it_waited_for(self):
+        completed, ran = self.run_behind_a_full_run()
+        self.assertEqual((completed.returncode, ran), (75, []), completed.stderr)
+
+    def test_a_run_by_hand_is_not_left_out(self):
+        completed, ran = self.run_behind_a_full_run("-")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("monitor.sh", ran)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -361,6 +361,12 @@ function main(){
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
         ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1
+        if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then
+            # "onie-install -t" came with Cumulus Linux 5.8. This script runs
+            # again on the new release and applies the config there.
+            echo "This installer takes no config; it follows on $CUMULUS_TARGET_RELEASE"
+            CONFIG_FILE=""
+        fi
         if [ -n "$CONFIG_FILE" ]; then
             echo "Installing OS + config for $MY_HOSTNAME..."
             /usr/cumulus/bin/onie-install -fa -i "$IMAGE_SERVER" -z "$ZTP_URL" \

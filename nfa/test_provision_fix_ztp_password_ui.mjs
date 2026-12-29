@@ -130,6 +130,29 @@ test('saved first-match v3 lookup offers a migration without editing the script'
     assert.deepEqual(passwordLines(h.editor()), [HASHED_LINE]);
 });
 
+test('a saved script that gives a config to every installer gets the check, and keeps what somebody added', async () => {
+    const own = '    ntp_server=192.0.2.123   # our own addition';
+    const current = savedScript(HASHED_LINE).replace('function init_ztp(){\n', 'function init_ztp(){\n' + own + '\n');
+    const old = current.replace(/^ *if \[ -n "\$CONFIG_FILE" \] && ! grep -qx[\s\S]*?^ *fi\n/m, '');
+    assert.ok(old.length < current.length && old.includes('-t "$CONFIG_FILE"') && old.includes(own));
+    const h = harness(old);
+    assert.equal(h.context.ztpTemplateNeedsUpgrade(old), false);
+    h.context.applyQuickSettings();
+    assert.equal(h.confirmations.length, 0);
+    assert.equal(h.editor(), current);
+    assert.match(h.events.at(-1).message, /check for installers before Cumulus 5\.8 added/);
+    // "Use for ZTP" says so before it saves
+    const image = harness(old);
+    image.replyWith({success: true, content: old, images: []});
+    await image.context.useImageForZTP('cumulus-linux-5.19.0-mlx-amd64.bin');
+    assert.match(image.confirmations[0].message, /check for installers before Cumulus 5\.8 is added/);
+    await image.confirmations[0].callback();
+    const sent = image.requests.find(request => request.payload?.content);
+    assert.equal(sent.payload.content, current.replace('CUMULUS_TARGET_RELEASE=5.16.0', 'CUMULUS_TARGET_RELEASE=5.19.0'));
+    // A script that has it is left alone, and so is one without that place
+    for (const script of [current, '#!/bin/bash\necho custom\n']) assert.equal(h.context.withOldInstallerCheck(script), script);
+});
+
 test('a stored hash is reported as set and never put into the field', () => {
     const h = harness(savedScript(HASHED_LINE));
     assert.equal(h.element('ztpPassword').value, '');

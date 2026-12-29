@@ -5225,7 +5225,8 @@ async function useImageForZTP(name) {
     const regenerate = ztpPlaceholder(original) || ztpTemplateNeedsUpgrade(original);
     const migrationNotice = regenerate
         ? '<br><br><span style="color:#ff9800;">The empty or legacy script will be replaced by the v3 template using the current Quick Settings, including server, password and SSH key.</span>'
-        : '<br><br>Only the saved script’s release and image will change. Other Quick Settings edits stay unsaved.';
+        : '<br><br>Only the saved script’s release and image will change' + (withOldInstallerCheck(original) !== original
+            ? ', and the check for installers before Cumulus 5.8 is added' : '') + '. Other Quick Settings edits stay unsaved.';
     const servedNotice = ztpImagesUnserved.has(name)
         ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; the selection can be saved once the image is reachable.</span>'
         : '';
@@ -5241,7 +5242,7 @@ async function useImageForZTP(name) {
                 if (!applyQuickSettings(null, true)) return;
             } else {
                 // Image selection must never replay the entire Quick Settings form.
-                editor.value = target.update(version);
+                editor.value = withOldInstallerCheck(target.update(version));
             }
             const submitted = editor.value;
             if (await saveZTPScript(name)) {
@@ -5285,6 +5286,8 @@ async function loadZTPScript() {
         parseQuickSettings(data.ztp_script.content);
         if (ztpTemplateNeedsUpgrade(data.ztp_script.content || '')) {
             showToast('Legacy ZTP script detected — Apply to Script to review the hardened upgrade', 'info');
+        } else if (withOldInstallerCheck(editor.value) !== editor.value) {
+            showToast('This ZTP script fails on switches that come with a release before 5.8 — Apply to Script adds the check', 'info');
         }
     } else {
         showToast(data.ztp_script?.error || 'ZTP script unavailable. Reload before editing.', 'error');
@@ -5633,6 +5636,16 @@ function ztpTemplateNeedsUpgrade(content) {
     return version < ZTP_TEMPLATE_VERSION || !hasFunctions || !hasMainGuard || !hasMainCall || Boolean(firstMatchOnly);
 }
 
+// Earlier scripts give a config to every installer; before Cumulus 5.8 it takes
+// none. The few lines that ask first go into the saved script: the rest of it,
+// also what somebody added, stays as it is.
+function withOldInstallerCheck(content) {
+    if (content.includes("grep -qx -- '-t'")) return content;
+    const lines = generateZTPTemplate('', '', '', '').match(/^ *if \[ -n "\$CONFIG_FILE" \] && ! grep -qx[\s\S]*?^ *fi\n/m)[0];
+    return content.replace(/^ *if \[ -n "\$CONFIG_FILE" \]; then\n(?:(?! *(?:else|fi)\b).*\n)*?.*-t "\$CONFIG_FILE"/m,
+        found => lines + found);
+}
+
 function isValidZtpPublicKey(value) {
     if (!value) return true;
     if (/[\r\n\0]/.test(value) || value.length > 16384) return false;
@@ -5644,7 +5657,9 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
         showToast('ZTP tab has not loaded; reload before applying (avoids overwriting the saved script with defaults).', 'error');
         return false;
     }
-    let content = document.getElementById('ztpEditor').value;
+    const original = document.getElementById('ztpEditor').value;
+    let content = withOldInstallerCheck(original);
+    const checkAdded = content !== original;
     const os = document.getElementById('ztpTargetOS').value.trim() || '5.14.0';
     const pwTyped = document.getElementById('ztpPassword').value.trim();
     // Blank keeps the stored password line. A script that never had one gets
@@ -5690,7 +5705,7 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
             '<span style="color:#ff9800;">The editor content will be replaced only after confirmation.</span><br><br>' +
             'Quick Settings (OS version, password, IP, SSH key) will be preserved.',
             () => {
-                if (document.getElementById('ztpEditor').value !== content) {
+                if (document.getElementById('ztpEditor').value !== original) {
                     showToast('Script changed. Review the current content first.', 'error');
                     return;
                 }
@@ -5736,7 +5751,8 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     // Show editor to see changes
     if (!scriptEditorVisible) toggleScriptEditor();
     document.getElementById('ztpEditor').value = content;
-    showToast('Quick settings applied to script (unsaved — click Save)', 'info');
+    showToast('Quick settings applied to script' + (checkAdded && !needsUpgrade
+        ? ', and the check for installers before Cumulus 5.8 added' : '') + ' (unsaved — click Save)', 'info');
     if (afterApply) afterApply();
     return true;
 }
@@ -6101,6 +6117,12 @@ function main(){
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
         ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1
+        if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then
+            # "onie-install -t" came with Cumulus Linux 5.8. This script runs
+            # again on the new release and applies the config there.
+            echo "This installer takes no config; it follows on $CUMULUS_TARGET_RELEASE"
+            CONFIG_FILE=""
+        fi
         if [ -n "$CONFIG_FILE" ]; then
             echo "Installing OS + config for $MY_HOSTNAME..."
             /usr/cumulus/bin/onie-install -fa -i "$IMAGE_SERVER" -z "$ZTP_URL" \\

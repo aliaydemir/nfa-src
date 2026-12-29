@@ -148,7 +148,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
 
     <div style="font-size: 13px; color: #bbb; border-top: 1px solid #3c3c3c; padding-top: 12px; line-height: 1.8;">
         <strong style="color:#76b900;">Summary:</strong> Ansible generates configs → NFA serves them via HTTP → ZTP reads switch serial, resolves hostname, downloads config →
-        <code style="color:#76b900; background:#1a1a1a; padding:1px 6px; border-radius:3px;">onie-install -t</code> applies OS + config in one shot.
+        <code style="color:#76b900; background:#1a1a1a; padding:1px 6px; border-radius:3px;">onie-install -t</code> applies OS + config in one shot. A switch that comes with a release before 5.8 has no <code>-t</code>: it gets the OS first, and its config from the same script after the restart.
         The switch boots fully configured. No manual SSH, no Ansible deploy, no MAC address needed upfront.
     </div>
 </div>

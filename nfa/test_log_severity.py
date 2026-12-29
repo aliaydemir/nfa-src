@@ -87,7 +87,10 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                         "{'configured': True, 'state': 'disabled', 'timeout': 600}", "info"),
             ("  DEBUG", "JobsThread audit safe_sh.py:262 <Finished: 'mv a.log b.log'> error=None", "info"),
             (" WARNING", "JobsThread cue_config_v1 apply took long", "warning"),
+            ("WARNING", "Thread-7 cue_platform_v1.translated translated.py:3133 Failed to get leakage sensors", "warning"),
             ("  ERROR", "JobsThread cue_platform_v1.native decode-syseeprom failed", "error"),
+            ("  ERROR", "Thread-7 cue_platform_v1.translated translated.py:546 Fatal error in environment_get: 'psu'", "error"),
+            ("  ERROR", "Thread-7 cue_platform_v1.native native.py:641 Critical firmware initialization failure: 0x5", "critical"),
             ("   INFO", "JobsThread cue_config_v1.apply_config Applying 99: apply_fail", "info"),
             ("   INFO", "JobsThread cue_config_v1.apply_config commit failed", "error"),
         ):
@@ -139,6 +142,49 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(self.analyzer.categorize_log_line(
                     "Dec 29 04:29:30 leaf-01 clagd[1717]: " + message, "CLAGD_MLAG_LOGS"), severity)
+
+    def test_the_level_that_switchd_writes_itself(self):
+        # The place in its source, then CRIT, ERR or WARN; nothing for information
+        expected = (
+            ("critical", "sync_bond.c:812 CRIT [event] Maximum number of bonds exceeded, max is 100"),
+            ("critical", "hal_mlx_qos.c:4410 CRIT [event] TC 3 of interface swp1 steps into PFC Storm DEADLOCK state"),
+            ("error", "sync_port.c:2235 ERR swp1: init ports failed"),
+            ("warning", "sync_port.c:1036 WARN swp1: set port fec=0x2 failed. err=1"),
+            ("warning", "backend/mlx/hal_mlx_port.c:571 WARN Port profile: apply FAILED; 8 members fall back"),
+            ("warning", "sync_route.c:5120 WARN [event] IPv4 route table exceeded 90% usage (29000 entries of maximum 32000)"),
+            ("info", "sync_port.c:1144 swp1: APSU/PRECODING: Interface is admin down, no flap needed"),
+            ("info", "sync_route.c:10232 VLAN Summary : 2 Added, 0 Deleted, 0 Updated in 95 usecs"),
+            ("info", "hal_mlx_port.c:8285 Port profile apply: apply trap trigger=swp1 width=8 status=0 db_copy_fail=0 apply_done=8 failed=0"),
+            ("critical", "hal_mlx_lag.c:512 ERR SPC6: CRITICAL - no room for the distributor list, this will cause bond operation failures"),
+            ("error", "hal_mlx_issu.c:77 ERR Failed to back up the LAG file (non-critical)"),
+        )
+        for severity, text in expected:
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(
+                    "Dec 29 05:00:00 leaf01 switchd[1234]: " + text, "SWITCHD_LOGS"), severity)
+
+    def test_a_port_that_switchd_took_down_and_a_restart_of_it(self):
+        for severity, text in (
+            # since 5.9 without a level, up to then as an error
+            ("error", "sync_link.c:540 swp5: [event] link for interface swp5 flapped more than 5 times in the last 10 seconds, setting protodown"),
+            ("error", "sync_link.c:540 ERR swp5 link flapped more than 5 times in the last 10 seconds, setting protodown"),
+            ("warning", "switchd.c:2210 SIGTERM received. Switchd terminating."),
+            ("warning", "switchd.c:2210 [event] SIGTERM signal received. Switchd terminating"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(
+                    "Dec 29 05:00:00 leaf01 switchd[1234]: " + text, "SWITCHD_LOGS"), severity)
+
+    def test_a_part_of_frr_is_not_a_bgp_session(self):
+        head = "Dec 29 05:00:00 leaf01 "
+        for severity, text in (
+            ("info", "watchfrr[812]: [HRKMN-MNDAA] [BGP-LLDP] service_state_handler: hostapd state down (delete op=1)"),
+            ("info", "zebra[850]: [PVNN0-ZXNF1] [BGP-LLDP] send_state: hostapd UP not sent to bgpd, another service is still down"),
+            ("critical", "bgpd[900]: [M59KS-A3ZXZ] %ADJCHANGE: neighbor swp1(spine01) in vrf default Down Interface down"),
+            ("critical", "watchfrr[812]: [YFT0P-5Q5YX] bgpd state -> down : read returned EOF"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(head + text, "FRR_ROUTING_LOGS"), severity)
 
     def test_what_the_switch_says_about_its_own_resources(self):
         # sysmonitor files the end of a memory shortage as critical, too

@@ -4626,7 +4626,7 @@ EOF
         # Switch daemon logs
         echo "SWITCHD_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet switchd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan)" "" sudo journalctl -u switchd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "(ERROR|WARN|CRIT|FAIL|EXCEPT|port|link|vlan|Switchd terminating)" "" sudo journalctl -u switchd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status SWITCHD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent switchd issues"
@@ -4671,10 +4671,13 @@ EOF
             echo "NVUE log not found"
         fi
 
-        # Spanning Tree Protocol logs
+        # Spanning Tree Protocol logs. mstpd starts an error with "error, " and
+        # files it as information: "error, MSTP_IN_rx_bpdu: br_default:swp5
+        # Recvd BPDU on BPDU Guard Port - Port Down".
+        _nfa_mstpd_want="(error, |ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)"
         echo "MSTPD_STP_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet mstpd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "(ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)" "" sudo journalctl -u mstpd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 50 "" "$_nfa_mstpd_want" "" sudo journalctl -u mstpd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status MSTPD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent STP issues"
@@ -4686,7 +4689,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status MSTPD OK
-                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "(ERROR|WARN|TOPOLOGY|CHANGE|port|state|bridge)" || echo "No recent STP issues"
+                printf "%s\n" "$_source_output" | grep -E "$(date '\''+%b %d'\'')|$(date '\''+%b %e'\'')" | tail -30 | grep -E "$_nfa_mstpd_want" || echo "No recent STP issues"
             else
                 _nfa_log_status MSTPD ERROR
             fi

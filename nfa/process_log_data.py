@@ -80,6 +80,9 @@ class LogAnalyzer:
         'JOURNALCTL_PRIORITY_LOGS': 'error',
     }
     WARNING_SECTION = 'JOURNALCTL_WARNING_LOGS'
+    # switchd: "sync_port.c:1036 WARN swp1: set port fec=0x2 failed. err=1"
+    _SWITCHD_RE = re.compile(r'\bswitchd\[\d+\]: [\w./-]+:\d+ (?:(CRIT|ERR|WARN) )?')
+    SWITCHD_LEVELS = {'CRIT': 'critical', 'ERR': 'error', 'WARN': 'warning'}
     AGE_RECENT_MINUTES = 30
     AGE_AGING_MINUTES = 120
 
@@ -136,7 +139,9 @@ class LogAnalyzer:
                 r'\b(interface|link|connection|peer|neighbor)\b.*\b(down|offline|unreachable|disconnected)\b',
                 r'\b(kernel panic|segmentation fault|out of memory|disk full)\b',
                 # Network-specific critical patterns
-                r'\b(bgp.*down|ospf.*down|routing.*failed|switching.*failed)\b',
+                r'\b(ospf.*down|routing.*failed|switching.*failed)\b',
+                # "[BGP-LLDP]" is the name of a part of FRR: "hostapd state down"
+                r'^(?!.*\[bgp-lldp\]).*\bbgp.*down\b',
                 # clagd also says when a conflict is over or of no account
                 r'\b(mlag.*failed|clag.*conflict(?! (?:cleared|ignored))|spanning.*tree.*blocked)\b',
                 r'\bpeer switch is no longer active\b',
@@ -151,7 +156,7 @@ class LogAnalyzer:
                 r'\b(deprecat|obsolet|unsupport)\b',
                 # Network-specific warning patterns
                 r'\b(bgp.*flap|neighbor.*timeout|routing.*convergence)\b',
-                r'\b(stp.*topology.*change|vlan.*inconsistent)\b',
+                r'\b(stp.*topology.*change|vlan.*inconsistent|suspended due to vlan inconsistencies)\b',
                 r'\b(mlag.*mismatch|bond.*degraded|link.*unstable)\b',
                 r'\b(no longer dual connected|backup connection lost)\b',
                 r'\b(high.*utilization|buffer.*full|queue.*overflow)\b',
@@ -240,6 +245,13 @@ class LogAnalyzer:
             return floor
         return severity
 
+    def _own_level(self, severity, line_lower, section):
+        """The level a daemon wrote into its line. An error that it calls
+        critical itself is: "ERROR: ... Critical firmware initialization failure"."""
+        if severity == 'error' and re.search(r'(?<!non-)\bcritical\b', line_lower):
+            severity = 'critical'
+        return self._apply_section_floor(severity, section)
+
     def categorize_log_line(self, line, section=None):
         """Categorize a log line by severity"""
         line_lower = line.lower()
@@ -275,9 +287,25 @@ class LogAnalyzer:
         
         # nvued writes its own level, and a DEBUG line prints whole settings:
         # "{'state': 'disabled', 'timeout': 600}". The `nv config diff` of the
-        # nightly Fabric Scan was a warning on every switch by that word.
-        if re.search(r'\bnvued\[\d+\]:\s+debug:', line_lower):
-            return self._apply_section_floor('info', section)
+        # nightly Fabric Scan was a warning on every switch by that word. What
+        # it warns about ("Failed to get leakage sensors") is no error.
+        nvued = re.search(r'\bnvued\[\d+\]:\s+(debug|warning|error):', line_lower)
+        if nvued:
+            return self._own_level('info' if nvued.group(1) == 'debug' else nvued.group(1), line_lower, section)
+
+        # switchd writes its own level as well, and none for information. A port
+        # that it only warns about was critical by the words "port" and
+        # "failed", and so was "Interface is admin down, no flap needed".
+        switchd = self._SWITCHD_RE.search(line)
+        if switchd:
+            severity = self.SWITCHD_LEVELS.get(switchd.group(1))
+            if not severity:
+                # Two of these lines are more: a port taken down by the link flap
+                # protection (an error up to 5.5), and the end of switchd, with
+                # which every port goes down.
+                severity = ('error' if re.search(r'\bflapped more than \d+ times\b', line_lower)
+                            else 'warning' if 'switchd terminating' in line_lower else 'info')
+            return self._own_level(severity, line_lower, section)
 
         # rsyslog explains a closed forwarding connection in a long sentence
         # ("... shuts down or aborts a connection ..."). It is about the remote

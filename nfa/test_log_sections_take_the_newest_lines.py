@@ -228,6 +228,20 @@ class NewestLinesTests(unittest.TestCase):
                         self.assertEqual([line for line in section(lines, name) if not line.startswith("__NFA_")],
                                          expected or [nothing])
 
+    def test_ports_that_the_switch_shuts_and_a_restart_of_switchd_are_kept(self):
+        # mstpd files its errors as information and starts them with "error, "
+        for unit, name, kept, other in (
+            ("mstpd", "MSTPD_STP_LOGS", [
+                "error, MSTP_IN_rx_bpdu: br_default:swp5 Recvd BPDU on BPDU Guard Port - Port Down",
+                "error, PISM_run: br_default:swp6:0 Bridge assurance inconsistent"], "clag_send_stp_dump: ClagD Dump Done"),
+            ("switchd", "SWITCHD_LOGS", ["switchd.c:2210 SIGTERM received. Switchd terminating."], "switchd.c:4773 Startup complete."),
+        ):
+            with self.subTest(daemon=unit):
+                journal = [(unit + ".service", 6, "%s leaf01 %s[700]: %s" % (stamp(index), unit, text))
+                           for index, text in enumerate(kept + [other])]
+                lines, _asked = collect(self, journal)
+                self.assertEqual([line.split("]: ")[1] for line in section(lines, name) if unit + "[" in line], kept)
+
     def test_what_clagd_says_about_the_other_switch_is_kept(self):
         # Its messages are in small letters, and no bond has to be named "bond"
         kept = ["Peer link is down; checking if the peer switch is alive.", "The peer switch is no longer active",

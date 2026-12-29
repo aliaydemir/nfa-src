@@ -1132,7 +1132,7 @@
                 manifestValid: Boolean(validation),
                 generation: validation?.generation || null,
                 metadataReliable: markerState.reliable && manifestReadSuccessful,
-                answered: markerState.reliable || manifestReadSuccessful,
+                answered: manifestReadSuccessful,
                 sessionEnded: markerState.sessionEnded
             };
             if (manifestReadSuccessful) {
@@ -3100,7 +3100,8 @@
 
         function applyDashboardPipelineMetadata(state, allowRefresh) {
             if (!state.metadataReliable) {
-                if (!state.answered && !state.sessionEnded) renderNoAnswer();
+                if (state.answered) renderLastUpdated(state);
+                else if (!state.sessionEnded) renderNoAnswer();
                 return state;
             }
 

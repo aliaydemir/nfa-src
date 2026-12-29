@@ -54,6 +54,7 @@ async function openPage(answer = 'report') {
             if (state.answer === 'none') throw new TypeError('Failed to fetch');
             if (state.answer === 'login') return { status: 401, ok: false, ...head };
             if (marker) return { status: state.answer === 'broken marker' ? 500 : 404, ok: false, ...head };
+            if (state.answer === 'broken report') return { status: 500, ok: false, ...head };
             return { status: 200, ok: true, json: async () => ({ id: state.report }), headers: new Headers({ Date: new Date(state.now + serverAhead).toUTCString() }) };
         },
     });
@@ -123,10 +124,21 @@ test('each new report is drawn once, however long the page is open', async () =>
 test('a marker that cannot be read hides no report, nor makes the page load it again and again', async () => {
     const page = await openPage('broken marker'), { state } = page;
     await page.everyTwoMinutes();
-    assert.deepEqual([state.drawn.at(-1), page.shown.textContent], ['g', '']);
+    assert.deepEqual([state.drawn.at(-1), page.shown.textContent], ['g', WHEN]);
     const before = state.reads;
     for (let i = 0; i < 6; i++) await page.poll();
     assert.equal(state.reads, before);
+});
+
+test('when only the report cannot be read, the cards stay and the line says so', async () => {
+    const page = await openPage(), { shown, state } = page;
+    state.answer = 'broken report';
+    await page.poll(); await page.everyTwoMinutes();
+    assert.deepEqual([shown.textContent, state.drawn], [WHEN + ' — NFA does not answer; showing previous report', ['g']]);
+    // Back again, but for the marker: the line follows.
+    state.answer = 'broken marker';
+    await page.poll();
+    assert.equal(shown.textContent, WHEN);
 });
 
 test('an ended session is not called a server that does not answer', async () => {

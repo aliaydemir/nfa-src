@@ -1802,6 +1802,10 @@ def generate_hardware_html(collection_unavailable=False):
             "psu_efficiency": (
                 round(psu_efficiency, 1) if psu_efficiency_parsed is not None else None
             ),
+            # For those who judge it themselves: the export, and Predictive.
+            "psu_efficiency_judged": (
+                round(psu_efficiency_judged, 1) if psu_efficiency_judged is not None else None
+            ),
             "psu_in": round(psu_in_w, 1) if psu_in_w is not None else None,
             "psu_out": round(psu_out_w, 1) if psu_out_w is not None else None,
             "power_status": power_status,
@@ -2608,7 +2612,7 @@ def generate_hardware_html(collection_unavailable=False):
                 "load_raw": details["load_raw"],
                 "load_per_core": details["load_per_core"],
                 "cores": details["cores"],
-                "psu_efficiency": details["psu_efficiency"],
+                "psu_efficiency": details["psu_efficiency_judged"],
                 "psu_in_w": details["psu_in"],
                 "psu_out_w": details["psu_out"],
                 "psu_status": (details["power_status"]["grade"] or "UNKNOWN") if details["power_applicable"] else "N/A",
@@ -2657,8 +2661,8 @@ def generate_hardware_html(collection_unavailable=False):
                 metrics["memory_pct"] = round(float(details["memory"]), 1)
             if isinstance(details.get("load_per_core"), (int, float)):
                 metrics["load_per_core"] = round(float(details["load_per_core"]), 2)
-            if isinstance(details.get("psu_efficiency"), (int, float)):
-                metrics["psu_efficiency"] = round(float(details["psu_efficiency"]), 1)
+            if isinstance(details.get("psu_efficiency_judged"), (int, float)):
+                metrics["psu_efficiency"] = round(float(details["psu_efficiency_judged"]), 1)
             fan_rpms = {
                 str(f["name"]): int(f["rpm"])
                 for f in (details.get("fans") or [])

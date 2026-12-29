@@ -219,7 +219,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   efficiency, plus explicit Unknown coverage for unreachable/uncollected devices.
   A fan that the switch itself calls `ok` is critical only when it runs more
   than 30 % outside its limits, the most a switch tolerates. The efficiency is
-  judged where a supply reports it and delivers at least a fifth of its rating.
+  judged where a supply reports it and delivers at least a fifth of its rating;
+  below that it stands on the page only, and is empty in the export.
   Temperature sensors that the switch calls `high` are a warning, `critical`
   ones and a leak of the coolant are critical
 - **system logs**: critical/error/warning/info counts with current-device

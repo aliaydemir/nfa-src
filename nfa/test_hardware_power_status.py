@@ -298,6 +298,27 @@ pout1:       1.00 W
         history = json.loads((results / 'hardware_history.json').read_text())
         self.assertEqual(history['hardware_history']['leaf04'][-1]['overall_grade'], 'CRITICAL')
 
+    def test_an_efficiency_without_a_verdict_stays_on_the_page(self):
+        # Predictive and the readers of the export judge the number themselves.
+        supplies = "".join(f"PSU-{name} 220V Rail Pwr (in):   93.00 W  (max = 1.25 kW)\n"
+                           f"PSU-{name} 12V Rail Pwr (out):  69.00 W  (max = 1.10 kW, crit = 0.00 W)\n" for name in ("1(L)", "2(R)"))
+        others = "".join(line for line in SENSORS.splitlines(True) if not line.startswith("PSU-"))
+        found = []
+        for sensors in (SENSORS, others + supplies):
+            self.raw.write_text(sensors + section(HEALTHY))
+            with mock.patch.object(hardware, "read_asset_snapshot", return_value=({}, 0, False)), \
+                    mock.patch.object(hardware, "read_collection_outcomes", return_value=None), \
+                    mock.patch.object(hardware, "is_current_collection", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                hardware.generate_hardware_html()
+            results = self.root / "monitor-results"
+            details = json.loads(re.search(r"window.HW_DETAILS = (.*?);</script>", (results / "hardware-analysis.html").read_text())[1])
+            row, = json.loads((results / "export/hardware.json").read_text())["rows"]
+            history = json.loads((results / "hardware_history.json").read_text())["hardware_history"]["leaf04"][-1]
+            found.append((details["leaf04"]["psu_efficiency"], row["psu_efficiency"], history.get("psu_efficiency"), row["psu_out_w"]))
+        self.assertEqual(found[0][:3], (95.0, 95.0, 95.0))
+        self.assertEqual(found[1], (74.2, None, None, 138.0))
+
     def test_alerts_deduplicate_preserve_fault_on_missing_data_and_recover(self):
         checker = check_alerts.NFAAlerts(self.root)
         with mock.patch.object(checker, 'send_notification', return_value=True) as send:

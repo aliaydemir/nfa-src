@@ -184,6 +184,7 @@ class AskAiInventoryTests(InlineRoleFixture):
             # tolerate their missing data sources.
             "build_collection_metadata": lambda devices, health: {},
             "format_collection_metadata": lambda metadata: "",
+            "_open_problem_lines": lambda: [],
         }
         exec(compile(extract_def(body, tree, "build_fabric_summary"),
                      "ai-api.sh", "exec"), namespace)

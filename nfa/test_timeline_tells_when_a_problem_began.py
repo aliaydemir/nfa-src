@@ -38,7 +38,7 @@ class ChangesTests(unittest.TestCase):
 
     def test_what_is_wrong_at_the_first_look_began_before_it(self):
         bad = ({"fan 1": ("critical", "x")}, set(), {"fan"})
-        self.assertEqual(self.run_all(bad, bad), ([[], []], {"fan 1": {"severity": "critical"}}))
+        self.assertEqual(self.run_all(bad, bad), ([[], []], {"fan 1": {"severity": "critical", "text": "x", "now": "critical"}}))
         self.assertEqual(self.run_all(bad, ({}, {"fan 1"}, {"fan"}))[0], [[], [("fan 1", "")]])
 
     def test_each_part_begins_worsens_and_ends_once(self):
@@ -125,6 +125,22 @@ class HardwareEventTests(unittest.TestCase):
         self.scan(disk(60))
         told = [[event[1:3] for event in self.scan(disk(used))] for used in (90, 89, 90, 88, 89, 87, 96, 94, 86)]
         self.assertEqual(told, [[("/", "hardware-problem")], [], [], [], [], [], [("/", "hardware-problem")], [], [("/", "hardware-recovered")]])
+
+    def test_what_is_open_and_what_the_newest_sample_shows(self):
+        def disk(used):
+            return GOOD + f"DISK_USE: / {used}\nCLOCK: yes ntpd 99999\n"
+        def now():
+            parts = json.loads(Path("monitor-results/open-problems.json").read_text())["hosts"]["leaf-01"]
+            return {part: (was["severity"], was["now"]) for part, was in parts.items()}
+        shown = []
+        for sample in ((disk(97),), (disk(91),), (disk(88),), ("", "UNREACHABLE")):
+            self.scan(*sample)
+            shown.append(now())
+        self.assertEqual(shown, [{"disk /": ("critical", "critical")}, {"disk /": ("critical", "warning")}, {"disk /": ("critical", None)},
+                                 {"disk /": ("critical", None), "switch": ("critical", "critical")}])
+        # A switch the asset scan does not name was not looked at
+        open_problems.update({}, ["leaf-01"])
+        self.assertEqual(now(), {"disk /": ("critical", None), "switch": ("critical", None)})
 
     def test_an_update_of_nfa_tells_no_old_problem_as_new(self):
         self.assertEqual(self.scan(GOOD.replace("PSU2 psu ok", "PSU2 psu bad")), [])

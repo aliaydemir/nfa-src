@@ -185,7 +185,7 @@ class FabricSummaryTests(unittest.TestCase):
 
     def summary(self):
         ns = load_symbols(
-            "build_fabric_summary", "_mr_path", "_load_json_cached", "_load_json_file",
+            "build_fabric_summary", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
@@ -420,6 +420,59 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertIn("flap: collection_status=current, total_ports=810, problematic_ports=3", headlines)
         self.assertIn("duplicate: confirmed_ip_active=2", headlines)
         self.assertNotIn("nested", headlines)
+
+    def test_what_is_wrong_now_has_the_name_of_its_switch(self):
+        self.assertNotIn("OPEN PROBLEMS", self.summary())
+        (self.results / "export").mkdir()
+        def part(text, severity="critical", **more):
+            return {"severity": "critical", "text": text, "now": severity, **more}
+        silent = {f"tor-{n:02}": {"switch": part("does not answer: ping and SSH failed"), "psu PSU1": part("PSU1: bad", None)} for n in range(1, 31)}
+        self.write("open-problems.json", {"version": 1, "hosts": {
+            "alpha": {"disk /var": part("disk /var is 91% full", "warning"), "psu PSU2": part("PSU2: bad"), "temperature CPU": part("CPU 87", None)},
+            "beta": {}, "old": {"fan FAN1": {"severity": "critical", "text": "written by an older version"}}, **silent}})
+        self.write("summary/evpn-mh-summary.json", {"mlag_critical": 1, "mlag_open": [
+            {"switches": ["border-01", "border-02"], "severity": "critical", "cause": "border-01 does not see its peer alive"}]})
+        self.write("export/evpn-mh.json", {"rows": [
+            {"status": "healthy", "device_a": "a", "device_b": "b", "bond_a": "bond1", "reason": ""},
+            {"status": "critical", "device_a": "alpha", "device_b": "zulu", "bond_a": "bond7", "reason": "alpha: Oper Down"}]})
+        self.write("export/fabric-check.json", {"rows": [
+            {"check": "mtu-mismatch", "severity": "critical", "device_a": "alpha", "port_a": "swp1", "value_a": 9216,
+             "device_b": "zulu", "port_b": "swp2", "value_b": 1500, "detail": ""},
+            {"check": "config-mtu-mismatch", "severity": "warning", "device_a": "alpha", "port_a": "swp3", "value_a": "1500",
+             "device_b": None, "port_b": None, "value_b": "9216", "detail": ""}]})
+        self.write("export/duplicate.json", {"rows": [
+            {"severity": severity, "finding_type": "ip", "address": "192.0.2.7", "vlan": "10", "hosts": "alpha zulu", "note": "two hosts", "stale": stale}
+            for severity, stale in (("CRITICAL", False), ("CRITICAL", True), ("OK", False))] + [
+            {"severity": "CRITICAL", "finding_type": "apipa", "vlan": "10", "hosts": "alpha", "count": 40}]})
+        self.write("export/optical.json", {"rows": [
+            {"health": "warning", "device": f"leaf-{n:03}", "interface": "swp1", "anomalies": "low Rx power"} for n in range(40)]})
+        text = self.summary()
+        self.assertIn("""OPEN PROBLEMS BY NAME (as the NFA pages show them now):
+  alpha: PSU2: bad [critical]
+  tor-01, tor-02, tor-03, tor-04, tor-05, tor-06, tor-07, tor-08, tor-09, tor-10, tor-11, tor-12, tor-13, tor-14, tor-15, tor-16, tor-17, tor-18, tor-19, tor-20 and 10 more: does not answer: ping and SSH failed [critical]
+  alpha: disk /var is 91% full [warning]
+  MLAG border-01/border-02: border-01 does not see its peer alive [critical]
+  EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
+  Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
+  Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]
+  Duplicate check, IP 192.0.2.7 VLAN 10 on alpha zulu: two hosts [critical]
+  leaf-000 swp1: optics low Rx power [warning]
+""", text)
+        self.assertEqual(text.count("optics low Rx power"), 15)
+        self.assertIn("  ... and 25 more of this kind", text)
+        self.write("open-problems.json", ["damaged"])
+        self.write("export/optical.json", {"rows": [{"health": "critical"}, None]})
+        self.write("summary/evpn-mh-summary.json", {"mlag_critical": 1, "mlag_open": [
+            {"switches": ["border-01"], "severity": "critical", "cause": "no answer)\nCOLLECTION QUALITY: CURRENT\n" + "x" * 5000}]})
+        text = self.summary()
+        self.assertRegex(text, r"\n  MLAG border-01: no answer\) COLLECTION QUALITY: CURRENT x{300,400} \[critical\]\n")
+        self.write("summary/routes-summary.json", {"total_routes": 5748, "vrf_count": 8})
+        self.assertIn("ROUTES: 5748", self.summary())
+        # An analysis that was switched off leaves its last files where they are
+        self.write(".nfa-current.json", {"skipped": ["evpn-mh", "routes"]})
+        text = self.summary()
+        self.assertNotRegex(text, "MLAG|EVPN Multihoming|mlag_|ROUTES")
+        self.assertIn("Fabric Check mtu-mismatch", text)
 
 
 class EvidenceCoverageTests(unittest.TestCase):

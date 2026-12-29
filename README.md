@@ -662,6 +662,7 @@ correlations, and the checks performed by the agent.
 - Analysis findings carry **NEW** / **ONGOING** / **RESOLVED** badges (plus worsened/reopened) tracked across runs; a device missing from the current collection is never marked resolved. The analysis is given the findings it tracks, each with an id: an issue the model reports again under its id goes on as **ONGOING** however the model words it this time, as long as it is about the same device and category. A finding without an id is known by the words of its description, as before.
 - Known-benign findings can be acknowledged with `suppress: <device|*|@role> [CATEGORY] <regex> [ttl=7d] [because ...]` and removed with `unsuppress: <id or fragment>`. Suppressions expire on TTL and auto-reopen when the finding's severity worsens past the acknowledged level.
 - Recent fabric changes (24h git log of the Ansible directory plus running-config drift) are correlated into analysis and change-related chat questions.
+- The analysis is told by name what is wrong now: on **Hardware**, a switch that does not answer, MLAG pairs, EVPN Multihoming segments, duplicate addresses and optics (15 of each kind, the critical ones first). Reboots, restarted services and hardware problems that began or ended are events of the timeline.
 - Optical events in the timeline: a change of a port's optical health is always reported. A link-margin drop of 3 dB or more is reported between two consecutive samples that grade the same Rx lanes, an Rx-power drop when they also name the same worst lane. When the graded lanes change (a breakout plan change, an upgrade that assigns lanes differently) the comparison starts again and the change alone creates no event. Two samples that do not both list their lanes (history written by an earlier version) are compared unless they name different worst lanes.
 - Optical correlation: sub-ports of one breakout cage whose warning or critical state the module's temperature or voltage alone caused are one optical entry (`...; one module in swp3, sub-ports swp3s0, swp3s1, swp3s2, swp3s3`); sub-ports whose link is down stay separate entries.
 - Optional critical/error/warning logs can be attached to the request.
@@ -691,8 +692,8 @@ reason. While nothing changes, the last report is kept for up to six hours
 without a request to the provider, and the page marks it as reused. A change is
 a device that answers or stops answering, a running configuration, an event of
 the 24-hour timeline, or a problem that comes or goes in Hardware, Cable Check,
-Fabric Check, Duplicate IP/MAC, EVPN Multihoming, Routes or the critical log
-messages. The analysis is tiered: a cheap findings-only scan gates the full
+Fabric Check, Duplicate IP/MAC, EVPN Multihoming, MLAG, Routes or the critical
+log messages. The analysis is tiered: a cheap findings-only scan gates the full
 synthesis call (skipped entirely when complete coverage is clean), and critical
 findings trigger a targeted per-device drill-down. The scan stage uses
 `AI_FALLBACK_MODEL` automatically when configured; single-model setups use

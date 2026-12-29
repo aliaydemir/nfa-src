@@ -90,7 +90,7 @@ class ReportReuseTests(unittest.TestCase):
             "confirmed_ip_active": 0, "confirmed_mac_total": 0},
             routes={"route_drops_24h": 0, "vrfs_disappeared_24h": 0},
             **{"fabric-check": {"findings_total": 0},
-               "evpn-mh": {"critical_es": 0, "warning_es": 0}})
+               "evpn-mh": {"critical_es": 0, "warning_es": 0, "mlag_critical": 0, "mlag_warning": 0}})
         self.logs(0)
         self.cables("Pass")
 
@@ -129,7 +129,7 @@ class ReportReuseTests(unittest.TestCase):
     def test_every_problem_that_makes_no_event_is_a_change_when_it_comes_and_when_it_goes(self):
         quiet = {"hardware": {"critical": 0, "warning": 0}, "fabric-check": {"findings_total": 0},
                  "duplicate": {"confirmed_ip_active": 0, "confirmed_mac_total": 0},
-                 "evpn-mh": {"critical_es": 0, "warning_es": 0},
+                 "evpn-mh": {"critical_es": 0, "warning_es": 0, "mlag_critical": 0, "mlag_warning": 0},
                  "routes": {"route_drops_24h": 0, "vrfs_disappeared_24h": 0}}
         self.hour()
         for domain, field, name, before, after in (
@@ -140,6 +140,8 @@ class ReportReuseTests(unittest.TestCase):
                 ("duplicate", "confirmed_mac_total", "Duplicate MAC addresses", 0, 1),
                 ("evpn-mh", "critical_es", "EVPN Multihoming, critical segments", 0, 1),
                 ("evpn-mh", "warning_es", "EVPN Multihoming, segments with a warning", "none", "some"),
+                ("evpn-mh", "mlag_critical", "MLAG, broken pairs", 0, 1),
+                ("evpn-mh", "mlag_warning", "MLAG, pairs with a warning", "none", "some"),
                 ("routes", "route_drops_24h", "Route drops (24h)", 0, 1),
                 ("routes", "vrfs_disappeared_24h", "Disappeared VRFs (24h)", 0, 1)):
             with self.subTest(domain=domain, field=field):

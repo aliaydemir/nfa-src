@@ -1784,6 +1784,64 @@ def _log_sample_lines(recent, counts_by_device, total_devices=0):
     return out
 
 
+def _analysis_file(folder, domain):
+    """The JSON of an analysis; nothing of one that is switched off, whose last
+    files stay where they are."""
+    manifest = _load_json_file(_mr_path('.nfa-current.json'))
+    if isinstance(manifest, dict) and domain in (manifest.get('skipped') or ()):
+        return None
+    return _load_json_file(_mr_path(folder, domain + ('-summary.json' if folder == 'summary' else '.json')))
+
+
+def _names(devices, limit=20):
+    names = sorted(devices)
+    return ', '.join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else '')
+
+
+def _open_problem_lines(limit=15):
+    """What is wrong now, with the switch: a count does not say which one, and
+    the timeline knows only what began in the last day. What several switches
+    have is one line, or those that are silent hide the others."""
+    found = []
+    try:
+        same = {}
+        for host, parts in _load_json_file(_mr_path('open-problems.json'))['hosts'].items():
+            for was in parts.values():
+                if was.get('now'):
+                    same.setdefault((was['now'], was['text']), []).append(host)
+        found.append([(severity, f"{_names(hosts)}: {text}") for (severity, text), hosts in same.items()])
+    except Exception:
+        pass
+    try:
+        pairs = _analysis_file('summary', 'evpn-mh')['mlag_open']
+        found.append([(pair['severity'], f"MLAG {'/'.join(pair['switches'])}: {pair['cause']}") for pair in pairs])
+    except Exception:
+        pass
+    for domain, field, words in (
+            ('evpn-mh', 'status', lambda row: "EVPN Multihoming %s %s: %s" % (
+                '/'.join(filter(None, (row['device_a'], row['device_b']))), row['bond_a'] or row['bond_b'], row['reason'])),
+            ('fabric-check', 'severity', lambda row: "Fabric Check %s: %s %s has %s, %s" % (
+                row['check'], row['device_a'], row['port_a'], row['value_a'],
+                f"{row['device_b']} {row['port_b']} has {row['value_b']}" if row['device_b']
+                else f"its configuration says {row['value_b']}")),
+            ('duplicate', 'severity', lambda row: "Duplicate check, %s %s VLAN %s on %s: %s" % (
+                row['finding_type'].upper(), row['address'], row['vlan'] or '-', row['hosts'] or '-', row['note'])),
+            ('optical', 'health', lambda row: f"{row['device']} {row['interface']}: optics {row['anomalies']}")):
+        try:
+            found.append([(str(row[field]).lower(), words(row)) for row in _analysis_file('export', domain)['rows']
+                          if not row.get('stale') and row.get('finding_type') != 'apipa'])
+        except Exception:
+            pass
+    lines = []
+    for rows in found:
+        rows = sorted(row for row in rows if row[0] in ('critical', 'warning'))
+        # Some of the words are the switch's own
+        lines += [f"  {' '.join(text.split())[:400]} [{severity}]" for severity, text in rows[:limit]]
+        if len(rows) > limit:
+            lines.append(f"  ... and {len(rows) - limit} more of this kind")
+    return lines
+
+
 def build_fabric_summary():
     """Build a structured fabric summary from all NFA data sources."""
     summary = []
@@ -1972,7 +2030,7 @@ def build_fabric_summary():
         headline_lines = []
         for domain in ('bgp', 'flap', 'evpn', 'evpn-mh', 'duplicate', 'pfc-ecn',
                        'hardware', 'optical', 'predictive'):
-            doc = _load_json_file(_mr_path('summary', domain + '-summary.json'))
+            doc = _analysis_file('summary', domain)
             if not isinstance(doc, dict):
                 continue
             fields = [
@@ -1988,6 +2046,10 @@ def build_fabric_summary():
             summary.append("ANALYZER HEADLINES (counts from the NFA pages):\n" + '\n'.join(headline_lines))
     except Exception:
         pass
+
+    problems = _open_problem_lines()
+    if problems:
+        summary.append("OPEN PROBLEMS BY NAME (as the NFA pages show them now):\n" + '\n'.join(problems))
 
     # 6. BER / interface error summary
     try:
@@ -2097,7 +2159,7 @@ def build_fabric_summary():
     # Compact headline counts plus the most recent events, so the model can
     # correlate "config changed yesterday" with "routes dropped today".
     try:
-        drift = _load_json_file(_mr_path('summary', 'config-drift-summary.json')) or {}
+        drift = _analysis_file('summary', 'config-drift') or {}
         if drift:
             summary.append(
                 "CONFIG DRIFT: %s device(s) changed in 24h, %s in 7d, "
@@ -2117,7 +2179,7 @@ def build_fabric_summary():
     except Exception:
         pass
     try:
-        routes = _load_json_file(_mr_path('summary', 'routes-summary.json')) or {}
+        routes = _analysis_file('summary', 'routes') or {}
         if routes:
             summary.append(
                 "ROUTES: %s total routes across %s VRF(s); route drops (24h): %s; "
@@ -2141,7 +2203,7 @@ def build_fabric_summary():
     except Exception:
         pass
     try:
-        fabric_check = _load_json_file(_mr_path('summary', 'fabric-check-summary.json')) or {}
+        fabric_check = _analysis_file('summary', 'fabric-check') or {}
         if fabric_check:
             mismatch_bits = []
             # A check that compared nothing has no result, as on its page.
@@ -3985,8 +4047,8 @@ def _diff_snapshots(prev, cur):
     return changes
 
 
-# Problems that make no event in the timeline: summary file, its field, the
-# name of the count. Warnings come and go on a large fabric; for those only
+# Problems that make no event in the timeline, and those on Hardware, which
+# do: summary file, its field, the name of the count. Warnings come and go on a large fabric; for those only
 # "none" or "some" is compared, or a report would be written every hour.
 _PROBLEM_COUNTS = (
     ('hardware', 'critical', 'Hardware, critical devices'),
@@ -3996,6 +4058,8 @@ _PROBLEM_COUNTS = (
     ('duplicate', 'confirmed_mac_total', 'Duplicate MAC addresses'),
     ('evpn-mh', 'critical_es', 'EVPN Multihoming, critical segments'),
     ('evpn-mh', 'warning_es', 'EVPN Multihoming, segments with a warning'),
+    ('evpn-mh', 'mlag_critical', 'MLAG, broken pairs'),
+    ('evpn-mh', 'mlag_warning', 'MLAG, pairs with a warning'),
     ('routes', 'route_drops_24h', 'Route drops (24h)'),
     ('routes', 'vrfs_disappeared_24h', 'Disappeared VRFs (24h)'),
 )
@@ -4011,7 +4075,7 @@ def _problem_counts():
         summary = _load_json_file(_mr_path('summary', domain + '-summary.json'))
         value = summary.get(field) if isinstance(summary, dict) else None
         if isinstance(value, int):
-            counts[name] = some(value) if field.startswith('warning') else value
+            counts[name] = some(value) if 'warning' in field else value
     logs = _load_json_file(_mr_path('log_summary.json'))
     if isinstance(logs, dict) and isinstance(logs.get('totals'), dict):
         counts['Critical log messages'] = some(logs['totals'].get('critical'))

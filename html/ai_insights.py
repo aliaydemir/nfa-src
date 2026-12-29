@@ -71,6 +71,7 @@ SOURCE_LABELS = {
     "ber": "BER history",
     "flaps": "Link-flap history",
     "pfc_ecn": "PFC/ECN history",
+    "system": "Hardware, reboots and services",
     "config": "Configuration drift scan",
 }
 
@@ -1881,6 +1882,60 @@ def _extract_congestion(path: Path, start: float, now: float, max_age: int, dead
     return events.values(), result
 
 
+def _extract_system(path: Path, start: float, now: float, max_age: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """What the Timeline page shows of the switches themselves: a supply that
+    failed, a reboot, a restarted service, a switch that does not answer. What
+    more than two of them had within ten minutes is one event: the lines of a
+    deployment, or of a power cut, left no room for anything else."""
+    load_status, payload = _safe_read_json(path)
+    rows = payload.get("events") if payload is not None else None
+    if not isinstance(rows, list):
+        return [], _coverage("system", load_status if payload is None else "invalid", 0, 0, None, start)
+    groups: List[List[Any]] = []
+    newest: Dict[Tuple[str, ...], List[Any]] = {}
+    for row in sorted((row for row in rows if isinstance(row, Mapping) and _number(row.get("ts")) is not None),
+                      key=lambda row: _number(row["ts"])):
+        stamp, device, detail = _number(row["ts"]), str(row.get("device") or ""), str(row.get("detail") or "")
+        if not start <= stamp <= now + 300:
+            continue
+        if row.get("kind") == "config-deploy-failed":
+            detail = detail.partition(" (")[0]  # its reason quotes the configuration
+        # Switches that rebooted together are up for some minutes more or less
+        same = (str(row.get("kind")), str(row.get("severity")), str(row.get("object") or ""), re.sub(
+            r" \(uptime [^)]*\)", "", detail.replace(device, "each") if device else detail))
+        if same not in newest or stamp - newest[same][0][0] > 600:
+            newest[same] = []
+            groups.append([same, newest[same]])
+        newest[same].append((stamp, device, detail))
+    events = _EventAccumulator()
+    for (kind, severity, subject, each), found in groups:
+        names = sorted({device for _stamp, device, _detail in found})
+        if len(names) > 2:
+            found = [(found[0][0], "%d switches" % len(names),
+                      "%s (%s%s)" % (each, ", ".join(names[:8]), ", ..." if len(names) > 8 else ""))]
+        for stamp, device, detail in found:
+            events.add(_event(
+                timestamp=stamp,
+                category="hardware" if kind.startswith("hardware") else "system",
+                severity=severity,
+                device=device,
+                subject=subject,
+                summary=detail,
+                source="system",
+                timing="interval",
+            ))
+    latest = _number(payload.get("updated_at"))
+    result = _coverage("system", load_status, 1, events.total, latest, start, truncated=events.truncated)
+    if latest is None or now - latest > max_age:
+        result["status"] = "stale"
+        result["detail"] = "The last hardware collection is older than the freshness limit"
+    elif (_number(payload.get("dropped_through")) or 0) >= start:
+        result["status"] = "partial"
+        result["window_limited"] = True
+        result["detail"] = "Retained history begins after the requested window"
+    return events.values(), result
+
+
 def _extract_config(path: Path, start: float, now: float, max_age: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     load_status, payload = _safe_read_json(path)
     if payload is None:
@@ -2059,6 +2114,7 @@ def build_timeline(
         ("ber", _extract_ber, _ber_history_source(monitor, web)),
         ("flaps", _extract_flaps, _source_path(monitor, web, "flap_history.json")),
         ("pfc_ecn", _extract_congestion, _pfc_history_source(monitor, web)),
+        ("system", _extract_system, _source_path(monitor, web, "events/system.json")),
     ]
     # Only the sharded per-device histories honor the optional wall-clock
     # budget; the monolith sources are single bounded reads.

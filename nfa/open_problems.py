@@ -24,9 +24,10 @@ _RANK = {"warning": 1, "critical": 2}
 def changes(before, found, good, complete, unread=()):
     """The open problems of one switch after a sample, and what changed.
 
-    ``before`` and the result are {part: {"severity": ..., "absent": n}}, None
+    ``before`` and the result are {part: {"severity", "text", "absent"}}, None
     for a switch that is looked at for the first time: what is wrong with it
-    began at an unknown time. ``found`` is {part: (severity, text)}, ``good``
+    began at an unknown time. "severity" is the worst since it began, "now"
+    that of this sample. ``found`` is {part: (severity, text)}, ``good``
     the parts the sample shows to be all right, ``complete`` the kinds (the
     first word of a part) of which it lists every part, ``unread`` the parts
     it lists without a reading. Changes are (part, severity or "", text).
@@ -39,7 +40,7 @@ def changes(before, found, good, complete, unread=()):
             told = severity
             if not first:
                 changed.append((part, severity, text))
-        kept[part] = {"severity": told}
+        kept[part] = {"severity": told, "text": text, "now": severity}
     for part, was in (before or {}).items():
         if part in found:
             continue
@@ -50,7 +51,7 @@ def changes(before, found, good, complete, unread=()):
         if absent >= SAMPLES_WITHOUT_A_PART:
             changed.append((part, "", "is no longer reported"))
         else:
-            kept[part] = {**was, "absent": absent}
+            kept[part] = {**was, "absent": absent, "now": None}
     return kept, changed
 
 
@@ -72,8 +73,8 @@ def update(samples, expected_hosts, path=STATE_FILE):
     """
     hosts = _read(path)
     changed = {}
-    for host, sample in samples.items():
-        hosts[host], changed[host] = changes(hosts.get(host), *sample)
+    for host in {**hosts, **samples}:
+        hosts[host], changed[host] = changes(hosts.get(host), *samples.get(host, ({}, (), ())))
     expected = set(expected_hosts or ())
     if expected:
         hosts = {host: parts for host, parts in hosts.items() if host in expected}

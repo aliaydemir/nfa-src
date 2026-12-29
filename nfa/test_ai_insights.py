@@ -32,6 +32,7 @@ class AskAiInsightsTest(unittest.TestCase):
         self.monitor.mkdir()
 
     def write_monitor(self, name, value):
+        (self.monitor / name).parent.mkdir(exist_ok=True)
         (self.monitor / name).write_text(json.dumps(value), encoding="utf-8")
 
     def write_web(self, name, value):
@@ -1055,6 +1056,47 @@ class AskAiInsightsTest(unittest.TestCase):
         result = build_evidence(metadata, timeline=unusable, now=NOW)
         self.assertEqual(result["confidence"]["level"], "low")
 
+    def test_the_timeline_knows_what_happened_to_the_switches_themselves(self):
+        def timeline(**more):
+            self.write_monitor("events/system.json", {"updated_at": NOW - 60, "dropped_through": 0, "events": [
+                {"ts": NOW - 90000, "severity": "critical", "device": "leaf09", "object": "FAN1", "kind": "hardware-problem", "detail": "FAN1: bad"},
+                {"ts": NOW - 700, "severity": "critical", "device": "leaf01", "object": "PSU2", "kind": "hardware-problem", "detail": "PSU2: bad"},
+                {"ts": NOW - 600, "severity": "warning", "device": "leaf02", "object": "system", "kind": "device-reboot", "detail": "Device rebooted (uptime 5m)"},
+                {"severity": "critical"}, "damaged"], **more})
+            built = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW)
+            return built["events"], next(row for row in built["coverage"] if row["source"] == "system")
+        events, coverage = timeline()
+        self.assertEqual([(event["category"], event["severity"], event["device"], event["subject"], event["summary"]) for event in events], [
+            ("hardware", "critical", "leaf01", "PSU2", "PSU2: bad"),
+            ("system", "warning", "leaf02", "system", "Device rebooted (uptime 5m)")])
+        self.assertEqual((coverage["status"], coverage["events"]), ("ok", 2))
+        coverage = timeline(dropped_through=NOW - 800)[1]
+        self.assertEqual((coverage["status"], coverage["window_limited"]), ("partial", True))
+        self.assertEqual(timeline(updated_at=NOW - 7200)[1]["status"], "stale")
+        self.assertEqual(timeline(events=None)[1]["status"], "invalid")
+
+    def test_what_many_switches_had_at_once_leaves_room_for_the_rest(self):
+        def event(seconds, name, kind, detail, **more):
+            return {"ts": NOW - seconds, "severity": "info", "device": name, "object": "system", "kind": kind, "detail": detail, **more}
+        hosts = ["leaf%03d" % n for n in range(1, 301)]
+        self.write_monitor("events/system.json", {"updated_at": NOW - 60, "dropped_through": 0, "events": (
+            [event(5000, "leaf01", "hardware-problem", "PSU2: bad", object="PSU2", severity="critical")]
+            + [event(4000 - n / 10, host, "config-deploy", "Fabric Deploy 7: config applied") for n, host in enumerate(hosts)]
+            + [event(3500 + n, host, "device-reboot", "Device rebooted (uptime %dm); counter resets expected" % n) for n, host in enumerate(hosts[:9])]
+            + [event(3000, host, "device-silent", host + " does not answer: ping and SSH failed", severity="critical") for host in hosts[:3]]
+            + [event(2000 - n, host, "device-answers", host + " answers again") for n, host in enumerate(hosts[:2])]
+            + [event(200, "leaf009", "device-silent", "leaf009 does not answer: ping and SSH failed", severity="critical"),
+               event(100, "leaf009", "config-deploy-failed", "Fabric Deploy 8: failed ('hunter2' is too short)", severity="warning")])})
+        built = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW)
+        self.assertEqual([(row["device"], row["summary"]) for row in built["events"]], [
+            ("leaf01", "PSU2: bad"),
+            ("300 switches", "Fabric Deploy 7: config applied (leaf001, leaf002, leaf003, leaf004, leaf005, leaf006, leaf007, leaf008, ...)"),
+            ("9 switches", "Device rebooted; counter resets expected (leaf001, leaf002, leaf003, leaf004, leaf005, leaf006, leaf007, leaf008, ...)"),
+            ("3 switches", "each does not answer: ping and SSH failed (leaf001, leaf002, leaf003)"),
+            ("leaf001", "leaf001 answers again"), ("leaf002", "leaf002 answers again"),
+            ("leaf009", "leaf009 does not answer: ping and SSH failed"),
+            ("leaf009", "Fabric Deploy 8: failed")])  # its reason quotes the configuration
+
     def test_fully_healthy_fixture_reaches_high_confidence(self):
         quiet = {"down_count": 0, "critical_neighbors": 0}
         self.write_monitor("bgp_history.json", {
@@ -1102,6 +1144,7 @@ class AskAiInsightsTest(unittest.TestCase):
             ]}
         })
         self.write_monitor("log_summary.json", {"timestamp": NOW - 50})
+        self.write_monitor("events/system.json", {"updated_at": NOW - 60, "dropped_through": 0, "events": []})
         self.write_web("fabric-scan-cache.json", {
             "timestamp": (NOW - 95) * 1000,
             "pendingDevices": [],
@@ -1110,7 +1153,7 @@ class AskAiInsightsTest(unittest.TestCase):
             monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW
         )
         statuses = {row["source"]: row["status"] for row in timeline["coverage"]}
-        for source in ("bgp", "optical", "ber", "flaps", "pfc_ecn"):
+        for source in ("bgp", "optical", "ber", "flaps", "pfc_ecn", "system"):
             self.assertEqual(statuses[source], "ok", source)
         # The daily point-in-time scan stays visible as partial reference
         # data in coverage, but must not cap confidence.

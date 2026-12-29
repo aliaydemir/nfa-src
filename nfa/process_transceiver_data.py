@@ -141,7 +141,9 @@ def parse_transceiver_fw(filepath):
 
     try:
         with open(filepath, 'r') as f:
-            content = f.read()
+            # mlxlink of Cumulus 5.14 and 5.15 mixes colour codes into its
+            # answer (NVIDIA 4734395): no part of a version.
+            content = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', f.read())
     except Exception:
         return fw_versions, cable_byte130, 'failed', 'read_error'
 

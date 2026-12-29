@@ -66,6 +66,19 @@ def firmware(**cages):
         for cage, version in cages.items())
 
 
+class FirmwareVersionTests(unittest.TestCase):
+    def test_colour_codes_are_no_part_of_a_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "leaf-01_transceiver.txt"
+            for text in ("swp1|FW Version : 46.120.5012|Cable-Byte130: 0x03",
+                         "swp1|FW Version : 46.120.5012 \x1b[0m|Cable-Byte130: 0x03",
+                         "swp1|\x1b[1mFW Version\x1b[0m : \x1b[32m46.120.5012\x1b[0m|Cable-Byte130: \x1b[32m0x03\x1b[0m"):
+                with self.subTest(text=text):
+                    path.write_text(text + "\n")
+                    self.assertEqual(transceiver.parse_transceiver_fw(path),
+                                     ({"swp1": "46.120.5012"}, {"swp1": "0x03"}, "ok", ""))
+
+
 class FormFactorTests(unittest.TestCase):
     def test_a_400g_qsfp112_is_not_called_the_40g_qsfp_plus(self):
         names = {"0x0d (QSFP+)": "QSFP+", "0x11 (QSFP28)": "QSFP28",

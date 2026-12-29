@@ -3025,6 +3025,34 @@ Operators upgrading existing LLDPq history from 4.3.1 or earlier saw these chang
 - **Fabric check**: VLAN sub-interfaces are no longer part of the per-port
   data, so they drop out of the MTU distribution.
 
+### NFA 0.1.84 upgrade notes
+
+What the reports say differently after the first scan, on a network that has not changed:
+
+- **BER**: a port is graded by the share of its frames that had errors: a
+  warning from 1 in 1,000,000 on, critical from 1 in 10,000, both from 10
+  errored frames on. Before, it had to lose several frames in a hundred, so a
+  port with bad frames can be a warning for the first time. On Cumulus Linux
+  5.11 and earlier the bit error rate itself is read since 0.1.83. A port with
+  little traffic keeps its last grade for up to a day, so fewer ports are
+  **Not Graded**.
+- **Hardware**: a switch is a warning when its clock is not synchronized or
+  when `/` or `/var` is 90 % full, critical from 95 %. Where the switches
+  reach no time server, all of them are a warning until they do.
+- **Optical and PFC/ECN**: a switch with Cumulus Linux 5.11.0 to 5.11.4 is left
+  out, because reading a module there can stop the switch. Both pages and
+  **Transceivers** name it.
+- **Open Issues** on the dashboard is lower: a switch that does not answer is
+  one issue, a changed configuration none. An MLAG pair that is broken or has
+  a warning counts.
+- **Routes**: a VRF that lost all its BGP routes stays critical until some are
+  back, for a week at most.
+- **Alerts**: the same alert on more than five switches in one scan is one
+  message, and so is its end.
+- **Download CSV**: in a browser whose language writes a decimal comma the
+  files have semicolons and decimal commas. The CSV addresses for programs are
+  unchanged.
+
 ## [06] dependency management
 
 `install.sh` checks and installs nginx, fcgiwrap, ISC DHCP components and the

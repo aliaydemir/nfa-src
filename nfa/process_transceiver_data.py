@@ -85,6 +85,10 @@ def parse_optical_vendor_info(filepath):
                     m = re.search(r'\((.+?)\)', line)
                     if m:
                         identifier = m.group(1).split()[0]
+                        if 'Common Management Interface' in line:
+                            # "QSFP+ or later with ... (CMIS)": a 200G or 400G
+                            # module, not the 40G one that is called QSFP+.
+                            identifier = identifier.rstrip('+') + ' (CMIS)'
                     elif ':' in line:
                         identifier = line.split(':', 1)[1].strip()
                 elif line.startswith('Vendor name'):

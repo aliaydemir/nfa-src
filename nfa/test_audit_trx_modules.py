@@ -66,6 +66,19 @@ def firmware(**cages):
         for cage, version in cages.items())
 
 
+class FormFactorTests(unittest.TestCase):
+    def test_a_400g_qsfp112_is_not_called_the_40g_qsfp_plus(self):
+        names = {"0x0d (QSFP+)": "QSFP+", "0x11 (QSFP28)": "QSFP28",
+                 "0x1e (QSFP+ or later with Common Management Interface Specification (CMIS))": "QSFP (CMIS)",
+                 "0x19 (OSFP 8X Pluggable Transceiver)": "OSFP"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "leaf-01_optical.txt"
+            path.write_text("".join(block(f"swp{index}", f"S{index}").replace(
+                "0x19 (OSFP 8X Pluggable Transceiver)", text) for index, text in enumerate(names, 1)))
+            found = transceiver.parse_optical_vendor_info(str(path))
+        self.assertEqual([row["identifier"] for row in found.values()], list(names.values()))
+
+
 class InventoryCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -113,6 +113,7 @@ class LogAnalyzer:
             r'device or resource busy',        # Resource busy
             r'port-counter-transaction',       # Port counter transaction errors
             r'\bsysmonitor\b.*: free memory no longer ',  # good news that it files as critical
+            r'\bsmond\b.*: state changed from unknown to ok\s*$',  # every sensor, after each start
         ]
         
         # Patterns to completely ignore (not even counted as info)

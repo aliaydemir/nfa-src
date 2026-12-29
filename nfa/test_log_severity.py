@@ -200,6 +200,15 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             self.assertEqual(self.analyzer.categorize_log_line(
                 "Dec 29 04:29:30 leaf-01 smond[912]: " + message, "JOURNALCTL_PRIORITY_LOGS"), "critical")
 
+    def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
+        # smond files every change as a warning, and after a start each sensor "changes"
+        for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),
+                               ("PSU2: state changed from UNKNOWN to BAD", "warning"),
+                               ("PSU2: state changed from BAD to OK", "warning")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(
+                    "Dec 29 05:00:00 leaf01 smond[912]: " + text, "JOURNALCTL_WARNING_LOGS"), severity)
+
     def test_known_critical_patterns_still_classify(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(self.analyzer.categorize_log_line(line), "critical")

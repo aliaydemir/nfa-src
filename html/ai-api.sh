@@ -3598,8 +3598,9 @@ def _parse_suppress_command(text):
     rest = parts[1].strip()
     category = '*'
     head = rest.split(None, 1)
-    if len(head) == 2 and head[0].upper() in FINDING_CATEGORIES:
-        category = head[0].upper()
+    # "[BGP]", too: the usage line has the brackets, and as a pattern they match nothing.
+    if len(head) == 2 and head[0].strip('[]').upper() in FINDING_CATEGORIES:
+        category = head[0].strip('[]').upper()
         rest = head[1].strip()
     pattern = rest[:300]
     if not pattern:
@@ -5124,7 +5125,9 @@ def _record_provider_usage(provider, model, result):
 
 
 def _openai_compatible_url(provider, base_url, endpoint):
-    base_url = base_url.rstrip('/')
+    # The guide of a server names its whole address, which was then called
+    # ".../chat/completions/chat/completions".
+    base_url = re.sub(r'/(?:chat/completions|responses)$', '', base_url.rstrip('/'))
     if provider == 'nvidia' and base_url == 'https://inference-api.nvidia.com':
         base_url += '/v1'
     return base_url + '/' + endpoint
@@ -5682,7 +5685,14 @@ def call_llm_sync(
                     and model_deadline - time.monotonic() > 2
                 ):
                     transient_retried = True
-                    time.sleep(min(0.5, max(0, model_deadline - time.monotonic() - 1)))
+                    # A provider over its limit says when to come back. Half a
+                    # second is too soon for one that counts tokens a minute,
+                    # and the analysis sends two large prompts in a row.
+                    asked = str((getattr(error, 'headers', None) or {}).get('Retry-After') or '')
+                    wait = min(60, int(asked)) if asked.isdigit() else 0.5
+                    if wait > 5 and model_index + 1 < len(models):
+                        break  # the next model can answer now
+                    time.sleep(min(wait, max(0, model_deadline - time.monotonic() - 1)))
                     continue
                 break
     return {'ok': False, 'text': '', 'provider': AI_PROVIDER, 'model': AI_MODEL,

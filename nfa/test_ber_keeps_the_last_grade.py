@@ -56,10 +56,108 @@ class KeptGradeTests(AlertSiteTestCase):
         self.scan(0, 0)
         self.assertEqual(self.scan(10, 10_000_000, 50)[0], "WARNING")
         self.assertEqual([title for _severity, title, _message in self.alerts.delivered], ["BER Warning"])
+        # One in 200,000: neither 300 nor 2,000 clean frames say that it is over
         self.assertEqual(self.scan(20, 10_000_300, 50), ("WARNING", "insufficient_traffic", 10))
+        self.assertEqual(self.scan(30, 10_002_000, 50), ("WARNING", "analyzed", 10))
+        self.assertEqual(self.scan(40, 10_002_500, 50), ("WARNING", "insufficient_traffic", 10))
         self.assertEqual((self.alerts.delivered, self.alerts.get_alert_state(HOST, "ber_health")), ([], "WARNINGS"))
-        self.assertEqual(self.scan(30, 10_002_000, 50)[0], "EXCELLENT")
+        self.assertEqual(self.scan(50, 31_000_000, 50)[0], "EXCELLENT")
         self.assertEqual([title for _severity, title, _message in self.alerts.delivered], ["BER Recovered"])
+
+    def grades(self, *scans):
+        """The grade and the messages of each scan; ``scans`` are (new packets, new errors)."""
+        self.scan(0, 0)
+        packets = errors = 0
+        told = []
+        for n, (more, bad) in enumerate(scans, 1):
+            packets, errors = packets + more, errors + bad
+            status, _sample, graded_at = self.scan(10 * n, packets, errors)
+            told.append((status, graded_at, *(title for _severity, title, _message in self.alerts.delivered)))
+        return told
+
+    def test_a_port_at_the_limit_is_told_once(self):
+        # Ten errored frames in a sample are critical, nine alone were good again
+        told = self.grades((10_000, 10), (10_000, 9), (10_000, 12), (10_000, 0), (10_000, 8), (10_000, 1), *[(10_000, 0)] * 9)
+        self.assertEqual(told[0], ("CRITICAL", None, "BER Critical"))
+        self.assertEqual(told[1:7], [("CRITICAL", 10), ("CRITICAL", None), *[("CRITICAL", 30)] * 4])
+        # One in 834 were a hundred in 83,400 frames, and there were nine
+        self.assertEqual(told[7:], [("CRITICAL", 30)] * 4 + [("EXCELLENT", None, "BER Recovered")] + [("EXCELLENT", None)] * 3)
+        (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+        self.assertEqual(row["severity_reasons"], "")
+
+    def test_what_an_earlier_sample_says_is_told_as_such(self):
+        self.grades((10_000, 10), (10_000, 9))
+        (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+        self.assertEqual((row["severity_reasons"], row["delta_rx_errors"]), ("1 in 1,001 received frames with errors in an earlier sample", 9))
+        self.assertIn(f'<nfa-time at="{START + 10 * 60}" short>', self.page)
+
+    def test_many_errors_that_stop_end_at_the_next_scan(self):
+        self.assertEqual(self.grades((1_000_000, 500), (1_000_000, 0)), [("CRITICAL", None, "BER Critical"), ("EXCELLENT", None, "BER Recovered")])
+
+    def test_critical_is_a_warning_again_when_a_tenth_is_left(self):
+        told = self.grades((1_000_000, 120), (1_000_000, 90), (1_000_000, 11), (4_000_000, 20), (1_000_000, 90), (1_000_000, 110))
+        self.assertEqual([seen[:2] for seen in told], [
+            ("CRITICAL", None), ("CRITICAL", 10), ("WARNING", None), ("WARNING", None), ("WARNING", None), ("CRITICAL", None)])
+
+    def test_the_errors_from_before_a_repair_do_not_count_for_long(self):
+        # One in 834, then nearly as many for four hours; the new cable has none
+        told = self.grades((10_000, 12), *[(10_000, 9)] * 24, *[(10_000, 0)] * 18)
+        self.assertEqual({grade for grade, *_more in told[:25]}, {"CRITICAL"})
+        after = [grade for grade, *_more in told[25:]]
+        self.assertEqual(after, sorted(after))  # critical, then good for good
+        self.assertIn(after.index("EXCELLENT"), range(9, 18))
+
+    def test_one_sample_over_the_limit_is_critical_for_a_day_at_most(self):
+        grades = []
+        for hour in range(28):
+            errors = 30 * hour + (80 if hour >= 2 else 0)
+            grades.append(self.scan(60 * hour, 1_000_000 * hour, errors)[::2])
+        self.assertEqual(grades, [("UNKNOWN", None), ("WARNING", None), ("CRITICAL", None)] + [("CRITICAL", 120)] * 23 + [("WARNING", None)] * 2)
+
+    def test_errored_frames_do_not_make_a_critical_link_a_warning(self):
+        # The frames are a warning by an earlier sample, l1-show answers in every second scan
+        page = self.results / "ber-data" / f"{HOST}_l1_show.txt"
+        page.parent.mkdir(exist_ok=True)
+        for first, (reading, bad) in enumerate((("raw_ber_magnitude : -9", "raw_ber_magnitude : -5"), ("phy_symbol_errors : 0", "phy_symbol_errors : %d000"))):
+            start, frames, seen, told = 2000 * first, 11_000_000 * first, [], []
+            for n in range(8):
+                text = L1_SHOW.format(received=10 ** 9 * (n + 1)).replace(reading, (bad % (3 * n) if "%" in bad else bad) if n > 1 else reading)
+                page.write_text(text if n % 2 == 0 or n == 1 else "")
+                seen.append(self.scan(start + 10 * n, frames + 10_000_000 * min(n, 1) + 2_000 * n, 50 * first + (50 if n else 0))[::2])
+                told += [title for _severity, title, _message in self.alerts.delivered if title.startswith("BER")]
+            self.assertEqual(seen[1:], [("WARNING", None), ("CRITICAL", None), ("CRITICAL", start + 20), ("CRITICAL", None),
+                                        ("CRITICAL", start + 40), ("CRITICAL", None), ("CRITICAL", start + 60)], reading)
+            self.assertEqual(told, ["BER Warning", "BER Critical"])
+            # The AI insights read the grades of the history
+            history = json.loads((self.results / f"ber-history/{HOST}.json").read_text())["history"][f"{HOST}:swp1"]
+            self.assertEqual([record.get("status") or record["grade"] for record in history[-6:]], ["critical"] * 6)
+            self.scan(start + 100, frames + 10_016_000, 50 * first + 50)  # the link goes down
+            self.scan(start + 110, frames + 10_016_000, 50 * first + 50)
+
+    def test_a_damaged_fault_in_the_history_is_none(self):
+        shard = self.results / f"ber-history/{HOST}.json"
+        self.grades((10_000, 12), (10_000, 9))
+        for n, fault in enumerate((3, [], ["x"] * 6, *(["critical", side, share, START + 1200, 0, 0] for side, share in (
+                ("rx", 0), ("rx", "0.1"), ("rx", None), (["rx"], 0.1)))), 3):
+            whole = json.loads(shard.read_text())
+            for record in whole["history"][f"{HOST}:swp1"]:
+                record["frame_fault"] = fault
+            shard.write_text(json.dumps(whole))
+            self.assertEqual(self.scan(10 * n, 10_000 * n, 21 + n), ("GOOD", "analyzed", None), fault)
+
+    def test_the_other_direction_does_not_end_it(self):
+        with mock.patch("time.time", lambda: START):
+            self.collect_ber({"swp1": (0, 0, 0, 0)})
+        grades = []
+        for minute, counters in ((10, (10_000, 10 ** 7, 10, 0)), (20, (20_000, 2 * 10 ** 7, 10, 50)), (30, (3 * 10 ** 6, 3 * 10 ** 7, 10, 100))):
+            with mock.patch("time.time", lambda: START + 60 * minute):
+                self.collect_ber({"swp1": counters})
+            (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+            grades.append((row["status"], row["severity_reasons"]))
+        self.assertEqual(grades, [
+            ("CRITICAL", "1 in 1,001 received frames with errors"),
+            ("CRITICAL", "1 in 200,001 sent frames with errors; 1 in 1,001 received frames with errors in an earlier sample"),
+            ("WARNING", "1 in 200,001 sent frames with errors")])
 
     def test_a_clean_reading_of_the_link_does_not_clear_the_frames(self):
         # l1-show answers in every scan, the frames are graded in every third
@@ -74,7 +172,7 @@ class KeptGradeTests(AlertSiteTestCase):
                 self.assertEqual((status, graded_at), ("CRITICAL", None if sample == "analyzed" else (n // 3) * 30), n)
             if n % 3 == 1 and n > 3:
                 (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
-                self.assertEqual(row["severity_reasons"], "1 in 88 received frames with errors in the last complete sample")
+                self.assertEqual(row["severity_reasons"], "1 in 88 received frames with errors in an earlier sample")
         self.assertEqual(told, ["BER Critical"])
         history = json.loads((self.results / f"ber-history/{HOST}.json").read_text())["history"][f"{HOST}:swp1"]
         self.assertEqual({entry.get("status") for entry in history if entry["sample_status"] == "insufficient_traffic"}, {None, "good"})
@@ -90,6 +188,35 @@ class KeptGradeTests(AlertSiteTestCase):
             told += [title for _severity, title, _message in self.alerts.delivered if title.startswith("BER")]
             self.assertEqual(status, {0: "UNKNOWN", 1: "CRITICAL", 2: "CRITICAL"}.get(n, "GOOD"), n)
         self.assertEqual(told, ["BER Critical"])
+
+    def test_a_bit_error_rate_near_its_limit_is_told_once(self):
+        page = self.results / "ber-data" / f"{HOST}_l1_show.txt"
+        page.parent.mkdir(exist_ok=True)
+        # The limits are 1e-6 and 1e-5; in the fourth scan l1-show does not answer
+        rates = ("2e-9", "2e-6", "9e-7", "", "6e-7", "9e-6", "2e-5", "9e-6", "6e-6", "4e-6", "6e-7", "4e-7", "9e-7")
+        seen = []
+        for n, rate in enumerate(rates):
+            coefficient, _, magnitude = rate.partition("e-")
+            page.write_text(rate and L1_SHOW.format(received=10 ** 9 * (n + 1)).replace(
+                "raw_ber_magnitude : -9\n  raw_ber_coef : 2", f"raw_ber_magnitude : -{magnitude}\n  raw_ber_coef : {coefficient}"))
+            grade = self.scan(10 * n, 5000 * n)[0]
+            (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+            seen.append((rate, grade, row["severity_reasons"], *(
+                title for _severity, title, _message in self.alerts.delivered if title.startswith("BER"))))
+        self.assertEqual(seen, [
+            ("2e-9", "UNKNOWN", ""),
+            ("2e-6", "WARNING", "raw PHY BER 2.00e-06", "BER Warning"),
+            ("9e-7", "WARNING", "raw PHY BER 9.00e-07, not yet below half its limit"),
+            ("", "UNKNOWN", "Awaiting PHY measurement: raw BER"),
+            ("6e-7", "WARNING", "raw PHY BER 6.00e-07, not yet below half its limit"),
+            ("9e-6", "WARNING", "raw PHY BER 9.00e-06"),
+            ("2e-5", "CRITICAL", "raw PHY BER 2.00e-05", "BER Critical"),
+            ("9e-6", "CRITICAL", "raw PHY BER 9.00e-06, not yet below half its limit"),
+            ("6e-6", "CRITICAL", "raw PHY BER 6.00e-06, not yet below half its limit"),
+            ("4e-6", "WARNING", "raw PHY BER 4.00e-06", "BER Warning"),
+            ("6e-7", "WARNING", "raw PHY BER 6.00e-07, not yet below half its limit"),
+            ("4e-7", "GOOD", "", "BER Recovered"),
+            ("9e-7", "GOOD", "")])
 
     def test_the_time_is_that_of_the_reading(self):
         page = self.results / "ber-data" / f"{HOST}_l1_show.txt"
@@ -117,8 +244,18 @@ class KeptGradeTests(AlertSiteTestCase):
         self.assertEqual(self.scan(20, 5100, 15)[0], "CRITICAL")
         for minute in (30, 40):
             self.assertEqual(self.scan(minute, 5100, 15), ("UNKNOWN", "idle", None))
-        self.assertEqual(self.scan(50, 5200, 15)[0], "CRITICAL")
-        self.assertEqual(self.scan(60, 9_999_999, 15)[0], "WARNING")
+        # The link that comes back begins without the errors of before
+        self.assertEqual(self.scan(50, 5200, 15), ("UNKNOWN", "insufficient_traffic", None))
+        self.assertEqual(self.scan(60, 5300, 27)[0], "CRITICAL")
+        self.assertEqual(self.scan(70, 5300, 27)[0], "UNKNOWN")
+        self.assertEqual(self.scan(80, 9_999_999, 27)[0], "EXCELLENT")
+
+    def test_a_second_scan_at_once_forgets_no_errors(self):
+        self.scan(0, 0)
+        self.scan(10, 5000)
+        self.assertEqual(self.scan(20, 5100, 15)[0], "CRITICAL")
+        self.scan(20.1, 5100, 15)  # Run Analysis, before the next frame of a quiet port
+        self.assertEqual(self.scan(30, 5200, 15)[0], "CRITICAL")
 
     def test_errors_without_a_good_frame_are_not_covered_by_the_last_grade(self):
         self.scan(0, 0)
@@ -140,6 +277,12 @@ class KeptGradeTests(AlertSiteTestCase):
                     path = self.results / name
                     for file in path.glob("*") if path.is_dir() else [path]:
                         file.unlink()
+
+    def test_a_fault_of_the_frames_for_a_day_at_most(self):
+        self.scan(0, 0)
+        self.scan(10, 10_000_000, 50)
+        grades = [self.scan(minute, 10_000_000 + 2_000 * n, 50) for n, minute in enumerate((600, 1440, 1450, 1460), 1)]
+        self.assertEqual(grades, [("WARNING", "analyzed", 10)] * 2 + [("EXCELLENT", "analyzed", None)] * 2)
 
     def test_for_a_day_at_most(self):
         self.scan(0, 0)

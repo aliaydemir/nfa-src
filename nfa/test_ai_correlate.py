@@ -306,6 +306,17 @@ class StalenessAndValidityTest(FixtureCase):
             [item for item in anomalies if item["domain"] == "ber"], []
         )
 
+    def test_a_ber_grade_says_what_gave_it(self):
+        # The link itself reads well: the reason stands in the record
+        os.makedirs(os.path.join(self.mr_dir, "ber-history"))
+        write_json(self.mr_dir, "ber-history/leaf-01.json", {"current": {
+            "leaf-01:swp1": {"effective_grade": "critical", "effective_ber": 1e-15, "frame_error_share": 0,
+                             "severity_reasons": ["1 in 834 received frames with errors in an earlier sample"]},
+            "leaf-01:swp2": {"effective_grade": "critical", "effective_ber": 3e-11}}})
+        details = [item["detail"] for item in ai_correlate.collect_anomalies(self.mr_dir) if item["domain"] == "ber"]
+        self.assertEqual(details, ["BER grade critical; 1 in 834 received frames with errors in an earlier sample",
+                                   "BER grade critical; effective PHY BER 3e-11"])
+
 
 class ExpectedLinksTest(FixtureCase):
     def test_loads_links_next_to_monitor_results(self):

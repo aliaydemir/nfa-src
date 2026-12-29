@@ -143,6 +143,8 @@ class BERAnalyzer:
         "frame_error_warning_share": 1.0E-6,
         "frame_error_critical_share": 1.0E-4,
         "frame_error_min_count": 10,
+        # Errors that must have stayed away before a grade ends, see _frame_fault
+        "frame_error_end_count": 100,
         "raw_phy_ber_warning_threshold": 1.0E-6,
         "raw_phy_ber_critical_threshold": 1.0E-5,
         "effective_phy_ber_warning_threshold": 1.0E-12,
@@ -584,9 +586,11 @@ class BERAnalyzer:
         # record as effective_grade; already-slim reloaded records carry it
         # as status.
         combined_status = record.get("status") or record.get("effective_grade")
-        if record.get("kept_grade"):
-            slim["kept_grade"] = record["kept_grade"]
-        if combined_status and combined_status != slim["grade"] and not record.get("graded_at"):
+        for key in ("kept_grade", "frame_fault", "phy_grades"):
+            if record.get(key):
+                slim[key] = record[key]
+        if combined_status and combined_status != slim["grade"] and (
+                slim["sample_status"] == "analyzed" or not record.get("graded_at")):
             slim["status"] = combined_status
         if record.get("problem"):
             slim["problem"] = record["problem"]
@@ -1055,6 +1059,13 @@ class BERAnalyzer:
             baseline_rx_dropped, baseline_tx_dropped,
         ])
         baseline['last_seen'] = seen_totals
+        last_read = (self.ber_history.get(port_key) or [{}])[-1].get('timestamp') or 0
+        if (counters_static and total_delta_packets < self.config["min_packets_for_analysis"]
+                and current_time - last_read >= 60):
+            # The link is down; one that is up has a frame in a minute. The
+            # errors of the unfinished sample are not those of the link, or
+            # of the cable, that comes back.
+            baseline['rx_errors'], baseline['tx_errors'] = current_rx_errors, current_tx_errors
 
         remember(
             delta_rx_errors, delta_tx_errors,
@@ -1173,6 +1184,20 @@ class BERAnalyzer:
         """Compatibility alias for the service-impacting effective BER grade."""
         return self.get_effective_phy_ber_grade(ber_value)
     
+    def _phy_ber(self, name, measure, value, before) -> tuple:
+        """(grade, reason) of a bit error rate read by l1-show.
+
+        A grade over a limit stays until the rate is below half of it, as on the
+        Timeline: a port near a limit changed its grade with every reading.
+        """
+        rank = self._grade_priority
+        own, near = measure(value).value, measure(2 * value).value
+        grade = max(own, min(before, near, key=rank), key=rank) if before else own
+        if rank(grade) < rank(BERGrade.WARNING.value):
+            return grade, None
+        return grade, f"{name} PHY BER {value:.2e}" + (
+            ", not yet below half its limit" if rank(own) < rank(grade) else "")
+
     def get_ber_trend(self, port_name: str) -> Dict[str, Any]:
         """Analyze BER trend for a port"""
         if port_name not in self.ber_history or len(self.ber_history[port_name]) < self.config["trend_analysis_points"]:
@@ -1313,16 +1338,64 @@ class BERAnalyzer:
         """
         kept = previous.get("kept_grade")
         if previous.get("sample_status", "analyzed") == "analyzed":
-            frames, share = previous.get("grade"), previous.get("frame_error_share")
-            kept = [previous.get("status") or previous.get("effective_grade") or frames, previous.get("timestamp"), frames,
-                    f"{one_in(share, previous.get('frame_error_side'))} with errors"
+            frames, at = previous.get("grade"), previous.get("timestamp")
+            status = previous.get("status") or previous.get("effective_grade") or frames
+            share, side, since = previous.get("frame_error_share"), previous.get("frame_error_side"), at
+            fault = self._fault_of(previous, at)
+            if fault:
+                _grade, side, share, since, *_counts = fault
+            kept = [status, at, frames, f"{one_in(share, side)} with errors"
                     if share and frames in (BERGrade.WARNING.value, BERGrade.CRITICAL.value) else None,
-                    previous.get("timestamp")]
+                    since if status == frames else at]
         try:
             fresh = 0 <= float(now) - float(kept[1]) < self.config["history_retention_hours"] * 3600
         except (TypeError, ValueError, IndexError):
             return None
         return kept if fresh and len(kept) == 5 and self._grade_priority(kept[0]) >= 0 else None
+
+    def _fault_of(self, record, now) -> Optional[list]:
+        """The frame_fault of a record; None without one, a day later, or when it is damaged."""
+        try:
+            grade, side, share, since, packets, errors = record["frame_fault"]
+            if (grade in (BERGrade.WARNING.value, BERGrade.CRITICAL.value) and side in ("rx", "tx")
+                    and self.config["frame_error_warning_share"] <= share < 1
+                    and 0 <= packets < 1e18 and 0 <= errors < 1e18
+                    and 0 <= now - since < self.config["history_retention_hours"] * 3600):
+                return [grade, side, share, since, packets, errors]
+        except (KeyError, TypeError, ValueError):
+            pass
+        return None
+
+    def _frame_fault(self, prior, stats, share, side, grade) -> Optional[list]:
+        """[grade, direction, share, time, packets, errors] of the frame errors a port is graded by.
+
+        Ten errors in one sample and nine in the next were a port that is
+        critical and good again with every collection. A grade stays until the
+        errors have fallen to a tenth, seen over as many packets as would have
+        had a hundred of them, or for a day. ``prior`` is the record of the
+        sample before, ``grade`` that of this sample alone. The packets and
+        errors are those of the complete samples since; after each hundred
+        that would have come they are counted anew, or the errors from before
+        a repair would keep the grade for hours.
+        """
+        now, enough = stats.get("timestamp"), self.config["frame_error_end_count"]
+        fault = self._fault_of(prior, now)
+        if fault:
+            _grade, direction, was, _since, packets, errors = fault
+            if (stats.get("sample_status", "analyzed") == "analyzed"
+                    and stats.get(f"delta_{direction}_packets")):
+                packets += stats[f"delta_{direction}_packets"]
+                errors += stats.get(f"delta_{direction}_errors") or 0
+            expected = round(was / (1 - was) * packets)
+            if expected >= enough and expected >= 10 * errors:
+                fault = None
+            else:
+                fault[4:] = [0, 0] if expected >= enough else [packets, errors]
+        rank = self._grade_priority
+        if (rank(grade) >= rank(BERGrade.WARNING.value)
+                and (not fault or rank(grade) >= rank(fault[0]))):
+            return [grade, side, share, now, 0, 0]
+        return fault
 
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
@@ -1361,8 +1434,12 @@ class BERAnalyzer:
                 + stats.get('delta_tx_errors', 0)
             ) > 0
         )
-        if ((sample_status == 'analyzed' or low_sample_with_errors)
-                and frame_share is not None):
+        prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
+                      if entry is not stats and isinstance(entry, dict)), {})
+        frames_graded = (sample_status == 'analyzed' or low_sample_with_errors) and frame_share is not None
+        fault = self._frame_fault(prior, stats, frame_share, frame_side,
+                                  observed_frame_grade if frames_graded else None)
+        if frames_graded:
             is_actionable = (
                 self._grade_priority(observed_frame_grade)
                 >= self._grade_priority(BERGrade.WARNING.value)
@@ -1384,6 +1461,11 @@ class BERAnalyzer:
                 )
         else:
             frame_grade = BERGrade.UNKNOWN.value
+        if (fault and sample_status == 'analyzed'
+                and self._grade_priority(fault[0]) > self._grade_priority(frame_grade)):
+            frame_grade = stats['grade'] = fault[0]
+            grades.append(frame_grade)
+            reasons.append(f"{one_in(fault[2], fault[1])} with errors in an earlier sample")
 
         # The PHY BER ratios (raw/effective) and the symbol counter describe the
         # physical link, not the traffic on it. A live PHY keeps advancing its
@@ -1444,19 +1526,21 @@ class BERAnalyzer:
             link_active = (isinstance(raw_ber, (int, float))
                            or isinstance(effective_ber, (int, float)))
 
+        last_phy = prior.get("phy_grades")
+        last_phy = {label: grade for label, grade in last_phy.items()
+                    if isinstance(grade, str)} if isinstance(last_phy, dict) else {}
         raw_grade = BERGrade.UNKNOWN.value
         if link_active and isinstance(raw_ber, (int, float)):
-            raw_grade = self.get_raw_phy_ber_grade(raw_ber).value
+            raw_grade, reason = self._phy_ber("raw", self.get_raw_phy_ber_grade, raw_ber, last_phy.get("raw BER"))
             grades.append(raw_grade)
-            if self._grade_priority(raw_grade) >= self._grade_priority(BERGrade.WARNING.value):
-                reasons.append(f"raw PHY BER {raw_ber:.2e}")
+            reasons += [reason] if reason else []
 
         effective_grade = BERGrade.UNKNOWN.value
         if link_active and isinstance(effective_ber, (int, float)):
-            effective_grade = self.get_effective_phy_ber_grade(effective_ber).value
+            effective_grade, reason = self._phy_ber(
+                "effective", self.get_effective_phy_ber_grade, effective_ber, last_phy.get("effective BER"))
             grades.append(effective_grade)
-            if self._grade_priority(effective_grade) >= self._grade_priority(BERGrade.WARNING.value):
-                reasons.append(f"effective PHY BER {effective_ber:.2e}")
+            reasons += [reason] if reason else []
 
         symbol_grade = BERGrade.UNKNOWN.value
         if link_active and isinstance(symbol_delta, int):
@@ -1507,24 +1591,30 @@ class BERAnalyzer:
             sample_status = 'idle'
             stats['sample_status'] = sample_status
 
-        prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
-                      if entry is not stats and isinstance(entry, dict)), {})
         # Until its next sample is complete a port keeps the last grade. Where
         # l1-show measured the link now, only the frames are graded from then:
         # without them a port with errors was clean in every partial sample.
         kept = graded_at = None
         if sample_status == 'insufficient_traffic' and not silent:
             kept = self._kept_grade(prior, stats.get("timestamp"))
+            if kept and prior.get("frame_fault") and not self._fault_of(prior, stats.get("timestamp")):
+                # The day of the frames is over; what the link said stays
+                kept = [kept[0], kept[1], None, None, kept[4]] if kept[0] != kept[2] else None
         if kept:
-            before, read_at = (kept[2], kept[1]) if grades else (kept[0], kept[4])
+            before, read_at = (kept[2], fault[3] if fault else kept[1]) if grades else (kept[0], kept[4])
             if self._grade_priority(before) > self._grade_priority(status):
                 status, graded_at = before, read_at
             if kept[3]:
-                reasons.append(f"{kept[3]} in the last complete sample")
+                reasons.append(f"{kept[3]} in an earlier sample")
             if grades:
                 # The link was measured since: its older reading does not come
                 # back with the next sample in which l1-show does not answer
                 kept = [status, *kept[1:4], graded_at or stats.get("timestamp")]
+        elif silent and sample_status != 'analyzed' or sample_status in ('baseline', 'counter_reset'):
+            fault = None
+        elif (fault and status == fault[0]
+                and status not in (observed_frame_grade, raw_grade, effective_grade, symbol_grade)):
+            graded_at = fault[3]
 
         if frame_share is None and error_delta:
             reasons.append("Interface errors without measurable traffic in the affected direction")
@@ -1559,10 +1649,20 @@ class BERAnalyzer:
         if faults or missing:
             stats["pending_phy"] = faults + missing
             stats["pending_phy_since"] = fault_times
+        # Of a reading that is missing in this scan the last grade still counts
+        stats["phy_grades"] = {} if sample_status == 'idle' else {
+            label: grade if label in faults else last_phy.get(label)
+            for label, grade in (("raw BER", raw_grade), ("effective BER", effective_grade),
+                                 ("symbol errors", symbol_grade))
+            if label in faults or label in missing}
         if missing and sample_status != 'idle':
             reasons.append("Awaiting PHY measurement: " + ", ".join(missing))
             if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
                 status = BERGrade.UNKNOWN.value
+            for label in missing:
+                # Errored frames do not turn a critical link into a warning
+                if last_phy.get(label) == BERGrade.CRITICAL.value and status == BERGrade.WARNING.value:
+                    status, graded_at = last_phy[label], fault_times[label]
 
         # Persist the L1 snapshot on the current history record so the next run
         # can calculate a real symbol counter delta.
@@ -1575,6 +1675,7 @@ class BERAnalyzer:
             'symbol_error_delta': symbol_delta,
             'effective_grade': status,
             'kept_grade': kept,
+            'frame_fault': fault,
             'graded_at': graded_at if status != BERGrade.UNKNOWN.value else None,
             'severity_reasons': reasons,
             'calculated_grades': [frame_grade, raw_grade, effective_grade, symbol_grade],
@@ -2342,7 +2443,8 @@ class BERAnalyzer:
             badge_label = 'IDLE' if is_idle else status
             graded_at = port_info.get('graded_at')
             graded_html = (
-                f' <small title="Grade of the last complete sample. The new one is not complete yet.">'
+                f' <small title="Grade of an earlier sample: the new one is not complete yet, '
+                f'or its errors have not fallen to a tenth.">'
                 f'{local_time(graded_at, short=True)}</small>' if graded_at else '')
             # The column filter lists the grade without the time
             status_filter = f' data-filter="{status}"' if graded_at else ''
@@ -2533,9 +2635,9 @@ class BERAnalyzer:
                 </thead>
                 <tbody>
                     <tr><td>Excellent</td><td>Zero new errors</td><td>No new error events in the sample</td></tr>
-                    <tr><td>Frame Errors</td><td>Warning from {one_in(self.config['frame_error_warning_share'])}; Critical from {one_in(self.config['frame_error_critical_share'])}</td><td>Errored frames among all frames of one direction, when there are at least {self.config['frame_error_min_count']} of them in the sample</td></tr>
-                    <tr><td>Raw PHY BER (pre-FEC)</td><td>Warning &ge; {self.config['raw_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['raw_phy_ber_critical_threshold']:.0e}</td><td>Physical-link quality before FEC correction</td></tr>
-                    <tr><td>Effective PHY BER (post-FEC)</td><td>Warning &ge; {self.config['effective_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['effective_phy_ber_critical_threshold']:.0e}</td><td>Configured by notifications.yaml network.ber_error_rate (critical is 10×)</td></tr>
+                    <tr><td>Frame Errors</td><td>Warning from {one_in(self.config['frame_error_warning_share'])}; Critical from {one_in(self.config['frame_error_critical_share'])}</td><td>Errored frames among all frames of one direction, when there are at least {self.config['frame_error_min_count']} of them in the sample; the grade stays until a tenth of the errors is left</td></tr>
+                    <tr><td>Raw PHY BER (pre-FEC)</td><td>Warning &ge; {self.config['raw_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['raw_phy_ber_critical_threshold']:.0e}</td><td>Physical-link quality before FEC correction; a grade ends below half its limit</td></tr>
+                    <tr><td>Effective PHY BER (post-FEC)</td><td>Warning &ge; {self.config['effective_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['effective_phy_ber_critical_threshold']:.0e}</td><td>Configured by notifications.yaml network.ber_error_rate (critical is 10×); a grade ends below half its limit</td></tr>
                     <tr><td>PHY Symbol Δ</td><td>Warning &ge; {self.config['symbol_error_warning_delta']:,}; Critical &ge; {self.config['symbol_error_critical_delta']:,} per ten minutes</td><td>New symbol errors since the previous L1 sample; a sample longer than ten minutes is Critical by its rate</td></tr>
                     <tr><td>Analysis Method</td><td>Worst RX/TX direction</td><td>Counted from the interface counters; this is not a physical BER</td></tr>
                 </tbody>
@@ -2550,7 +2652,7 @@ class BERAnalyzer:
         </div>
         <div class="section-content" style="font-size: 13px; color: #888;">
             <ul style="margin-left: 20px; line-height: 1.8;">
-                <li><strong style="color: #d4d4d4;">Frame Errors</strong>: How many of the frames of the worse direction had errors, from the counters of the interface (<code>/proc/net/dev</code>). A switch passes a frame on before it has read its end, so an errored frame can also come from the switch before this one: then the ports behind it count errors too.</li>
+                <li><strong style="color: #d4d4d4;">Frame Errors</strong>: How many of the frames of the worse direction had errors, from the counters of the interface (<code>/proc/net/dev</code>). A switch passes a frame on before it has read its end, so an errored frame can also come from the switch before this one: then the ports behind it count errors too. A Warning or Critical grade stays, with the time of its sample beside it, until the errors have fallen to a tenth, over as many frames as would have had {self.config['frame_error_end_count']} of them, or for a day.</li>
                 <li><strong style="color: #d4d4d4;">Physical BER</strong>: Physical layer bit error rate from l1-show/PCS layer. Shows actual fiber and optics health including FEC-corrected errors.</li>
                 <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^-effective_ber_magnitude</code>, both without their sign: up to Cumulus Linux 5.11 the coefficient has it, since 5.12 the magnitude). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
                 <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline. Any new symbol error is a Warning. Critical is judged by the delta's rate per ten minutes when the previous sample is older than that, so a long gap between two collections does not make a slow count Critical.</li>

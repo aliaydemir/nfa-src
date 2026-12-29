@@ -62,7 +62,7 @@ class BerEvidenceTests(AlertSiteTestCase):
         row = self.shard()["current"][f"{HOST}:swp1"]
         self.assertEqual(row["delta_rx_errors"], 200000)
         self.assertIsNone(row["ber_value"])
-        self.assertEqual(row["effective_grade"], "unknown")
+        self.assertEqual(row["effective_grade"], "critical")  # that of the sample before
         self.assertFalse(self.immediate().delivered)
         self.assertEqual(self.checker().get_alert_state(HOST, "ber_health"), "CRITICAL")
         self.collect_ber({"swp1": (2 * BUSY, 3 * BUSY, 400000, 0)})

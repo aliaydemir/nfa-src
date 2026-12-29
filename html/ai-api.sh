@@ -4252,7 +4252,7 @@ def build_ber_context(hosts=None, max_chars=16000):
     header = (
         "INTERFACE FRAME ERRORS / PHY BER "
         "(host:port: frameErrorShare frameGrade rawBER effectiveBER grade "
-        "rxErr txErr totalPkt dRxErr dTxErr):"
+        "rxErr txErr totalPkt dRxErr dTxErr, and why it is graded so):"
     )
     _SEVERITY_ORDER = {'critical': 0, 'warning': 1, 'good': 2, 'excellent': 3, 'unknown': 4}
     def _severity_key(item):
@@ -4282,6 +4282,8 @@ def build_ber_context(hosts=None, max_chars=16000):
                 f"rxErr={v.get('rx_errors','')} txErr={v.get('tx_errors','')} "
                 f"totalPkt={v.get('total_packets','')} dRxErr={delta_rx or 0} "
                 f"dTxErr={delta_tx or 0}")
+        if v.get('severity_reasons'):
+            line += " reason=" + '; '.join(map(str, v['severity_reasons']))
         if budget - len(line) - 1 < 0:
             lines.append("  ... (truncated — remaining ports omitted)")
             break
@@ -4851,7 +4853,8 @@ rx_dBm / tx_dBm (light levels), temp_C, voltage, bias_mA, link margin, health.
 
 ## INTERFACE FRAME ERRORS / PHY BER (per host:port, when present)
 frameErrorShare is the share of errored frames in the worse direction (0.005 = 1 in 200;
-warning from 1 in 1,000,000, critical from 1 in 10,000, both from 10 errored frames on); it is
+warning from 1 in 1,000,000, critical from 1 in 10,000, both from 10 errored frames on, and
+kept until the errors have fallen to a tenth: reason= then names an earlier sample); it is
 NOT physical BER. raw_ber is pre-FEC PHY BER and effective_ber is post-FEC PHY BER. grade combines available signals; rxErr/txErr and dErr are interface counters.
 - Rising dErr / poor grade can indicate an optic/cable/connector issue; cross-check
   raw/effective BER, OPTICAL, and flap evidence before inferring physical degradation.

@@ -51,13 +51,16 @@ class AskAiApiContractTest(unittest.TestCase):
         ns = load_symbols("_load_json_file", "_load_ber_current_stats", "build_ber_context")
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "leaf-01.json").write_text(json.dumps({"current": {
-                "leaf-01:swp1": {"grade": "excellent", "effective_grade": "critical", "raw_ber": 3e-5},
+                "leaf-01:swp1": {"grade": "excellent", "effective_grade": "critical", "raw_ber": 3e-5,
+                                 "severity_reasons": ["raw PHY BER 3.00e-05", "1 in 834 received frames with errors in an earlier sample"]},
                 "leaf-01:swp2": {"grade": "excellent", "effective_grade": "excellent"},
                 "leaf-01:swp3": {"grade": "unknown", "effective_grade": "good", "sample_status": "insufficient_traffic"}}}))
             ns.update(os=os, _mr_path=lambda *parts: folder, _capped_shard_filter=lambda hosts, name: (hosts, ""))
             lines = ns["build_ber_context"]().splitlines()[1:]
         self.assertEqual([(line.split(":")[1], line.split(" grade=")[1].split()[0]) for line in lines],
                          [("swp1", "critical"), ("swp3", "good"), ("swp2", "excellent")])
+        self.assertTrue(lines[0].endswith(" reason=raw PHY BER 3.00e-05; 1 in 834 received frames with errors in an earlier sample"), lines[0])
+        self.assertNotIn("reason=", lines[1])
 
     def test_current_pipeline_with_unavailable_devices_is_reportable(self):
         ns = load_symbols(

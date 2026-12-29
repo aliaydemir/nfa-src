@@ -387,7 +387,10 @@ class BerRecoveryWordingTests(AlertSiteTestCase):
         self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 50, 0)})
         self.assertEqual(
             [title for _, title, _ in self.immediate().delivered], ["BER Warning"])
+        # Over as many frames as would have had 100 errors there was none
         self.collect_ber({"swp1": (3 * BUSY, 3 * BUSY, 50, 0)})
+        self.assertEqual(self.immediate().delivered, [])
+        self.collect_ber({"swp1": (4 * BUSY, 4 * BUSY, 50, 0)})
         graded = self.immediate()
         self.assertEqual(graded.delivered, [(
             "RECOVERED", "BER Recovered", "Processed BER analysis is healthy",

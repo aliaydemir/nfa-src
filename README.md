@@ -210,7 +210,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   Active optical cables are monitored like transceivers; copper cables and
   copper SFPs are not listed (see [Optical port states](#optical-port-states))
 - **link flap detection**: carrier transitions on every physical switch port (`swpN` and breakout sub-ports `swpNsM`), with time-windowed flap counts (1h / 12h / 24h). VLAN sub-interfaces (`swp6.100`) are not counted: they copy the carrier state of their parent port, so the parent's row already covers them. A port that no longer exists on a switch (breakout change) leaves the page, the export and the stored history only when a second complete carrier collection from that switch does not list it either; if the same name returns later (split, then merge) it starts from a new baseline, without its earlier counter and flap history. One short listing (switchd restarting, a breakout being applied) removes nothing, and neither does a collection that reports an inventory error or a malformed row.
-- **Link error / BER**: the share of errored frames in the worse direction from interface counters (`1 in 200 frames`: a warning from 1 in 1,000,000, critical from 1 in 10,000, both only with at least 10 errored frames in the sample), plus separately graded raw/effective PHY BER and PHY symbol-error deltas. Any new PHY symbol error is a warning; critical is 1,000 or more in ten minutes, so the count of a longer gap between two collections is judged by its rate. Only physical ports are analysed: `swpN` and breakout `swpNsM` (and non-Cumulus NIC names such as `eth1`); a VLAN sub-interface such as `swp6.100` is never a BER row. A port without new packets, errors or drops since the previous collection, and whose L1 data shows no live link, is listed as `IDLE` under **Not Graded** and is not counted as awaiting a traffic sample: it is unused or its link is down, also when it went down in the middle of a sample. A grade needs 1,000 packets. Until they have passed, a port keeps the grade of its last complete sample with the time of that sample beside it, for a day at most; a port without one, also after its link was down or its counters were reset, stays `UNKNOWN`. When a port leaves a switch (breakout split, merge back, rename), its BER baseline and history are dropped after the next complete interface-counter collection of that switch that still lists a physical port, so a re-created port starts with a fresh baseline; a collection without any physical port (switchd stopped) drops nothing. A frame-counter reset also restarts the PHY symbol-error comparison.
+- **Link error / BER**: the share of errored frames in the worse direction from interface counters (`1 in 200 frames`: a warning from 1 in 1,000,000, critical from 1 in 10,000, both only with at least 10 errored frames in the sample), plus separately graded raw/effective PHY BER and PHY symbol-error deltas. A grade that the frames gave stays, with the time of its sample beside it, until the errors have fallen to a tenth, seen over as many frames as would have had 100 of them, for a day at most. The grade of a bit error rate ends below half its limit. Without that a port near a limit would be critical and good again with every collection. Any new PHY symbol error is a warning; critical is 1,000 or more in ten minutes, so the count of a longer gap between two collections is judged by its rate. Only physical ports are analysed: `swpN` and breakout `swpNsM` (and non-Cumulus NIC names such as `eth1`); a VLAN sub-interface such as `swp6.100` is never a BER row. A port without new packets, errors or drops since the previous collection, and whose L1 data shows no live link, is listed as `IDLE` under **Not Graded** and is not counted as awaiting a traffic sample: it is unused or its link is down, also when it went down in the middle of a sample. A grade needs 1,000 packets. Until they have passed, a port keeps the grade of its last complete sample with the time of that sample beside it, for a day at most; a port without one, also after its link was down or its counters were reset, stays `UNKNOWN`. When a port leaves a switch (breakout split, merge back, rename), its BER baseline and history are dropped after the next complete interface-counter collection of that switch that still lists a physical port, so a re-created port starts with a fresh baseline; a collection without any physical port (switchd stopped) drops nothing. A frame-counter reset also restarts the PHY symbol-error comparison.
 - **PFC/ECN**: telemetry-free per-port analysis of traffic-class 3 ECN
   marks, transmitted frames, unicast-buffer/WRED discards, and
   switch-priority 3 RX/TX pause frames. The first usable sample establishes a
@@ -1182,8 +1182,8 @@ The complete version-1 registry is:
   `frame_error_share` is the share of errored frames in the worse direction
   (`0.005` is 1 in 200) and is what the port is graded by;
   `frame_error_density` is the same count per bit. `graded_at` is the time of
-  the last complete sample when `status` comes from that and not from the
-  current one. `sample_status` is `analyzed`, `baseline`,
+  the earlier sample when `status` comes from that and not from the current
+  one. `sample_status` is `analyzed`, `baseline`,
   `counter_reset`, `insufficient_traffic` or `idle` (no new packets, errors
   or drops since the previous collection: an unused or down port; its
   `status` stays `UNKNOWN`). The BER `counts` object carries `unknown` (all
@@ -3032,10 +3032,12 @@ What the reports say differently after the first scan, on a network that has not
 
 - **BER**: a port is graded by the share of its frames that had errors: a
   warning from 1 in 1,000,000 on, critical from 1 in 10,000, both from 10
-  errored frames on. Before, it had to lose several frames in a hundred, so a
-  port with bad frames can be a warning for the first time. On Cumulus Linux
-  5.11 and earlier the bit error rate itself is read since 0.1.83. A port with
-  little traffic keeps its last grade for up to a day, so fewer ports are
+  errored frames on. Before, a port had to lose several frames in a hundred, so
+  one with bad frames can be a warning for the first time. On Cumulus Linux
+  5.11 and earlier the bit error rate itself is read since 0.1.83. A port near
+  a limit no longer changes with every scan: its grade stays until a tenth of
+  the errored frames is left, or the bit error rate is below half its limit. A port
+  with little traffic keeps its last grade for up to a day, so fewer ports are
   **Not Graded**.
 - **Hardware**: a switch is a warning when its clock is not synchronized or
   when `/` or `/var` is 90 % full, critical from 95 %. Where the switches

@@ -419,7 +419,10 @@ def _collect_ber(mr_dir, now=None):
         effective = _number(record.get("effective_ber"))
         raw = _number(record.get("raw_ber"))
         share = _number(record.get("frame_error_share"))
-        if effective is not None:
+        reasons = record.get("severity_reasons")
+        if isinstance(reasons, list) and reasons:
+            detail += "; " + "; ".join(map(str, reasons))
+        elif effective is not None:
             detail += "; effective PHY BER %.3g" % effective
         elif raw is not None:
             detail += "; raw PHY BER %.3g" % raw

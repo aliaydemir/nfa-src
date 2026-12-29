@@ -11204,7 +11204,7 @@ try:
 
         return {
             'device': hostname,
-            'vrf': vrf_name,
+            'vrf': str(vrf_name),  # a VRF named 100 is a number in YAML
             'bgp_profile': profile_name,
             'peer_group': ext_pg['pg_name'],
             'source': source,

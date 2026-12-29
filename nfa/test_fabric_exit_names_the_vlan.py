@@ -111,6 +111,13 @@ class VlanPeerTests(unittest.TestCase):
             self.assertEqual([row["interface"] for row in answer["peers"]], [""])
             self.assertEqual(answer["warning"], "Some inventory files could not be parsed: vlan_profiles.yaml")
 
+    def test_a_vrf_whose_name_is_a_number_stands_beside_the_others(self):
+        self.write("host_vars/border-01", textwrap.dedent(HOST))
+        self.write("host_vars/border-02", textwrap.dedent(HOST).replace("vrfs:\n", "vrfs:\n  100:\n    bgp: {bgp_profile: EXIT}\n"))
+        answer = run_action(LIST_EXTERNAL_PEERS_BODY, {}, self.root)
+        self.assertEqual([(row["device"], row["vrf"]) for row in answer["peers"]],
+                         [("border-01", "red"), ("border-02", "100"), ("border-02", "red")])
+
     def test_one_odd_host_file_does_not_empty_the_page(self):
         for odd in ("[FW, {name: FW}, [FW]]", "{FW: 1}"):
             self.assertIn(self.row(f"vlan_templates: {odd}\n")[0], ("vlan2002", ""))

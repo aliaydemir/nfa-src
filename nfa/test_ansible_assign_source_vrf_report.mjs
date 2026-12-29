@@ -500,7 +500,7 @@ test('hundreds of devices go in requests of fifty, and the button says how far i
 });
 
 test('switches that found the project locked are sent again, and not for ever', async () => {
-    for (const [locked, has] of [[3, 3], [99, 1]]) {
+    for (const [locked, has] of [[99, 3], [Infinity, 1]]) {
         const p = open(() => added, ['leaf-1']);
         p.state.locked = locked;
         p.run('setTimeout = done => done()');

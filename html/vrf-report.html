@@ -1615,7 +1615,8 @@
                         body: JSON.stringify(request)
                     });
                     const answer = await resp.json();
-                    if (answer.locked && waited++ < 15) {    // somebody else saves, nothing was done: the same fifty again
+                    if (answer.locked && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
+                        btn.textContent = `Waiting for another job, ${start} of ${toAdd.length} done...`;
                         await new Promise(done => setTimeout(done, 2000));
                         start -= 50;
                         continue;

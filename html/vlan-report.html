@@ -1944,7 +1944,8 @@
                         body: JSON.stringify({ devices: some, vlans: [profileName] })
                     });
                     const result = await response.json();
-                    if (result.locked && waited++ < 15) {    // somebody else saves, nothing was done: the same fifty again
+                    if (result.locked && waited++ < 150) {    // somebody else saves or deploys, nothing was done: the same fifty again
+                        button.textContent = `Waiting for another job, ${start} of ${devices.length} done...`;
                         await new Promise(done => setTimeout(done, 2000));
                         start -= 50;
                         continue;

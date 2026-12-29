@@ -193,15 +193,17 @@ test('create: the button counts the switches, and leaving the page is asked abou
 test('create: fifty switches that found the project locked are sent again', async () => {
     // Somebody else saved in that second, and fifty switches were left out. The page cannot assign a VLAN that exists.
     const names = Array.from({ length: 120 }, (_, i) => `edge-${i + 1}`);
-    for (const [locked, assigned] of [[2, 120], [99, 50]]) {
+    for (const [locked, assigned] of [[99, 120], [Infinity, 50]]) {
         let left = locked;
         const p = open({ 'assign-vlans': call => call.body.devices[0] !== 'edge-1' && left-- > 0
             ? { success: false, locked: true, error: 'Another operation is in progress' }
-            : { success: true, results: call.body.devices.map(device => ({ device, success: true })) } });
+            : { success: true, results: call.body.devices.map(device => ({ device, success: true })) } }), waits = [];
         p.run('setTimeout = done => done()');
+        Object.defineProperty(p.element('btn-create'), 'textContent', { get: () => waits.at(-1), set: text => waits.push(text) });
         const result = await p.run(`assignToDevices(${JSON.stringify(names)}, "VLAN_330", document.getElementById("btn-create"))`);
         assert.equal(result.assignedCount, assigned);
-        assert.equal(p.posts('assign-vlans').length, assigned === 120 ? 5 : 18);    // 15 times more at the most
+        assert.equal(p.posts('assign-vlans').length, assigned === 120 ? 102 : 153);    // five minutes at the most
+        assert.ok(waits.includes('Waiting for another job, 50 of 120 done...'));
         assert.equal(p.run('onbeforeunload'), null);
     }
 });

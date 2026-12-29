@@ -222,7 +222,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   (an interface name and an address are no numbers) a section holds the
   newest three, and the newest of them says how many more like it the switch
   wrote: `+7,197 more like this` in the report, `repeats` in the export.
-  A line is kept up to 1,000 characters and says how many more it had
+  A line is kept up to 1,000 characters and says how many more it had.
+  A command run with `sudo` is no finding by the words in it
+  (`systemctl reset-failed`); one that sudo refuses is an error
 - **topology validation**: lldp neighbor verification against expected topology
 - **event timeline**: one chronological, cross-domain feed (`/timeline.html`)
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count

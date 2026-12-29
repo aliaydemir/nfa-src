@@ -96,6 +96,25 @@ class SyslogPriorityFieldTests(unittest.TestCase):
         # Another program that says "debug" is still read by its words
         self.assertEqual(self.analyzer.categorize_log_line("ptmd[7]: DEBUG: neighbor timeout on swp1"), "warning")
 
+    def test_a_command_run_with_sudo_is_no_finding_by_the_words_in_it(self):
+        start = "Dec 29 04:29:30 leaf-01 sudo[128369]:  ops : "
+        for command in ("PWD=/home/ops ; USER=root ; COMMAND=/usr/bin/systemctl reset-failed collector.service",
+                        "TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/grep -i 'link down' /var/log/syslog",
+                        "PWD=/ ; USER=root ; COMMAND=/usr/bin/journalctl PRIORITY=2 -n 5",
+                        "(command continued) ; echo failed; exit 1"):
+            with self.subTest(command=command):
+                self.assertEqual(self.analyzer.categorize_log_line(start + command, "AUTH_SECURITY_LOGS"), "info")
+        # What sudo refuses is one, whatever was to be run.
+        for refused in ("user NOT in sudoers ; TTY=pts/0 ; PWD=/home/ops ; USER=root ; COMMAND=/usr/bin/id",
+                        "3 incorrect password attempts ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id"):
+            with self.subTest(refused=refused):
+                self.assertEqual(self.analyzer.categorize_log_line(start + refused, "AUTH_SECURITY_LOGS"), "error")
+        self.assertEqual(self.analyzer.categorize_log_line(
+            "Dec 29 04:29:30 leaf-01 sudo[7]: pam_unix(sudo:auth): authentication failure; user=ops"), "error")
+        # The commands of the collection itself are not even counted.
+        self.assertIsNone(self.analyzer.categorize_log_line(
+            "Dec 29 04:29:30 leaf-01 sudo[7]:  cumulus : PWD=/home/cumulus ; USER=root ; COMMAND=/usr/sbin/ethtool -m swp1"))
+
     def test_known_critical_patterns_still_classify(self):
         line = "kernel: Out of memory: Killed process 900 (switchd)"
         self.assertEqual(self.analyzer.categorize_log_line(line), "critical")

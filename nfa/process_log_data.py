@@ -157,6 +157,7 @@ class LogAnalyzer:
                 r'\b(invalid|illegal|unauthorized|forbidden|denied)\b',
                 r'\b(corrupt|damaged|broken|malformed)\b',
                 r'\b(cannot|unable|refused|rejected)\b',
+                r'\b(not in sudoers|incorrect password attempts?)\b',
                 # Network-specific error patterns
                 r'\b(config.*error|nv.*set.*failed|commit.*failed)\b',
                 r'\b(route.*unreachable|arp.*failed|mac.*learning.*failed)\b',
@@ -248,6 +249,12 @@ class LogAnalyzer:
         for pattern in self.excluded_from_critical:
             if re.search(pattern, line_lower):
                 return 'info'     # These are just noise, not real warnings
+
+        # What somebody runs with sudo is no event by the words in it: "sudo
+        # systemctl reset-failed" was an error. A refusal stands before it.
+        if re.search(r'\bsudo(?:\[\d+\])?: ', line):
+            line = re.split(r'COMMAND=|\(command continued\)', line, maxsplit=1)[0]
+            line_lower = line.lower()
 
         # An explicit syslog priority is authoritative.  In particular,
         # priority 3 is Error and must not be grouped with Warning.

@@ -63,7 +63,15 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 ## Requirements (non-Docker install)
 
 - **Ubuntu Server** 22.04+ (tested on 22.04, 24.04 and 26.04) — Python 3.9+ required
-- **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs
+- **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs.
+  Two of its releases do not take the questions of NFA well, by NVIDIA's release notes:
+  - **5.11.0 to 5.11.4:** reading the optical modules (`ethtool -m`), which NFA does in
+    every scan, can crash `switchd` (issue 4683602, fixed in 5.11.5). Update these switches
+    first, or set `SKIP_OPTICAL=true` and `SKIP_PFC_ECN=true` before the first scan: NVUE
+    reads the modules as well when it is asked for the PFC/ECN counters
+  - **5.19.0:** an `l1-show` that is ended early can leave memory behind (issue 5499127).
+    NFA ends it after 20 seconds. Where the PHY columns of the BER page read `N/A` for
+    that reason, raise `MONITOR_COMMAND_TIMEOUT_SECONDS` or set `SKIP_L1=true`
 - SSH key authentication to all switches (Setup can distribute the key)
 - passwordless sudo for the NFA service account and the switch login account
 - a name of letters, digits, `.`, `_` and `-` for the account NFA is installed with:

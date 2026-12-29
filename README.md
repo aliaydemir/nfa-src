@@ -3874,6 +3874,10 @@ attempt. When that error contains `Stale revision`, the line ends in
 | Interface Stats | TX/RX bytes, packets, errors, drops |
 | AI Ethernet Stats | TX wait, buffer utilization, pause frames, AR congestion, ECN marked packets |
 
+NVIDIA lists the byte, error and discard counters of a port from Cumulus Linux 5.13
+on. 5.15 and 5.16 send the received bytes under another name
+(`ether_stats_octets`, NVIDIA 4909312); NFA reads both.
+
 ### configuration files
 
 Native installs use `~/nfa/telemetry/`. The [Docker telemetry

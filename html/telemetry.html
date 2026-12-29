@@ -1868,6 +1868,12 @@
         }
         
         let statsRequestId = 0;
+        // Received bytes per second. Cumulus 5.15 and 5.16 do not send if_in_octets
+        // (NVIDIA 4909312), only the same count under its other name; without it the
+        // sums of both directions had no value at all.
+        const receivedRate = (filter, window) => `(rate(cumulus_nvswitch_interface_if_in_octets${filter}[${window}])`
+            + ` or rate(cumulus_nvswitch_interface_ether_stats_octets${filter}[${window}]))`;
+
         async function updateStats(device, timeRange) {
             const requestId = ++statsRequestId;
             // The cards follow the device selection like the charts under
@@ -1876,7 +1882,7 @@
             const cards = [
                 ['statDevices', `count(count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets${f}))`, null, ''],
                 ['statInterfaces', `count(cumulus_nvswitch_interface_if_out_octets${f})`, null, ''],
-                ['statThroughput', `sum(rate(cumulus_nvswitch_interface_if_in_octets${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_octets${f}[5m])) * 8 / 1000000000`, 2, 'Gbps'],
+                ['statThroughput', `sum(${receivedRate(f, '5m')} + rate(cumulus_nvswitch_interface_if_out_octets${f}[5m])) * 8 / 1000000000`, 2, 'Gbps'],
                 ['statErrors', `sum(rate(cumulus_nvswitch_interface_if_in_errors${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${f}[5m]))`, 1, '/s'],
                 ['statDrops', `sum(rate(cumulus_nvswitch_interface_if_in_discards${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_discards${f}[5m]))`, 1, '/s']
             ];
@@ -1903,7 +1909,7 @@
         async function updateTotalThroughputChart(device, timeRange) {
             const deviceFilter = device !== 'all' ? `{net_host_name="${device}"}` : '';
             // Total throughput in Gbps (single line)
-            const query = `sum(rate(cumulus_nvswitch_interface_if_in_octets${deviceFilter}[2m]) + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[2m])) * 8 / 1000000000`;
+            const query = `sum(${receivedRate(deviceFilter, '2m')} + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[2m])) * 8 / 1000000000`;
             
             const result = await queryPrometheusRange(query, timeRange, '30s');
             if (result.success && result.data?.result && result.data.result.length > 0) {
@@ -2065,8 +2071,8 @@
             
             // For single device: get all interfaces. For all devices: top 20
             const query = isSingleDevice
-                ? `sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_octets${deviceFilter}[5m]) + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[5m])) * 8 / 1000000`
-                : `topk(20, sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_octets${deviceFilter}[5m]) + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[5m])) * 8 / 1000000)`;
+                ? `sum by (interface, net_host_name) (${receivedRate(deviceFilter, '5m')} + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[5m])) * 8 / 1000000`
+                : `topk(20, sum by (interface, net_host_name) (${receivedRate(deviceFilter, '5m')} + rate(cumulus_nvswitch_interface_if_out_octets${deviceFilter}[5m])) * 8 / 1000000)`;
             
             try {
                 const response = await fetch('/fabric-api.sh?action=prometheus-query', {
@@ -2186,7 +2192,7 @@
             let scopeFilter = deviceFilter;
             let selectedKeys = null;
             if (!isSingleDevice) {
-                const rankResult = await queryPrometheus('topk(20, sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_octets[5m]) + rate(cumulus_nvswitch_interface_if_out_octets[5m])))');
+                const rankResult = await queryPrometheus(`topk(20, sum by (interface, net_host_name) (${receivedRate('', '5m')} + rate(cumulus_nvswitch_interface_if_out_octets[5m])))`);
                 if (!rankResult.success || !rankResult.data?.result || rankResult.data.result.length === 0) {
                     showWaiting();
                     return;
@@ -2203,7 +2209,7 @@
             // Per-direction rates plus the same error/drop metrics the charts above use
             const [txResult, rxResult, errResult, dropResult] = await Promise.all([
                 queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_out_octets${scopeFilter}[5m]))`),
-                queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_octets${scopeFilter}[5m]))`),
+                queryPrometheus(`sum by (interface, net_host_name) (${receivedRate(scopeFilter, '5m')})`),
                 queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_errors${scopeFilter}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${scopeFilter}[5m]))`),
                 queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_ether_stats_drop_events${scopeFilter}[5m]))`)
             ]);

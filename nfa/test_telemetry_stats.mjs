@@ -54,3 +54,13 @@ test('the cards follow the selected device like the charts do', async () => {
     await context.updateStats('all', '15m');
     for (const query of seen) assert.ok(!query.includes('net_host_name='), query);
 });
+test('received bytes are read under both names: Cumulus 5.15 and 5.16 only send the second', async () => {
+    const seen = [];
+    const {context} = setup(async query => { seen.push(query); return reading('1'); });
+    await context.updateStats('leaf-01', '15m');
+    const received = '(rate(cumulus_nvswitch_interface_if_in_octets{net_host_name="leaf-01"}[5m])'
+        + ' or rate(cumulus_nvswitch_interface_ether_stats_octets{net_host_name="leaf-01"}[5m]))';
+    assert.ok(seen.some(query => query.startsWith('sum(' + received + ' + rate(')), seen.join('\n'));
+    // No other query of the page asks for the first name alone.
+    assert.equal(html.split('cumulus_nvswitch_interface_if_in_octets').length, 2);
+});

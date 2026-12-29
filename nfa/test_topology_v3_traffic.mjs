@@ -88,8 +88,9 @@ test('traffic loads on demand using one fixed local query for every cable', asyn
     assert.equal(opts.mode, 'same-origin');
     assert.equal(opts.redirect, 'error');
     const { query } = JSON.parse(opts.body);
-    for (const dir of ['in', 'out']) {
-        const name = 'cumulus_nvswitch_interface_if_' + dir + '_octets';
+    // Cumulus 5.15 and 5.16 do not send if_in_octets, only ether_stats_octets with the same count.
+    for (const counter of ['if_in_octets', 'ether_stats_octets', 'if_out_octets']) {
+        const name = 'cumulus_nvswitch_interface_' + counter;
         assert(query.includes('rate(' + name + '[5m])'));
         assert(query.includes('time() - timestamp(' + name + ') <= 120'));
     }

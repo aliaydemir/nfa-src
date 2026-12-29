@@ -6,7 +6,8 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
-    // Same counters and five-minute window as telemetry.html. Give each
+    // Same counters and five-minute window as telemetry.html, received bytes
+    // under both of their names (Cumulus 5.15 and 5.16 have the second only). Give each
     // direction a distinct label so PromQL's "or" retains both after rate()
     // drops the metric name. Return only the busier direction in bits/s.
     // A rate over five minutes can survive a stopped scrape. Filter on the
@@ -18,6 +19,8 @@
         "direction", "${label}", "interface", ".+")`;
     const query = `max by (net_host_name, interface) (
         ${direction('cumulus_nvswitch_interface_if_in_octets', 'rx')}
+        or
+        ${direction('cumulus_nvswitch_interface_ether_stats_octets', 'rx')}
         or
         ${direction('cumulus_nvswitch_interface_if_out_octets', 'tx')}
     ) * 8`;

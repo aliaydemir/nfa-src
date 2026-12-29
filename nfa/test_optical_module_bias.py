@@ -87,6 +87,7 @@ class OpticalModuleBiasTests(unittest.TestCase):
                                   (500, "critical"), (480, "warning"),
                                   (120, "warning"), (100, "critical")):
             with self.subTest(current_ma=current):
+                self.analyzer.optical_history.clear()  # each by itself
                 stats = self.grade(sample({1: current}))
                 self.assertEqual(stats["health_status"], expected)
                 self.assertEqual(stats["bias_assessment"]["status"], expected)

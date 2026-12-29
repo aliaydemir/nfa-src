@@ -347,7 +347,8 @@ class HealthCauseTests(OpticalFileTestCase):
         )
         for number, (dump, health, causes) in enumerate(cases):
             with self.subTest(case=number, health=health, causes=causes):
-                stats = self.rows([("swp1", "up", dump)])["swp1"]
+                port = f"swp{number + 1}"  # no grade of the case before
+                stats = self.rows([(port, "up", dump)])[port]
                 self.assertEqual(stats["health_status"], health)
                 self.assertEqual(stats["health_causes"], causes)
 

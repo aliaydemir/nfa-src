@@ -3523,6 +3523,12 @@ sensitivity. A lane whose margin is below
 with a module RX low alarm of -8.4 dBm and the default margin, a lane below
 -5.4 dBm is Warning and a lane below -8.4 dBm is Critical.
 
+A Warning or Critical grade ends when the readings that gave it are 0.5 dB,
+3 °C, 0.03 V or 3 % of the bias current inside their limits. A module at a limit
+would otherwise change its grade, and send a message, with every collection.
+Until then the finding says that a value is near its limit. When you change the
+margin, the next collection goes by the new one alone.
+
 The Rx and Tx columns show the lane that explains the badge. The expanded
 port detail lists for every parameter whether the module's limits or the
 generic limits graded it, and a finding raised by a module limit names that

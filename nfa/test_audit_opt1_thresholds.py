@@ -830,7 +830,7 @@ class BreakoutSubPortTests(unittest.TestCase):
                          "critical")
         for entry in shard["history"]["leaf1:swp1s1"]:
             self.assertEqual(sorted(entry), sorted([
-                "timestamp", "health", "rx_power_dbm", "tx_power_dbm",
+                "timestamp", "health", "faults", "margin_min_db", "rx_power_dbm", "tx_power_dbm",
                 "temperature_c", "link_margin_db", "link_margin_ref_dbm",
                 "rx_power_lane", "tx_power_lane", "bias_current_lane",
                 "rx_power_lane_ids", "voltage_v", "bias_current_ma"]))

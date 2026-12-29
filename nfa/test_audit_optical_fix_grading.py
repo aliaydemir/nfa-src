@@ -341,10 +341,10 @@ class LimitBoundaryTests(OpticalFileTestCase):
         self.assertEqual(messages, [
             "TX power 2.60 dBm on lane 2 is above the module's high warning "
             "2.50 dBm"])
-        health, messages = self.grade(sr4(
-            tx=fx.with_lane(fx.SR4_TX, 2, 2.6)))
-        self.assertEqual(health, "good")
-        self.assertEqual(messages, [])
+        stats = self.rows([("swp2", "up", sr4(
+            tx=fx.with_lane(fx.SR4_TX, 2, 2.6)))])["swp2"]
+        self.assertEqual(stats["health_status"], "good")
+        self.assertEqual(self.messages(), [])
 
     def test_a_module_alarm_outranks_an_in_range_bias_flag(self):
         # CMIS: the flag of lane 2 is set while its bias is in range (a
@@ -771,7 +771,7 @@ class GenericModuleConditionTests(OpticalFileTestCase):
         self.assertNotIn("module_limits", stats)
         self.assertEqual(
             [item["message"] for item in reloaded.detect_optical_anomalies()],
-            ["A voltage, bias, high-RX, or lane threshold is critical"])
+            ["A voltage, bias, power or lane value is at its critical limit"])
 
 
 class MalformedNumberTests(OpticalFileTestCase):

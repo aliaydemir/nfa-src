@@ -1947,6 +1947,61 @@ class OpticalAnalyzer:
             return OpticalHealth.GOOD
         return OpticalHealth.EXCELLENT
 
+    # How far a reading has to be back inside a limit before its grade ends:
+    # dB, degrees, volts and the share of a bias current that readings vary by.
+    SETTLED_POWER_DB, SETTLED_TEMPERATURE_C, SETTLED_VOLTAGE_V, SETTLED_BIAS = 0.5, 3.0, 0.03, 0.03
+
+    def _settled_health(self, optical_params: Dict[str, Any], health: OpticalHealth,
+                        last: Any, module: Any, faulty: Any) -> tuple:
+        """(grade, readings that hold it): ``health``, or the grade of the
+        sample before while a reading that gave it is still at its limit.
+
+        A module at a limit passed it both ways all day, each time with a
+        message. A grade ends when the readings that gave it would not reach it
+        again if they were a little worse. Another reading near its own limit
+        does not hold it, nor does it pass on to a module that was put in.
+        ``last`` is the history entry of the sample before, ``faulty`` the
+        evidence kept with a fault: the module it was measured in.
+        """
+        rank = [OpticalHealth.EXCELLENT, OpticalHealth.GOOD, OpticalHealth.WARNING, OpticalHealth.CRITICAL]
+        entry = last if isinstance(last, dict) else {}
+        last = coerce_optical_health(entry.get('health'))
+        faulty = (faulty or {}).get('module') or {}
+        if (health not in rank or last not in rank[2:]
+                or any(faulty[field] != module[field] for field in faulty.keys() & module.keys())):
+            return health, set()
+        held = {}
+        faults = entry.get('faults')
+        for fault in faults if isinstance(faults, list) else ():
+            metric, _, lane = str(fault).partition(':')
+            if metric == 'rx_power' and entry.get('margin_min_db') != self.thresholds['link_margin_min_db']:
+                continue    # the setting was changed since: the old one holds no grade
+            unit = '_ma' if metric == 'bias_current' else '_dbm'
+            for step in (-1, 1):
+                def move(value):
+                    return (value + step * self.SETTLED_TEMPERATURE_C if metric == 'temperature'
+                            else value + step * self.SETTLED_VOLTAGE_V if metric == 'voltage'
+                            else value * (1 + step * self.SETTLED_BIAS) if metric == 'bias_current'
+                            else value + step * self.SETTLED_POWER_DB)
+                moved = dict(optical_params)
+                of_module = {'temperature': 'temperature_c', 'voltage': 'voltage_v'}.get(metric)
+                if moved.get(of_module) is not None:
+                    moved[of_module] = move(moved[of_module])
+                elif metric in ('rx_power', 'tx_power', 'bias_current'):
+                    ids = moved.get(f'_{metric}_lane_ids') or []
+                    values = moved.get(f'_{metric}_lanes{unit}') or []
+                    moved[f'_{metric}_lanes{unit}'] = [
+                        move(value) if lane in ('', str(number)) else value
+                        for number, value in zip(ids, values)]
+                # What this reading alone would give, whatever the others do
+                for grade in (last, OpticalHealth.WARNING):
+                    if fault in self._health_causes(moved, grade)[2]:
+                        held[fault] = max(held.get(fault, grade), grade, key=rank.index)
+                        health = max(health, grade, key=rank.index)
+                        break
+        held = {fault for fault, grade in held.items() if grade == health}
+        return health, held
+
     def _health_causes(self, optical_params: Dict[str, Any],
                        health: OpticalHealth) -> tuple:
         """Return display causes and the measurements needed for recovery.
@@ -1957,7 +2012,7 @@ class OpticalAnalyzer:
         module (temperature, voltage) from one of a lane.
         """
         if health not in (OpticalHealth.WARNING, OpticalHealth.CRITICAL):
-            return [], set()
+            return [], set(), set()
         floor = 3 if health == OpticalHealth.CRITICAL else 2
         deciding, _tier, events = self._grade_module_limits(optical_params)
         readings = self._module_limit_readings(optical_params)
@@ -1975,15 +2030,17 @@ class OpticalAnalyzer:
             return (3 if (value < generic['voltage_min_v'] or
                           value > generic['voltage_max_v']) else 1)
 
-        causes, pending = [], set()
+        causes, pending, gave = [], set(), set()
 
         def fault(metric, lane, tier):
             # A critical reading determines the badge. It must not erase
             # a simultaneous warning that needs its own recovery sample.
             if tier >= 2:
                 pending.add(metric if lane is None else f"{metric}:{lane}")
-            if tier >= floor and metric not in causes:
-                causes.append(metric)
+            if tier >= floor:
+                gave.add(metric if lane is None else f"{metric}:{lane}")
+                if metric not in causes:
+                    causes.append(metric)
 
         for metric in self.MODULE_LIMIT_METRICS:
             for lane, value in readings[metric]:
@@ -1993,7 +2050,7 @@ class OpticalAnalyzer:
                     fault(metric, event['lane'], 3 if event['severity'] == 'critical' else 2)
         for event in self._assess_bias(optical_params)['events']:
             fault('bias_current', event['lane'], 3 if event['severity'] == 'critical' else 2)
-        return causes, pending
+        return causes, pending, gave
 
     @staticmethod
     def _awaiting_measurement(key, params):
@@ -2125,8 +2182,14 @@ class OpticalAnalyzer:
         # verdict, not a spare channel to set aside.
         self._select_in_service_lanes(optical_params)
 
-        health = self.assess_optical_health(optical_params)
-        health_causes, pending = self._health_causes(optical_params, health)
+        health, held = self._settled_health(
+            optical_params, self.assess_optical_health(optical_params),
+            (self.optical_history.get(port_name) or [{}])[-1],
+            self._module_identity(optical_data), self.pending_evidence.get(port_name))
+        health_causes, pending, gave = self._health_causes(optical_params, health)
+        pending |= held
+        health_causes += [metric for metric in dict.fromkeys(key.partition(":")[0] for key in sorted(held))
+                          if metric not in health_causes]
         # Keep a fault's metric across partial DOM readings. Other sensors
         # can still raise a fault, but cannot certify this one's recovery.
         previous = self.pending_metrics.get(port_name, ())
@@ -2246,6 +2309,9 @@ class OpticalAnalyzer:
         history_entry = {
             'timestamp': time.time(),
             'health': health.value,
+            # The readings behind a WARNING or CRITICAL grade, and the setting of then
+            **({'faults': sorted(gave | held), 'margin_min_db': self.thresholds['link_margin_min_db']}
+               if health in (OpticalHealth.WARNING, OpticalHealth.CRITICAL) else {}),
             'rx_power_dbm': optical_params['rx_power_dbm'],
             'tx_power_dbm': optical_params['tx_power_dbm'],
             'temperature_c': optical_params['temperature_c'],
@@ -2903,7 +2969,8 @@ class OpticalAnalyzer:
                     "port": port_name,
                     "type": "CRITICAL_OPTICAL_PARAMETER",
                     "severity": "critical",
-                    "message": "A voltage, bias, high-RX, or lane threshold is critical",
+                    "message": ("The module temperature is at its critical limit" if causes == ['temperature'] else
+                                "A voltage, bias, power or lane value is at its critical limit"),
                     "action": "Inspect the displayed worst-lane values and transceiver diagnostics"
                 })
                 if module_scope:
@@ -2936,7 +3003,8 @@ class OpticalAnalyzer:
                     "port": port_name,
                     "type": "OPTICAL_PARAMETER_WARNING",
                     "severity": "warning",
-                    "message": "An optical power or temperature value is near its limit",
+                    "message": ("The laser bias current is near its limit" if causes == ['bias_current'] else
+                                "An optical power or temperature value is near its limit"),
                     "action": "Review the displayed worst-lane value and monitor the port"
                 })
                 if module_scope:
@@ -3569,7 +3637,7 @@ class OpticalAnalyzer:
                     <tr><th>Parameter</th><th>Min Threshold</th><th>Max Threshold</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                    <tr><td>Module limits</td><td>Module low alarm / warning</td><td>Module high warning / alarm</td><td>RX power, TX power, temperature and voltage are graded by the limits the module prints for itself (ethtool -m) whenever its table for that parameter is complete, consistent and physically plausible (an unprogrammed table such as -128 / +128 C is ignored): a lane or module value beyond an alarm limit is Critical, beyond a warning limit is Warning, close to a warning limit is Good. The generic values in the rows below are then not applied to that parameter. Expand a port to see which limits graded it.</td></tr>
+                    <tr><td>Module limits</td><td>Module low alarm / warning</td><td>Module high warning / alarm</td><td>RX power, TX power, temperature and voltage are graded by the limits the module prints for itself (ethtool -m) whenever its table for that parameter is complete, consistent and physically plausible (an unprogrammed table such as -128 / +128 C is ignored): a lane or module value beyond an alarm limit is Critical, beyond a warning limit is Warning, close to a warning limit is Good. The generic values in the rows below are then not applied to that parameter. A Warning or Critical grade ends when the reading is 0.5 dB, 3°C, 0.03 V or 3 % of the bias current inside its limit. Expand a port to see which limits graded it.</td></tr>
                     <tr><td>RX Power</td><td>{self.thresholds['rx_power_min_dbm']} dBm</td><td>{self.thresholds['rx_power_critical_high_dbm']} dBm</td><td>Generic limits, used when the module prints no valid RX power table (warning above {self.thresholds['rx_power_warning_high_dbm']} dBm). Received power on in-service optical lanes only; media-declared placeholder channels and lanes with no light and no laser bias current are excluded</td></tr>
                     <tr><td>TX Power</td><td>{self.thresholds['tx_power_min_dbm']} dBm</td><td>{self.thresholds['tx_power_max_dbm']} dBm</td><td>Generic transmitted optical power range, used when the module prints no valid TX power table (warning within 1 dB of either end)</td></tr>
                     <tr><td>Temperature</td><td>{self.thresholds['temperature_min_c']}°C</td><td>{self.thresholds['temperature_max_c']}°C</td><td>Generic SFP/QSFP operating temperature, used when the module prints no valid temperature table (warning within 10°C of the maximum)</td></tr>

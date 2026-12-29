@@ -126,6 +126,83 @@ class OpticalEvidenceTests(AlertSiteTestCase):
             self.assertEqual(shard["current"][f"{HOST}:swp1"]["temperature_c"], 90.5)
             self.assertEqual(len(shard["history"][f"{HOST}:swp1"]), 2)
 
+    def test_a_module_at_a_limit_is_told_once(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        def scans(old, new, *values):
+            seen = []
+            for value in values:
+                told = [title for _severity, title, _text in self.collect(LEAF1_FILE.replace(old, new % value)).delivered]
+                seen.append((value, self.shard_health(), *told))
+            return seen
+        # Received power, warning below -11 dBm: over when it is half a decibel better
+        self.assertEqual(scans("0.6982 mW / -1.56 dBm", "0.0800 mW / %s dBm", "-10.80", "-11.10", "-10.90", "-11.20", "-10.60", "-10.40", "-10.90"), [
+            ("-10.80", "good"), ("-11.10", "warning", "Optical Warning"), ("-10.90", "warning"), ("-11.20", "warning"),
+            ("-10.60", "warning"), ("-10.40", "good", "Optical Recovered"), ("-10.90", "good")])
+        # Temperature, critical above 70 degrees and a warning above 60: three degrees
+        self.assertEqual(scans("31.50", "%s", "70.50", "68.00", "66.50", "58.00", "56.50"), [
+            ("70.50", "critical", "Optical Critical"), ("68.00", "critical"), ("66.50", "warning", "Optical Warning"),
+            ("58.00", "warning"), ("56.50", "good", "Optical Recovered")])
+        # Voltage, critical above 3.6 volts: three hundredths
+        self.assertEqual(scans("3.2800", "%s", "3.6100", "3.5900", "3.6050", "3.5800", "3.5600"), [
+            ("3.6100", "critical", "Optical Critical"), ("3.5900", "critical"), ("3.6050", "critical"), ("3.5800", "critical"),
+            ("3.5600", "good", "Optical Recovered")])
+
+    def shard_health(self, key="health_status"):
+        (shard,) = (self.results / "optical-history").glob("*.json")
+        (port,) = json.loads(shard.read_text())["current"].values()
+        return port[key]
+
+    def test_only_the_reading_that_gave_a_grade_holds_it(self):
+        from test_optical_history_shards import LEAF1_FILE
+
+        def scan(rx=-1.56, temperature=31.5, maker="ACME", light=True):
+            text = LEAF1_FILE.replace("-1.56", str(rx)).replace("31.50", str(temperature)).replace("ACME", maker)
+            if not light:
+                text = "".join(line for line in text.splitlines(True) if "Receiver signal" not in line)
+            told = [title for _severity, title, _text in self.collect(text).delivered]
+            return self.shard_health(), *told
+        # The fiber is cleaned; the module stays warm, two degrees below its limit
+        self.assertEqual([scan(-12.5, 58), scan(-2, 58), scan(-2, 58)],
+                         [("warning", "Optical Warning"), ("good", "Optical Recovered"), ("good",)])
+        # A kept grade has its cause, and a scan without the reading is no recovery
+        self.assertEqual([scan(-11.2), scan(-10.9)], [("warning", "Optical Warning"), ("warning",)])
+        self.assertEqual(self.shard_health("health_causes"), ["rx_power"])
+        self.assertEqual([scan(light=False), scan(-11.1), scan(-2)],
+                         [("unknown", "Optical Warning"), ("warning", "Optical Warning"), ("excellent", "Optical Recovered")])
+        # Another module does not take the grade over
+        self.assertEqual([scan(temperature=71), scan(temperature=68), scan(temperature=58, maker="OTHER")],
+                         [("critical", "Optical Critical"), ("critical",), ("good", "Optical Recovered")])
+
+    def test_a_margin_that_the_administrator_lowered_ends_the_grade_of_the_old_one(self):
+        """3 dB of margin became 2.5: a module with 2.7 was near the new limit, and a warning for ever."""
+        from optical_analyzer import OpticalAnalyzer
+        from test_optical_history_shards import LEAF1_FILE
+
+        def scan(margin, rx, temperature=31.5):
+            text = LEAF1_FILE.replace("0.6982 mW / -1.56", "0.0800 mW / %s" % rx).replace("31.50", str(temperature))
+            with patch.object(OpticalAnalyzer, "_load_network_thresholds",
+                              lambda analyzer: analyzer.thresholds.update(link_margin_min_db=margin)):
+                return self.shard_health() if self.collect(text) else None
+        self.assertEqual([scan(3, -11.3), scan(3, -10.9), scan(2.5, -11.3), scan(2.5, -11.6), scan(2.5, -11.3)],
+                         ["warning", "warning", "good", "warning", "warning"])
+        # A temperature has nothing to do with it
+        self.assertEqual([scan(2.5, -2, 71), scan(3, -2, 68)], ["critical", "critical"])
+
+    def test_every_lane_holds_the_grade_it_gave(self):
+        import test_audit_opt2_fixtures as optics
+
+        def scan(*rx):
+            module = optics.qsfp(connector="0x0c (MPO Parallel Optic)", types=["100G Ethernet: 100G Base-SR4"],
+                                 technology="0x00 (850 nm VCSEL)", rx=[*rx, -1, -1], tx=[-0.8] * 4, bias=[6.7] * 4)
+            self.collect(optics.device_file([("swp1", "up", module)]))
+            return self.shard_health()
+        # Lane 1 is repaired; lane 2 was near its critical limit, not below it
+        self.assertEqual([scan(-16, -13.8), scan(-1, -13.8), scan(-1, -1)], ["critical", "warning", "excellent"])
+        # Lane 1 is 0.1 dB inside while another lane gives the grade, and afterwards
+        self.assertEqual([scan(*rx) for rx in ((-11.1, -1), (-10.9, -11.1), (-10.9, -10.4), (-10.4, -10.4))],
+                         ["warning", "warning", "warning", "good"])
+
     def test_unplugged_port_survives_a_missing_inventory_and_replay(self):
         from test_optical_history_shards import LEAF1_FILE
 

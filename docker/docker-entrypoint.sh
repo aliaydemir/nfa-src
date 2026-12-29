@@ -619,7 +619,10 @@ _prepare_shared_lock_files /etc/nfa.conf.lock /etc/nfa-users.conf.lock
 # seeding, devices parsing, upgrade reconciliation, or cron startup.  The
 # helper owns a fixed target allowlist and takes global -> inventory -> file
 # locks; an unknown/corrupt retained authority stops startup.
-_prepare_shared_lock_files /var/www/html/.inventory.lock
+# The pages run as root here and the Provision scheduler as www-data: whichever
+# came first owned these locks, and after a page the scheduler could not open them.
+_prepare_shared_lock_files /var/www/html/.inventory.lock \
+    /var/www/html/.dhcp-operation.lock /var/www/html/.dhcp-validate.lock
 if [ -L "$SETUP_SAFETY_HELPER" ] || [ ! -f "$SETUP_SAFETY_HELPER" ] || \
    [ "$(stat -c '%u:%g:%a' -- "$SETUP_SAFETY_HELPER" 2>/dev/null || true)" != "0:0:755" ]; then
     echo "ERROR: root-owned setup recovery helper is missing or unsafe; rebuild the image" >&2

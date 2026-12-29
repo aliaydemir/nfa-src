@@ -61,7 +61,7 @@ class PageTests(AlertSiteTestCase):
         self.collect_ber({"swp1": (0, 0, 0, 0), "swp2": (0, 0, 0, 0), "swp3": (0, 0, 0, 0)})
         self.collect_ber({"swp1": (995_000, MILLION, 5000, 0), "swp2": (MILLION, MILLION, 0, 0), "swp3": (500, 0, 2, 0)})
         page = (self.results / "ber-analysis.html").read_text()
-        self.assertIn('<td data-sort="0.005">1 in 200 frames</td>', page)
+        self.assertIn('<td data-sort="0.005" data-filter="1 in 200 frames">1 in 200 frames</td>', page)
         self.assertIn('<td data-sort="0">0</td>', page)
         self.assertIn(">1 in 251 frames (500/1,000)</span></td>", page)
         self.assertIn("1 in 200 frames with errors (thr 1 in 10,000)", page)
@@ -74,6 +74,9 @@ class PageTests(AlertSiteTestCase):
         self.assertIn("1 in 200 received frames with errors", rows["swp1"]["severity_reasons"])
         self.assertLess(rows["swp1"]["frame_error_density"], 1e-6)
         self.assertEqual((rows["swp2"]["status"], rows["swp2"]["frame_error_share"]), ("EXCELLENT", 0))
+        # A program that reads the CSV by position finds the columns where they were
+        head = (self.results / "export/ber.csv").read_text().splitlines()[0]
+        self.assertTrue(head.endswith(",sample_window,severity_reasons,frame_error_share,graded_at"), head)
 
 
 if __name__ == "__main__":

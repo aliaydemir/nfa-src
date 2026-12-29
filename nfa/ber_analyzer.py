@@ -584,7 +584,9 @@ class BERAnalyzer:
         # record as effective_grade; already-slim reloaded records carry it
         # as status.
         combined_status = record.get("status") or record.get("effective_grade")
-        if combined_status and combined_status != slim["grade"]:
+        if record.get("kept_grade"):
+            slim["kept_grade"] = record["kept_grade"]
+        elif combined_status and combined_status != slim["grade"]:
             slim["status"] = combined_status
         if record.get("pending_phy"):
             slim["pending_phy"] = record["pending_phy"]
@@ -1293,6 +1295,23 @@ class BERAnalyzer:
         except (TypeError, ValueError):
             return True
 
+    def _kept_grade(self, previous, now) -> Optional[list]:
+        """[grade, time] of the last complete sample, while the next one fills up.
+
+        ``previous`` is the sample before this one. A link that was down or
+        counters that were reset in between end it, and so does a day.
+        """
+        kept = previous.get("kept_grade")
+        if previous.get("sample_status", "analyzed") == "analyzed":
+            kept = [previous.get("status") or previous.get("effective_grade") or previous.get("grade"),
+                    previous.get("timestamp")]
+        try:
+            grade, graded_at = kept
+            fresh = 0 <= float(now) - float(graded_at) < self.config["history_retention_hours"] * 3600
+        except (TypeError, ValueError):
+            return None
+        return [grade, graded_at] if fresh and self._grade_priority(grade) >= 0 else None
+
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
         """Combine errored-frame, PHY BER and symbol-delta evidence once."""
@@ -1479,12 +1498,18 @@ class BERAnalyzer:
             sample_status = 'idle'
             stats['sample_status'] = sample_status
 
+        prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
+                      if entry is not stats and isinstance(entry, dict)), {})
+        kept = None
+        if not grades and sample_status == 'insufficient_traffic':
+            kept = self._kept_grade(prior, stats.get("timestamp"))
+            if kept:
+                status = kept[0]
+
         # A healthy frame counter cannot clear a PHY incident. Remember
         # only failed measurements until a comparable grade arrives, even
         # across consecutive gaps or a new symbol-counter baseline. The wait
         # ends where l1-show no longer runs, and after a day without one.
-        prior = next((entry for entry in reversed(self.ber_history.get(port_name, ()))
-                      if entry is not stats and isinstance(entry, dict)), {})
         pending = prior.get("pending_phy")
         previous = (pending if isinstance(pending, list)
                     else self._legacy_phy_faults(port_name, prior))
@@ -1524,6 +1549,7 @@ class BERAnalyzer:
             'symbol_errors': symbol_errors,
             'symbol_error_delta': symbol_delta,
             'effective_grade': status,
+            'kept_grade': kept if kept and kept[0] == status else None,
             'severity_reasons': reasons,
             'calculated_grades': [frame_grade, raw_grade, effective_grade, symbol_grade],
         })
@@ -1551,6 +1577,7 @@ class BERAnalyzer:
             "symbol_error_delta": stats["symbol_error_delta"],
             "symbol_grade": symbol_grade,
             "status": stats["effective_grade"],
+            "graded_at": (stats.get("kept_grade") or (None, None))[1],
             "severity_reasons": stats["severity_reasons"],
             "sample_status": stats.get("sample_status", "analyzed"),
             "sample_duration_seconds": stats.get('sample_duration_seconds', 0),
@@ -2227,6 +2254,12 @@ class BERAnalyzer:
             # bucket but is labelled as such instead of UNKNOWN.
             is_idle = sample_status == 'idle'
             badge_label = 'IDLE' if is_idle else status
+            graded_at = port_info.get('graded_at')
+            graded_html = (
+                f' <small title="Grade of the last complete sample. The new one is not complete yet.">'
+                f'{local_time(graded_at, short=True)}</small>' if graded_at else '')
+            # The column filter lists the grade without the time
+            status_filter = f' data-filter="{status}"' if graded_at else ''
             idle_attr = ' data-idle="1"' if is_idle else ''
             delta_packets = port_info.get('delta_packets', 0)
             sample_target = self.config['min_packets_for_analysis']
@@ -2253,6 +2286,7 @@ class BERAnalyzer:
             else:
                 ber_display = observed
             ber_sort = (frame_share or 0) if observed in ber_display and observed != "N/A" else ''
+            ber_filter = f' data-filter="{observed}"' if ber_sort else ''
 
             # RAW PHY BER (pre-FEC) — already parsed during classification.
             raw_phy_val = port_info.get('raw_ber')
@@ -2304,6 +2338,7 @@ class BERAnalyzer:
                 'status': status,
                 'severity_reasons': port_info.get('severity_reasons') or [],
                 'sample_status': port_info.get('sample_status'),
+                'graded_at': int(graded_at) if graded_at else None,
                 'frame_error_density': port_info.get('frame_error_density'),
                 'frame_error_share': port_info.get('frame_error_share'),
                 'raw_ber': port_info.get('raw_ber'),
@@ -2326,6 +2361,7 @@ class BERAnalyzer:
                 'neighbor_port': nbr[1] if nbr else None,
                 'status': detail['status'],
                 'sample_status': detail['sample_status'],
+                'graded_at': detail['graded_at'],
                 'raw_ber': detail['raw_ber'],
                 'effective_ber': detail['effective_ber'],
                 'frame_error_density': detail['frame_error_density'],
@@ -2349,8 +2385,8 @@ class BERAnalyzer:
                     <td>{interface}</td>
                     <td>{nbr_device_display}</td>
                     <td>{nbr_port_display}</td>
-                    <td><span class="{badge_class}">{badge_label}</span></td>
-                    <td data-sort="{ber_sort}">{ber_display}</td>
+                    <td{status_filter}><span class="{badge_class}">{badge_label}</span>{graded_html}</td>
+                    <td data-sort="{ber_sort}"{ber_filter}>{ber_display}</td>
                     <td>{raw_phy_display}</td>
                     <td>{eff_display}</td>
                     <td data-sort="{sym_sort}">{sym_display}</td>
@@ -2432,7 +2468,7 @@ class BERAnalyzer:
                 <li><strong style="color: #d4d4d4;">Physical BER</strong>: Physical layer bit error rate from l1-show/PCS layer. Shows actual fiber and optics health including FEC-corrected errors.</li>
                 <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^-effective_ber_magnitude</code>, both without their sign: up to Cumulus Linux 5.11 the coefficient has it, since 5.12 the magnitude). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
                 <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline. Any new symbol error is a Warning. Critical is judged by the delta's rate per ten minutes when the previous sample is older than that, so a long gap between two collections does not make a slow count Critical.</li>
-                <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Errors. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
+                <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Errors. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Until then the port keeps the grade of its last complete sample, with the time of that sample beside it, for a day at most. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
                 <li><strong style="color: #d4d4d4;">Idle</strong>: A port without new packets, errors or drops since the previous collection, and whose L1 data shows no sign of a live link, is unused or down. It is listed as <code>IDLE</code> under Not Graded and is not waiting for a traffic sample.</li>
             </ul>
         </div>
@@ -3100,7 +3136,8 @@ class BERAnalyzer:
                 detail.innerHTML = '<td colspan="13"><div class="detail-panel">'
                     + '<div class="detail-title">' + berEsc(device) + ' : ' + berEsc(iface) + '</div>'
                     + '<div class="detail-kv">'
-                    + '<span>Status</span><span>' + berEsc(String(details.effective_grade || row.dataset.status || '').toUpperCase()) + '</span>'
+                    + '<span>Status</span><span>' + berEsc(String(details.effective_grade || row.dataset.status || '').toUpperCase())
+                    + (details.kept_grade ? ' (sample of ' + new Date(details.kept_grade[1] * 1000).toLocaleTimeString('sv-SE') + ')' : '') + '</span>'
                     + '<span>Sample State</span><span>' + berEsc(String(details.sample_status || 'analyzed')) + '</span>'
                     + '<span>Frame Errors</span><span>' + berFmtShare(details) + '</span>'
                     + '<span>Physical BER (pre-FEC)</span><span>' + berFmtBer(details.raw_ber) + '</span>'

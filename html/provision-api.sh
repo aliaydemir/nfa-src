@@ -3125,6 +3125,8 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         probe_host = (binding.get('hostname', '') if binding else '') or devices_yaml.get(ip, '')
         return f'{resolve_scan_ssh_user(ip=ip, hostname=probe_host)}@{ip}'
 
+    # ztp notes its process there and looks for it in the same way.
+    ztp_at_work = "ztp=; test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" != ztp || ztp=runs; "
     probe_command = (
         "echo NFA_OK; "
         "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
@@ -3137,9 +3139,8 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         f"|| test -f /etc/lldpq-base-deployed; }} "
         "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
         f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
-        # ztp notes its process there and looks for it in the same way. Our
-        # script has its folder while it works.
-        "ztp=; test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" != ztp || ztp=runs; "
+        # Our script has its folder while it works.
+        + ztp_at_work +
         "test -z \"$ztp\" || ! ls -d /tmp/nfa-ztp.* >/dev/null 2>&1 || echo NFA_ZTP_SCRIPT=1; "
         # Not "ztp -s": it prints this word too, and leaves an empty
         # folder in the /tmp of the switch each time it is asked.
@@ -3199,6 +3200,27 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         # Per-completion: this sweep alone can exceed the stall window
         if heartbeat:
             heartbeat()
+
+    # From 0.1.66 to 0.1.82 each look at ZTP left an empty folder on the
+    # switch. Every switch is cleaned once.
+    try:
+        with open(DISCOVERY_CACHE_FILE) as handle:
+            swept = {entry['ip']: entry['ztp_folders_swept'] for entry in json.load(handle)['entries']
+                     if entry.get('ztp_folders_swept')}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        swept = {}
+    due = {ip: probe['serial'] or probe['management_mac'] or 'unnamed' for ip, probe in ssh_results.items()
+           if probe.get('ztp_disabled')}
+    due = {ip: switch for ip, switch in due.items() if swept.get(ip) != switch}
+    if due:
+        sweep_command = ztp_at_work + (
+            "test -n \"$ztp\" || { sudo find /tmp -mindepth 1 -maxdepth 1 -type d -name 'ztp-home-*' "
+            "-mmin +60 -empty -delete && echo NFA_SWEPT; }")
+        for ip, _code, stdout, _stderr in ssh_sweep({ip: probe_target(ip) for ip in due}, sweep_command, 60):
+            if 'NFA_SWEPT' in stdout:
+                swept[ip] = due[ip]
+            if heartbeat:
+                heartbeat()
 
     reachable_ips = [
         ip for ip in all_ips
@@ -3294,6 +3316,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             'ztp_script_runs': bool(probe.get('ztp_script_runs')),
             'legacy_base': bool(probe.get('legacy_base')),
             'ztp_disabled': bool(probe.get('ztp_disabled')),
+            'ztp_folders_swept': swept.get(ip, ''),
             'actual_hostname': probe.get('actual_hostname', ''),
             'reachability': 'ssh' if probe.get('ssh_seen') else (
                 'tcp22' if tcp_open else (('ndp' if ipv6 else 'arp') if neighbor_seen else ('icmp' if icmp_alive else 'none'))
@@ -4131,7 +4154,8 @@ def run_discovery_schedule():
         pass
     # A last scan in the future dates from a clock that was ahead.
     if not 0 <= time.time() - last_success < interval:
-        # Scheduled discovery is deliberately read-only.  Post-provision
+        # Scheduled discovery is deliberately read-only, but for the empty
+        # folders an older NFA left on the switches.  Post-provision
         # actions remain available from an explicit operator-triggered scan,
         # but must never begin merely because cron became active after an
         # install or upgrade.

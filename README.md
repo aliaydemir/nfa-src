@@ -4112,6 +4112,11 @@ verified completion state:
 None of them is applied while the ZTP script of NFA still works on the switch;
 its row says **ZTP runs**. Scan again when it has finished.
 
+NFA 0.1.66 to 0.1.82 left an empty folder `/tmp/ztp-home-*` on a switch each
+time it looked at ZTP. Discovery, scheduled or not, removes them once from every
+switch whose ZTP is disabled: only folders with that name that are empty and
+older than one hour, and not while ZTP runs.
+
 The legacy `/etc/nfa-base-deployed` marker remains compatible, but new work
 does not rely on one aggregate marker. A later Base Config manifest change is
 not silently rolled out by discovery; deploy it explicitly from **Base

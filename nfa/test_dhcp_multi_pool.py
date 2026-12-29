@@ -146,7 +146,7 @@ def extract_source(name: str) -> str:
 
 def answers(run):
     """An ssh_sweep that asks ``run`` for the answer of each switch."""
-    def ssh_sweep(targets, command):
+    def ssh_sweep(targets, command, timeout=10):
         for key, target in targets.items():
             result = run(["ssh", target, command])
             yield key, result.returncode, result.stdout, result.stderr

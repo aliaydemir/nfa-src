@@ -5,8 +5,10 @@ probe are executed in a local shell against temporary files that stand in for
 the switch's /etc; no SSH, ping or live device is used.
 """
 import contextlib
+import os
 import shlex
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from unittest import mock
 
@@ -80,8 +82,8 @@ class LldpqMarkerTests(ApiFixture):
             if 'ssh' in command:
                 if not ssh:
                     return subprocess.CompletedProcess(command, 255, '', 'connection timed out')
-                reply = ('NFA_OK\nNFA_SERIAL=SERIAL1\nNFA_MGMT_MAC=aa:bb:cc:dd:ee:10\n'
-                         'NFA_HOSTNAME=leaf-01\n')
+                reply = (f'NFA_OK\nNFA_SERIAL={getattr(self, "serial", "SERIAL1")}\n'
+                         'NFA_MGMT_MAC=aa:bb:cc:dd:ee:10\nNFA_HOSTNAME=leaf-01\n')
                 if 'NFA_OK' in command[-1]:
                     reply += self.marker_output(command[-1])
                 elif 'sudo ztp -d' in command[-1]:
@@ -89,6 +91,11 @@ class LldpqMarkerTests(ApiFixture):
                         'sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
                     self.assertNotIn('sudo ', check)
                     return self.real_run(['bash', '-c', self.systemctl() + check], capture_output=True, text=True)
+                elif 'ztp-home-' in command[-1]:
+                    sweep = command[-1].replace('/var/run/', f'{self.switch_etc}/').replace(
+                        'sudo find /tmp ', f'find {self.switch_etc}/tmp ')
+                    self.assertNotIn('sudo ', sweep)
+                    return self.real_run(['bash', '-c', sweep], capture_output=True, text=True)
                 return subprocess.CompletedProcess(command, 0, reply, '')
             raise AssertionError(command)
 
@@ -247,6 +254,55 @@ class LldpqMarkerTests(ApiFixture):
             (self.switch_etc / 'ztp.run').write_text(f'{running.pid}\n')
             yield
             running.stdin.close()
+
+    def test_the_empty_folders_of_former_looks_at_ztp_go_once(self):
+        """Up to 0.1.82 every look left one. A run of ztp works in such a folder."""
+        (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')
+        tmp = self.switch_etc / 'tmp'
+        tmp.mkdir()
+
+        def lay(name, minutes, content=None):
+            if name.endswith('file'):
+                (tmp / name).write_text('')
+            else:
+                (tmp / name).mkdir()
+                if content:
+                    (tmp / name / content).write_text('')
+            os.utime(tmp / name, (time.time() - 60 * minutes,) * 2)
+
+        def left():
+            return sorted(path.name for path in tmp.iterdir())
+
+        def sweeps():
+            return sum('ssh' in command and 'ztp-home-' in command[-1] for command in self.commands)
+
+        lay('ztp-home-aaaa', 62)
+        lay('ztp-home-bbbb', 20000)
+        kept = [('nfa-ztp.x', 20000), ('other', 20000), ('ztp-home-file', 20000), ('ztp-home-new', 58),
+                ('ztp-home-used', 20000, 'script')]
+        for folder in kept:
+            lay(*folder)
+        kept = [name for name, *_rest in kept]
+        with self.ztp_at_work():
+            self.assertEqual(self.scan()['ztp_folders_swept'], '')
+            self.assertEqual(left(), sorted([*kept, 'ztp-home-aaaa', 'ztp-home-bbbb']))
+        self.assertEqual(self.scan()['ztp_folders_swept'], 'SERIAL1')
+        self.assertEqual((left(), sweeps()), (kept, 2))
+        # What comes later is not ours. A silent switch is not forgotten.
+        lay('ztp-home-cccc', 20000)
+        for ssh in (True, False, True):
+            self.assertEqual(self.scan(ssh=ssh)['ztp_folders_swept'], 'SERIAL1')
+        self.assertEqual((left(), sweeps()), (sorted([*kept, 'ztp-home-cccc']), 2))
+        # Another switch at the same address
+        self.serial = 'SERIAL2'
+        self.assertEqual(self.scan()['ztp_folders_swept'], 'SERIAL2')
+        self.assertEqual((left(), sweeps()), (kept, 3))
+
+    def test_no_folder_is_removed_where_ztp_was_not_disabled(self):
+        (self.switch_etc / 'nfa-base-deployed').write_text('')
+        self.settings.write_text(f'DISCOVERY_RANGE={SWITCH}\nAUTO_ZTP_DISABLE=false\n')
+        self.assertEqual(self.scan()['ztp_folders_swept'], '')
+        self.assertFalse(any('ztp-home-' in command[-1] for command in self.commands if 'ssh' in command))
 
     def test_a_run_of_ztp_that_was_started_again_is_not_stopped(self):
         (self.switch_etc / 'nfa-ztp-disabled').write_text('disabled\n')

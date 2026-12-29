@@ -2496,7 +2496,11 @@
         async function updateNetworkStats() {
             try {
                 let pipelineState = await readDashboardPipelineState();
-                if (!pipelineState.metadataReliable && dashboardMayStay()) return null;
+                if (!pipelineState.metadataReliable && dashboardMayStay()) {
+                    // What was asked for has not been drawn: ask for it again.
+                    dashboardRefreshRequestedGeneration = dashboardRenderedGeneration;
+                    return null;
+                }
                 // Fetch data directly from raw data files
                 const [assetsData, lldpData, bgpData, evpnData, evpnMhData,
                     opticalData, berData, pfcData, flapData, hardwareData,
@@ -3004,9 +3008,9 @@
                 // Without a current report the cards show N/A from here on, and
                 // the next one that is current is drawn at once.
                 dashboardRenderedGeneration = dashboardRefreshRequestedGeneration =
-                    pipelineState.generation;
+                    pipelineState.metadataReliable ? pipelineState.generation : null;
                 applyDashboardPipelineMetadata(pipelineState, false);
-                return pipelineState.generation;
+                return dashboardRenderedGeneration;
             } catch (error) {
                 console.error('Failed to update network stats:', error);
                 return null;
@@ -3100,6 +3104,8 @@
             }
 
             renderLastUpdated(state);
+            // The report has got too old: the cards follow the line at once.
+            if (allowRefresh && !state.manifestValid && dashboardRenderedGeneration) requestDashboardRefresh();
 
             // The web tree is activated before its collecting marker is
             // cleared. Do not consume that generation early: otherwise the

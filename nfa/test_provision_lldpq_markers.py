@@ -13,9 +13,14 @@ from unittest import mock
 from nfa.test_dhcp_multi_pool import ApiFixture, extract_source
 
 SWITCH = '192.0.2.10'
+# What "ztp -s" prints (the program of Cumulus Linux 5.0 to 5.19), and what NVIDIA's guide shows.
+ZTP_PRINTS = "printf 'Last ZTP INFO:\\n\\nmethod: ZTP DHCP\\nresult: success\\nstate: %s\\nversion: 1.0\\n' "
+ZTP_GUIDE = "printf 'ZTP INFO:\\n\\nState              %s\\nVersion            1.0\\nResult             success\\n' "
 
 
 class LldpqMarkerTests(ApiFixture):
+    ztp_says = ZTP_PRINTS
+
     def setUp(self):
         super().setUp()
         self.switch_etc = self.root / 'switch-etc'
@@ -56,7 +61,7 @@ class LldpqMarkerTests(ApiFixture):
         start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
         checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
         checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
-        checks = checks.replace('sudo ztp -s', 'echo State ' + getattr(self, 'live_ztp', 'disabled'))
+        checks = checks.replace('sudo ztp -s', self.ztp_says + getattr(self, 'live_ztp', 'disabled'))
         return self.real_run(['bash', '-c', checks], capture_output=True,
                              text=True, check=True).stdout
 
@@ -79,7 +84,7 @@ class LldpqMarkerTests(ApiFixture):
                     reply += self.marker_output(command[-1])
                 elif 'sudo ztp -d' in command[-1]:
                     check = command[-1].replace('sudo ztp -d', 'true').replace(
-                        'sudo ztp -s', 'echo State ' + getattr(self, 'live_ztp', 'disabled')
+                        'sudo ztp -s', self.ztp_says + getattr(self, 'live_ztp', 'disabled')
                     ).replace('sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
                     self.assertNotIn('sudo ', check)
                     return self.real_run(['bash', '-c', check], capture_output=True, text=True)
@@ -220,6 +225,15 @@ class LldpqMarkerTests(ApiFixture):
         self.live_ztp = 'disabled'
         note.unlink()
         self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+
+    def test_the_state_is_read_as_the_switch_and_as_the_guide_write_it(self):
+        note = self.switch_etc / 'nfa-ztp-disabled'
+        for self.ztp_says in (ZTP_PRINTS, ZTP_GUIDE):
+            with self.subTest(form=self.ztp_says):
+                note.unlink(missing_ok=True)
+                self.assertEqual(self.scan()['post_provision_actions']['ztp_disable'], 'success')
+                entry = self.scan()
+                self.assertEqual((entry['ztp_disabled'], entry['ztp_unverified']), (True, False))
 
     def test_current_marker_damage_beats_aggregate_marker(self):
         (self.switch_etc / 'nfa-base-deployed').touch()

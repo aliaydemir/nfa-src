@@ -3086,7 +3086,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                  f"if test -f {ZTP_STATE_FILE}; then "
                  f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled "
                  "&& state=$(sudo ztp -s 2>/dev/null); then "
-                 "case $(printf '%s\\n' \"$state\" | awk '$1 == \"State\" {print $2}') in "
+                 "case $(printf '%s\\n' \"$state\" | awk 'tolower($1) ~ /^state:?$/ {print $2}') in "
                  "disabled) echo NFA_ZTP_DISABLED=1;; enabled) echo NFA_ZTP_DISABLED=0;; "
                  "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
                  "else echo NFA_ZTP_DISABLED=unknown; fi; "
@@ -6034,11 +6034,14 @@ LEGACY_BASE_MARKER = '/etc/nfa-base-deployed'
 
 
 def disable_ztp_shell():
-    """Run under set -e. Publish the marker only after verifying live state."""
+    """Run under set -e. Publish the marker only after verifying live state.
+
+    "ztp -s" prints "state: disabled" in every release. NVIDIA's guide shows
+    "State   disabled": only that was looked for, and no switch ever passed."""
     return (
         "sudo ztp -d; "
         "state=$(sudo ztp -s); "
-        "test \"$(printf '%s\\n' \"$state\" | awk '$1 == \"State\" {print $2}')\" = disabled; "
+        "test \"$(printf '%s\\n' \"$state\" | awk 'tolower($1) ~ /^state:?$/ {print $2}')\" = disabled; "
         f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
         f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled"
     )

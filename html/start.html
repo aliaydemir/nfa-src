@@ -943,8 +943,6 @@
         };
         let dashboardStatusPollTimer = null;
         let dashboardStatusPollInFlight = false;
-        let dashboardStatusInitialized = false;
-        let dashboardObservedGeneration = null;
         let dashboardRenderedGeneration = null;
         let dashboardRefreshRequestedGeneration = null;
         let dashboardRefreshInFlight = false;
@@ -1085,6 +1083,7 @@
         async function readDashboardMarkerState() {
             let marker = null;
             let markerReadSuccessful = false;
+            let sessionEnded = false;
             try {
                 const response = await fetchPipelineFile('.nfa-stale');
                 if (response.status === 404) {
@@ -1099,10 +1098,11 @@
                     // The session has ended: on to the login page, as a reload
                     // would do. Otherwise a dashboard that is left open goes to
                     // N/A beside its last time, without a reason, and asks on.
+                    sessionEnded = true;
                     NFAAuth.check();
                 }
             } catch (error) {}
-            return { marker, reliable: markerReadSuccessful };
+            return { marker, reliable: markerReadSuccessful, sessionEnded };
         }
 
         async function readDashboardPipelineState() {
@@ -1131,7 +1131,8 @@
                 manifest,
                 manifestValid: Boolean(validation),
                 generation: validation?.generation || null,
-                metadataReliable: markerState.reliable && manifestReadSuccessful
+                metadataReliable: markerState.reliable && manifestReadSuccessful,
+                sessionEnded: markerState.sessionEnded
             };
             if (dashboardPipelineState.metadataReliable) {
                 dashboardLastAnswer = { manifest, clockAhead: serverNowMs === null ? 0 : serverNowMs - Date.now() };
@@ -1150,8 +1151,10 @@
         // as if the fabric were gone and not the server.
         function renderNoAnswer() {
             const shown = document.getElementById('last-updated-time');
+            const stays = dashboardMayStay();
             shown.textContent = shown.textContent.split(' — ')[0] + ' — NFA does not answer' +
-                (dashboardMayStay() ? '; showing previous report' : ', so the cards show N/A');
+                (stays ? '; showing previous report' : ', so the cards show N/A');
+            if (!stays && dashboardRenderedGeneration) requestDashboardRefresh();
         }
 
         // Show the report generation time, not the viewer's current clock.
@@ -2998,6 +3001,10 @@
                 // The heavy 120-second path also refreshes its trusted
                 // timestamp/generation metadata. Unreliable marker reads are
                 // ignored by applyDashboardPipelineMetadata.
+                // Without a current report the cards show N/A from here on, and
+                // the next one that is current is drawn at once.
+                dashboardRenderedGeneration = dashboardRefreshRequestedGeneration =
+                    pipelineState.generation;
                 applyDashboardPipelineMetadata(pipelineState, false);
                 return pipelineState.generation;
             } catch (error) {
@@ -3088,13 +3095,10 @@
 
         function applyDashboardPipelineMetadata(state, allowRefresh) {
             if (!state.metadataReliable) {
-                renderNoAnswer();
+                if (!state.sessionEnded) renderNoAnswer();
                 return state;
             }
 
-            const wasInitialized = dashboardStatusInitialized;
-            const previousGeneration = dashboardObservedGeneration;
-            dashboardStatusInitialized = true;
             renderLastUpdated(state);
 
             // The web tree is activated before its collecting marker is
@@ -3103,13 +3107,7 @@
             // unchanged and its immediate card refresh would be lost.
             const completedState = !state.marker && state.manifestValid &&
                 Boolean(state.generation);
-            const generationChanged = wasInitialized && completedState &&
-                state.generation !== previousGeneration;
-            if (completedState) {
-                dashboardObservedGeneration = state.generation;
-            }
-            if (allowRefresh && generationChanged && !state.marker &&
-                state.manifestValid &&
+            if (allowRefresh && completedState &&
                 state.generation !== dashboardRefreshRequestedGeneration &&
                 state.generation !== dashboardRenderedGeneration) {
                 requestDashboardRefresh(state.generation);

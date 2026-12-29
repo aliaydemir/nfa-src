@@ -37,43 +37,74 @@ test('nothing else asks for the session', async () => {
     }
 });
 
-test('a server that does not answer is named, and the cards stay while their report counts', async () => {
-    const shown = { textContent: '12/28/2026, 11:20:14 PM — collection in progress; showing previous report' };
-    let answers = true, now = 1_800_000_000_000, batches = 0;
+// The page's own polling and drawing; the clock and the server are the test's.
+function openPage() {
+    const shown = { textContent: '' }, state = { now: 1_800_000_000_000, answer: 'report', refreshes: [], drawn: 0 };
     const manifest = { completed_at: 'T' }, serverAhead = 90_000;
-    class Clock extends Date { static now() { return now; } }
+    class Clock extends Date { static now() { return state.now; } }
     const context = vm.createContext({
         AbortController, setTimeout: () => 0, clearTimeout() {}, console, Date: Clock,
         noCacheUrl: url => url, parsePipelineMarker: text => ({ status: text }), NFAAuth: { check() {} },
-        document: { getElementById: () => shown }, fetchRawDataSummary: async () => { batches++; throw new Error('enough'); },
+        document: { getElementById: () => shown }, fetchRawDataSummary: async () => { state.drawn++; throw new Error('drawn'); },
+        requestDashboardRefresh: generation => { state.refreshes.push(generation ?? null); },
         // The report is current for thirty minutes, by the clock of the server.
         validateDashboardManifest: (given, at) => given && at - 1_800_000_000_000 - serverAhead < 1_800_000 ? { generation: 'g' } : null,
         fetch: async url => {
-            if (!answers) throw new TypeError('Failed to fetch');
+            if (state.answer === 'none') throw new TypeError('Failed to fetch');
+            if (state.answer === 'login') return { status: 401, ok: false, headers: new Headers() };
             return url.endsWith('.nfa-stale') ? { status: 404, ok: false, headers: new Headers() }
-                : { status: 200, ok: true, json: async () => manifest, headers: new Headers({ Date: new Date(now + serverAhead).toUTCString() }) };
+                : { status: 200, ok: true, json: async () => manifest, headers: new Headers({ Date: new Date(state.now + serverAhead).toUTCString() }) };
         },
     });
-    vm.runInContext(`let dashboardLastAnswer = null, dashboardRenderedGeneration = 'g', dashboardStatusInitialized = true,
-        dashboardObservedGeneration = 'g', dashboardRefreshRequestedGeneration = 'g', dashboardPipelineState = {};
+    vm.runInContext(`let dashboardLastAnswer = null, dashboardRenderedGeneration = null, dashboardRefreshRequestedGeneration = null, dashboardPipelineState = {};
+        const drawn = generation => { dashboardRenderedGeneration = dashboardRefreshRequestedGeneration = generation; };
         function renderLastUpdated() { document.getElementById().textContent = '12/28/2026, 11:20:14 PM'; }` + reader +
         slice('async function readDashboardPipelineState()', '// Show the report generation time') +
         slice('async function updateNetworkStats()', '                    fetchRawDataSummary(\'lldp\'') + '])} catch (error) { return error.message; } }' +
         slice('function applyDashboardPipelineMetadata(', 'async function pollDashboardPipelineState('), context);
-    const poll = async () => context.applyDashboardPipelineMetadata(await context.readDashboardPipelineState(), true);
+    return { shown, state, draw: () => context.updateNetworkStats(), drawn: generation => vm.runInContext(`drawn(${JSON.stringify(generation)})`, context),
+        poll: async () => { context.applyDashboardPipelineMetadata(await context.readDashboardPipelineState(), true); } };
+}
 
-    await poll();
+test('a server that does not answer is named, and the cards stay while their report counts', async () => {
+    const page = openPage(), { shown, state } = page;
+    await page.poll();
+    page.drawn('g');
     assert.equal(shown.textContent, '12/28/2026, 11:20:14 PM');
-    answers = false;
-    await poll(); await poll();
+    state.answer = 'none'; state.refreshes = [];
+    await page.poll(); await page.poll();
     assert.equal(shown.textContent, '12/28/2026, 11:20:14 PM — NFA does not answer; showing previous report');
-    assert.equal(await context.updateNetworkStats(), null);
-    assert.equal(batches, 0);
-    now += 1_800_000;
-    await poll();
+    assert.equal(await page.draw(), null);
+    assert.equal(state.drawn, 0);
+    // The report has got too old meanwhile: the cards follow the line at once.
+    state.now += 1_800_000;
+    await page.poll();
     assert.equal(shown.textContent, '12/28/2026, 11:20:14 PM — NFA does not answer, so the cards show N/A');
-    assert.equal(await context.updateNetworkStats(), 'enough');
-    answers = true;
-    await poll();
+    assert.deepEqual(state.refreshes, [null]);
+    assert.equal(await page.draw(), 'drawn');
+    page.drawn(null);
+    await page.poll();
+    assert.deepEqual(state.refreshes, [null]);    // not again with every question
+});
+
+test('a page that was opened while NFA started draws the report as soon as there is one', async () => {
+    const page = openPage(), { shown, state } = page;
+    state.answer = 'none';
+    await page.poll();
+    assert.match(shown.textContent, /NFA does not answer, so the cards show N\/A$/);
+    state.answer = 'report';
+    await page.poll();
     assert.equal(shown.textContent, '12/28/2026, 11:20:14 PM');
+    assert.deepEqual(state.refreshes, ['g']);
+    page.drawn('g');
+    await page.poll();
+    assert.deepEqual(state.refreshes, ['g']);
+});
+
+test('an ended session is not called a server that does not answer', async () => {
+    const page = openPage();
+    await page.poll();
+    page.state.answer = 'login';
+    await page.poll();
+    assert.equal(page.shown.textContent, '12/28/2026, 11:20:14 PM');
 });

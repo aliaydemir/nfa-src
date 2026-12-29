@@ -4510,6 +4510,10 @@ EOF
         # no numbers, the time of day is. After the newest line of those that
         # are alike comes how many more of them the window held. What a line
         # has beyond $_nfa_log_long characters is cut off after it was chosen.
+        # The further lines of an entry (a traceback; they start with blanks),
+        # the header that journalctl had before Cumulus 5.9 and the start of
+        # the switch are no lines of their own: in the section of the errors,
+        # which shows every line, each of them was an error.
         _nfa_log_newest() {
             awk -v keep="$1" -v count="$2" -v noise="$_nfa_log_noise" -v own="$_nfa_log_own" -v want="$3" -v skip="$4" -v long="$_nfa_log_long" -v alike="$_nfa_log_alike" '\''
                 function kind(s,   out, part, token) {
@@ -4526,6 +4530,7 @@ EOF
                     return out s
                 }
                 $0 ~ noise { left++; next }
+                /^( |-- (Boot|Reboot|Logs begin|Journal begins) )/ { next }
                 own != "" && $0 ~ own { next }
                 want != "" && $0 !~ want { next }
                 skip != "" && $0 ~ skip { next }
@@ -4682,11 +4687,12 @@ EOF
         fi
 
         # MLAG coordination logs. clagd writes "The peer switch is no longer
-        # active" and "Peer link is down" in small letters.
+        # active" and "Peer link is down" in small letters, and after them a
+        # line for every bond.
         _nfa_clagd_want="(ERROR|WARN|FAIL|[Cc]onflict|[Pp]eer|[Rr]ole|dual connected|bond|backup|primary)"
         echo "CLAGD_MLAG_LOGS:"
         if _nfa_run_bounded systemctl is-active --quiet clagd 2>/dev/null; then
-            _nfa_log_read_newest 50 "" "$_nfa_clagd_want" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
+            _nfa_log_read_newest 200 "" "$_nfa_clagd_want" "" sudo journalctl -u clagd --since="2 hours ago" --no-pager --reverse --lines="$_nfa_log_read"
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status CLAGD OK
                 printf "%s\n" "$_nfa_log_kept" | grep . || echo "No recent MLAG issues"

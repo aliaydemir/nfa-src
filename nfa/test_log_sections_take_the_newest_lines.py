@@ -80,7 +80,12 @@ if [ -n "$pattern" ] && [ -n "$NFA_OLD_TOOLS" ]; then
     exit 1
 fi
 case "$pattern" in *[A-Z]*) fold="" ;; *) fold=-i ;; esac
+# The header of Debian 10, the start of the switch (a row of the unit "boot")
+# and the further lines of an entry ("\n" in its row) as journalctl prints them.
+[ -z "$NFA_OLD_TOOLS$quiet" ] || [ -n "$quiet" ] || echo "-- Logs begin at Mon 2026-12-07 09:23:09 UTC, end at Mon 2026-12-07 12:43:13 UTC. --"
+[ -n "$quiet" ] || awk -F '\t' '$1 == "boot" { print $3 }' "$NFA_JOURNAL"
 found=$(awk -F '\t' -v unit="$unit" -v kernel="$kernel" -v low="$low" -v high="$high" '
+        $1 == "boot" { next }
         unit != "" && $1 != unit ".service" { next }
         kernel != "" && $1 != "kernel" { next }
         low != "" && ($2 + 0 < low + 0 || $2 + 0 > high + 0) { next }
@@ -92,7 +97,7 @@ found=$(awk -F '\t' -v unit="$unit" -v kernel="$kernel" -v low="$low" -v high="$
         cat
     fi | head -n "${lines:-1000000}")
 if [ -n "$found" ]; then
-    printf '%s\n' "$found"
+    printf '%s\n' "$found" | sed 's/\\n/\n                             /g'
     exit 0
 fi
 [ -n "$quiet" ] || echo "-- No entries --"
@@ -198,15 +203,30 @@ class NewestLinesTests(unittest.TestCase):
                  ("clagd", "CLAGD_MLAG_LOGS", "clagd[800]: Peer bond%d backup check %d"),
                  ("nvued", "NVUE_CONFIG_LOGS", "nvued[600]: config apply of swp%d revision %d"))
         journal = []
-        for index in range(120):
+        for index in range(250):
             for unit, _name, text in cases:
                 journal.append((unit + ".service", 6,
                                 "%s leaf01 %s" % (stamp(index), text % (index, index))))
         lines, _asked = collect(self, journal)
-        for _unit, name, text in cases:
+        for unit, name, text in cases:
             with self.subTest(section=name):
                 got = numbers(section(lines, name), text.split("[")[0] + "[")
-                self.assertEqual(got, list(range(70, 120)))
+                # clagd has a line for every bond when the other switch is gone
+                self.assertEqual(got, list(range(50 if unit == "clagd" else 200, 250)))
+
+    def test_what_is_no_entry_is_no_error(self):
+        # An entry of several lines, the header of an older journalctl, a restart.
+        boot = ("boot", 0, "-- Boot 3f2a5b6c7d8e9f00112233445566778f --")
+        crash = ("any.service", 3, "%s leaf01 agent[7]: Unhandled ERROR in poll\\nTraceback (most recent call last):\\n"
+                 "  File \"/opt/agent.py\", line 9, in poll\\nKeyError: 'swp1'" % stamp(5))
+        for old_tools in (False, True):
+            for journal, expected in (([boot], []), ([boot, crash], [crash[2].split("\\n")[0]])):
+                with self.subTest(old_tools=old_tools, journal=len(journal)):
+                    lines, _asked = collect(self, journal, old_tools=old_tools)
+                    for name, nothing in (("SYSTEM_CRITICAL_LOGS", "No system critical logs"),
+                                          ("JOURNALCTL_PRIORITY_LOGS", "No high priority journal logs")):
+                        self.assertEqual([line for line in section(lines, name) if not line.startswith("__NFA_")],
+                                         expected or [nothing])
 
     def test_what_clagd_says_about_the_other_switch_is_kept(self):
         # Its messages are in small letters, and no bond has to be named "bond"

@@ -470,6 +470,15 @@ def redact_secrets(text):
     so they are never sent to a cloud LLM."""
     if not text:
         return text
+    # "ntp key 5 value X", since Cumulus Linux 5.15: the word before the key
+    # of an NTP server says nothing by itself. First, or the type "md5" takes
+    # that word for its value. "+" and "-" begin the lines of a difference.
+    text = re.sub(r'(?i)(\bntp[ \t]+key[ \t]+\S+[ \t]+value[ \t]+)' + _SECRET_VALUE_PATTERN,
+                  r'\1***REDACTED***', text)
+    text = re.sub(r'(?m)^([+-]?[ \t]*)ntp:[ \t]*\n(?:\1[ \t]+.*(?:\n|\Z))+', lambda m: re.sub(
+        r'(?m)^([+-]?[ \t]+value:[ \t]*)\S.*$', r'\1***REDACTED***', m.group(0)), text)
+    text = re.sub(r'(?i)("type"\s*:\s*"(?:md5|sha\d+)"\s*,\s*"value"\s*:\s*")[^"]+',
+                  r'\1***REDACTED***', text)
     # Network CLIs commonly encode a password/hash type before the value
     # (for example: ``password 0 cleartext`` or ``secret 5 hash``). Remove
     # both fields so the numeric type is never mistaken for the secret itself.
@@ -524,7 +533,7 @@ def redact_secrets(text):
 
     # The pattern stays inside the function (re caches the compiled form) so
     # that loading redact_secrets needs no further module-level name.
-    return re.sub(
+    text = re.sub(
         # The key is the last part of a name: it follows "_" (bgp_password,
         # ansible_become_password) or any character but a letter or digit.
         r'(?i)(?<![a-z0-9])('
@@ -545,6 +554,18 @@ def redact_secrets(text):
         # arrays under such a key (BGP communities) keep their content.
         r'("\s*:\s*")(?:[^"\\\r\n]|\\.)+"'
         r'|\b(\s*(?::|=)\s*|\s+)(?(2)(?:[0-9]{1,2}\s+)?)('
+        + _SECRET_VALUE_PATTERN + r'))',
+        mask_added_key, text,
+    )
+    # Last, and within a line: an empty "webhook_url:" would take the name in
+    # the next line for its value, and the password behind it would stay.
+    # "webhook" and "passphrase" are words of questions, too: only what stands
+    # behind ":" or "=" is a secret, or the address itself.
+    return re.sub(
+        r'(?i)(?<![a-z0-9])((passphrase|webhook(?:[-_]url)?)|bind[-_]?pw'
+        r'|(?:privacy|tacacs|radius|encryption|access|secret|private|shared)[-_]key)(?:'
+        r'("\s*:\s*")(?:[^"\\\r\n]|\\.)+"'
+        r'|\b([ \t]*[:=][ \t]*|[ \t]+(?(2)(?=["\']?https?:)))('
         + _SECRET_VALUE_PATTERN + r'))',
         mask_added_key, text,
     )

@@ -72,10 +72,37 @@ class SecretPatternTests(unittest.TestCase):
             # nv config show (YAML): the secret is the key on the next line.
             f"    readonly-community-v6:\n      {FIRST}:\n        access:",
             f"      auth-sha:\n        {FIRST}:\n          encrypt-aes:\n            {SECOND}: {{}}",
+            f"nv set system ntp key 5 value {FIRST}",
+            f"    auth_key: {FIRST}\n    privacy: aes\n    privacy_key: {SECOND}",
+            f"tacacs_key={FIRST}",
+            f'radius-key "{FIRST}"',
+            f"+ encryption_key: '{FIRST}'",
+            f"vault_private_key: {FIRST}",
+            f"ssh_key_passphrase: {FIRST}",
+            f"webhook https://hooks.example.invalid/services/{FIRST}",
+            f"bind_pw: {FIRST}",
+            f"slack_webhook_url: https://hooks.example.invalid/services/{FIRST}",
+            f"    ntp:\n      key:\n        '5':\n          type: sha1\n          value: {FIRST}\n        '6':\n          value: {SECOND}",
+            f"+    ntp:\n+      key:\n+        '5':\n+          type: md5\n+          value: {FIRST}",
+            f'{{"key": {{"5": {{"trusted": "on", "type": "sha1", "value": "{FIRST}"}}}}}}',
         )
         for line in lines:
             with self.subTest(line=line):
                 self.assert_masked(line)
+
+    def test_an_empty_key_does_not_hide_the_secret_behind_it(self):
+        # What the pattern takes for its value is masked, and not the rest
+        for name in ("webhook_url:", "passphrase:", "tacacs_key =", "encryption_key: ''", "# SSH key passphrase", "# Slack webhook", '"privacy_key": "",'):
+            for secret in (f"smtp_password: {FIRST}", f"ansible_become_pass: {FIRST}", f'"mka_cak": "{FIRST}"', f"    '5':\n      type: md5\n      value: {FIRST}"):
+                text = f"{name}\n{secret}" if "value" not in secret else f"{name}\nntp:\n  key:\n{secret}"
+                with self.subTest(text=text):
+                    self.assert_masked(text)
+
+    def test_words_of_a_question_are_no_secrets(self):
+        for line in ("Why does the Slack webhook not work?", "Which webhook URL do I need?",
+                     "The SSH key has a passphrase and NFA refuses it, why?"):
+            with self.subTest(line=line):
+                self.assertEqual(self.redact(line), line)
 
     def test_createuser_keeps_the_algorithm_names(self):
         masked = self.assert_masked(f"createUser monitor SHA {FIRST} AES {SECOND}")
@@ -118,6 +145,10 @@ class SecretPatternTests(unittest.TestCase):
             "token_count 15",
             "encryption aes256 enabled",
             "macsec enabled on swp1",
+            "    privacy: aes\n    key: 5",
+            "nv set system ssh-server authorized-keys enabled",
+            "nv set system ntp key 5 type sha1\nnv set system ntp server 192.0.2.1 key 5",
+            "ntp:\n  server:\n    192.0.2.1: {}\ngauge:\n  value: 7",
             "leaf01 swp1 rx_power -3.2 dBm cable CAB-0001",
             "createUser",
         )
@@ -129,7 +160,7 @@ class SecretPatternTests(unittest.TestCase):
         # redact_secrets runs on untrusted text (device output, log lines,
         # model replies, chat messages). An unbounded keyword suffix rescanned
         # the rest of such a token from every repeat: several seconds each.
-        for unit in ("auth-sha-", "auth-md5-", "encrypt-aes-", "encrypt-des-"):
+        for unit in ("auth-sha-", "auth-md5-", "encrypt-aes-", "encrypt-des-", "ntp key ", "ntp:\n ", "privacy_"):
             with self.subTest(unit=unit):
                 token = unit * 4000
                 self.assertEqual(self.redact_within_half_a_second(token), token)

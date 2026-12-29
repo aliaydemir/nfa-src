@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Focused contract tests for Ask-AI evidence and timeline helpers."""
 
+import itertools
 import json
+import re
 import sys
 import tempfile
 import tracemalloc
@@ -311,7 +313,8 @@ class AskAiInsightsTest(unittest.TestCase):
                     {"timestamp": NOW - 90, "grade": "good", "padding": "x" * 700},
                 ],
             })
-        with mock.patch.object(ai_insights, "MAX_SERIES_BYTES", 512):
+        with mock.patch.object(ai_insights, "MAX_SERIES_BYTES", 512), \
+                mock.patch.object(ai_insights, "MAX_WHOLE_SHARD_BYTES", 0):
             timeline = build_timeline(
                 monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW
             )
@@ -323,6 +326,69 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual(source["status"], "partial")
         self.assertIn("2 oversized series skipped", source["detail"])
         self.assertEqual(subjects, {("leaf01", "swp1"), ("leaf02", "swp1")})
+
+    def test_every_history_gets_its_share_of_the_time_budget(self):
+        names = {"optical-history": "optical", "ber-history": "ber", "pfc-ecn-history": "pfc_ecn"}
+        for name in names:
+            (self.monitor / name).mkdir()
+            for host in range(40):
+                self._write_ber_shard(self.monitor / name, f"leaf{host:02}", {})
+        clock = itertools.count(0, 0.1)
+        with mock.patch.object(ai_insights.time, "monotonic", lambda: next(clock)):
+            timeline = build_timeline(
+                monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW, time_budget_seconds=6)
+        read = {row["source"]: re.search(r"after (\d+) of 40 shards", row["detail"]) for row in timeline["coverage"]}
+        for source in names.values():
+            self.assertIn(int(read[source][1]), range(17, 22), source)
+        # What the others do not need is for the optics, the largest of them
+        for name in ("ber-history", "pfc-ecn-history"):
+            for shard in (self.monitor / name).glob("leaf[1-3]*.json"):
+                shard.unlink()
+        clock = itertools.count(0, 0.1)
+        with mock.patch.object(ai_insights.time, "monotonic", lambda: next(clock)):
+            timeline = build_timeline(
+                monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW, time_budget_seconds=6)
+        read = {row["source"]: re.search(r"after (\d+) of 40 shards", row["detail"]) for row in timeline["coverage"]}
+        self.assertIn(int(read["optical"][1]), range(33, 40))
+
+    def test_a_shard_decoded_at_once_says_what_the_stream_says(self):
+        sample = '{"timestamp": 1, "grade": "good", "b": [1.5, null, true, "\\u00e9 \\" }"]}'
+        long = ", ".join(sample for _ in range(ai_insights.MAX_SAMPLES_PER_SERIES + 5))
+        path = self.monitor / "shard.json"
+
+        def read(reader, *arguments):
+            seen = []
+            status, state = reader(path, *arguments, lambda key, samples, count: seen.append((key, list(samples), count)))
+            counted = (state.series_seen, state.series_processed, state.decoded_samples, state.invalid_series, state.truncated)
+            return (status, seen, counted) if status == "loaded" else status
+
+        for text, expected in (
+                ('{"version": 1, "history": {"leaf01:swp1": [%s], "leafé:swp2": []}}' % sample, "loaded"),
+                ('{"history": {"a": [%s], "b": {"no": "list"}, "c": [1, "x"]}, "current": {"a": {}}}\n' % long, "loaded"),
+                ('{"history": {}}', "loaded"), ("", "invalid"), ("[]", "invalid"), ("{}", "invalid"),
+                ('{"history": []}', "invalid"), ('{"history": {"a": [%s]}' % sample, "invalid"),
+                ('{"history": {"a": [%s]}} x' % sample, "invalid"), ('{"history": {"a": [], "a": []}}', "invalid"),
+                ('{"history": {"a": [{"t": NaN}]}}', "invalid"), ('{"history": {"a": [{"t": 1e999}]}}', "invalid"),
+                ('{"history": {"a": [{"t": %s}]}}' % ("9" * 400 + ".0"), "invalid"),
+                ('{"history": {"a": [%s]}}' % ("[" * 5000 + "]" * 5000), "invalid"),
+                ('{"history": {"a": [%s 1 %s]}}' % ("[[]," * 70, "]" * 70), "invalid"),
+                ('{"history": {"a": [%s%s]}}' % ('{"b": [' * 40, "]}" * 40), "invalid"),
+                ('{"history": {"a": ["[", "}}"]}}', "loaded"),
+                ('{"history": {"a": [{"t": "\x01"}]}}', "invalid"),
+                ('{"history": {"a": [{"t": 1}]}}'.encode("utf-16"), "invalid"), (b'{"history": {"\xff": []}}', "invalid"),
+                (None, "missing")):
+            with self.subTest(text=(text or "")[:60]):
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+                at_once = read(ai_insights._load_history_shard)
+                self.assertEqual(at_once, read(ai_insights._stream_history, "history", ()))
+                self.assertEqual(at_once if isinstance(at_once, str) else at_once[0], expected)
+        with mock.patch.object(ai_insights, "MAX_WHOLE_SHARD_BYTES", 10), \
+                mock.patch.object(ai_insights, "_stream_history", return_value=("loaded", None)) as stream:
+            path.write_text('{"history": {}}')
+            self.assertEqual(ai_insights._load_history_shard(path, print), ("loaded", None))
+            stream.assert_called_once_with(path, "history", (), print)
 
     def test_corrupt_shard_does_not_blank_other_device_shards(self):
         shard_dir = self.monitor / "ber-history"
@@ -361,9 +427,10 @@ class AskAiInsightsTest(unittest.TestCase):
                 {"timestamp": NOW - 100, "grade": "critical",
                  "sample_status": "analyzed"},
             ]})
-        # deadline = 0 + 1; first shard check at 0.5 passes, second at 2 stops.
+        # Budget 0 to 1, for BER the half of it, as PFC/ECN comes after it: the
+        # first shard check at 0.4 passes, the second at 2 stops.
         with mock.patch.object(
-            ai_insights.time, "monotonic", side_effect=[0.0, 0.5, 2.0]
+            ai_insights.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 0.4, 2.0, 2.0]
         ):
             timeline = build_timeline(
                 monitor_dir=self.monitor, web_root=self.web, window="1h",

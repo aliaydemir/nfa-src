@@ -19,9 +19,10 @@ import stat
 import sys
 import time
 import codecs
+from collections.abc import Mapping  # isinstance() with the one of typing takes ten times as long
 from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Callable, Dict, List, Optional, Sequence, Tuple
 
 
 WINDOW_SECONDS = {
@@ -49,6 +50,7 @@ MAX_TOP_LEVEL_KEY_BYTES = 512
 MAX_SERIES_KEY_BYTES = 4096
 MAX_SAMPLE_BYTES = 256 * 1024
 MAX_SERIES_BYTES = 8 * 1024 * 1024
+MAX_WHOLE_SHARD_BYTES = 32 * 1024 * 1024
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_TOTAL_DECODED_SAMPLES = 3_000_000
 MAX_SERIES = 10_000
@@ -110,10 +112,17 @@ _JSON_WS_BYTES_RE = re.compile(br"[ \t\r\n]*")
 _JSON_STRING_SPECIAL_RE = re.compile(br'["\\\x00-\x1f]')
 _JSON_COMPOSITE_SPECIAL_RE = re.compile(br'["\\{}\[\]\x00-\x1f]')
 _JSON_HEX = frozenset(b"0123456789abcdefABCDEF")
+# Every digit as 0, the rest of a number as it is, a space for everything else
+_NUMBERS_ONLY = bytes(48 if byte in b"0123456789." else 101 if byte in b"eE" else 43 if byte == 43 else 32
+                      for byte in range(256))
+_ONE_BRACKET = bytes.maketrans(b"{}", b"[]")
+_NO_BRACKETS = bytes(set(range(256)) - set(b"[]{}"))
 
 
 def _bounded_text(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
     """Return a safe, one-line display value."""
+    if isinstance(value, str) and len(value) <= limit and value.isalnum():
+        return value
     text = "" if value is None else str(value)
     text = _CONTROL_RE.sub(" ", text)
     text = _WHITESPACE_RE.sub(" ", text).strip()
@@ -596,6 +605,20 @@ class _StreamingJsonParser:
             raise
 
 
+def _is_ordinary(raw: bytes) -> bool:
+    """Whether no number can be too large for a float and the nesting is within
+    the limit. In doubt, as with a bracket in a text, it is not."""
+    numbers = raw.translate(_NUMBERS_ONLY)
+    if b"0e000" in numbers or b"0e+000" in numbers or b"0" * 200 in numbers:
+        return False
+    brackets = raw.translate(_ONE_BRACKET, _NO_BRACKETS)
+    for _ in range(MAX_JSON_DEPTH):
+        if not brackets:
+            return True
+        brackets = brackets.replace(b"[]", b"")
+    return False
+
+
 def _strict_json_loads(raw: bytes) -> Any:
     """Decode a bounded token while rejecting duplicates and non-finite data."""
     def reject_constant(value: str) -> Any:
@@ -614,6 +637,8 @@ def _strict_json_loads(raw: bytes) -> Any:
         parse_constant=reject_constant,
         object_pairs_hook=unique_object,
     )
+    if _is_ordinary(raw):
+        return value
 
     def finite(item: Any, depth: int = 0) -> None:
         if depth > MAX_JSON_DEPTH:
@@ -710,20 +735,21 @@ def _parse_series_array(
         raise _JsonStreamError("invalid history series") from error
     if not isinstance(decoded, list):
         raise _JsonStreamError("history series must be an array")
-    raw_count = len(decoded)
-    if state.decoded_samples + raw_count > MAX_TOTAL_DECODED_SAMPLES:
+    newest = _newest_samples(decoded, state)
+    retained = [sample for sample in newest if _sample_within_decoded_limit(sample)]
+    state.oversized_samples += len(newest) - len(retained)
+    return retained if decode else [], len(decoded), False
+
+
+def _newest_samples(decoded: List[Any], state: _HistoryStreamState) -> List[Any]:
+    """The samples of one series that are looked at."""
+    if state.decoded_samples + len(decoded) > MAX_TOTAL_DECODED_SAMPLES:
         state.decode_limit_reached = True
         raise _JsonStreamLimit("total history sample limit reached")
-    state.decoded_samples += raw_count
-    if raw_count > MAX_SAMPLES_PER_SERIES:
+    state.decoded_samples += len(decoded)
+    if len(decoded) > MAX_SAMPLES_PER_SERIES:
         state.samples_truncated = True
-    retained: List[Any] = []
-    for sample in decoded[-MAX_SAMPLES_PER_SERIES:]:
-        if _sample_within_decoded_limit(sample):
-            retained.append(sample)
-        else:
-            state.oversized_samples += 1
-    return retained if decode else [], raw_count, False
+    return decoded[-MAX_SAMPLES_PER_SERIES:]
 
 
 def _parse_history_mapping(
@@ -873,6 +899,49 @@ def _stream_history(
     return "loaded", state
 
 
+def _load_history_shard(
+    path: Path, callback: Callable[[str, Sequence[Any], int], None]
+) -> Tuple[str, _HistoryStreamState]:
+    """The history of one switch, decoded at once.
+
+    The stream above looks at every quotation mark in Python: the shards of 55
+    switches with 16 ports took it 36 seconds, and an answer has 20. It stays
+    for what is too large to be held in memory.
+    """
+    state = _HistoryStreamState()
+    try:
+        with path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            if before.st_size > MAX_WHOLE_SHARD_BYTES:
+                return _stream_history(path, "history", (), callback)
+            if not stat.S_ISREG(before.st_mode):
+                return "invalid", state
+            raw = stream.read(MAX_WHOLE_SHARD_BYTES + 1)
+            after = os.fstat(stream.fileno())
+        if len(raw) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise _JsonStreamError("history source changed while being read")
+        root = _strict_json_loads(raw)
+        if not isinstance(root, dict) or not isinstance(root.get("history"), dict):
+            raise _JsonStreamError("required history field is missing")
+        for key, series in root["history"].items():
+            state.series_seen += 1
+            if state.series_seen > MAX_SERIES:
+                state.series_truncated = True
+            elif not isinstance(series, list) or len(key) > MAX_SERIES_KEY_BYTES:
+                state.invalid_series += 1
+            else:
+                samples = _newest_samples(series, state)
+                state.series_processed += 1
+                callback(key, samples, len(series))
+    except FileNotFoundError:
+        return "missing", state
+    except _JsonStreamLimit:
+        return "partial", state
+    except (OSError, ValueError, TypeError, RecursionError):
+        return "invalid", _HistoryStreamState()
+    return "loaded", state
+
+
 def _merge_stream_state(
     target: _HistoryStreamState, shard_state: _HistoryStreamState
 ) -> None:
@@ -931,9 +1000,7 @@ def _stream_history_shards(
             budget_stop = (processed, shard_total)
             break
         processed += 1
-        shard_status, shard_state = _stream_history(
-            shard, "history", (), callback
-        )
+        shard_status, shard_state = _load_history_shard(shard, callback)
         if shard_status not in {"loaded", "partial"}:
             failed += 1
             if failed == 1:
@@ -2120,22 +2187,28 @@ def build_timeline(
 
     jobs = [
         ("bgp", _extract_bgp, _source_path(monitor, web, "bgp_history.json")),
-        ("optical", _extract_optical, _optical_history_source(monitor, web)),
         ("ber", _extract_ber, _ber_history_source(monitor, web)),
         ("flaps", _extract_flaps, _source_path(monitor, web, "flap_history.json")),
         ("pfc_ecn", _extract_congestion, _pfc_history_source(monitor, web)),
         ("system", _extract_system, _source_path(monitor, web, "events/system.json")),
+        # The largest one last: it gets what the others left of the time
+        ("optical", _extract_optical, _optical_history_source(monitor, web)),
     ]
     # Only the sharded per-device histories honor the optional wall-clock
     # budget; the monolith sources are single bounded reads.
     budgeted = {_extract_optical, _extract_ber, _extract_congestion}
+    waiting = len(budgeted)
     all_events: List[Dict[str, Any]] = []
     coverage: List[Dict[str, Any]] = []
     for source_name, extractor, path in jobs:
         try:
             if deadline is not None and extractor in budgeted:
+                # In a large fabric the optics took all of it
+                reached = time.monotonic()
+                share = reached + (deadline - reached) / waiting
+                waiting -= 1
                 events, source_coverage = extractor(
-                    path, start, current, max_source_age_seconds, deadline=deadline
+                    path, start, current, max_source_age_seconds, deadline=share
                 )
             else:
                 events, source_coverage = extractor(path, start, current, max_source_age_seconds)

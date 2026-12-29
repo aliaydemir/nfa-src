@@ -146,6 +146,74 @@ class WatchdogDetectionTests(unittest.TestCase):
         self.assertEqual([], timeline)
         self.assertEqual([], hosts["leaf1"]["events"])
 
+    def _twice(self, first_uptime, second_uptime, step, ran=600,
+               boots=("a", "a")):
+        """Two samples, ``ran`` seconds of this server apart, while its clock
+        moved on by ``ran + step`` seconds."""
+        now = time.time()
+        kinds = []
+        for uptime, at, boot, up in (
+                (first_uptime, now - ran - step, boots[0], 5000.0),
+                (second_uptime, now, boots[1], 5000.0 + ran)):
+            with mock.patch.object(ghh, "_server_uptime",
+                                   return_value=boot and (boot, up)):
+                hosts, timeline = ghh.update_system_watchdog(
+                    {"leaf1": ({"uptime_seconds": uptime,
+                                "services": {"frr.service": 1}}, at)},
+                    {"leaf1"}, state_path=self.state_path, now=at)
+            kinds = [event["kind"] for event in timeline]
+        return kinds, hosts["leaf1"]
+
+    def test_corrected_clock_of_the_server_is_no_reboot(self):
+        # The clock was a year behind and is right again; the switch ran on
+        # for the same ten minutes as this server.
+        year = 365 * 24 * 3600
+        kinds, state = self._twice(90000.0, 90600.0, year)
+        self.assertEqual([], kinds)
+        self.assertEqual(["frr.service"], state["services_compared"])
+        # Some seconds between the two ways to count do not matter.
+        os.unlink(self.state_path)
+        self.assertEqual([], self._twice(90000.0, 90680.0, year)[0])
+
+    def test_reboot_is_seen_while_the_clock_is_corrected(self):
+        year = 365 * 24 * 3600
+        self.assertEqual(["device-reboot"], self._twice(90000.0, 200.0, year)[0])
+        # Rebooted again soon after a boot: older than before, but by less
+        # than the time that passed.
+        os.unlink(self.state_path)
+        self.assertEqual(["device-reboot"], self._twice(60.0, 400.0, year)[0])
+        os.unlink(self.state_path)
+        self.assertEqual(["device-reboot"], self._twice(60.0, 400.0, 0)[0])
+
+    def test_uptime_of_the_server_counts_within_one_boot_only(self):
+        # A power cut of the whole site restarts this server and the switches:
+        # both are younger by the same amount.
+        for boots in (("a", "b"), ("a", None), (None, "b"), (None, None)):
+            with self.subTest(boots=boots):
+                if os.path.exists(self.state_path):
+                    os.unlink(self.state_path)
+                self.assertEqual(["device-reboot"], self._twice(
+                    5000.0, 300.0, 9400, ran=-4700, boots=boots)[0])
+
+    def test_server_that_was_paused_goes_by_its_clock(self):
+        # A virtual machine stood still for three hours and its clock was put
+        # right; the switch rebooted an hour ago.
+        self.assertEqual(["device-reboot"], self._twice(100.0, 3600.0, 3 * 3600)[0])
+        # ... and one that did not reboot is older by the three hours too.
+        os.unlink(self.state_path)
+        self.assertEqual([], self._twice(
+            90000.0, 90000.0 + 600 + 3 * 3600, 3 * 3600)[0])
+
+    def test_uptime_of_this_server_is_read(self):
+        server = ghh._server_uptime()
+        if not os.path.exists("/proc/sys/kernel/random/boot_id"):
+            self.assertIsNone(server)
+            return
+        self.assertRegex(server[0], r"^[0-9a-f-]{36}$")
+        with open("/proc/uptime", encoding="ascii") as handle:
+            self.assertAlmostEqual(
+                float(handle.read().split()[0]), server[1], delta=5)
+
     def test_absent_uptime_never_produces_or_advances(self):
         now = time.time()
         self._update({"leaf1": ({"uptime_seconds": 90000.0,
@@ -453,13 +521,13 @@ class WatchdogAlertTests(unittest.TestCase):
 
         with (
             mock.patch.object(checker, "get_alert_state",
-                              create=True, return_value=last_state),
+                              return_value=last_state),
             mock.patch.object(checker, "should_send_alert",
-                              create=True, return_value=True),
+                              return_value=True),
             mock.patch.object(checker, "send_stateful_notification",
-                              create=True, side_effect=capture),
+                              side_effect=capture),
             mock.patch.object(checker, "record_state_without_delivery",
-                              create=True, side_effect=record_silent),
+                              side_effect=record_silent),
         ):
             checker.check_system_watchdog_alerts("leaf1")
         return sent, silent

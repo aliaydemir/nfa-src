@@ -820,13 +820,42 @@ def parse_sys_watchdog(content):
     return {"uptime_seconds": uptime_seconds, "services": services}
 
 
-def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
+def _server_uptime():
+    """(boot id, seconds since boot) of this server, or None.
+
+    Unlike its clock, these do not move when somebody corrects the date.
+    """
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as handle:
+            return handle.read().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _grew_with_server(previous, uptime_now, server):
+    """Whether the switch is older by just the time this server ran on.
+
+    Then it was not rebooted, whatever the clock says: the clock of this
+    server was corrected between the two samples.
+    """
+    try:
+        if not server or previous["server_boot"] != server[0]:
+            return False
+        grown = uptime_now - float(previous["uptime_seconds"])
+        passed = server[1] - float(previous["server_uptime"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return abs(grown - passed) <= SYS_WATCHDOG_REBOOT_SKEW_SECONDS
+
+
+def evaluate_sys_watchdog_sample(previous, sample, sample_ts, server=None):
     """Evaluate one host sample against its persisted baseline.
 
     Returns ``(new_host_state, events)``.  No events on first sight, and a
     missing/malformed field never advances its own baseline.  A reboot
     suppresses this cycle's service-restart events: systemd counters reset
-    on boot, so the reboot event subsumes them.
+    on boot, so the reboot event subsumes them.  ``server`` is
+    ``_server_uptime()`` at the moment of the sample.
     """
     previous = previous if isinstance(previous, dict) else None
     state = dict(previous or {})
@@ -846,7 +875,8 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
                 prev_wall_ts = None
         if (prev_wall_ts is not None
                 and uptime_now < (sample_ts - prev_wall_ts)
-                - SYS_WATCHDOG_REBOOT_SKEW_SECONDS):
+                - SYS_WATCHDOG_REBOOT_SKEW_SECONDS
+                and not _grew_with_server(previous, uptime_now, server)):
             rebooted = True
             events.append({
                 "ts": int(sample_ts),
@@ -855,6 +885,10 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts):
             })
         state["uptime_seconds"] = round(float(uptime_now), 1)
         state["wall_ts"] = int(sample_ts)
+        state.pop("server_boot", None)
+        if server:
+            state["server_boot"] = server[0]
+            state["server_uptime"] = round(server[1], 1)
 
     services_now = sample.get("services")
     if rebooted:
@@ -945,6 +979,7 @@ def update_system_watchdog(samples, expected_hosts,
 
     timeline_events = []
     cutoff = now - SYS_WATCHDOG_EVENT_RETENTION_SECONDS
+    server = _server_uptime()
     for host in sorted(samples):
         sample, sample_ts = samples[host]
         if not isinstance(sample, dict):
@@ -954,7 +989,8 @@ def update_system_watchdog(samples, expected_hosts,
         previous = hosts.get(host) if isinstance(hosts.get(host), dict) else {}
         last_ts = previous.get("sample_ts", previous.get("wall_ts"))
         state, events = evaluate_sys_watchdog_sample(
-            hosts.get(host), sample, sample_ts
+            hosts.get(host), sample, sample_ts,
+            server and (server[0], server[1] - (now - sample_ts)),
         )
         kept = past_events([
             event for event in (state.get("events") or [])

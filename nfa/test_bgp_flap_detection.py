@@ -251,6 +251,10 @@ class BgpFlapDetectionTests(unittest.TestCase):
                 self.analyzer.current_bgp_stats["tor-a"]["neighbors"][0]["neighbor_name"] = "spine-1(swp1)"
                 (flap,) = [a for a in self.analyzer.detect_bgp_anomalies() if a["type"] == "BGP_SESSION_FLAPS"]
                 self.assertEqual("re-established" in flap["action"], back, flap["action"])
+        # A neighbor that was removed after it had flapped is in no state at all.
+        self.analyzer.current_bgp_stats["tor-a"]["neighbors"] = []
+        (flap,) = [a for a in self.analyzer.detect_bgp_anomalies() if a["type"] == "BGP_SESSION_FLAPS"]
+        self.assertNotIn("re-established", flap["action"])
 
     def test_long_gap_before_a_stable_session_is_daily_history_only(self):
         site = Path(self.tmp.name)

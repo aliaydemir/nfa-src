@@ -236,6 +236,9 @@ class FabricSummaryTests(unittest.TestCase):
         self.assertIn("zulu → swp7: 1 in 1h, 1 in 24h, Active\n", flapping + "\n")
         self.assertIn("alpha → swp1: 1 in 1h, 4 in 24h, Established\n", flapping + "\n")
         self.assertNotIn("Established now", flapping)
+        self.write("bgp_history.json", {"current_bgp_stats": {"alpha": {"total_neighbors": 1, "neighbors": [
+            self.neighbor("swp1", flaps_1h=1, flaps_24h=4, state=None)]}}})
+        self.assertIn("alpha → swp1: 1 in 1h, 4 in 24h, unknown", self.summary())
 
     def samples(self, counts, recent, total=None):
         """The lines under LOG SAMPLES for one log summary."""

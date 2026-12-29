@@ -1891,7 +1891,7 @@ def build_fabric_summary():
                         flapping[session] = (
                             max(previous[0], flaps_1h), max(previous[1], flaps_24h),
                             f"{device} → {neighbor}",
-                            previous[3] or ('' if _bgp_state_established(state) else state),
+                            previous[3] or ('' if _bgp_state_established(state) else state or 'unknown'),
                         )
             flapping = list(flapping.values())
             summary.append(

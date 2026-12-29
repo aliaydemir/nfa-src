@@ -24,7 +24,7 @@ passed over before its lines are counted.
 from __future__ import annotations
 
 import atexit
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 import functools
 import os
 from pathlib import Path
@@ -260,9 +260,10 @@ class NewestLinesTests(unittest.TestCase):
         # Then its file is read. rsyslog of the switch writes the first form.
         said = ["switchd[7806]: hal_mlx_platform.c:812 CRIT [event] Firmware boot failure returned from the SDK (5)",
                 "switchd[7806]: switchd.c:5470 Startup complete.", "switchd[7806]: switchd.c:2210 [event] SIGTERM signal received. Switchd terminating"]
+        three_hours_ago = datetime.now() - timedelta(hours=3)  # its day is that of the switch, yesterday right after midnight
         for now, before in (("%Y-%m-%dT05:00:00.123456+00:00", "2020-01-01T05:00:00.123456+00:00"), ("%b %d 05:00:00", "Jan 99 05:00:00")):
             with self.subTest(form=now):
-                now = datetime.now(timezone.utc).strftime(now)
+                now = three_hours_ago.strftime(now)
                 lines, _asked = collect(self, [], stopped={"switchd": [f"{before} leaf01 switchd[1]: a.c:1 CRIT of long ago"] + [f"{now} leaf01 {text}" for text in said]})
                 self.assertEqual([line.split("leaf01 ")[1] for line in section(lines, "SWITCHD_LOGS") if "switchd[" in line], [said[0], said[2]])
 

@@ -4644,8 +4644,9 @@ EOF
 
         # The file of a service that is stopped is read, not the journal. rsyslog
         # starts its lines with "2026-12-29T05:00:00"; "Dec 29", which was looked
-        # for alone, is the form of an image with another rsyslog.conf.
-        _nfa_log_today="$(date "+%b %d")|$(date "+%b %e")|$(date "+%Y-%m-%d")T"
+        # for alone, is the form of an image with another rsyslog.conf. Up to
+        # three in the morning yesterday counts: it stopped before midnight.
+        _nfa_log_today="$(date "+%b %d|%b %e|%Y-%m-%dT")|$(date -d "3 hours ago" "+%b %d|%b %e|%Y-%m-%dT")"
 
         # FRR Routing Logs
         echo "FRR_ROUTING_LOGS:"

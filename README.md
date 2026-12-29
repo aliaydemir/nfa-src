@@ -4783,6 +4783,9 @@ Key conventions used by NFA:
   or add `fabric_exit: true` to it first. Peers listed under a marked group in `bgp_profiles.yaml` (as in the
   example above) are still shown and editable; such an entry belongs to every device and VRF that uses the profile,
   so Save and Delete name the others and ask for confirmation.
+- **Interface and Local IP of a peer** — the device's own end of the link: a subinterface or port in the subnet of
+  the peer, or the SVI of a VLAN from `vlan_unique` or the device's `vlan_templates`, with the address of its side
+  of a pair (`vrr_ip`, else `mlag.priority`, else `evpn_mh.df_preference`). Only a subinterface is changed on this page.
 - **Fabric Exit interface lists** — in **Add External Peer** the parent
   interface list comes from the device's `host_vars` `interfaces` keys (`swpN`
   and breakout children `swpNsM`), not from the live switch. Breakout parents

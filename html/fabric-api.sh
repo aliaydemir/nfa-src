@@ -10535,7 +10535,7 @@ try:
 
     # interface and local_ip only describe a swpX.VLAN subinterface to
     # rewrite. A peer reached over an SVI or another interface this action
-    # does not manage is listed with both blank and stays editable.
+    # does not manage stays editable; its interface and address do not change.
     interface = str(interface or '')
     if not all([device, vrf, remote_peer]) or ('.' in interface and interface != 'lo' and not local_ip):
         print(json.dumps({'success': False, 'error': 'Missing required fields'}))
@@ -11012,6 +11012,7 @@ PYTHON
 import json
 import yaml  # PyYAML - faster for read-only operations
 import os
+import re
 import sys
 import glob
 import ipaddress
@@ -11093,7 +11094,55 @@ try:
                     'update_source': pg_config.get('update_source', '')
                 })
     
-    def _peer_row(hostname, vrf_name, profile_name, interfaces, ext_pg, peer_ip, peer_info, source):
+    def _svi_side(host_data):
+        # The side of a pair, as the role takes it: vrr_ip, else the priority
+        # of MLAG, else the DF preference of EVPN multihoming
+        if host_data.get('vrr_ip') is not None:
+            return host_data['vrr_ip']
+        for key, name, sides in (('mlag', 'priority', {1000: 'even', 2000: 'odd'}),
+                                 ('evpn_mh', 'df_preference', {40000: 'even', 10000: 'odd'})):
+            pair = host_data.get(key)
+            if isinstance(pair, dict) and pair.get(name) is not None:
+                return sides.get(pair[name])
+        return None
+
+    def _svi_of_peer(host_data, vrf_name, peer_addr):
+        # The device's own end of the link to a peer that is reached through a
+        # VLAN: (vlanN, address), the address empty when its side is not known
+        side = _svi_side(host_data)
+        paired = 'mlag' in host_data or 'evpn_mh' in host_data
+        own = host_data.get('vlan_unique')
+        templates = host_data.get('vlan_templates')
+        if isinstance(templates, str):
+            # A Jinja expression: the profiles it names can be in the list
+            templates = re.findall(r"['\"]([^'\"]+)['\"]", templates)
+        groups = list(own.values()) if isinstance(own, dict) else []
+        groups += [vlan_profiles.get(name) for name in templates
+                   if isinstance(name, (str, int))] if isinstance(templates, list) else []
+        for group in groups:
+            vlans = group.get('vlans') if isinstance(group, dict) else None
+            for vlan_id, vlan in (vlans.items() if isinstance(vlans, dict) else ()):
+                if not isinstance(vlan, dict) or (vlan.get('vrf') or 'default') != vrf_name:
+                    continue
+                for single, even, odd, virtual in (('ip', 'even_ip', 'odd_ip', 'vrr_vip'),
+                                                   ('ip6', 'even_ip6', 'odd_ip6', 'vrr_vip6')):
+                    for key in (single, even, odd, virtual):
+                        try:
+                            near = peer_addr in ipaddress.ip_interface(str(vlan.get(key))).network
+                        except ValueError:
+                            near = False
+                        if near:
+                            break
+                    else:
+                        continue
+                    if vlan.get(even) and vlan.get(odd) and side in ('even', 'odd'):
+                        address = vlan[even if side == 'even' else odd]
+                    else:
+                        address = '' if paired else vlan.get(single)
+                    return f'vlan{vlan_id}', str(address or '')
+        return '', ''
+
+    def _peer_row(hostname, vrf_name, profile_name, host_data, interfaces, ext_pg, peer_ip, peer_info, source):
         # One table row. interface/local IP are the device's own end of the
         # link to the peer; source says where the peer is defined (the shared
         # profile, or the device's vrfs.<vrf>.bgp.peers).
@@ -11144,8 +11193,12 @@ try:
                     interface_name = if_name
                     break
 
-        # 3) Fallback to update_source (eBGP multihop / loopback)
-        if not local_ip and ext_pg.get('update_source', ''):
+        # 3) The SVI of a VLAN, from vlan_unique or the vlan_templates
+        if not local_ip and peer_addr:
+            interface_name, local_ip = _svi_of_peer(host_data, vrf_name, peer_addr)
+
+        # 4) Fallback to update_source (eBGP multihop / loopback)
+        if not interface_name and ext_pg.get('update_source', ''):
             local_ip = ext_pg['update_source']
             interface_name = 'lo'
 
@@ -11174,6 +11227,18 @@ try:
     load_errors = {}
     seen_hosts = set()
     host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
+
+    vlan_profiles = {}
+    vlan_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'vlan_profiles.yaml')
+    if os.path.exists(vlan_profiles_file):
+        try:
+            with open(vlan_profiles_file, 'r') as f:
+                vlan_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+            vlan_profiles = vlan_data['vlan_profiles'] if isinstance(vlan_data['vlan_profiles'], dict) else {}
+        except (KeyError, TypeError):
+            pass
+        except (yaml.YAMLError, OSError, ValueError) as e:   # ValueError: not UTF-8
+            load_errors['vlan_profiles.yaml'] = str(e)
 
     for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
         hostname = os.path.basename(host_file).rsplit('.', 1)[0]
@@ -11212,7 +11277,7 @@ try:
                         peers_data = ext_pg['peers']
 
                         for peer_ip, peer_info in peers_data.items():
-                            peers.append(_peer_row(hostname, vrf_name, profile_name, interfaces, ext_pg, peer_ip, peer_info, 'profile'))
+                            peers.append(_peer_row(hostname, vrf_name, profile_name, host_data, interfaces, ext_pg, peer_ip, peer_info, 'profile'))
 
                 # Host-level peers (vrfs.<vrf>.bgp.peers) that are members of
                 # a fabric-exit peer group of the VRF's profile. A peer without
@@ -11237,7 +11302,7 @@ try:
                         if not isinstance(policy, dict):
                             policy = {}
                         has_external = True
-                        peers.append(_peer_row(hostname, vrf_name, profile_name, interfaces, profile_exit[pg_name], peer_ip, {
+                        peers.append(_peer_row(hostname, vrf_name, profile_name, host_data, interfaces, profile_exit[pg_name], peer_ip, {
                             'weight': peer_config.get('weight'),
                             'policy_name': policy.get('name'),
                             'policy_direction': policy.get('direction'),
@@ -11246,7 +11311,7 @@ try:
 
             if has_external:
                 devices.append({'hostname': hostname})
-        except (yaml.YAMLError, OSError, AttributeError) as e:
+        except (yaml.YAMLError, OSError, AttributeError, TypeError, ValueError) as e:
             # Surface per-file failures so partial results are visibly partial
             sys.stderr.write(f'list-external-peers: {os.path.basename(host_file)}: {e}\n')
             load_errors[os.path.basename(host_file)] = str(e)
@@ -11274,7 +11339,8 @@ try:
     }
     if load_errors:
         _resp['errors'] = load_errors
-        _resp['warning'] = 'Some host_vars files could not be parsed: ' + ', '.join(load_errors)
+        _resp['warning'] = 'Some {} files could not be parsed: '.format(
+            'inventory' if 'vlan_profiles.yaml' in load_errors else 'host_vars') + ', '.join(load_errors)
     print(json.dumps(_resp))
 
 except Exception as e:

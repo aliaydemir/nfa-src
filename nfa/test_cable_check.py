@@ -943,6 +943,10 @@ class LiveCableCheckTests(unittest.TestCase):
             self.assertEqual(self.request(path)[0], 200, path)
         for path in CABLE_FILES[:5] + ("/monitor-results/ber-history/leaf-01.json",):
             self.assertEqual(self.request(path)[0], 401, path)
+        # A page of the administrators asks for the login as a report does.
+        status, _, body = self.request("/setup.html")
+        self.assertEqual(status, 401)
+        self.assertIn('id="login-form"', body)
 
         cookie = self.cable()
         status, _, body = self.request("/auth-api?action=check", cookie)

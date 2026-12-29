@@ -282,6 +282,12 @@ class SessionGatedDirectoryTests(SiteFile):
                     directive(self.chain(prefix + "x.txt"), "error_page"),
                     "401 /login.html",
                 )
+        # The pages of the administrators: here a CGI answers with the 401.
+        for page in ("/setup.html", "/inventory.html", "/fabric-exit.html"):
+            with self.subTest(page=page):
+                chain = self.chain(page)
+                self.assertEqual(directive(chain, "error_page"), "401 /login.html")
+                self.assertEqual(directive(chain, "fastcgi_intercept_errors"), "on")
         self.assertTrue(LOGIN_PAGE.is_file())
         # The login page itself must not sit behind the gate.
         self.assertFalse(self.gated("/login.html"))

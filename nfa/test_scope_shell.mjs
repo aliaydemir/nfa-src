@@ -53,6 +53,18 @@ async function mount({admin = true, pathname = '/start.html', offline = false} =
     return {el, ctx, visits, frame, click, choose, api: ctx.NFAAnalysisScope, open: () => click('tracking-view-button')};
 }
 
+test('the login page in the frame is no report and is not filtered', async () => {
+    const h = await mount({pathname: '/monitor-results/ber-analysis.html'});
+    h.api.save({fabric: 'EW'});
+    h.frame.contentDocument.getElementById = id => (id === 'login-btn' ? {} : null);
+    vm.runInContext('installLifecycleScope()', h.ctx);
+    assert.equal(h.el('scope-progress').hidden, true);
+    assert.deepEqual(h.visits, []);
+    h.frame.contentDocument.getElementById = () => null;
+    vm.runInContext('installLifecycleScope()', h.ctx);
+    assert.match(h.visits[0], /^\/lifecycle-scope\.js/);
+});
+
 test('the page of the address is covered before it is loaded when a scope is active', async () => {
     const cover = index.slice(index.indexOf('        if (scopedReportPath(new URL('), index.indexOf('        // Add active state management'));
     const covered = async (page, scope) => {

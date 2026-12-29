@@ -1017,7 +1017,8 @@
             const doc = iframe.contentDocument;
             const path = scopedReportPath();
             showScopeProgress();
-            if (!doc || !doc.head) return;
+            // The session has ended: this is the login page, not the report
+            if (!doc || !doc.head || doc.getElementById('login-btn')) return;
             // On navigation, cover the next document before it paints full
             // totals. An unscoped page is revealed on load without a lookup.
             iframe.contentWindow.addEventListener('pagehide', () => {

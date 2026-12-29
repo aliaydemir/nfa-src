@@ -283,6 +283,20 @@ class NewestLinesTests(unittest.TestCase):
         got = numbers(section(lines, "NETWORK_INTERFACE_LOGS"), "Link is Down")
         self.assertEqual(got, list(range(60, 100)))
 
+    def test_a_warning_of_the_kernel_about_a_port_is_one_event(self):
+        # It came with the read of the kernel and again with that of all programs.
+        warning = "%s leaf01 kernel: bond3: Warning: No 802.3ad response from the link partner" % stamp(10)
+        daemon = "%s leaf01 ifreload[812]: swp7: the kernel: link is not up" % stamp(11)
+        lines, _asked = collect(self, [("kernel", 4, warning), ("networking.service", 5, daemon)])
+        got = section(lines, "NETWORK_INTERFACE_LOGS")
+        self.assertEqual((got.count(warning), got.count(daemon)), (1, 1), got)
+        # Nor do the lines of a spine that starts again push a notice out
+        notice = "%s leaf01 kernel: swp7: link training failed, port disabled" % stamp(5)
+        journal = [("kernel", 5, notice)] + [
+            ("kernel", 6, "%s leaf01 kernel: swp%d: Link is Up" % (stamp(20 + index), index)) for index in range(1, 49)]
+        lines, _asked = collect(self, journal)
+        self.assertEqual(section(lines, "NETWORK_INTERFACE_LOGS").count(notice), 1)
+
     def test_the_warning_section_holds_the_newest_warnings(self):
         journal = []
         for index in range(200):

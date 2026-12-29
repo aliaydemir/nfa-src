@@ -4833,10 +4833,11 @@ EOF
         # Network interface state changes.  The kernel reports carrier and
         # bond changes; other daemons are read at notice and above, so the
         # debug trail of the nv show calls made by this collection cannot fill
-        # the newest lines and push real link events out.
+        # the newest lines and push real link events out. The first read takes
+        # what the kernel files below notice only: in both, one event was two.
         echo "NETWORK_INTERFACE_LOGS:"
         _nfa_interface_pattern="swp|bond|vlan|carrier|link.*up|link.*down|port.*up|port.*down"
-        _nfa_log_read_newest 40 "" "" "$_nfa_log_trail" sudo journalctl -k --since="3 hours ago" --grep="$_nfa_interface_pattern" --no-pager --quiet --reverse --lines="$_nfa_log_read"
+        _nfa_log_read_newest 40 "" "" "$_nfa_log_trail" sudo journalctl -k --since="3 hours ago" --priority=6..7 --grep="$_nfa_interface_pattern" --no-pager --quiet --reverse --lines="$_nfa_log_read"
         _nfa_log_none_is_ok
         _source_output=$_nfa_log_kept _source_kernel_status=$_source_status
         _nfa_log_read_newest 40 "" "" "$_nfa_log_trail" sudo journalctl --since="3 hours ago" --priority=0..5 --grep="$_nfa_interface_pattern" --no-pager --quiet --reverse --lines="$_nfa_log_read"

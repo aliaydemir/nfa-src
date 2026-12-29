@@ -358,10 +358,7 @@ class AskAiContextRecoveryRegressionTest(unittest.TestCase):
                 error, TransientError
             ),
             "redact_secrets": str,
-            "time": SimpleNamespace(
-                monotonic=time.monotonic,
-                sleep=lambda _seconds: None,
-            ),
+            "_job_cancelled": lambda: False,
         })
         state = {"changed": False, "partial": False, "hard_retry": False}
         result = namespace["call_llm_sync"](

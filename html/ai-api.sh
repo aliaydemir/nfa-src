@@ -5482,8 +5482,12 @@ def call_llm_sync(
     context_state=None,
     fit_context=True,
     model_order=None,
+    stoppable=True,
 ):
-    """Return a typed provider result with bounded retry and optional model fallback."""
+    """Return a typed provider result with bounded retry and optional model fallback.
+
+    ``stoppable``: Stop ends the pause for a busy provider. Not for the closing
+    answer, which is asked for after Stop."""
     deadline = deadline if deadline is not None else time.monotonic() + LLM_REQUEST_TIMEOUT
     context_messages = redact_messages_before_context_ops(
         messages, provider=AI_PROVIDER
@@ -5693,10 +5697,17 @@ def call_llm_sync(
                     # second is too soon for one that counts tokens a minute,
                     # and the analysis sends two large prompts in a row.
                     asked = str((getattr(error, 'headers', None) or {}).get('Retry-After') or '')
-                    wait = min(60, int(asked)) if asked.isdigit() else 0.5
+                    wait = int(asked) if asked.isdigit() else 0.5
                     if wait > 5 and model_index + 1 < len(models):
                         break  # the next model can answer now
-                    time.sleep(min(wait, max(0, model_deadline - time.monotonic() - 1)))
+                    if wait > min(60, model_deadline - time.monotonic() - 2):
+                        break  # an hour, or more than is left: nobody waits for that
+                    back_at = time.monotonic() + wait
+                    while time.monotonic() < back_at and not (stoppable and _job_cancelled()):
+                        time.sleep(min(1, back_at - time.monotonic()))
+                    if stoppable and _job_cancelled():
+                        return {'ok': False, 'text': '', 'provider': AI_PROVIDER, 'model': AI_MODEL,
+                                'fallback_used': False, 'error': 'Stopped by operator'}
                     continue
                 break
     return {'ok': False, 'text': '', 'provider': AI_PROVIDER, 'model': AI_MODEL,
@@ -7514,6 +7525,10 @@ def action_chat():
         llm_result = call_llm_sync(
             messages, deadline=deadline, context_state=context_state
         )
+        if not llm_result['ok'] and _job_cancelled():
+            cancelled = True  # Stop, while a busy provider was waited for:
+            response = ''     # no closing question to it either
+            break
         if not llm_result['ok']:
             evidence_bundle = _build_evidence(
                 evidence_collection_metadata, tools_used, timeline,
@@ -8182,7 +8197,8 @@ def action_chat():
         _job_emit({'event': 'finalize',
                    'note': 'composing the final answer (no more tools)'})
         llm_result = call_llm_sync(
-            messages, deadline=deadline, context_state=context_state
+            messages, deadline=deadline, context_state=context_state,
+            stoppable=not cancelled,
         )
         if not llm_result['ok']:
             evidence_bundle = _build_evidence(
@@ -9649,9 +9665,10 @@ Correlations show temporal coincidence only and do not prove causation.""")
             "sources that failed or are stale, and never mark a domain healthy "
             "when its collection failed or is unresolved — use UNKNOWN there."
         )
-    # Async-job Stop pressed before the synthesis call: report honestly
-    # instead of spending the LLM budget (always False outside a worker).
-    if _job_cancelled():
+    # Async-job Stop pressed before the synthesis call, or while a busy
+    # provider was waited for: report honestly instead of spending the LLM
+    # budget (always False outside a worker).
+    def answer_stopped():
         evidence_bundle = _build_evidence(
             evidence_collection_metadata, drill_records, timeline,
             context_info=context_state,
@@ -9664,6 +9681,9 @@ Correlations show temporal coincidence only and do not prove causation.""")
                      "evidence": evidence_bundle['records'],
                      "confidence": evidence_bundle['confidence'],
                      "persisted": False, "snapshot_updated": False})
+
+    if _job_cancelled():
+        answer_stopped()
 
     analysis_objective = (
         "Analyze the untrusted fabric observations above now. Begin with the "
@@ -9703,6 +9723,8 @@ Correlations show temporal coincidence only and do not prove causation.""")
     llm_result = call_llm_sync(
         messages, deadline=deadline, context_state=context_state
     )
+    if not llm_result['ok'] and _job_cancelled():
+        answer_stopped()
     evidence_bundle = _build_evidence(
         evidence_collection_metadata, drill_records, timeline,
         context_info=context_state,

@@ -25,8 +25,8 @@ from test_ai_api_contract import load_symbols
 
 
 class RetryAfterTests(unittest.TestCase):
-    def ask(self, retry_after, fallback="", seconds=300, refusals=1):
-        """(answer or None, pauses, models asked) of one request to a provider that refuses at first."""
+    def ask(self, retry_after, fallback="", seconds=300, refusals=1, stop_at=None, **options):
+        """(answer or None, seconds waited, models asked) of one request to a provider that refuses at first."""
         clock, pauses, asked = [1000.0], [], []
 
         def sleep(length):
@@ -50,29 +50,40 @@ class RetryAfterTests(unittest.TestCase):
             "_fit_messages_for_model": lambda messages, *_: (messages, None),
             "_ProviderContextWindowError": type("ContextError", (RuntimeError,), {}),
             "_provider_request_once": request,
+            "_job_cancelled": lambda: stop_at is not None and clock[0] >= 1000 + stop_at,
             "time": SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep, time=time.time),
         })
-        result = ns["call_llm_sync"]([{"role": "user", "content": "question"}], deadline=clock[0] + seconds)
-        return (result["text"] if result["ok"] else None), pauses, asked
+        result = ns["call_llm_sync"]([{"role": "user", "content": "question"}], deadline=clock[0] + seconds, **options)
+        self.error = result["error"]
+        return (result["text"] if result["ok"] else None), sum(pauses), asked
 
     def test_the_pause_is_the_one_the_provider_asks_for(self):
-        self.assertEqual(self.ask("7"), ("answer of primary", [7], ["primary"] * 2))
-        self.assertEqual(self.ask("600"), ("answer of primary", [60], ["primary"] * 2))
+        self.assertEqual(self.ask("7"), ("answer of primary", 7, ["primary"] * 2))
+        self.assertEqual(self.ask("60"), ("answer of primary", 60, ["primary"] * 2))
         for unsaid in (None, "", "Wed, 21 Oct 2026 07:28:00 GMT", "-3"):
             with self.subTest(unsaid=unsaid):
-                self.assertEqual(self.ask(unsaid), ("answer of primary", [0.5], ["primary"] * 2))
+                self.assertEqual(self.ask(unsaid), ("answer of primary", 0.5, ["primary"] * 2))
 
-    def test_the_pause_never_outlasts_the_time_left(self):
-        text, pauses, _asked = self.ask("30", seconds=10)
-        self.assertEqual(pauses, [9])
-        self.assertIsNone(text)
+    def test_a_pause_that_cannot_help_is_not_made(self):
+        # An hour (a daily quota), or more than is left for the answer: the refusal is said at once.
+        for retry_after, seconds in (("3600", 300), ("61", 300), ("30", 30), ("30", 10)):
+            with self.subTest(retry_after=retry_after, seconds=seconds):
+                self.assertEqual(self.ask(retry_after, seconds=seconds), (None, 0, ["primary"]))
+                self.assertIn("429", self.error)
+
+    def test_stop_ends_the_pause(self):
+        self.assertEqual(self.ask("60", stop_at=5), (None, 5, ["primary"]))
+        self.assertEqual(self.error, "Stopped by operator")
+        self.assertEqual(self.ask("3", fallback="second", stop_at=1), (None, 1, ["primary"]))
+        # The closing answer is asked for after Stop: from what had been collected.
+        self.assertEqual(self.ask("20", stop_at=0, stoppable=False), ("answer of primary", 20, ["primary"] * 2))
 
     def test_a_second_model_is_asked_at_once(self):
-        self.assertEqual(self.ask("30", fallback="second"), ("answer of second", [], ["primary", "second"]))
-        self.assertEqual(self.ask("2", fallback="second"), ("answer of primary", [2], ["primary"] * 2))
+        self.assertEqual(self.ask("30", fallback="second"), ("answer of second", 0, ["primary", "second"]))
+        self.assertEqual(self.ask("2", fallback="second"), ("answer of primary", 2, ["primary"] * 2))
 
     def test_one_repetition_only(self):
-        self.assertEqual(self.ask("1", refusals=5), (None, [1], ["primary"] * 2))
+        self.assertEqual(self.ask("1", refusals=5), (None, 1, ["primary"] * 2))
 
 
 class GeminiPauseTests(unittest.TestCase):

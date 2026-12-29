@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -574,7 +575,7 @@ class AskAiApiContractTest(unittest.TestCase):
         ns = load_symbols(
             "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
             "_openai_compatible_reply", "_provider_request_once",
-            "action_test_connection",
+            "action_test_connection", "_settings_to_try",
         )
         astra = "openai/openai/gpt-6.2-astra"
         sol = "openai/openai/gpt-6.2-sol"
@@ -660,7 +661,7 @@ class AskAiApiContractTest(unittest.TestCase):
         # 200: "Expecting value: line 1 column 1 (char 0)" helped nobody.
         ns = load_symbols(
             "_output_cap", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_openai_compatible_url", "_openai_compatible_request",
-            "_openai_compatible_reply", "_provider_request_once", "action_test_connection",
+            "_openai_compatible_reply", "_provider_request_once", "action_test_connection", "_settings_to_try",
         )
         ns.update({
             "AI_PROVIDER": "custom", "AI_API_URL": "https://gateway.invalid/v1", "AI_API_KEY": "test-key",
@@ -693,7 +694,7 @@ class AskAiApiContractTest(unittest.TestCase):
             self.assertEqual(updates[field], '')
 
     def test_connection_probes_submitted_models_and_endpoint_without_using_the_previous_service(self):
-        ns = load_symbols('_output_cap', 'action_test_connection', 'run_search', '_openai_compatible_url',
+        ns = load_symbols('_output_cap', 'action_test_connection', '_settings_to_try', 'run_search', '_openai_compatible_url',
                           '_openai_compatible_request', '_openai_compatible_reply')
         replies = []
         def capture(result):
@@ -737,7 +738,7 @@ class AskAiApiContractTest(unittest.TestCase):
             self.assertEqual(calls[-1], ('new-search', 'https://research.invalid/v1/chat/completions', 'Bearer separate'))
 
     def test_the_connection_check_leaves_claude_room_to_reason(self):
-        ns = load_symbols('_output_cap', 'action_test_connection')
+        ns = load_symbols('_output_cap', 'action_test_connection', '_settings_to_try')
         def capture(result):
             replies.append(result)
             raise SystemExit
@@ -752,6 +753,68 @@ class AskAiApiContractTest(unittest.TestCase):
                 ns['action_test_connection']()
         self.assertEqual(replies[-1].get('reply'), 'OK', replies)
         self.assertEqual(json.loads(send.call_args.args[0].data)['max_tokens'], 1024 + 16000)
+
+    def listed(self, form, answer, **saved):
+        """action=list-models with this form: (what the page gets, the request)."""
+        ns = load_symbols('action_list_models', '_settings_to_try', '_openai_compatible_url', '_NO_CHAT_MODEL',
+                          '_provider_error_detail')
+        replies = []
+        def capture(result):
+            replies.append(result)
+            raise SystemExit
+        ns.update({"AI_PROVIDER": "ollama", "AI_API_URL": "", "AI_API_KEY": "", "AI_PROXY_URL": "",
+                   "OLLAMA_URL": "http://localhost:11434", "redact_secrets": str, "result_json": capture,
+                   "error_json": lambda text: capture({"success": False, "error": text}), **saved,
+                   "POST_DATA": json.dumps(form)})
+        answer = answer if isinstance(answer, Exception) else BytesIO(json.dumps(answer).encode())
+        with mock.patch('urllib.request.urlopen', side_effect=[answer]) as send, self.assertRaises(SystemExit):
+            ns['action_list_models']()
+        return replies[-1], send.call_args.args[0] if send.called else None
+
+    def test_the_models_come_from_the_provider(self):
+        key = {"api_key": "typed"}
+        openai = {"data": [{"id": "gpt-6.1-terra", "created": 5}, {"id": "text-embedding-3-small", "created": 1},
+                           {"id": "gpt-6.2-sol", "created": 9}, {"id": "gpt-audio", "created": 7}, {"id": "gpt-5.3-codex", "created": 6}]}
+        claude = {"data": [{"type": "model", "id": "claude-sonnet-5-6"}, {"type": "model", "id": "claude-haiku-5-5"}]}
+        gemini = {"models": [
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+            {"name": "models/gemini-3.8-flash-image", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}]}
+        for form, answer, models, url, header in (
+                ({"provider": "openai", "api_url": "https://api.openai.com/v1/", **key}, openai, ["gpt-6.2-sol", "gpt-6.1-terra"],
+                 "https://api.openai.com/v1/models", ("Authorization", "Bearer typed")),
+                ({"provider": "claude", "api_url": "https://api.anthropic.com/v1", **key}, claude, ["claude-sonnet-5-6", "claude-haiku-5-5"],
+                 "https://api.anthropic.com/v1/models?limit=1000", ("X-api-key", "typed")),
+                ({"provider": "gemini", "api_url": "https://elsewhere.invalid", **key}, gemini, ["gemini-3.8-flash"],
+                 "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", ("X-goog-api-key", "typed")),
+                ({"provider": "ollama", "ollama_url": "http://192.0.2.9:11434/"}, {"models": [{"name": "llama3.2:latest"}]},
+                 ["llama3.2:latest"], "http://192.0.2.9:11434/api/tags", None)):
+            with self.subTest(provider=form["provider"]):
+                reply, request = self.listed(form, answer)
+                self.assertEqual(reply, {"success": True, "models": models})
+                self.assertEqual((request.full_url, request.get_method()), (url, "GET"))
+                self.assertNotIn("typed", request.full_url)
+                if header:
+                    self.assertEqual(request.get_header(header[0]), header[1])
+                    self.assertEqual(len(request.headers), 2 if form["provider"] == "claude" else 1)
+
+    def test_the_list_uses_the_saved_key_only_where_it_was_saved_for(self):
+        saved = {"AI_PROVIDER": "openai", "AI_API_URL": "https://api.openai.com/v1", "AI_API_KEY": "saved"}
+        reply, request = self.listed({"provider": "openai", "api_url": "https://api.openai.com/v1"}, {"data": []}, **saved)
+        self.assertEqual((reply["success"], request.get_header("Authorization")), (True, "Bearer saved"))
+        for form in ({"provider": "openai", "api_url": "https://elsewhere.invalid/v1"},
+                     {"provider": "claude", "api_url": "https://api.openai.com/v1"}, {"provider": "gemini"}):
+            reply, request = self.listed(form, {"data": []}, **saved)
+            self.assertIsNone(request, form)
+            self.assertIn("API key required", reply["error"])
+
+    def test_the_provider_says_why_there_is_no_list(self):
+        refusal = urllib.error.HTTPError("https://api.openai.com/v1/models", 401, "Unauthorized", {},
+                                         BytesIO(b'{"error": {"message": "Incorrect API key provided"}}'))
+        form = {"provider": "openai", "api_url": "https://api.openai.com/v1", "api_key": "typed"}
+        self.assertEqual(self.listed(form, refusal)[0],
+                         {"success": False, "models": [], "error": "HTTP 401: Incorrect API key provided"})
+        self.assertIn("no list", self.listed({"provider": "custom", "api_url": "https://own.invalid/v1", "api_key": "k"}, {})[0]["error"])
 
     def test_search_uses_its_configured_chat_endpoint_key_and_redacted_query(self):
         ns = load_symbols("run_search", "_openai_compatible_url", "prepare_outbound_messages",

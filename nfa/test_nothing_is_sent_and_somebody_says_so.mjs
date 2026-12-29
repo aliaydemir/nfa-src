@@ -36,7 +36,11 @@ test('Ask-AI says that no provider is set up, and keeps the question', async () 
     assert.equal(field('noProvider').hidden, false);
     assert.equal(field('providerBadge').textContent, 'No AI provider');
     field('chatInput').value = 'Which switches are down?';
+    // Typed, tested and not saved yet: many providers show a key only once
+    field('cfgProvider').value = 'claude';
+    field('cfgApiKey').value = 'typed';
     await page.sendMessage();
+    assert.deepEqual([field('cfgProvider').value, field('cfgApiKey').value], ['claude', 'typed']);
     assert.deepEqual([toasts, field('chatInput').value], [['No AI provider is set up yet'], 'Which switches are down?']);
     assert.deepEqual(asked, ['get-config', 'get-config']);
     assert.match(ai, /<div class="context-bar" id="noProvider" hidden>/);

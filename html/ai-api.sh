@@ -5292,7 +5292,7 @@ def _provider_request_once(
         headers = {'Content-Type': 'application/json', 'x-api-key': AI_API_KEY,
                    'anthropic-version': '2023-06-01'}
     elif AI_PROVIDER == 'gemini':
-        model = model or 'gemini-2.5-flash'
+        model = model or 'gemini-3.8-flash'
         # The key rides in a header, never in the URL: request URLs end up in
         # proxy/access logs and in urllib error text.
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -8753,8 +8753,12 @@ def action_save_config():
     result_json({"success": True, "message": "AI configuration saved"})
 
 
-def action_test_connection():
-    """Test LLM connection."""
+def _settings_to_try():
+    """The settings of the form, saved or not: (data, provider, API URL, submitted key, key).
+
+    The saved key goes only where it was saved for. The proxy of the form is
+    in use from here on.
+    """
     try:
         data = json.loads(POST_DATA) if POST_DATA else {}
     except Exception:
@@ -8763,11 +8767,9 @@ def action_test_connection():
         error_json("Request must be an object")
 
     provider = data.get('provider') or AI_PROVIDER
-    model = data.get('model') or AI_MODEL
-    if not isinstance(provider, str) or not isinstance(model, str):
+    if not isinstance(provider, str):
         error_json("Provider and model must be text")
     provider = provider.strip().lower()
-    model = model.strip()
 
     requested_api_url = data.get('api_url') or AI_API_URL
     submitted_key = data.get('api_key')
@@ -8790,11 +8792,8 @@ def action_test_connection():
     if provider != 'ollama' and re.search(r'[\r\n]|[^\x00-\xff]', api_key):
         error_json("API key contains a line break or a character that cannot "
                    "be sent in an HTTP header; paste the key as a single line")
-
-    fallback = data.get('fallback_model', AI_FALLBACK_MODEL if same_saved_boundary else '')
-    search = data.get('search_model', AI_SEARCH_MODEL if same_saved_boundary else '')
     proxy_url = data.get('proxy_url', AI_PROXY_URL)
-    if not all(isinstance(value, str) for value in (fallback, search, proxy_url)):
+    if not isinstance(proxy_url, str):
         error_json("Fallback model, search model and proxy must be text")
     if proxy_url:
         os.environ['http_proxy'] = proxy_url
@@ -8806,6 +8805,22 @@ def action_test_connection():
         # settings form must also be tested without that saved proxy.
         os.environ.pop('http_proxy', None)
         os.environ.pop('https_proxy', None)
+    return data, provider, requested_api_url, submitted_key, api_key
+
+
+def action_test_connection():
+    """Test LLM connection."""
+    data, provider, requested_api_url, submitted_key, api_key = _settings_to_try()
+    model = data.get('model') or AI_MODEL
+    if not isinstance(model, str):
+        error_json("Provider and model must be text")
+    model = model.strip()
+    same_saved_boundary = (provider == AI_PROVIDER.strip().lower()
+                           and requested_api_url.rstrip('/') == AI_API_URL.rstrip('/'))
+    fallback = data.get('fallback_model', AI_FALLBACK_MODEL if same_saved_boundary else '')
+    search = data.get('search_model', AI_SEARCH_MODEL if same_saved_boundary else '')
+    if not isinstance(fallback, str) or not isinstance(search, str):
+        error_json("Fallback model, search model and proxy must be text")
 
     def probe_model(selected_model, timeout):
         import urllib.request
@@ -8885,16 +8900,44 @@ def action_test_connection():
         result_json({"success": False, "error": error_msg, "elapsed": elapsed})
 
 
+# What OpenAI and Google list beside the models that answer a chat.
+_NO_CHAT_MODEL = re.compile(r'audio|babbage|codex|computer-use|dall-e|davinci|deep-research|embed|image|instruct|live|'
+                            r'moderation|realtime|robotics|search|sora|transcribe|tts|whisper')
+
+
 def action_list_models():
-    """List available models from Ollama."""
+    """The models the provider of the form has today; names in a program get old."""
+    import urllib.error
     import urllib.request
+    data, provider, api_url, _, api_key = _settings_to_try()
+    api_url = api_url.rstrip('/')
+    if provider == 'ollama':
+        url, headers = str(data.get('ollama_url') or OLLAMA_URL).rstrip('/') + '/api/tags', {}
+    elif provider == 'gemini':
+        url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000'
+        headers = {'x-goog-api-key': api_key}
+    elif provider == 'claude':
+        url = re.sub(r'/messages$', '', api_url) + '/models?limit=1000'
+        headers = {'x-api-key': api_key, 'anthropic-version': '2023-06-01'}
+    elif provider == 'openai':
+        url, headers = _openai_compatible_url(provider, api_url, 'models'), {'Authorization': f'Bearer {api_key}'}
+    else:
+        error_json("This provider has no list of models here")
     try:
-        url = f"{OLLAMA_URL}/api/tags"
-        req = urllib.request.Request(url)
-        resp = urllib.request.urlopen(req, timeout=10)
-        data = json.loads(resp.read().decode())
-        models = [m.get('name', '') for m in data.get('models', [])]
-        result_json({"success": True, "models": models})
+        answer = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15).read().decode())
+        if provider in ('ollama', 'gemini'):
+            models = [str(m.get('name', '')).removeprefix('models/') for m in answer.get('models', [])
+                      if 'generateContent' in m.get('supportedGenerationMethods', ['generateContent'])]
+        else:
+            # Claude lists the newest first, OpenAI in no order
+            models = [str(m.get('id', '')) for m in sorted(
+                answer.get('data', []), key=lambda m: -(m.get('created') or 0))]
+        if provider in ('gemini', 'openai'):
+            models = [name for name in models if not _NO_CHAT_MODEL.search(name)]
+        result_json({"success": True, "models": [name for name in models if name]})
+    except urllib.error.HTTPError as error:
+        detail = _provider_error_detail(error.read().decode('utf-8', errors='replace'))
+        result_json({"success": False, "models": [], "error": f"HTTP {error.code}: {detail or error.reason}"})
     except Exception as e:
         result_json({"success": False, "models": [], "error": redact_secrets(str(e))})
 

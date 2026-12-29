@@ -86,6 +86,7 @@
 
         /* Buttons */
         .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; transition: all 0.2s; display: inline-flex; align-items: center; gap: 6px; }
+        .btn[hidden] { display: none; }
         .btn svg { width: 16px; height: 16px; fill: currentColor; }
         .btn-primary { background: #76b900; color: #000; }
         .btn-primary:hover { background: #8cd000; }
@@ -293,7 +294,7 @@
                 <label>Model</label>
                 <div style="display: flex; gap: 6px;">
                     <input type="text" id="cfgModel" placeholder="llama3.2" style="flex:1;">
-                    <button class="btn btn-secondary btn-sm" onclick="fetchOllamaModels()">List</button>
+                    <button class="btn btn-secondary btn-sm" onclick="fetchModels('cfgModel', 'ollamaModelList')">List</button>
                 </div>
                 <div id="ollamaModelList" style="margin-top: 6px; font-size: 11px; color: #888;"></div>
             </div>
@@ -308,7 +309,11 @@
             <div style="margin-top: 10px;">
                 <label for="cfgModelCloud" id="cfgModelCloudLabel">Model</label>
                 <select id="cfgNvidiaModel" data-input="cfgModelCloud" onchange="chooseNvidiaModel(this)" hidden></select>
-                <input type="text" aria-label="Model ID" id="cfgModelCloud" placeholder="claude-opus-5 / gpt-5.6-sol">
+                <div style="display: flex; gap: 6px;">
+                    <input type="text" aria-label="Model ID" id="cfgModelCloud" placeholder="claude-sonnet-5-6 / gpt-6.2-sol" style="flex:1;">
+                    <button class="btn btn-secondary btn-sm" id="btnCloudModels" onclick="fetchModels('cfgModelCloud', 'cloudModelList')" hidden>List</button>
+                </div>
+                <div id="cloudModelList" style="margin-top: 6px; font-size: 11px; color: #888;"></div>
             </div>
         </div>
         <div class="settings-field">
@@ -754,17 +759,23 @@ async function loadConfig() {
         keyInput.placeholder = data.has_key
             ? `Saved key ${data.api_key_masked || ''} — leave blank to keep`
             : 'sk-... or key-...';
-        providerMissing = data.set_up === false;
-        document.getElementById('noProvider').hidden = !providerMissing;
-        if (providerMissing) document.getElementById('providerBadge').textContent = 'No AI provider';
-        else updateProviderBadge(data.provider, data.model);
+        showProvider(data);
         onProviderChange(false);
     }
 }
 
+function showProvider(data) {
+    providerMissing = data.set_up === false;
+    document.getElementById('noProvider').hidden = !providerMissing;
+    if (providerMissing) document.getElementById('providerBadge').textContent = 'No AI provider';
+    else updateProviderBadge(data.provider, data.model);
+}
+
 // Asked again before a question: an Ollama may have been started meanwhile.
+// The form may hold settings that are not saved yet; it is left alone.
 async function providerIsSetUp() {
-    await loadConfig();
+    const data = await apiCall('get-config');
+    if (data.success) showProvider(data);
     if (providerMissing) showToast('No AI provider is set up yet', 'error');
     return !providerMissing;
 }
@@ -830,8 +841,8 @@ function onProviderChange(userInitiated) {
     if (provider === 'gemini') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://generativelanguage.googleapis.com';
         apiUrl.disabled = true;
-        if (userInitiated || !cloudModel.value) cloudModel.value = 'gemini-2.5-flash';
-        cloudModel.placeholder = 'gemini-2.5-flash / gemini-2.5-pro';
+        if (userInitiated || !cloudModel.value) cloudModel.value = 'gemini-3.8-flash';
+        cloudModel.placeholder = 'gemini-3.8-flash';
     } else if (provider === 'openai') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.openai.com/v1';
         apiUrl.disabled = false;
@@ -840,8 +851,8 @@ function onProviderChange(userInitiated) {
     } else if (provider === 'claude') {
         if (userInitiated || !apiUrl.value) apiUrl.value = 'https://api.anthropic.com/v1';
         apiUrl.disabled = false;
-        cloudModel.placeholder = 'claude-sonnet-5 / claude-haiku-4-5';
-        if (userInitiated) cloudModel.value = 'claude-sonnet-5';
+        cloudModel.placeholder = 'claude-sonnet-5-6 / claude-haiku-5-5';
+        if (userInitiated) cloudModel.value = 'claude-sonnet-5-6';
     } else if (provider === 'custom') {
         apiUrl.disabled = false;
         apiUrl.placeholder = 'https://your-server/v1';
@@ -856,6 +867,8 @@ function onProviderChange(userInitiated) {
             document.getElementById('cfgSearchModel').value = 'perplexity/perplexity/sonar-pro';
         }
     }
+    document.getElementById('btnCloudModels').hidden = !['openai', 'claude', 'gemini'].includes(provider);
+    if (userInitiated) document.getElementById('cloudModelList').replaceChildren();
     renderNvidiaModelSelect('cfgNvidiaModel', provider === 'nvidia');
     renderNvidiaModelSelect('cfgNvidiaFallback', provider === 'nvidia');
 }
@@ -934,9 +947,14 @@ function setStatusText(container, message, color) {
     container.replaceChildren(span);
 }
 
-async function fetchOllamaModels() {
-    const data = await apiCall('list-models');
-    const container = document.getElementById('ollamaModelList');
+// What the provider has today, asked with the settings as they stand in the form
+async function fetchModels(inputId, listId) {
+    const container = document.getElementById(listId);
+    setStatusText(container, 'Loading...', '#888');
+    const settings = readModelSettings();
+    const data = await apiCall('list-models', settings);
+    // Another provider was chosen meanwhile: these are not its models
+    if (document.getElementById('cfgProvider').value !== settings.provider) return;
     container.replaceChildren();
     if (data.models && data.models.length > 0) {
         data.models.forEach(model => {
@@ -946,8 +964,8 @@ async function fetchOllamaModels() {
             choice.textContent = name;
             choice.setAttribute('role', 'button');
             choice.setAttribute('tabindex', '0');
-            choice.setAttribute('aria-label', `Use Ollama model ${name}`);
-            const select = () => { document.getElementById('cfgModel').value = name; };
+            choice.setAttribute('aria-label', `Use model ${name}`);
+            const select = () => { document.getElementById(inputId).value = name; };
             choice.onclick = select;
             choice.onkeydown = event => {
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -958,7 +976,7 @@ async function fetchOllamaModels() {
             container.appendChild(choice);
         });
     } else {
-        setStatusText(container, 'No models found. Is Ollama running?', '#f44336');
+        setStatusText(container, data.error || 'No models found', '#f44336');
     }
 }
 

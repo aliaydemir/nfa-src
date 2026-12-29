@@ -165,3 +165,58 @@ test('connection test checks current secondary choices and displays individual f
     assert.match(h.field('testResult').textContent, /Search .*OK/);
     assert.notEqual(h.field('testResult').statusColor, '#4caf50');
 });
+
+test('List asks the provider in the form, and a click takes the model', async () => {
+    const asked = [];
+    const answers = [{success: true, models: ['claude-sonnet-5-6', 'claude-haiku-5-5']}, {success: false, models: [], error: 'HTTP 401: bad key'}];
+    const h = harness();
+    h.page.document.createElement = () => ({style: {}, setAttribute() {}});
+    h.page.apiCall = async (action, body) => {
+        if (action === 'get-config') return {success: true, provider: 'ollama', model: 'local-model'};
+        asked.push([action, {...body}]);
+        return answers.shift();
+    };
+    vm.runInContext(html.slice(html.indexOf('function setStatusText'), html.indexOf('function toggleSettings()')), h.page);
+    await h.page.loadConfig();
+    assert.equal(h.visible('btnCloudModels'), false);
+    for (const [provider, listed] of [['openai', true], ['claude', true], ['gemini', true], ['nvidia', false], ['custom', false]]) {
+        h.choose('cfgProvider', provider);
+        assert.equal(h.visible('btnCloudModels'), listed, provider);
+    }
+    h.choose('cfgProvider', 'claude');
+    assert.equal(h.field('cfgModelCloud').value, 'claude-sonnet-5-6');
+    h.field('cfgApiKey').value = 'typed';
+    const list = h.field('cloudModelList');
+    list.replaceChildren = (...children) => { list.children = children; };
+    list.appendChild = child => list.children.push(child);
+    // Another provider is chosen before the answer: these are not its models
+    const answer = h.page.apiCall;
+    let arrives;
+    h.page.apiCall = () => new Promise(resolve => { arrives = () => resolve({success: true, models: ['gpt-6.2-sol']}); });
+    h.choose('cfgProvider', 'openai');
+    const late = h.page.fetchModels('cfgModelCloud', 'cloudModelList');
+    h.choose('cfgProvider', 'claude');
+    arrives();
+    await late;
+    assert.deepEqual(list.children, []);
+    h.page.apiCall = answer;
+    h.field('cfgApiKey').value = 'typed';
+    await h.page.fetchModels('cfgModelCloud', 'cloudModelList');
+    assert.equal(asked[0][0], 'list-models');
+    assert.deepEqual([asked[0][1].provider, asked[0][1].api_url, asked[0][1].api_key], ['claude', 'https://api.anthropic.com/v1', 'typed']);
+    assert.deepEqual(list.children.map(choice => choice.textContent), ['claude-sonnet-5-6', 'claude-haiku-5-5']);
+    list.children[1].onclick();
+    assert.equal(h.field('cfgModelCloud').value, 'claude-haiku-5-5');
+    await h.page.fetchModels('cfgModelCloud', 'cloudModelList');
+    assert.equal(list.children[0].textContent, 'HTTP 401: bad key');
+    assert.match(html, /\.btn\[hidden\] \{ display: none; \}/);
+    assert.match(html, /onclick="fetchModels\('cfgModel', 'ollamaModelList'\)"/);
+});
+
+test('a provider starts with a model that it offers today', () => {
+    const h = harness();
+    for (const [provider, model] of [['gemini', 'gemini-3.8-flash'], ['claude', 'claude-sonnet-5-6'], ['openai', 'gpt-6.2-sol']]) {
+        h.choose('cfgProvider', provider);
+        assert.equal(h.field('cfgModelCloud').value, model);
+    }
+});

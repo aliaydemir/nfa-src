@@ -667,7 +667,7 @@ correlations, and the checks performed by the agent.
 - Optional critical/error/warning logs can be attached to the request.
 - Persistent site facts can be saved in **Memory**, including with `remember: ...` or `hatırla: ...`; a fact can be removed with `forget: <fragment>`.
 - Chats can be exported for later review.
-- Supported providers include Ollama, Gemini, OpenAI, Claude/Anthropic, NVIDIA inference, and custom OpenAI-compatible endpoints. Provider settings include endpoint URL, API key, model, optional search model, and proxy. Until one is set up the page says `No AI provider is set up yet` and sends no question.
+- Supported providers include Ollama, Gemini, OpenAI, Claude/Anthropic, NVIDIA inference, and custom OpenAI-compatible endpoints. Provider settings include endpoint URL, API key, model, optional search model, and proxy. **List** beside the model shows what Ollama, OpenAI, Claude or Gemini offers today, asked with the key in the form. Until a provider is set up the page says `No AI provider is set up yet` and sends no question.
 
 > **Data handling:** When a cloud or custom provider is selected, the user
 > question, bounded conversation history, relevant persistent Memory facts,

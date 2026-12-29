@@ -69,7 +69,7 @@ class GeminiKeyTransportTests(unittest.TestCase):
         self.assert_key_only_in_header(urlopen, "gemini-test")
 
     def connection_namespace(self, post, saved_key=""):
-        ns = load_symbols("_output_cap", "action_test_connection")
+        ns = load_symbols("_output_cap", "action_test_connection", "_settings_to_try")
         captured = {}
 
         def capture(payload):
@@ -198,7 +198,7 @@ class GeminiKeyTransportTests(unittest.TestCase):
     def test_no_call_site_builds_a_key_query_string(self):
         self.assertEqual(PYTHON_TEXT.count("?key="), 0)
         self.assertEqual(PYTHON_TEXT.count("&key="), 0)
-        self.assertEqual(PYTHON_TEXT.count("'x-goog-api-key':"), 2)
+        self.assertEqual(PYTHON_TEXT.count("'x-goog-api-key':"), 3)      # question, connection test, list of models
         self.assertEqual(PYTHON_TEXT.count(":generateContent"), 2)
 
 

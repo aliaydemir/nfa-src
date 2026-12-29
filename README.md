@@ -3092,7 +3092,7 @@ send-cmd                           # run commands from ~/nfa/commands file
 send-cmd -c "nv show system"       # run single command on all devices
 send-cmd -c "uptime" -c "hostname" # run multiple commands
 send-cmd -r spine -c "uptime"      # run only on @spine devices
-send-cmd -r leaf -c "nv show bgp"  # run only on @leaf devices
+send-cmd -r leaf -c "nv show mlag" # run only on @leaf devices
 send-cmd -f /path/to/devices.yaml -c "uptime"  # use a custom inventory
 send-cmd --roles                   # list available roles
 send-cmd -e                        # edit commands file

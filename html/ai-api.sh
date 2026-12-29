@@ -4870,7 +4870,7 @@ Diagnostic:
 
 Config:
 - nv set interface swpN link state up/down
-- nv set router bgp neighbor IP ...
+- nv set vrf default router bgp neighbor IP ... — neighbors belong to a VRF
 - nv config apply -y — apply changes
 - nv config save — persist across reboot
 

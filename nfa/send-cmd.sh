@@ -37,7 +37,7 @@ Examples:
   send-cmd                             # Run commands from file on all devices
   send-cmd -c "nv show system"         # Run command on all devices
   send-cmd -r spine -c "uptime"        # Run command only on @spine devices
-  send-cmd -r leaf -c "nv show bgp"    # Run command only on @leaf devices
+  send-cmd -r leaf -c "nv show mlag"   # Run command only on @leaf devices
   send-cmd --roles                     # Show available roles
   send-cmd -l                          # List commands in file
   send-cmd -e                          # Edit commands file

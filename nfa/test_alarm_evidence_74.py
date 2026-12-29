@@ -446,9 +446,11 @@ class BgpEvidenceTests(AlertSiteTestCase):
             import ai_insights
 
         def events():
+            # These scans are all of one second, "before the first sample" is none of them
             now = time.time()
-            return ai_insights._extract_bgp(
-                self.results / "bgp_history.json", now - 1800, now, 1800)[0]
+            with patch.object(ai_insights, "_add_earlier_events", return_value=False):
+                return ai_insights._extract_bgp(
+                    self.results / "bgp_history.json", now - 1800, now, 1800)[0]
 
         down = DOWN_SUMMARY.replace("never", "00:50:00")
         for text in (down, ESTABLISHED_SUMMARY, down):

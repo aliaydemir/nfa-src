@@ -102,10 +102,17 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
                             "%s.json" % domain)
         merged = {}
         dropped_through = 0
+        since = now
         try:
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)
             existing = payload.get("events") if isinstance(payload, dict) else None
+            if isinstance(payload, dict):
+                # From when on events were written; a file without it has its oldest
+                since = min([now, *(stamp for stamp in (
+                    [payload["since"]] if "since" in payload else
+                    [event.get("ts") for event in existing or () if isinstance(event, dict)])
+                    if isinstance(stamp, int) and stamp > 0)])
             if isinstance(payload, dict) and "dropped_through" in payload:
                 try:
                     dropped_through = int(payload.get("dropped_through") or 0)
@@ -172,6 +179,7 @@ def publish_events(result_dir, domain, new_events, cap=EVENTS_CAP, now=None):
             "version": 1,
             "domain": domain,
             "updated_at": now,
+            "since": since,
             "dropped_through": dropped_through,
             "events": events,
         }, separators=(",", ":")) + "\n")

@@ -4315,12 +4315,26 @@ def build_recent_changes_context(changed_devices=None):
     )
 
 
-def _timeline_event_ids(timeline):
-    """The identities of the timeline's events, for run-to-run reuse."""
-    events = timeline.get('events') if isinstance(timeline, dict) else None
-    return {str(event.get('id')) for event in (events or [])
-            if isinstance(event, dict) and event.get('id') is not None
-            and event.get('routine') is not True}
+def _timeline_news(timeline, prior):
+    """The events that the prior timeline did not have.
+
+    One that is a day old has left the window, and one that the history of its
+    analyzer has let go of is told in the words of the Timeline page. That is
+    no news if the prior timeline had read that history.
+    """
+    def listed(line):
+        events = line.get('events') if isinstance(line, dict) else None
+        return {str(event.get('id')): event for event in (events or [])
+                if isinstance(event, dict) and event.get('id') is not None
+                and event.get('routine') is not True}
+    try:
+        until = float(prior['to'])
+        read = {row.get('source') for row in prior['coverage'] if row.get('status') in ('ok', 'partial', 'empty')}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        until, read = 0, set()
+    known = listed(prior)
+    return [event for name, event in listed(timeline).items() if name not in known and not (
+        event.get('earlier') is True and event.get('source') in read and float(event.get('ts') or 0) <= until)]
 
 
 def build_transceiver_context(hosts=None, max_chars=9000):
@@ -9573,9 +9587,7 @@ def action_analyze():
                     0 <= time.time() - prior_ts < ANALYSIS_REUSE_MAX_AGE_SECONDS
                     and 0 <= time.time() - prior_generated
                     < ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS
-                    # One that is older than the window now is no news
-                    and _timeline_event_ids(timeline)
-                    <= _timeline_event_ids(prior.get('timeline'))
+                    and not _timeline_news(timeline, prior.get('timeline'))
                 ):
                     reused_prior = prior
         except Exception:

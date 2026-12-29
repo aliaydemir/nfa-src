@@ -83,6 +83,20 @@ class PublishEventsTests(unittest.TestCase):
                 tmp, "flap", [_event(self.NOW - 5), _event(self.NOW)], now=self.NOW)
             self.assertEqual(self._read(tmp)["dropped_through"], 0)
 
+    def test_since_when_events_were_written_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events" / "bgp.json"
+            since = lambda: json.loads(path.read_text())["since"]
+            analysis_events.publish_events(tmp, "bgp", [], now=self.NOW)
+            self.assertEqual(since(), self.NOW)
+            analysis_events.publish_events(tmp, "bgp", [_event(self.NOW + 500)], now=self.NOW + 600)
+            self.assertEqual(since(), self.NOW)
+            # A file of an earlier version began no later than its oldest event
+            for events, expected in (([_event(self.NOW - 9000), _event(self.NOW - 5000)], self.NOW - 9000), ([], self.NOW), ([{"ts": "x"}], self.NOW)):
+                path.write_text(json.dumps({"updated_at": self.NOW - 60, "events": events}))
+                analysis_events.publish_events(tmp, "bgp", [], now=self.NOW)
+                self.assertEqual(since(), expected)
+
     def test_dropped_mark_ages_out_with_the_retention_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             analysis_events.publish_events(

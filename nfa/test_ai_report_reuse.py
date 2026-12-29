@@ -44,7 +44,7 @@ class ReportReuseTests(unittest.TestCase):
         complete = {"complete": True, "report_persistable": True}
         self.ns = load_symbols(
             "action_analyze", "_commit_analysis_state", "_save_json_state", "_load_json_file",
-            "_mr_path", "_health_snapshot", "_diff_snapshots", "_timeline_event_ids",
+            "_mr_path", "_health_snapshot", "_diff_snapshots", "_timeline_news",
             "_PROBLEM_COUNTS", "_problem_counts",
             "ANALYSIS_STALE_AFTER_SECONDS", "ANALYSIS_REUSE_MAX_AGE_SECONDS",
             "ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS")
@@ -152,8 +152,10 @@ class ReportReuseTests(unittest.TestCase):
                 self.assertEqual(self.hour(), ["%s: %s -> %s" % (name, after, before)])
 
     def test_an_event_is_a_change_when_it_happens_not_when_it_is_a_day_old(self):
-        events = []
-        self.ns["_build_timeline"] = lambda *_, **__: {"events": [{"id": name} for name in events]}
+        events, times = [], {}
+        self.ns["_build_timeline"] = lambda *_, **__: {
+            "to": self.now, "coverage": [{"source": "bgp", "status": "partial"}], "events": [
+                {"id": name, "ts": times.get(name, self.now), "source": "bgp", "earlier": name in times} for name in events]}
         self.hour()
         events += ["swp1 down", "swp2 down"]
         self.assertEqual(self.hour(), [])
@@ -162,6 +164,21 @@ class ReportReuseTests(unittest.TestCase):
         self.assertIsNone(self.hour())
         events[:] = ["swp1 down again"]
         self.assertEqual(self.hour(), [])
+        # The same drop, told by the Timeline page when the BGP history begins after it
+        times["session 192.0.2.1 dropped"] = self.now - 8 * 3600
+        events.append("session 192.0.2.1 dropped")
+        self.assertIsNone(self.hour())
+        # The history could not be read for three hours: what happened then is news
+        status = ["invalid"]
+        self.ns["_build_timeline"] = lambda *_, **__: {
+            "to": self.now, "coverage": [{"source": "bgp", "status": status[0]}], "events": [
+                {"id": name, "ts": self.now - 9000, "source": "bgp"} for name in events]}
+        events[:] = []
+        self.hour()
+        status[0] = "ok"
+        events.append("session 192.0.2.7 dropped")
+        self.assertEqual(self.hour(), [])
+        self.assertIsNone(self.hour())
 
     def test_a_wrong_cable_and_a_critical_log_line_are_changes(self):
         self.cables("Pass", "Pass", "Pass")

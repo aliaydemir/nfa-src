@@ -1146,6 +1146,7 @@ def _event(
     source: str,
     timing: str = "exact",
     routine: bool = False,
+    earlier: bool = False,
 ) -> Dict[str, Any]:
     safe_device = _redacted_detail(device, 96)
     safe_subject = _redacted_detail(subject, 96)
@@ -1166,6 +1167,7 @@ def _event(
         "evidence_id": "source-%s" % safe_source,
         "timing": timing if timing in {"exact", "interval", "snapshot"} else "exact",
         **({"routine": True} if routine else {}),
+        **({"earlier": True} if earlier else {}),
     }
 
 
@@ -1286,6 +1288,7 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
     latest: Optional[float] = None
     incomplete_series = False
     series_ends: List[float] = []
+    first: Dict[str, float] = {}
     keys = ("established_count", "down_count", "warning_neighbors", "critical_neighbors")
     labels = {
         "established_count": "established",
@@ -1307,6 +1310,7 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
             )
             latest = max(latest or samples[-1][0], samples[-1][0])
             series_ends.append(samples[-1][0])
+            first[device] = samples[0][0]
         previous: Optional[Mapping[str, Any]] = None
         for stamp, current in samples:
             # BGP totals exclude unverified peers. Comparing them with a
@@ -1364,6 +1368,18 @@ def _extract_bgp(path: Path, start: float, now: float, max_age: int) -> Tuple[Li
         or stream_state.series_truncated
         or stream_state.decode_limit_reached
     )
+    if earliest is not None and earliest > start and _add_earlier_events(
+            events, path.with_name("events") / "bgp.json", "bgp",
+            ("bgp-neighbors-down", "bgp-neighbors-recovered"),
+            start, first, lambda row: str(row.get("device"))):
+        earliest = start
+    # The history counts what is down at a scan. A session that dropped and
+    # came back between two of them is only on the page, also in the last hour
+    _status, page = _safe_read_json(path.with_name("events") / "bgp.json")
+    rows = page.get("events") if page is not None else None
+    _add_page_events(events, "bgp", [
+        row for row in (rows if isinstance(rows, list) else ()) if isinstance(row, Mapping)
+        and row.get("kind") == "bgp-session-flap" and 0 < (_number(row.get("ts")) or 0) <= now + 300], start)
     result = _coverage(
         "bgp", load_status, sample_count, events.total, latest, start,
         truncated=events.truncated or stream_state.truncated,
@@ -1586,11 +1602,16 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
     common_end: Optional[float] = None
     latest: Optional[float] = None
     incomplete_series = False
+    first: Dict[str, float] = {}
 
     def consume_series(port_key: str, raw_series: Sequence[Any], raw_count: int) -> None:
         nonlocal sample_count, earliest, common_end, latest, incomplete_series
         device, subject = _device_subject(port_key)
         samples = _valid_samples(raw_series, now)
+        # One sample stays for its symbol counter, hours older than the others:
+        # what happened after it is on the page
+        if len(samples) > 3 and samples[1][0] - samples[0][0] > 3 * (samples[-1][0] - samples[1][0]) / (len(samples) - 2):
+            del samples[0]
         if not samples:
             incomplete_series = True
         sample_count += len(samples)
@@ -1600,6 +1621,7 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
                 common_end if common_end is not None else samples[-1][0], samples[-1][0]
             )
             latest = max(latest or samples[-1][0], samples[-1][0])
+            first[port_key] = samples[0][0]
         previous: Optional[Mapping[str, Any]] = None
         # The last grade the port was measured with. A port that carries too
         # little traffic for a grade is unknown for that sample: it did not
@@ -1695,6 +1717,10 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
         or stream_state.series_truncated
         or stream_state.decode_limit_reached
     )
+    if earliest is not None and earliest > start and _add_earlier_events(
+            events, path.with_name("events") / "ber.json", "ber", ("link-errors", "link-errors-ended"),
+            start, first, lambda row: "%s:%s" % (row.get("device"), row.get("object"))):
+        earliest = start
     result = _coverage(
         "ber", load_status, sample_count, events.total, latest, start,
         truncated=events.truncated or stream_state.truncated,
@@ -1968,39 +1994,9 @@ def _extract_system(path: Path, start: float, now: float, max_age: int) -> Tuple
     rows = payload.get("events") if payload is not None else None
     if not isinstance(rows, list):
         return [], _coverage("system", load_status if payload is None else "invalid", 0, 0, None, start)
-    groups: List[List[Any]] = []
-    newest: Dict[Tuple[str, ...], List[Any]] = {}
-    for row in sorted((row for row in rows if isinstance(row, Mapping) and _number(row.get("ts")) is not None),
-                      key=lambda row: _number(row["ts"])):
-        stamp, device, detail = _number(row["ts"]), str(row.get("device") or ""), str(row.get("detail") or "")
-        if not start <= stamp <= now + 300:
-            continue
-        if row.get("kind") == "config-deploy-failed":
-            detail = detail.partition(" (")[0]  # its reason quotes the configuration
-        # Switches that rebooted together are up for some minutes more or less
-        same = (str(row.get("kind")), str(row.get("severity")), str(row.get("object") or ""), re.sub(
-            r" \(uptime [^)]*\)", "", detail.replace(device, "each") if device else detail))
-        if same not in newest or stamp - newest[same][0][0] > 600:
-            newest[same] = []
-            groups.append([same, newest[same]])
-        newest[same].append((stamp, device, detail))
     events = _EventAccumulator()
-    for (kind, severity, subject, each), found in groups:
-        names = sorted({device for _stamp, device, _detail in found})
-        if len(names) > 2:
-            found = [(found[0][0], "%d switches" % len(names),
-                      "%s (%s%s)" % (each, ", ".join(names[:8]), ", ..." if len(names) > 8 else ""))]
-        for stamp, device, detail in found:
-            events.add(_event(
-                timestamp=stamp,
-                category="hardware" if kind.startswith("hardware") else "system",
-                severity=severity,
-                device=device,
-                subject=subject,
-                summary=detail,
-                source="system",
-                timing="interval",
-            ))
+    _add_page_events(events, "system", [row for row in rows if isinstance(row, Mapping)
+                                        and 0 < (_number(row.get("ts")) or 0) <= now + 300], start)
     latest = _number(payload.get("updated_at"))
     result = _coverage("system", load_status, 1, events.total, latest, start, truncated=events.truncated)
     if latest is None or now - latest > max_age:
@@ -2011,6 +2007,69 @@ def _extract_system(path: Path, start: float, now: float, max_age: int) -> Tuple
         result["window_limited"] = True
         result["detail"] = "Retained history begins after the requested window"
     return events.values(), result
+
+
+def _add_earlier_events(events: _EventAccumulator, path: Path, source: str, kinds: Sequence[str], start: float,
+                        first: Mapping[str, float], subject_of: Callable[[Mapping[str, Any]], str]) -> bool:
+    """What the Timeline page shows from before the first retained sample.
+
+    The BGP history has the last fifty scans and the BER history a dozen: in
+    the morning the evening before was missing. ``first`` is the time of the
+    first sample by ``subject_of`` a row. Returns whether the page's events
+    reach back to ``start``.
+    """
+    _status, payload = _safe_read_json(path)
+    rows = payload.get("events") if payload is not None else None
+    if not isinstance(rows, list):
+        return False
+    _add_page_events(events, source, [
+        row for row in rows if isinstance(row, Mapping) and row.get("kind") in kinds
+        and start <= (_number(row.get("ts")) or 0) <= first.get(subject_of(row), min(first.values(), default=0))], earlier=True)
+    # Without events the file does not say whether anybody was looking then
+    return ((_number(payload.get("dropped_through")) or 0) < start
+            and 0 < (_number(payload.get("since")) or 0) <= start
+            and (_number(payload.get("updated_at")) or 0) >= min(first.values(), default=0))
+
+
+def _add_page_events(events: _EventAccumulator, source: str, rows: Sequence[Mapping[str, Any]],
+                     start: float = 0, earlier: bool = False) -> None:
+    """Rows of an events file of the Timeline page, as events. The rows from
+    before ``start`` are needed for the groups: an event of several switches
+    leaves the window as a whole, or what is left of it is a new event."""
+    groups: List[List[Any]] = []
+    newest: Dict[Tuple[str, ...], List[Any]] = {}
+    for row in sorted(rows, key=lambda row: _number(row["ts"])):
+        stamp, device, detail = _number(row["ts"]), str(row.get("device") or ""), str(row.get("detail") or "")
+        if row.get("kind") == "config-deploy-failed":
+            detail = detail.partition(" (")[0]  # its reason quotes the configuration
+        # Switches that rebooted together are up for some minutes more or less
+        same = (str(row.get("kind")), str(row.get("severity")), str(row.get("object") or ""), re.sub(
+            r" \(uptime [^)]*\)", "", detail.replace(device, "each") if device else detail))
+        if same not in newest or stamp - newest[same][0][0] > 600:
+            newest[same] = []
+            groups.append([same, newest[same]])
+        newest[same].append((stamp, device, detail))
+    for (kind, severity, subject, each), found in groups:
+        names = sorted({device for _stamp, device, _detail in found})
+        if found[-1][0] < start:
+            continue
+        if len(names) > 2:
+            found = [(found[0][0], "%d switches" % len(names),
+                      "%s (%s%s)" % (each, ", ".join(names[:8]), ", ..." if len(names) > 8 else ""))]
+        for stamp, device, detail in found:
+            if stamp < start and len(names) < 3:
+                continue
+            events.add(_event(
+                timestamp=stamp,
+                category="hardware" if kind.startswith("hardware") else source,
+                severity=severity,
+                device=device,
+                subject=subject,
+                summary=detail,
+                source=source,
+                timing="interval",
+                earlier=earlier,
+            ))
 
 
 def _extract_config(path: Path, start: float, now: float, max_age: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:

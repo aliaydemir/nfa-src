@@ -586,6 +586,60 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertTrue(all(event["severity"] == "info" for event in events))
 
+    def test_the_evening_before_is_in_the_timeline_of_the_morning(self):
+        """The BGP history has fifty scans, the BER history a dozen: eight and two hours."""
+        def row(hours, kind, detail, obj="bgp", device="leaf01", severity="warning"):
+            return {"ts": NOW - 3600 * hours, "device": device, "kind": kind, "object": obj, "severity": severity, "detail": detail}
+
+        def told(source):
+            timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW)
+            coverage = next(entry for entry in timeline["coverage"] if entry["source"] == source)
+            return [(round((NOW - event["ts"]) / 3600), event["device"], event["subject"], event["summary"], event["severity"])
+                    for event in timeline["events"] if event["source"] == source], coverage
+        self.write_monitor("bgp_history.json", {
+            "collection_coverage": {"expected_devices": 2, "current_bgp_devices": 2, "unavailable_bgp_devices": []},
+            "bgp_history": {name: [
+                {"timestamp": NOW - 3600 * hours, "established_count": 8 - down, "down_count": down, "critical_neighbors": 0}
+                for hours, down in ((8, 0), (2, int(name == "leaf01")), (0, int(name == "leaf01")))] for name in ("leaf01", "leaf02")}})
+        now_told = [(2, "leaf01", "BGP", "BGP snapshot changed: established 8→7; down 0→1", "warning")]
+        events, coverage = told("bgp")
+        self.assertEqual((events, coverage["status"]), (now_told, "partial"))
+        self.write_monitor("events/bgp.json", {"updated_at": NOW, "since": NOW - 90000, "dropped_through": 0, "events": [
+            row(30, "bgp-neighbors-down", "of two days ago"), row(11, "bgp-session-flap", "leaf02 vrf default 192.0.2.9 (1 drop)", "192.0.2.9", "leaf02"),
+            row(10, "bgp-neighbors-down", "down neighbors 0 → 1 (of 8)"), row(9, "bgp-neighbors-recovered", "down neighbors 1 → 0 (of 8)", severity="info"),
+            row(9, "bgp-update-storm", "too many updates"), row(2, "bgp-neighbors-down", "down neighbors 0 → 1 (of 8)"),
+            row(1, "bgp-session-flap", "leaf02 vrf default 192.0.2.9 (2 drops)", "192.0.2.9", "leaf02")]})
+        # A session that was back at the next scan: the history of the scans does not have it
+        now_told.append((1, "leaf02", "192.0.2.9", "leaf02 vrf default 192.0.2.9 (2 drops)", "warning"))
+        events, coverage = told("bgp")
+        self.assertEqual(events, [
+            (11, "leaf02", "192.0.2.9", "leaf02 vrf default 192.0.2.9 (1 drop)", "warning"),
+            (10, "leaf01", "bgp", "down neighbors 0 → 1 (of 8)", "warning"),
+            (9, "leaf01", "bgp", "down neighbors 1 → 0 (of 8)", "info"), *now_told])
+        self.assertEqual((coverage["status"], coverage["detail"]), ("ok", ""))
+        # Cut, not old enough, from before anybody noted since when, not written for a day
+        for page in ({"since": NOW - 90000, "dropped_through": NOW - 3600 * 12}, {"since": NOW - 7200}, {},
+                     {"since": NOW - 900000, "updated_at": NOW - 86000}):
+            with self.subTest(page=page):
+                self.write_monitor("events/bgp.json", {"updated_at": NOW, "events": [], **page})
+                self.assertEqual(told("bgp")[1]["status"], "partial")
+
+        (self.monitor / "ber-history").mkdir()
+        self._write_ber_shard(self.monitor / "ber-history", "leaf01", {f"leaf01:swp{port}": [
+            {"timestamp": NOW - 60 * minutes, "grade": "excellent", "sample_status": "analyzed"}
+            # One sample of the other port was kept for its symbol counter
+            for minutes in ((110, 60, 0) if port == 1 else (1300, 110, 60, 0))] for port in (1, 2)})
+        self.write_monitor("events/ber.json", {"updated_at": NOW, "since": NOW - 90000, "events": [
+            row(7, "link-errors", "raw PHY BER 2.00e-06", "swp1"), row(5, "link-errors-ended", "No new errors in a complete sample", "swp1", severity="info"),
+            row(4, "link-errors", "raw PHY BER 3.00e-05", "swp9", severity="critical"), row(3, "link-errors", "raw PHY BER 2.00e-06", "swp2")]})
+        events, coverage = told("ber")
+        self.assertEqual([event[:3] for event in events],
+                         [(7, "leaf01", "swp1"), (5, "leaf01", "swp1"), (4, "leaf01", "swp9"), (3, "leaf01", "swp2")])
+        self.assertEqual(coverage["status"], "ok")
+        for damage in ([], {"events": 5}, {"events": [5, {"ts": "x"}, {"ts": NOW - 9000}]}):
+            self.write_monitor("events/ber.json", damage)
+            self.assertEqual(told("ber")[0], [])
+
     def test_what_a_busy_fabric_does_all_day_leaves_room_for_what_happened(self):
         def busy(samples):
             self.write_monitor("pfc_ecn_history.json", {"history": {
@@ -1213,6 +1267,11 @@ class AskAiInsightsTest(unittest.TestCase):
             ("leaf001", "leaf001 answers again"), ("leaf002", "leaf002 answers again"),
             ("leaf009", "leaf009 does not answer: ping and SSH failed"),
             ("leaf009", "Fabric Deploy 8: failed")])  # its reason quotes the configuration
+        # It leaves the window as a whole: the half of it would be a new event, and a reason for a report
+        def reboots(later):
+            line = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW + later)
+            return [(row["id"], row["device"]) for row in line["events"] if "rebooted" in row["summary"]]
+        self.assertEqual([len(reboots(0)), reboots(96), reboots(100), reboots(120)], [1, reboots(0), reboots(0), []])
 
     def test_fully_healthy_fixture_reaches_high_confidence(self):
         quiet = {"down_count": 0, "critical_neighbors": 0}

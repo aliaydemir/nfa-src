@@ -237,6 +237,20 @@ test('create: closing the dialog while it waits for another job ends the job', a
     assert.equal(isOpen(p), false);
 });
 
+test('create: the button is the next VLAN\'s while the report of the first one loads', async () => {
+    // It was enabled again, and Cancel only hid the dialog of a job that ran on.
+    for (const range of [false, true]) {
+        const p = open({ 'bulk-create-vlans': { success: true, created_vlans: [330, 331] } });
+        for (const [id, value] of [['vlan-description', 'test'], ['vlan-id', '330'], ['vlan-start-id', '330'], ['vlan-end-id', '331']]) p.set(id, { value });
+        p.set('vlan-range-mode', { checked: range });
+        p.run(`loadData = async () => { const next = document.getElementById("btn-create");
+            before = [next.disabled, next.textContent]; next.disabled = true; next.textContent = "Assigning 1 to 50 of 90..."; }; var before;`);
+        await p.run('createVlan()');
+        assert.deepEqual([...p.run('before')], [false, range ? 'Create VLANs' : 'Create VLAN']);
+        assert.deepEqual([p.element('btn-create').disabled, p.element('btn-create').textContent], [true, 'Assigning 1 to 50 of 90...']);
+    }
+});
+
 test('create: what the form said when the job began counts, not what is typed during the wait', async () => {
     const p = await createWhileLocked(1, page => {
         page.set('vlan-gateway-ip', { value: '10.44.0.1/24' });

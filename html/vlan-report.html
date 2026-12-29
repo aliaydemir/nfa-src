@@ -2036,6 +2036,7 @@
                             createdVlans.length > 0 ? selectedDevices : [], profileName, createBtn);
 
                         createBtn.disabled = false;
+                        createBtn.textContent = 'Create VLANs';
                         closeCreateModal();
                         let msg = `${createdCount} VLAN${createdCount !== 1 ? 's' : ''} created`;
                         if (selectedDevices.length > 0) msg += ` and assigned to ${assignedCount} device(s)`;
@@ -2045,6 +2046,7 @@
                         msg += '\nRun Deploy to apply changes.';
                         alert(msg);
                         await loadData();
+                        return;    // the button can belong to the next VLAN by now
                     } else {
                         alert('Error: ' + (result.error || 'Unknown error'));
                     }
@@ -2172,6 +2174,7 @@
                     }
                     
                     createBtn.disabled = false;
+                    createBtn.textContent = 'Create VLAN';
                     closeCreateModal();
                     let msg = assignedCount > 0
                         ? `VLAN created and assigned to ${assignedCount} device(s)!${leakingMsg}`
@@ -2181,6 +2184,7 @@
                     msg += (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') + 'Run Deploy to apply changes.';
                     alert(msg);
                     await loadData();
+                    return;
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));
                 }

@@ -900,7 +900,14 @@ def evaluate_sys_watchdog_sample(previous, sample, sample_ts, server=None):
                 prev_wall_ts = float(previous.get("wall_ts"))
             except (TypeError, ValueError):
                 prev_wall_ts = None
-        if (prev_wall_ts is not None
+        # Less than it was at the last sample: certain, by no clock but the
+        # switch's own. It is also the only sign of a switch that came up in
+        # the first two minutes after that sample.
+        before = (previous or {}).get("uptime_seconds")
+        went_back = (prev_wall_ts is not None and sample_ts > prev_wall_ts
+                     and isinstance(before, (int, float)) and uptime_now < before - 1)
+        if went_back or (
+                prev_wall_ts is not None
                 and uptime_now < (sample_ts - prev_wall_ts)
                 - SYS_WATCHDOG_REBOOT_SKEW_SECONDS
                 and not _grew_with_server(previous, uptime_now, server)):

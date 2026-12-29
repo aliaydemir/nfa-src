@@ -146,6 +146,18 @@ class WatchdogDetectionTests(unittest.TestCase):
         self.assertEqual([], timeline)
         self.assertEqual([], hosts["leaf1"]["events"])
 
+    def test_a_switch_that_came_up_right_after_the_last_sample(self):
+        now = time.time()
+        for uptime, seconds, kinds in ((590.0, 600, ["device-reboot"]), (89999.5, 1, []),
+                                       (89400.0, -600, [])):    # a sample that is older than the last one
+            with self.subTest(uptime=uptime):
+                if os.path.exists(self.state_path):
+                    os.unlink(self.state_path)
+                self._update({"leaf1": ({"uptime_seconds": 90000.0, "services": {}}, now - 600)})
+                _hosts, timeline = self._update({
+                    "leaf1": ({"uptime_seconds": uptime, "services": {}}, now - 600 + seconds)})
+                self.assertEqual(kinds, [event["kind"] for event in timeline])
+
     def _twice(self, first_uptime, second_uptime, step, ran=600,
                boots=("a", "a")):
         """Two samples, ``ran`` seconds of this server apart, while its clock

@@ -3708,6 +3708,17 @@ def _assign(device):
         else:
             del container[key]
 
+    def _asn_elsewhere(_vrf, _key):
+        # The copy on a device without an ASN has lost the key, and the first
+        # device by name may be one of those: another one with an otherwise
+        # equal definition still has it
+        _same = _vrf_asn_neutral(_vrf_source[_vrf])
+        for _src, _cfg, _vars in all_vrf_configs[_vrf]:
+            _part = _cfg.get('bgp') if _key == 'asn' and isinstance(_cfg, dict) else _cfg
+            if isinstance(_part, dict) and _part.get(_key) is not None and _vrf_asn_neutral(_cfg) == _same:
+                return _part[_key]
+        return None
+
     def _source_stanza(_vrf):
         # The stanza as its file has it, with its quotes and comments: the
         # definitions above were read as plain values
@@ -3735,11 +3746,15 @@ def _assign(device):
                 except _Refused as e:
                     return {'success': False, 'error': str(e)}
                 # Don't copy the source device's ASN; use this device's own or omit
-                if 'bgp_asn' in vrf_config:
-                    _normalize_copied_asn(vrf_config, 'bgp_asn')
-                vrf_bgp = vrf_config.get('bgp')
-                if isinstance(vrf_bgp, dict) and 'asn' in vrf_bgp:
-                    _normalize_copied_asn(vrf_bgp, 'asn')
+                for _part, _key in ((vrf_config, 'bgp_asn'), (vrf_config.get('bgp'), 'asn')):
+                    if not isinstance(_part, dict):
+                        continue
+                    if _key not in _part:
+                        _asn = _asn_elsewhere(vrf_name, _key)
+                        if _asn is None:
+                            continue
+                        _yaml_set(_part, _key, _asn)
+                    _normalize_copied_asn(_part, _key)
                 # Only the stanza is copied: the comment lines that follow it in
                 # the source file introduce what comes next there. _yaml_set
                 # keeps the lines that follow the vrfs of this device behind them.
@@ -3814,6 +3829,10 @@ def _assign(device):
         _answer['copied_from'] = {_name: _vrf_source_host[_name] for _name in added}
     return _answer
 
+if isinstance(data.get('devices'), list):
+    # Before anything is written: a first device that is refused early leaves
+    # the reading to the workers, which would then copy each other's copies
+    _read_definitions()
 print(json.dumps(_v_each_device(data, _assign)))
 PYTHON
 }

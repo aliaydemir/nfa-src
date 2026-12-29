@@ -740,6 +740,39 @@ class ManyDevicesTest(AssignSourceTestBase):
                 self.assertIs(answer["success"], all(one["success"] for one in single.values()))
                 self.assertEqual(files(together), wanted)
 
+    def test_a_copy_without_an_asn_is_no_source_for_devices_that_have_one(self):
+        """A device without an ASN gets the VRF without the key. It was then
+        copied to every device after it, which all lost theirs."""
+        self.blue()
+        (self.host_vars / "leaf-1.yaml").unlink()
+        bare = LEAF_2.replace("bgp_asn: 65102\n", "").replace("      asn: 65102\n", "")
+        for form, text in (("reference", LEAF_3), ("number", LEAF_2)):
+            for sources in ({}, {"sources": {"blue": "a-first"}}):
+                with self.subTest(form=form, **sources):
+                    for name in ("leaf-2.yaml", "leaf-3.yaml"):
+                        (self.host_vars / name).unlink(missing_ok=True)
+                    self.host("a-first.yaml", bare)
+                    self.host("leaf-2.yaml", text)
+                    self.host("dst.yaml", DST)
+                    self.host("dst-2.yaml", DST.replace("bgp_asn: 65009\n", ""))
+                    answer = run_action(ASSIGN_VRFS_BODY, {"devices": ["dst", "dst-2"], "vrfs": ["blue"], **sources}, self.ansible_dir)
+                    self.assertIs(answer["success"], True, answer)
+                    self.assertEqual(self.vrfs_of()["blue"]["bgp"], {
+                        "bgp_profile": "LEAF", "asn": "{{ bgp_asn }}" if form == "reference" else 65009})
+                    self.assertEqual(self.vrfs_of(self.host_vars / "dst-2.yaml")["blue"]["bgp"], {"bgp_profile": "LEAF"})
+
+    def test_no_device_copies_what_another_one_has_just_been_given(self):
+        # The first device is refused before the definitions are needed
+        self.host("leaf-a.yaml", LEAF_A)
+        for number in range(1, 9):
+            self.host(f"new-{number}.yaml", DST)
+        body = ASSIGN_VRFS_BODY.replace("def _assign(device):", "_read_plain = _read_inventory_yaml\n"
+            "def _read_inventory_yaml(*_a):\n    open(os.environ['ANSIBLE_DIR'] + '/reads', 'a').write('x')\n    return _read_plain(*_a)\n\n"
+            "def _assign(device):")
+        answer = run_action(body, {"devices": ["nobody"] + [f"new-{n}" for n in range(1, 9)], "vrfs": ["red"]}, self.ansible_dir)
+        self.assertEqual([one["success"] for one in answer["results"]], [False] + [True] * 8)
+        self.assertEqual(len((self.ansible_dir / "reads").read_text()), 10)    # dst, leaf-a and the eight, once
+
     def test_the_other_definitions_are_read_once(self):
         self.host("leaf-a.yaml", LEAF_A)
         for number in range(1, 5):

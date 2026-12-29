@@ -32,6 +32,9 @@ class ServerAddressTests(unittest.TestCase):
         def run(command, **_options):
             if command[0] == "hostname":
                 return mock.Mock(stdout=" ".join(own) + " \n")
+            if "addr" in command:
+                return mock.Mock(stdout="".join(f"{n}: eth{n}    inet {address}/24 brd {address} scope global eth{n}\\  valid_lft forever\n"
+                                                for n, address in enumerate(own)))
             source = next((address for net, address in routes.items() if command[-1].startswith(net)), None)
             return mock.Mock(stdout=f"{command[-1]} dev eth1 src {source} uid 33\n    cache\n" if source else "")
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,6 +52,11 @@ class ServerAddressTests(unittest.TestCase):
         self.assertEqual(self.propose(["203.0.113.7"]), OFFICE)
         # One switch without a route, or an IPv6 one, does not decide it.
         self.assertEqual(self.propose(["2001:db8::1", "192.0.2.12"]), OOB)
+
+    def test_a_virtual_address_that_this_server_holds_stays(self):
+        # It is ours at the moment, in the network of the switches or on the other side.
+        for chosen, wanted in (("192.0.2.100", "192.0.2.100"), ("198.51.100.100", OOB)):
+            self.assertEqual(self.propose(["192.0.2.11"], own=(OFFICE, OOB, chosen), configured=chosen), wanted)
 
     def test_an_address_that_is_not_ours_was_set_by_somebody(self):
         for chosen in ("nfa.example.net", "203.0.113.80"):
@@ -69,14 +77,18 @@ class InstallerAddressTests(unittest.TestCase):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         start = installer.index("first_usable_ipv4() {")
         function = installer[start:installer.index("\n}\n", start) + 3]
-        self.assertNotIn("hostname -I", installer.replace(function, ""))
+        shown = installer[installer.index("_web_address=$("):]
+        shown = shown[:shown.index("\n", shown.index("Web interface: http")) + 1]
+        self.assertNotIn("hostname -I", installer.replace(function, "").replace(shown, ""))
         for addresses, wanted in (("169.254.0.2 192.0.2.5 172.17.0.1 ", "192.0.2.5"), ("192.0.2.5 169.254.0.2", "192.0.2.5"),
                                   ("2001:db8::5 198.51.100.7", "198.51.100.7"), ("169.254.0.2 169.254.0.3", "169.254.0.2"),
                                   ("2001:db8::5", ""), ("", "")):
             with self.subTest(addresses=addresses):
-                shown = subprocess.run(["bash", "-ec", 'hostname() { echo "$ADDRESSES"; }\n' + function + "first_usable_ipv4"],
-                                       env=dict(os.environ, ADDRESSES=addresses), capture_output=True, text=True, timeout=20)
-                self.assertEqual((shown.returncode, shown.stdout.strip(), shown.stderr), (0, wanted, ""))
+                answer = subprocess.run(["bash", "-ec", 'set -o pipefail; hostname() { echo "$ADDRESSES"; }\n' + function
+                                         + 'echo "$(first_usable_ipv4)"\n' + shown],
+                                        env=dict(os.environ, ADDRESSES=addresses), capture_output=True, text=True, timeout=20)
+                self.assertEqual((answer.returncode, answer.stdout.split("\n")[0], answer.stderr), (0, wanted, ""))
+                self.assertIn(f"Web interface: http://{wanted or ('[2001:db8::5]' if ':' in addresses else 'localhost')}\n", answer.stdout)
 
 
 if __name__ == "__main__":

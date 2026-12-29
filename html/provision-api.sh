@@ -1730,10 +1730,15 @@ def get_server_ip(device_ips=()):
             route = subprocess.run(['ip', '-4', 'route', 'get', device_ip],
                                    capture_output=True, text=True, timeout=5).stdout.split()
             towards = route[route.index('src') + 1]
+            cards = subprocess.run(['ip', '-4', '-o', 'addr', 'show'],
+                                   capture_output=True, text=True, timeout=5).stdout
         except (OSError, ValueError, IndexError, subprocess.SubprocessError):
             continue
         if towards in own:
-            _server_ip_cache = towards
+            # Another address in the same network, as a cluster has one, serves as well
+            found = re.search(rf'\sinet ({re.escape(towards)}/\d+)\s', cards)
+            if not found or ipaddress.ip_address(_server_ip_cache) not in ipaddress.ip_network(found[1], strict=False):
+                _server_ip_cache = towards
             break
     return _server_ip_cache
 

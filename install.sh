@@ -7976,6 +7976,8 @@ if [[ -n "$_api_warning" ]]; then
 fi
 echo ""
 _web_address=$(first_usable_ipv4)
+# A server with IPv6 only
+[[ -n "$_web_address" ]] || _web_address=$(hostname -I 2>/dev/null | awk '$1 ~ /:/ { print "[" $1 "]" }') || true
 echo "  Web interface: http://${_web_address:-localhost}"
 echo ""
 

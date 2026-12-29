@@ -5022,7 +5022,7 @@ nfa_install_exit_handler() {
         local -a as_user=(sudo)
         ! declare -F sudo >/dev/null || as_user=(setsid -w sudo)
         "${as_user[@]}" -u "${NFA_USER:-$(id -un)}" nohup /usr/local/bin/nfa-trigger \
-            >/dev/null 2>&1 &
+            </dev/null >/dev/null 2>&1 &
     fi
     if [[ "$rollback_attempted" == "true" ]]; then
         if [[ "$rollback_core_ok" == "true" && \

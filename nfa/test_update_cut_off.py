@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import pty
 from pathlib import Path
 import signal
 import subprocess
@@ -197,7 +198,7 @@ class UpdateCutOffTests(unittest.TestCase):
         tools = self.root / "tools"
         tools.mkdir()
         (tools / "nfa-trigger").write_text("#!/bin/bash\ntouch started\nsleep 8\n")
-        (tools / "sudo").write_text('#!/bin/bash\ntouch asked\n[[ "$1" != -u ]] || shift 2\nexec "$@"\n')
+        (tools / "sudo").write_text('#!/bin/bash\n[[ "$1" != -u ]] || { readlink /proc/$$/fd/0 > input; shift 2; }\ntouch asked\nexec "$@"\n')
         for tool in tools.iterdir():
             tool.chmod(0o755)
         installer = self.root / "install.sh"
@@ -210,8 +211,11 @@ class UpdateCutOffTests(unittest.TestCase):
             quiet() { kill -TERM $$; sleep 0.1; }
             quiet > /dev/null 2>&1"""
         began = time.monotonic()
+        terminal, end = pty.openpty()
+        self.addCleanup(os.close, terminal)
+        self.addCleanup(os.close, end)
         result = subprocess.run(
-            ["bash", "-c", script, "install.sh"], cwd=self.root, capture_output=True, text=True, timeout=20, preexec_fn=own_signals,
+            ["bash", "-c", script, "install.sh"], cwd=self.root, capture_output=True, stdin=end, text=True, timeout=20, preexec_fn=own_signals,
             env=dict(self.environment, INSTALL_SH=str(installer)))
         took = time.monotonic() - began
         self.assertIn("active runtime remains 0.1.0", result.stderr)
@@ -222,6 +226,7 @@ class UpdateCutOffTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue((self.root / "started").exists())
         self.assertTrue((self.root / "asked").exists())
+        self.assertEqual((self.root / "input").read_text().strip(), "/dev/null")  # nor the terminal it was typed in
 
     def test_the_only_copy_survives_a_program_that_is_killed_after_its_rename(self):
         script = r"""

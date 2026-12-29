@@ -506,10 +506,12 @@ class WatchdogAlertTests(unittest.TestCase):
     def _run(self, checker, last_state="OK"):
         sent = []
 
-        def capture(title, message, severity, device, key, new_state):
+        def capture(title, message, severity, device, key, new_state, after=None):
             sent.append({"title": title, "message": message,
                          "severity": severity, "device": device,
                          "key": key, "state": new_state})
+            if after:
+                after(True)
             return True
 
         silent = []

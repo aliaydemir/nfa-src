@@ -20,6 +20,7 @@ import datetime
 import fcntl
 import re
 import urllib.parse
+from collections import Counter, namedtuple
 from pathlib import Path
 
 try:
@@ -157,6 +158,9 @@ def read_stable_pipeline_file(path, run_manifest=None):
             raise ValueError("file was modified after pipeline completion")
 
     return content.decode("utf-8", errors="replace")
+
+
+_Alert = namedtuple("_Alert", "title message severity device alert_type state after")
 
 
 class NFAAlerts:
@@ -701,8 +705,12 @@ class NFAAlerts:
         return delivered
 
     def send_stateful_notification(self, title, message, severity, device,
-                                   alert_type, current_state):
-        """Attempt an alert and advance its state only after delivery succeeds."""
+                                   alert_type, current_state, after=None):
+        """Attempt an alert and advance its state only after delivery succeeds.
+
+        While a run goes from switch to switch the alert only joins the
+        others (see _deliver_held). ``after`` is called with the outcome.
+        """
         if not self._slack_enabled():
             # Muted is a successful no-op. Leave the last delivered incident
             # and its markers intact so unmuting compares against real delivery.
@@ -711,22 +719,54 @@ class NFAAlerts:
             severity = "INFO"
             message += (". An older version reported the alert and kept no delivery "
                         "receipt of it")
-        if self._slack_wait_left > 0:
-            self.record_alert_attempt(device, alert_type)
-        delivered = self.send_notification(
-            title, message, severity, device, alert_type
-        )
-        if delivered:
-            persisted = self.record_alert_delivery(
-                device, alert_type, current_state
-            )
-            return delivered and persisted
-        return False
-    
+        alert = _Alert(title, message, severity, device, alert_type, current_state, after)
+        if self._held is not None:
+            self._held.append(alert)
+            return True
+        return self._deliver([alert], title, message, device)
 
-    # A large outage makes an alert for each of hundreds of switches, and may cut
-    # this server off from Slack. The next scan waits for this run, so a run
-    # loses at most about a minute on Slack; the next run sends what is left.
+    def _deliver(self, alerts, title, message, device):
+        """Send one message for these alerts and keep the outcome of each."""
+        alert_type = alerts[0].alert_type
+        if self._slack_wait_left > 0:
+            for alert in alerts:
+                self.record_alert_attempt(alert.device, alert_type)
+        delivered = self.send_notification(title, message, alerts[0].severity, device, alert_type)
+        kept = [delivered and self.record_alert_delivery(alert.device, alert_type, alert.state)
+                for alert in alerts]
+        for alert, outcome in zip(alerts, kept):
+            if alert.after:
+                alert.after(outcome)
+        return all(kept)
+
+    # The alerts of a run while it goes from switch to switch.
+    _held = None
+
+    def _deliver_held(self):
+        """Send what the run found: one alert on more than five switches is one message."""
+        held, self._held = self._held or [], None
+        groups = {}
+        for alert in held:
+            groups.setdefault((alert.alert_type, alert.title, alert.severity), []).append(alert)
+        for (alert_type, title, severity), alerts in groups.items():
+            if len(alerts) <= 5:
+                for alert in alerts:
+                    self._deliver([alert], title, alert.message, alert.device)
+                continue
+            count = f"{len(alerts)} switches"
+            names = f"{', '.join(alert.device for alert in alerts[:3])} ... and {len(alerts) - 3} more"
+            text = f"{names}. {alerts[0].message}"
+            if len({alert.message for alert in alerts}) > 1:
+                text = f"{names}. For example {alerts[0].device}: {alerts[0].message}"
+            if alert_type == "bgp_neighbors" and severity == "CRITICAL":
+                title, text = "🔥 BGP down", self._lost_by([alert.device for alert in alerts]) + names
+            elif alert_type == "bgp_neighbors" and severity == "RECOVERED":
+                title = "BGP is back"
+            self._deliver(alerts, f"{title} on {count}", text, count)
+
+    # An outage can make many messages, and may cut this server off from Slack.
+    # The next scan waits for this run, so a run loses at most about a minute
+    # on Slack; the next run sends what is left.
     _slack_wait_left = 60
 
     def _post_to_slack(self, webhook, payload):
@@ -770,16 +810,23 @@ class NFAAlerts:
                 # "Network Summary" is not a device: its button led to
                 # device.html?device=Network Summary, a page for nothing.
                 actions = [{"type": "button", "text": "View Dashboard", "url": base_url}]
+
+            def plain(text):
+                # A neighbor chooses its own name and a program its log line:
+                # "<!channel>" and "<address|text>" are not theirs to send.
+                return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+            own_link = f"<{server_url}|View Full Dashboard>"
             payload = {
                 "channel": slack_config.get('channel', '#network-alerts'),
                 "username": slack_config.get('username', 'NFA Bot'),
                 "icon_emoji": slack_config.get('icon_emoji', ':warning:'),
                 "attachments": [{
                     "color": color,
-                    "title": title,
-                    "text": message,
+                    "title": plain(title),
+                    "text": plain(message).replace(plain(own_link), own_link),
                     "fields": [
-                        {"title": "Device", "value": device, "short": True},
+                        {"title": "Device", "value": plain(device), "short": True},
                         {"title": "Time", "value": timestamp, "short": True}
                     ],
                     "actions": actions
@@ -1215,19 +1262,20 @@ class NFAAlerts:
                 self._atomic_write_state(
                     self._alert_marker_file(device, key, 'pending'), json.dumps(events))
             return
-        delivered = self.send_stateful_notification(
-            title, message, severity, device, key, state)
-        if not events or not self._slack_enabled():
-            return
         pending = self._alert_marker_file(device, key, 'pending')
-        if not delivered:
-            self._atomic_write_state(pending, json.dumps(events))
-        else:
+
+        def keep_events(delivered):
+            if not delivered:
+                self._atomic_write_state(pending, json.dumps(events))
+                return
             try:
                 pending.unlink(missing_ok=True)
             except OSError as exc:
                 print(f"Could not clear pending {key} for {device}: {exc}")
                 self.had_error = True
+
+        self.send_stateful_notification(
+            title, message, severity, device, key, state, keep_events if events else None)
 
     def check_system_watchdog_alerts(self, device, only_types=None):
         """Reboot and service events normally last one collection cycle."""
@@ -1294,15 +1342,10 @@ class NFAAlerts:
         elif processed_bgp_status in {"warning", "critical"}:
             current_state = processed_bgp_status.upper()
             if self.should_send_alert(device, "bgp_neighbors", current_state):
-                state_detail = (
-                    "exceeded the configured down-duration threshold"
-                    if current_state == "CRITICAL"
-                    else "is in a warning state (grace-period or queue/policy issue)"
-                )
                 self.send_stateful_notification(
                     ("BGP Neighbors Down" if current_state == "CRITICAL"
                      else "BGP Neighbor Warning"),
-                    f"Processed BGP analysis reports that a neighbor {state_detail}",
+                    self._bgp_neighbors_text(device, current_state),
                     current_state, device, "bgp_neighbors", current_state
                 )
         elif processed_bgp_status == "established":
@@ -2568,6 +2611,7 @@ class NFAAlerts:
         })
         watchdog_types = enabled & {"device_reboot", "service_restart"}
 
+        self._held = []
         for device in devices:
             try:
                 if need_hw:
@@ -2600,8 +2644,7 @@ class NFAAlerts:
                         ):
                             self.send_stateful_notification(
                                 "BGP Neighbors Down",
-                                "Processed BGP analysis reports that a neighbor "
-                                "exceeded the configured down-duration threshold",
+                                self._bgp_neighbors_text(device, "CRITICAL"),
                                 "CRITICAL", device, "bgp_neighbors", "CRITICAL",
                             )
                         elif bgp_status in ("established", "warning"):
@@ -2637,6 +2680,7 @@ class NFAAlerts:
             except Exception as exc:
                 print(f"    ❌ Error evaluating critical bypass for {device}: {exc}")
                 self.had_error = True
+        self._deliver_held()
 
     def _change_metrics_path(self):
         return self.state_dir / "network_summary_change_metrics.json"
@@ -2783,6 +2827,7 @@ class NFAAlerts:
 
     def check_immediate_alerts(self, devices):
         """Run every enabled alert domain using individual stateful alerts."""
+        self._held = []
         try:
             self.check_device_reachability_alerts(devices)
         except Exception as exc:
@@ -2800,6 +2845,7 @@ class NFAAlerts:
                 print(f"    ❌ Error checking {device}: {exc}")
                 self.had_error = True
                 continue
+        self._deliver_held()
         if not self.check_lldp_alerts():
             self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
@@ -3922,6 +3968,60 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             print(f"    ❌ Error reading BGP status for {device}: {exc}")
             self.had_error = True
             return "unknown"
+
+    def _lost_neighbors(self, device):
+        """[(peer, where, down since)] of the sessions that are down and not shut."""
+        lost = {}
+        device_bgp = (self._bgp_current_stats or {}).get(device) or {}
+        for peer in device_bgp.get("neighbors") or []:
+            if (not isinstance(peer, dict) or peer.get("admin_down")
+                    or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
+                    in ("established", "unknown")):
+                continue
+            # "spine-03(swp1)" names the host, "swp1" and "192.0.2.1" do not
+            named, host, _ = str(peer.get("neighbor_name") or "").partition("(")
+            where = str(peer.get("interface") or named)
+            name = str(peer.get("peer_hostname") or (named if host else ""))
+            vrf = peer.get("vrf") or "default"
+            # One row per address family
+            lost.setdefault((vrf, where), (
+                name or where,
+                ", ".join(([where] if name else []) + ([f"VRF {vrf}"] if vrf != "default" else [])),
+                peer.get("down_since")))
+        return list(lost.values())
+
+    def _bgp_neighbors_text(self, device, state):
+        """Like "leaf-007 lost spine-03 (swp33s0), down for 12 minutes"."""
+        lost = []
+        for name, where, since in self._lost_neighbors(device):
+            text = f"{name} ({where})" if where else name
+            try:
+                minutes = int(max(0, time.time() - float(since)) // 60)
+            except (OverflowError, TypeError, ValueError):
+                pass
+            else:
+                count, unit = next((minutes // size, unit) for size, unit in
+                                   ((1440, "day"), (60, "hour"), (1, "minute"))
+                                   if minutes >= 2 * size or size == 1)
+                text += f", down for {count} {unit}{'' if count == 1 else 's'}"
+            lost.append(text)
+        if lost:
+            more = f"; and {len(lost) - 5} more" if len(lost) > 5 else ""
+            return f"{device} lost {'; '.join(lost[:5])}{more}"
+        return "Processed BGP analysis reports that a neighbor " + (
+            "exceeded the configured down-duration threshold" if state == "CRITICAL"
+            else "is in a warning state (grace-period or queue/policy issue)")
+
+    def _lost_by(self, devices):
+        """Like "All of them lost spine-03. ", or how many lost which neighbor."""
+        counts = Counter(name for device in devices
+                         for name in {name for name, _where, _since in self._lost_neighbors(device)})
+        shared = [(name, count) for name, count in
+                  sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3] if count > 1]
+        everyone = [name for name, count in shared if count == len(devices)]
+        parts = [f"All of them lost {' and '.join(everyone)}"] if everyone else []
+        parts += [f"{count} lost {name}" for name, count in shared if count < len(devices)]
+        return ", ".join(parts) + ". " if parts else ""
 
     def _only_shut_neighbors(self, device):
         """How many neighbors an operator shut, when nothing else is wrong.

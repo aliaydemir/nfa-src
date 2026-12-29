@@ -226,6 +226,10 @@ class NVUEValidator:
         
         return ValidationResult(filename, self.issues)
     
+    def _is_on(self, config: Dict) -> bool:
+        """Whether a feature is on: "enable: on" up to Cumulus 5.14, "state: enabled" since 5.15."""
+        return config.get('enable') in ['on', True] or config.get('state') == 'enabled'
+    
     def _setting(self, *keys: str) -> Any:
         """A setting of the whole file; None where it is not given or left to NVUE."""
         value = self.settings
@@ -1043,7 +1047,7 @@ class NVUEValidator:
         if not isinstance(config, dict):
             return
         
-        is_enabled = config.get('enable') in ['on', True]
+        is_enabled = self._is_on(config)
         
         # Validate enable
         if 'enable' in config:
@@ -1202,7 +1206,7 @@ class NVUEValidator:
                         
                         # Check for required fields when enabled: a whole identifier, or a
                         # local-id with a MAC address, which may be one for all segments
-                        if segment.get('enable') in ['on', True] and 'identifier' not in segment:
+                        if self._is_on(segment) and 'identifier' not in segment:
                             if 'local-id' not in segment:
                                 self.add_warning(seg_path,
                                                "EVPN-MH segment requires local-id")
@@ -1565,7 +1569,7 @@ class NVUEValidator:
         if not isinstance(config, dict):
             return
         
-        is_enabled = config.get('enable') in ['on', True]
+        is_enabled = self._is_on(config)
         
         if 'enable' in config:
             val = config['enable']
@@ -1661,7 +1665,7 @@ class NVUEValidator:
                              f"Invalid value: '{val}' (must be on/off)")
         
         # Validate router-id - required when enabled
-        is_enabled = config.get('enable') in ['on', True]
+        is_enabled = self._is_on(config)
         if is_enabled:
             if 'router-id' not in config and not self._setting('router', 'ospf', 'router-id'):
                 self.add_error(path,
@@ -1755,7 +1759,7 @@ class NVUEValidator:
                                      f"VNI must be numeric: '{vni_id}'")
         else:
             # L3VNI is typically required for non-default VRF with EVPN
-            if vrf_name != 'default' and 'enable' in config:
+            if vrf_name != 'default' and self._is_on(config):
                 self.add_warning(path, f"VRF '{vrf_name}' for EVPN enabled but VNI not defined",
                                "L3VNI is typically required for EVPN inter-subnet routing")
         
@@ -2318,7 +2322,7 @@ class NVUEValidator:
                         self.add_error(f"{path}.vxlan.enable",
                                      f"Invalid value: '{val}' (must be on/off)")
                 
-                is_vxlan_enabled = vxlan.get('enable') in ['on', True]
+                is_vxlan_enabled = self._is_on(vxlan)
                 
                 # Validate source address (VTEP IP): without one it is the address of the loopback
                 source = vxlan.get('source')
@@ -2615,7 +2619,7 @@ class NVUEValidator:
         if not isinstance(data, dict):
             return
         
-        is_enabled = data.get('enable') in ['on', True]
+        is_enabled = self._is_on(data)
         
         # Validate enable
         if 'enable' in data:

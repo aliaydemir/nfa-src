@@ -27,7 +27,9 @@ def issues(text, *severities):
 
 
 ALLOWED = """
+evpn: {multihoming: {segment: {mac-address: 44:38:39:be:ef:aa}, state: enabled}}
 interface:
+  lo: {type: loopback, ipv4: {address: {10.10.10.1/32: {}}}}
   bond1:
     type: bond
     bond: {mode: lacp, member: {swp1: {}}, mlag: {id: auto, state: enabled}}
@@ -41,7 +43,7 @@ interface:
     type: swp
     bridge: {domain: {br_default: {access: auto, learning: enabled}}}
   tunnel1: {type: tunnel}
-mlag: {mac-address: auto, peer-ip: linklocal, state: enabled}
+mlag: {mac-address: auto, peer-ip: linklocal, backup: {192.0.2.12: {vrf: mgmt}}, state: enabled}
 maintenance: {unit: {all-protocols: {mode: enabled}}}
 nve: {vxlan: {source: {address: auto}, mlag: {shared-address: none}, encapsulation: {dscp: {action: set}}, state: enabled}}
 qos: {roce: {mode: lossless-single-ipool, state: enabled}}
@@ -52,6 +54,7 @@ acl:
 router:
   policy: {prefix-list: {all: {type: ipv4, rule: {'10': {action: permit, match: {any: {}}}}}}}
 system:
+  global: {anycast-id: 10}
   snmp-server:
     listening-address: {localhost: {}, all: {}, all-v6: {}, '2001:db8::1': {}, '192.0.2.1:161': {}}
     trap-destination: {localhost: {}, '2001:db8::9': {}}
@@ -114,8 +117,9 @@ class FilledInByNvueTests(unittest.TestCase):
                 "vrf: {default: {router: {static: {198.51.100.0/24: {distance: {'10': {via: {192.0.2.1: {}}}}}}}}}",
                 "service: {dhcp-relay: {default: {interface: {vlan10: {}, swp51: {}}, server: {192.0.2.67: {}}}}}",
                 "service: {dns: {mgmt: {search: {lab.example: {}}}}, ntp: {mgmt: {pool: {pool.example: {}}}}}"):
-            with self.subTest(text=text):
-                self.assertEqual(issues(text), [])
+            for text in (text, text.replace("enable: on", "state: enabled")):  # its name since Cumulus 5.15
+                with self.subTest(text=text):
+                    self.assertEqual(issues(text), [])
 
     def test_what_nvue_asks_for_is_missing(self):
         for text, message in (
@@ -134,8 +138,15 @@ class FilledInByNvueTests(unittest.TestCase):
                 ("service: {dhcp-relay: {default: {server-group: {one: {server: {192.0.2.67: {}}}}}}}",
                  "DHCP relay VRF 'default' 'downstream-interface' is missing"),
                 ("service: {ntp: {mgmt: {listen: eth0}}}", "NTP VRF 'mgmt' 'server' is missing")):
-            with self.subTest(text=text):
-                self.assertEqual([found for _path, found in issues(text)], [message])
+            for text in (text, text.replace("enable: on", "state: enabled")):
+                with self.subTest(text=text):
+                    self.assertEqual([found for _path, found in issues(text)], [message])
+
+    def test_a_feature_that_is_off_needs_nothing(self):
+        for off in ("enable: off", "state: disabled"):
+            with self.subTest(off=off):
+                self.assertEqual(issues("{mlag: {%s}, nve: {vxlan: {%s}}, router: {bgp: {%s}},"
+                                        " vrf: {RED: {evpn: {%s}, router: {ospf: {%s}}}}}" % ((off,) * 5)), [])
 
     def test_a_setting_left_to_nvue_is_no_address_that_switches_share(self):
         topology = VALIDATE.TopologyAnalyzer()

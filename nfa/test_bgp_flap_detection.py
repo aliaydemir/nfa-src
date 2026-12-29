@@ -725,6 +725,20 @@ class BgpStaleRecoveryCarryoverTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.analyzer = BGPAnalyzer(self.tmp.name)
 
+    def test_the_last_good_collection_is_shown_on_the_clock_of_the_reader(self):
+        """The page of a switch that had just gone silent said
+        "last successful update: 2026-12-29T02:26:11.744973+00:00"."""
+        self.analyzer.update_bgp_stats(
+            "tor-a", ESTABLISHED_SUMMARY, bgp_json_data=summary_json())
+        process_bgp_data.mark_collection_unavailable(
+            self.analyzer, "tor-a",
+            self.analyzer.current_bgp_stats["tor-a"], "collection_missing")
+        page = Path(self.tmp.name) / "bgp-analysis.html"
+        self.analyzer.export_bgp_data_for_web(str(page))
+        meta = re.search(r'<p class="anomaly-meta">.*collection_missing</p>', page.read_text(encoding="utf-8"))[0]
+        self.assertRegex(meta, r'last update <nfa-time at="\d{10}">[-0-9 :]{19}</nfa-time> &middot; error: collection_missing')
+        self.assertNotRegex(page.read_text(encoding="utf-8"), r"BGP collection is stale[^<]*T\d\d:")
+
     def test_down_since_survives_stale_collection_gap(self):
         # Cycle 1: neighbor down; shift down_since past the bgp_down_minutes
         # boundary so the neighbor is due CRITICAL on the recovery cycle.

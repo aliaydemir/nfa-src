@@ -2045,16 +2045,13 @@ class BGPAnalyzer:
         for hostname, stats in self.current_bgp_stats.items():
             data_status = stats.get("data_status")
             if data_status in {"stale", "unknown"}:
-                last_update = stats.get("last_update") or "never"
                 anomalies.append({
                     "device": hostname,
                     "neighbor": "collection",
                     "type": "BGP_DATA_UNAVAILABLE",
                     "severity": "warning",
-                    "message": (
-                        f"BGP collection is {data_status}; "
-                        f"last successful update: {last_update}"
-                    ),
+                    "message": f"BGP collection is {data_status}" + (
+                        "" if stats.get("last_update") else "; it never succeeded"),
                     "details": {
                         "data_status": data_status,
                         "last_update": stats.get("last_update"),
@@ -2941,15 +2938,20 @@ class BGPAnalyzer:
                         meta_bits.append("never established")
                     else:
                         meta_bits.append(f"down for {uptime_txt}")
+                meta_bits = [html.escape(str(bit)) for bit in meta_bits]
                 if details.get('last_update'):
-                    meta_bits.append(f"last update {details['last_update']}")
+                    try:
+                        updated = local_time(datetime.fromisoformat(str(details['last_update'])).timestamp())
+                    except ValueError:
+                        updated = html.escape(str(details['last_update']))
+                    meta_bits.append(f"last update {updated}")
                 if details.get('collection_error'):
-                    meta_bits.append(f"error: {details['collection_error']}")
+                    meta_bits.append(html.escape(f"error: {details['collection_error']}"))
                 meta_html = ""
                 if meta_bits:
                     meta_html = (
                         '<p class="anomaly-meta">'
-                        + " &middot; ".join(html.escape(str(bit)) for bit in meta_bits)
+                        + " &middot; ".join(meta_bits)
                         + '</p>'
                     )
 

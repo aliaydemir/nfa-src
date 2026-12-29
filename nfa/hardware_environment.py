@@ -12,7 +12,7 @@ END = "__NFA_PLATFORM_ENVIRONMENT_END__"
 SOURCE = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_ENVIRONMENT:"
 BAD_STATES = {"bad", "failed", "failure", "fault", "critical", "error"}
 ABSENT_STATES = {"absent", "not-present", "not_present"}
-ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage)\s+(.+?)\s*$", re.I)
+ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage|leakage)\s+(.+?)\s*$", re.I)
 # Cumulus Linux 5.6 to 5.8: "[PSU] PSU1          ok"
 OLD_ROW = re.compile(r"^\s*\[(psu|led|fan)\]\s+(\S+)\s+(.+?)\s*$", re.I)
 
@@ -251,6 +251,44 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
         if not issues:
             result["summary"] = "PSU status incomplete or unrecognized"
     return result
+
+
+# NFA's own limits know the CPU and the ASIC only. "high" is above the maximum
+# of that sensor; at "critical" a switch turns itself off after a minute.
+# "alert" is a leak of the coolant.
+SENSOR_ALARMS = {("temperature", "high"): "WARNING", ("temperature", "critical"): "CRITICAL",
+                 ("leakage", "alert"): "CRITICAL"}
+
+
+def parse_sensor_alarms(content):
+    """The temperature and leakage sensors that the switch itself calls out of range."""
+    result = {"sensors": [], "issues": [], "grade": None, "complete": False, "summary": "Sensors OK"}
+    block, closed, _ = content.partition(START)[2].partition(END)
+    for line in block.splitlines():
+        found = environment_row(line)
+        if not found or found[1].lower() not in ("temperature", "leakage"):
+            continue
+        name, kind, state = found[0], found[1].lower(), found[2].split()[0].lower()
+        result["sensors"].append({"name": name, "state": state})
+        severity = SENSOR_ALARMS.get((kind, state))
+        if severity:
+            result["issues"].append({"kind": "sensor", "name": name, "severity": severity,
+                                     "message": f"{name}: {state}" + (" (leak)" if kind == "leakage" else "")})
+    source_ok = re.findall(r"^" + re.escape(SOURCE) + r"(\S+)\s*$", block, re.M) == ["OK"]
+    result["complete"] = bool(closed) and source_ok and bool(result["sensors"])
+    if result["issues"]:
+        result["grade"] = max((i["severity"] for i in result["issues"]), key=("WARNING", "CRITICAL").index)
+        result["summary"] = "; ".join(i["message"] for i in result["issues"])
+    elif result["complete"]:
+        result["grade"] = "EXCELLENT"
+    return result
+
+
+def read_sensor_alarms(path):
+    try:
+        return parse_sensor_alarms(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return parse_sensor_alarms("")
 
 
 def read_platform_environment(path):

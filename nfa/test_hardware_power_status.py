@@ -17,7 +17,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import check_alerts
 import generate_hardware_html as hardware
-from hardware_environment import parse_platform_environment, START, END, SOURCE
+from hardware_environment import parse_platform_environment, parse_sensor_alarms, START, END, SOURCE
 
 
 # Includes the wrapped redundancy line in the reported CLI output. Fan and
@@ -204,6 +204,39 @@ pout1:       1.00 W
         others = ''.join(line for line in SENSORS.splitlines(True) if not line.startswith('PSU-'))
         self.raw.write_text(others + '\n' + sensors.format('46.25', '34.50') + section('PSU1 psu ok\nPSU2 psu ok\nFAN1/1 fan ok\nPSU1/FAN fan ok\nPSU2/FAN fan ok'))
         self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
+
+    def test_what_the_switch_says_about_its_other_sensors(self):
+        table = HEALTHY + 'Board-Sensor-near-CPU   temperature  ok\nLeakage1   leakage   normal\n'
+        self.assertEqual(parse_sensor_alarms(section(table))['grade'], 'EXCELLENT')
+        # A broken or missing sensor is no alarm; neither is a table without any.
+        for state in ('bad', 'absent', 'lcritical', 'unknown'):
+            self.assertEqual(parse_sensor_alarms(section(table.replace('near-CPU   temperature  ok', f'near-CPU temperature {state}')))['issues'], [])
+        self.assertIsNone(parse_sensor_alarms(section('PSU1 psu ok'))['grade'])
+        for old, new, grade, summary in (
+                ('near-CPU   temperature  ok', 'near-CPU temperature high', 'WARNING', 'Board-Sensor-near-CPU: high'),
+                ('near-CPU   temperature  ok', 'near-CPU temperature critical', 'CRITICAL', 'Board-Sensor-near-CPU: critical'),
+                ('leakage   normal', 'leakage alert', 'CRITICAL', 'Leakage1: alert (leak)')):
+            with self.subTest(summary=summary):
+                alarmed = section(table.replace(old, new))
+                self.assertEqual({key: parse_sensor_alarms(alarmed)[key] for key in ('grade', 'summary', 'complete')},
+                                 {'grade': grade, 'summary': summary, 'complete': True})
+                self.raw.write_text(SENSORS + alarmed)
+                self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), grade)
+                # The supplies are not to blame.
+                self.assertEqual(parse_platform_environment(alarmed)['issues'], [])
+
+    def test_a_sensor_alarm_is_sent_once_and_taken_back(self):
+        checker = check_alerts.NFAAlerts(self.root)
+        def look(state):
+            self.raw.write_text(SENSORS + section(HEALTHY + f'Leakage1   leakage   {state}\n'))
+            checker.check_hardware_alerts('leaf04')
+        sent = []
+        keep = lambda title, message, severity, *_rest: sent.append((title, message, severity)) or True
+        with mock.patch.object(checker, 'send_notification', side_effect=keep):
+            for state in ('normal', 'alert', 'alert', 'normal'):
+                look(state)
+        self.assertEqual([(title, severity) for title, _message, severity in sent if 'Sensor' in title],
+                         [('Switch Sensor Critical', 'CRITICAL'), ('Switch Sensors Recovered', 'RECOVERED')], sent)
 
     def test_physical_missing_power_status_is_unknown_but_vx_remains_healthy(self):
         self.raw.write_text(SENSORS)

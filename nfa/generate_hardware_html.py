@@ -26,7 +26,7 @@ from analysis_state import past_events
 from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, finite_threshold as _finite_number, metric_thresholds,
-    parse_memory_usage, parse_temperatures, read_platform_environment,
+    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms,
 )
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
@@ -1115,6 +1115,12 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     elif not platform_is_virtual:
         required_telemetry_missing = True
     
+    # The other sensors are judged by the switch itself
+    sensor_grade = read_sensor_alarms(
+        f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
+    if sensor_grade in ("WARNING", "CRITICAL"):
+        health_grades.append(sensor_grade)
+
     # ASIC Temperature grade
     asic_grade = grade_high_is_bad(asic_temp, "asic_temp_c")
     if asic_grade:
@@ -1800,6 +1806,8 @@ def generate_hardware_html(collection_unavailable=False):
             "power_applicable": power_applicable,
             "fans": fan_details,
             "fan_health": fan_health,
+            "sensor_alarms": "; ".join(alarm["message"] for alarm in read_sensor_alarms(
+                os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))["issues"]) or None,
             "rebooted": watchdog_reboot,
             "service_restarts": watchdog_restarts,
         }
@@ -1935,6 +1943,7 @@ def generate_hardware_html(collection_unavailable=False):
                 ['PSU Power In / Out', (d.psu_in === null || d.psu_in === undefined)
                     ? '—' : hwEsc(d.psu_in) + 'W / ' + fmtNum(d.psu_out, 'W')],
             ];
+            if (d.sensor_alarms) { rows.push(['Reported by the switch', hwEsc(d.sensor_alarms)]); }
             // System-watchdog annotations only render for affected devices.
             if (d.rebooted) { rows.push(['Rebooted', hwEsc(d.rebooted)]); }
             if (d.service_restarts) { rows.push(['Service restarts', hwEsc(d.service_restarts)]); }
@@ -2610,6 +2619,7 @@ def generate_hardware_html(collection_unavailable=False):
                 "fan_status_complete": details['fan_health']['complete'],
                 "fan_status_detail": details['fan_health']['summary'],
                 "fan_states": "; ".join(f"{f['name']}={f['state']}" for f in details['fans']) or None,
+                "sensor_alarms": details["sensor_alarms"],
                 "fans": " ".join(
                     f"{fan['name']}={fan['grade'] or 'N/A'}"
                     for fan in details["fans"]

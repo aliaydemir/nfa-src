@@ -25,7 +25,7 @@ from pathlib import Path
 try:
     from . import bgp_thresholds
     from .hardware_environment import (
-        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_temperatures,
+        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
     )
     from .hardware_fans import evaluate_fan_health
     from .lldp_report import LLDPReportError, parse_lldp_report
@@ -36,7 +36,7 @@ try:
 except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
     from hardware_environment import (
-        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_temperatures,
+        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
     )
     from hardware_fans import evaluate_fan_health
     from lldp_report import LLDPReportError, parse_lldp_report
@@ -830,6 +830,8 @@ class NFAAlerts:
         
         self._check_hardware_metrics(device, hardware_data, thresholds)
         self.check_fan_alert(device, hardware_data, thresholds)
+        self.check_component_alert(device, parse_sensor_alarms(hardware_data), 'sensor_alarm',
+                                   (('sensor', 'sensors'),), 'Switch Sensor', 'Switch Sensors Recovered')
 
     # A sensor, PSU or fan that disappeared can never be read as good again.
     # One sample without it can be a failed read; after this many complete
@@ -2293,8 +2295,8 @@ class NFAAlerts:
         "asic_temp", "ber_health", "bgp_neighbors", "bgp_session_flaps",
         "bgp_update_storm", "cpu_fault_cores", "cpu_load_per_core", "cpu_temp",
         "device_reboot", "fan_speed", "link_flaps", "memory_usage",
-        "optical_health", "power_supply", "reachability", "service_restart",
-        "system_logs",
+        "optical_health", "power_supply", "reachability", "sensor_alarm",
+        "service_restart", "system_logs",
     )
 
     def _forget_removed_devices(self, devices):

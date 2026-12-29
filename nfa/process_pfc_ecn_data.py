@@ -968,11 +968,12 @@ def _shard_worker_limit(task_count: int) -> int:
 
 
 def _fmt_total(value: Optional[int]) -> str:
-    return "&mdash;" if value is None else f"{value:,}"
+    # Billions of frames do not fit the column: they may break behind a comma
+    return "&mdash;" if value is None else f"{value:,}".replace(",", ",<wbr>")
 
 
 def _fmt_delta(value: Optional[int]) -> str:
-    return "&mdash;" if value is None else f"+{value:,}"
+    return "&mdash;" if value is None else "+" + _fmt_total(value)
 
 
 def _fmt_rate(value: Optional[float]) -> str:
@@ -1259,12 +1260,12 @@ def render_report(
 <td data-sort="{html.escape(interface, quote=True)}" data-csv-value="{html.escape(interface, quote=True)}" data-p2p-namespace="interfaces"><code data-p2p-key="{html.escape(interface, quote=True)}" data-p2p-namespace="interfaces">{html.escape(interface)}</code></td>
 <td data-sort="{html.escape(status_label, quote=True)}"><span class="badge {status_class}">{html.escape(status_label)}</span></td>
 <td data-sort="{sort(counters.get('ecn_marked_frames'))}">{_fmt_total(counters.get('ecn_marked_frames'))}</td>
-<td data-sort="{sort(deltas.get('ecn_marked_frames'))}" data-csv-value="{ecn_delta_display} / {ecn_rate_display}">{ecn_delta_display}<small>{ecn_rate_display}</small></td>
+<td data-sort="{sort(deltas.get('ecn_marked_frames'))}" data-csv-value="{ecn_delta_display.replace('<wbr>', '')} / {ecn_rate_display}">{ecn_delta_display}<small>{ecn_rate_display}</small></td>
 <td data-sort="{sort(row.get('ecn_share_percent'))}" data-filter="{ecn_share_display}">{ecn_share_display}</td>
 <td data-sort="{sort(counters.get('rx_pause_frames'))}">{_fmt_total(counters.get('rx_pause_frames'))}</td>
-<td data-sort="{sort(deltas.get('rx_pause_frames'))}" data-csv-value="{rx_delta_display} / {rx_rate_display}">{rx_delta_display}<small>{rx_rate_display}</small></td>
+<td data-sort="{sort(deltas.get('rx_pause_frames'))}" data-csv-value="{rx_delta_display.replace('<wbr>', '')} / {rx_rate_display}">{rx_delta_display}<small>{rx_rate_display}</small></td>
 <td data-sort="{sort(counters.get('tx_pause_frames'))}">{_fmt_total(counters.get('tx_pause_frames'))}</td>
-<td data-sort="{sort(deltas.get('tx_pause_frames'))}" data-csv-value="{tx_delta_display} / {tx_rate_display}">{tx_delta_display}<small>{tx_rate_display}</small></td>
+<td data-sort="{sort(deltas.get('tx_pause_frames'))}" data-csv-value="{tx_delta_display.replace('<wbr>', '')} / {tx_rate_display}">{tx_delta_display}<small>{tx_rate_display}</small></td>
 <td data-sort="{sort(deltas.get('tx_frames'))}">{_fmt_delta(deltas.get('tx_frames'))}</td>
 <td data-sort="{sort(loss_sort)}">{loss_display}</td>
 <td data-sort="{row['timestamp']}" data-csv-value="{html.escape(sample_time, quote=True)} / {html.escape(sample_window, quote=True)} window" title="{html.escape(str(row['timestamp_iso']), quote=True)}">{local_time(row['timestamp'])}<small>{html.escape(sample_window)} window</small></td>
@@ -1382,12 +1383,12 @@ body{{font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;background:#1e1e1e
 .btn-secondary{{background:linear-gradient(0deg,#4fc3f7 0%,#0288d1 100%);color:#fff}}.btn-secondary:hover{{background:linear-gradient(0deg,#81d4fa 0%,#039be5 100%)}}.btn:disabled{{opacity:.6;cursor:wait}}
 .notice{{margin:0 0 20px;padding:12px 14px;border-left:4px solid #ff9800;background:#332b20;color:#ffcc80}}
 .dashboard-section{{background:#2d2d2d;border-radius:8px;margin-bottom:20px;overflow:hidden}}.section-header{{padding:12px 16px;background:#333;font-weight:600;font-size:14px;color:#76b900;border-bottom:1px solid #404040}}
-.section-content{{padding:16px}}.section-content-table{{padding:0}}.summary-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}}
+.section-content{{padding:16px}}.section-content-table{{padding:0}}.summary-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,calc(50% - 6px)),1fr));gap:12px}}
 .summary-card{{background:#252526;padding:15px;border-radius:6px;border-left:3px solid #76b900;cursor:pointer;transition:all .2s ease;outline:none}}.summary-card:hover{{background:#2d2d2d;transform:translateY(-1px)}}.summary-card.active{{background:#333;border-left-width:5px}}.summary-card:focus-visible{{outline:2px solid #76b900;outline-offset:2px}}.card-info{{border-left-color:#4fc3f7}}.card-good{{border-left-color:#8bc34a}}.card-warning{{border-left-color:#ff9800}}.card-critical{{border-left-color:#f44336}}
 .metric{{font-size:22px;font-weight:bold;color:#d4d4d4}}.card-info .metric{{color:#4fc3f7}}.card-good .metric{{color:#8bc34a}}.card-warning .metric{{color:#ff9800}}.card-critical .metric{{color:#f44336}}.metric-label{{font-size:12px;color:#aaa;margin-top:4px}}.metric-caption{{font-size:10px;color:#777;margin-top:3px}}
 .toolbar{{display:flex;gap:10px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #404040}}.toolbar input,.toolbar select{{height:34px;background:#3c3c3c;color:#d4d4d4;border:1px solid #555;border-radius:4px;padding:0 10px;font-size:13px}}.toolbar input{{min-width:260px;flex:1}}
 .filter-info{{margin:10px 16px;padding:8px 12px;background:rgba(118,185,0,.1);border:1px solid rgba(118,185,0,.3);border-radius:5px;color:#9ccc65;font-size:12px}}.filter-info[hidden]{{display:none}}.filter-info button{{margin-left:8px;padding:3px 9px;background:#76b900;color:#000;border:0;border-radius:4px;cursor:pointer;font-size:11px}}
-.table-wrap{{overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:1100px;font-size:13px}}#ports{{table-layout:fixed}}#ports th:nth-child(1){{width:15%}}#ports th:nth-child(2){{width:7%}}#ports th:nth-child(3){{width:10%}}#ports th:last-child{{width:9%}}th,td{{border:1px solid #404040;padding:9px 10px;text-align:left;word-wrap:break-word}}th{{background:#333;color:#76b900;font-weight:600;font-size:12px;position:sticky;top:0;z-index:1}}tbody tr{{background:#252526}}tbody tr:hover{{background:#2d2d2d}}td:nth-child(n+4){{text-align:right}}td small{{display:block;color:#888;margin-top:2px}}code{{color:#9cdcfe}}
+.table-wrap{{overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:1100px;font-size:13px}}#ports{{table-layout:fixed}}#ports th:nth-child(1){{width:15%}}#ports th:nth-child(2){{width:7%}}#ports th:nth-child(3){{width:10%}}#ports th:last-child{{width:9%}}th,td{{border:1px solid #404040;padding:9px 10px;text-align:left;word-wrap:break-word}}th{{background:#333;color:#76b900;font-weight:600;font-size:12px;position:sticky;top:0;z-index:1}}tbody tr{{background:#252526}}tbody tr:hover{{background:#2d2d2d}}td:nth-child(n+4){{text-align:right}}#ports td:nth-child(n+4){{padding-left:4px;padding-right:6px}}td small{{display:block;color:#888;margin-top:2px}}code{{color:#9cdcfe}}
 .sortable{{cursor:pointer;user-select:none;padding-right:16px}}.sortable:hover{{background:#3c3c3c}}.sort-arrow{{font-size:10px;color:#666;margin-left:3px;opacity:.65}}.sortable.asc .sort-arrow,.sortable.desc .sort-arrow{{color:#76b900;opacity:1}}
 .badge{{display:inline-block;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}}.badge.ok{{background:rgba(118,185,0,.2);color:#76b900}}.badge.info{{background:rgba(79,195,247,.2);color:#4fc3f7}}.badge.warn{{background:rgba(255,152,0,.2);color:#ffb74d}}.badge.danger{{background:rgba(244,67,54,.2);color:#ff6b6b}}.badge.muted{{background:rgba(158,158,158,.2);color:#aaa}}
 tr.port-row{{cursor:pointer}}tr.empty-row td{{text-align:center;color:#888;padding:18px;white-space:normal}}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Focused tests for the PFC/ECN dashboard summary contract."""
 
+import re
 import sys
 import unittest
 from html.parser import HTMLParser
@@ -49,6 +50,18 @@ def card_metric(report, card_id):
 
 
 class PfcEcnDashboardContractTests(unittest.TestCase):
+    def test_billions_of_frames_break_behind_a_comma(self):
+        # The column is narrow: "+5,569,917,6" stood above "94"
+        self.assertEqual(analyzer._fmt_delta(5569917694), "+5,<wbr>569,<wbr>917,<wbr>694")
+        self.assertEqual([analyzer._fmt_total(None), analyzer._fmt_delta(None), analyzer._fmt_total(0), analyzer._fmt_delta(0)],
+                         ["&mdash;", "&mdash;", "0", "+0"])
+        # The file that "Download CSV" makes has the plain number
+        current = dict(BASE_COUNTERS, ecn_marked_frames=1234667, rx_pause_frames=5000200, tx_pause_frames=7000300, tx_frames=9001000)
+        report = analyzer.render_report([analyzer.build_port_record(
+            "leaf1", "swp1", current, {"timestamp": 1000, "counters": BASE_COUNTERS}, 1600)], expected_hosts=1, current_hosts=1)
+        values = re.findall(r'data-csv-value="([^"]*)"', report)
+        self.assertEqual([value.split(" / ")[0] for value in values if value.startswith("+")], ["+1,234,567", "+5,000,000", "+7,000,000"])
+
     def test_complete_interval_publishes_raw_numeric_metrics(self):
         current = dict(BASE_COUNTERS)
         current.update({

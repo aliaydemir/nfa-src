@@ -12503,6 +12503,16 @@ def get_device_info(device, ansible_dir, nfa_conf):
         return None
     return {'ip': address, 'username': user} if address else None
 
+# "ai-ethernet-stats" came with Cumulus Linux 5.14, and NVUE refuses a word it
+# does not know. An older switch gets the other commands: every counter of its
+# ports is in "interface-stats".
+AI_STATS_COMMAND = re.compile(r'nv (?:un)?set system telemetry ai-ethernet-stats(?: .*)?')
+WITHOUT_AI_STATS = 'without AI Ethernet Stats (Cumulus Linux 5.14 and later)'
+RELEASE_CHECK = (
+    "r=$(sed -n 's/^DISTRIB_RELEASE=[^0-9]*\\([0-9.]*\\).*/\\1/p' /etc/lsb-release 2>/dev/null); ai=yes; "
+    "[ -z \"$r\" ] || [ \"$(printf '%s\\n' \"$r\" 5.14 | sort -V | head -n 1)\" = 5.14 ] || ai=no; "
+)
+
 def run_on_device(device, device_info, combined_cmd, nfa_user):
     """Run commands on a single device"""
     try:
@@ -12523,7 +12533,10 @@ def run_on_device(device, device_info, combined_cmd, nfa_user):
         result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=120)
         
         if result.returncode == 0:
-            return {'device': device, 'success': True, 'output': result.stdout.strip()}
+            answer = {'device': device, 'success': True, 'output': result.stdout.strip()}
+            if WITHOUT_AI_STATS in result.stdout:
+                answer['note'] = WITHOUT_AI_STATS
+            return answer
         else:
             return {'device': device, 'success': False, 'error': result.stderr.strip() or 'Command failed'}
     
@@ -12601,8 +12614,16 @@ pending_guard = (
 )
 
 # Join commands with && to run sequentially on each device
+release_check = ''
+if any(AI_STATS_COMMAND.fullmatch(cmd) for cmd in commands):
+    release_check = RELEASE_CHECK
+    says_so = any(cmd.startswith('nv set system telemetry ai-ethernet-stats') for cmd in commands)
+    commands = ['{ [ "$ai" = no ] || ' + cmd + '; }' if AI_STATS_COMMAND.fullmatch(cmd) else cmd
+                for cmd in commands]
+    if says_so:
+        commands.append('{ [ "$ai" = yes ] || echo "' + WITHOUT_AI_STATS + '"; }')
 combined_cmd = (
-    pending_guard + '; { ' + ' && '.join(commands) + '; } || '
+    pending_guard + '; ' + release_check + '{ ' + ' && '.join(commands) + '; } || '
     '{ rc=$?; nv config detach >/dev/null 2>&1; exit $rc; }'
 )
 

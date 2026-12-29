@@ -69,8 +69,19 @@ GUARD = (
 ON_FAILURE = "{ rc=$?; nv config detach >/dev/null 2>&1; exit $rc; }"
 
 
+WITHOUT_AI_STATS = "without AI Ethernet Stats (Cumulus Linux 5.14 and later)"
+RELEASE_CHECK = (
+    "r=$(sed -n 's/^DISTRIB_RELEASE=[^0-9]*\\([0-9.]*\\).*/\\1/p' /etc/lsb-release 2>/dev/null); ai=yes; "
+    "[ -z \"$r\" ] || [ \"$(printf '%s\\n' \"$r\" 5.14 | sort -V | head -n 1)\" = 5.14 ] || ai=no; "
+)
+
+
 def expected_remote_command(commands):
-    return GUARD + "; { " + " && ".join(commands) + "; } || " + ON_FAILURE
+    steps = ['{ [ "$ai" = no ] || ' + command + "; }" if "ai-ethernet-stats" in command else command
+             for command in commands]
+    if commands is ENABLE_COMMANDS:
+        steps.append('{ [ "$ai" = yes ] || echo "' + WITHOUT_AI_STATS + '"; }')
+    return GUARD + "; " + RELEASE_CHECK + "{ " + " && ".join(steps) + "; } || " + ON_FAILURE
 
 
 SOMEONE_ELSES_CHANGE = textwrap.dedent("""\
@@ -172,6 +183,12 @@ class TelemetryPendingChangesTests(unittest.TestCase):
         self.assertNotEqual(source, ACTION)
         self.source = source
 
+    def on_release(self, release):
+        """The switch whose /etc/lsb-release says so."""
+        text = f'DISTRIB_ID="Cumulus Linux"\nDISTRIB_RELEASE={release}\nDISTRIB_DESCRIPTION="Cumulus Linux {release}"\n'
+        (self.device_dir("leaf-01") / "lsb-release").write_text(text if release else "", encoding="utf-8")
+        self.source = self.source.replace("/etc/lsb-release", "$NV_DEVICE_DIR/lsb-release")
+
     def device_dir(self, name):
         return self.state / DEVICES[name]
 
@@ -214,6 +231,21 @@ class TelemetryPendingChangesTests(unittest.TestCase):
             ["config diff"] + [command[len("nv "):] for command in ENABLE_COMMANDS],
         )
         self.assertEqual((summary["success"], summary["failed"]), (1, 0))
+
+    def test_a_switch_before_5_14_gets_the_commands_it_knows(self):
+        ai_stats = [command[len("nv "):] for command in ENABLE_COMMANDS + DISABLE_COMMANDS if "ai-ethernet-stats" in command]
+        for release, knows in (("5.12.1", False), ("5.13.1", False), ("5.14.0", True), ("5.14", True), ("5.19.0", True), ("", True)):
+            for commands in (ENABLE_COMMANDS, DISABLE_COMMANDS):
+                with self.subTest(release=release, commands=commands[0]):
+                    (self.device_dir("leaf-01") / "nv.log").unlink(missing_ok=True)
+                    self.on_release(release)
+                    per_device, _summary, _lines = self.run_action(["leaf-01"], commands)
+                    self.assertTrue(per_device["leaf-01"]["success"], per_device)
+                    expected = [command[len("nv "):] for command in commands]
+                    self.assertEqual(self.nv_log("leaf-01"), ["config diff"] + [
+                        command for command in expected if knows or command not in ai_stats])
+                    self.assertEqual(per_device["leaf-01"].get("note"),
+                                     None if knows or commands is DISABLE_COMMANDS else WITHOUT_AI_STATS)
 
     def test_device_with_pending_changes_is_left_untouched(self):
         pending = self.device_dir("leaf-01") / "pending"

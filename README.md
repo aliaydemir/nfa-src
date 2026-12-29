@@ -3847,6 +3847,10 @@ pending revision, not only the telemetry settings. Look at the change with
 **Disable Telemetry** is guarded the same way; there is no setting that turns
 the check off.
 
+`ai-ethernet-stats` came with Cumulus Linux 5.14. On an older switch NFA leaves
+these two commands out and says so; the chart of adaptive routing is empty for
+it.
+
 When one of NFA's own `nv set`/`nv unset` commands or its
 `nv config apply -y` fails, NFA runs `nv config detach` in the same session
 and shows NVUE's error, so its half-prepared change does not block the next

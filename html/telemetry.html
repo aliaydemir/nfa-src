@@ -2785,7 +2785,7 @@
                     // Individual device result
                     if (result.success) {
                         successCount++;
-                        addLogEntry(successLabel, 'success', result.device);
+                        addLogEntry(successLabel + (result.note ? ` ${result.note}` : ''), 'success', result.device);
                     } else if (result.error && result.error.includes('Stale revision')
                                && !result.error.includes('nothing was changed')) {
                         errorCount++;

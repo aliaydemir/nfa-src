@@ -234,9 +234,11 @@ test('Telemetry: a stale revision on NFA\'s own apply no longer asks for a manua
     const { log, counts } = await telemetryLog([
         { device: 'leaf-1', success: false, error: nvue },
         { device: 'leaf-2', success: true, output: '' },
+        { device: 'leaf-3', success: true, output: '', note: 'without AI Ethernet Stats' },
     ]);
-    assert.deepEqual(counts, { success: 1, failed: 1 });
+    assert.deepEqual(counts, { success: 2, failed: 1 });
     assert.deepEqual(log[1], { message: 'Telemetry enabled', type: 'success', device: 'leaf-2' });
+    assert.deepEqual(log[2], { message: 'Telemetry enabled without AI Ethernet Stats', type: 'success', device: 'leaf-3' });
     const { message, type, device } = log[0];
     assert.deepEqual([type, device], ['error', 'leaf-1']);
     assert.ok(message.startsWith('Failed: ' + nvue), message);

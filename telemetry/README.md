@@ -71,7 +71,7 @@ From the NFA web interface:
 4. Select devices (grouped by inventory)
 5. Click **Enable on Selected Devices**
 
-Or manually on each switch:
+Or manually on each switch (leave out `ai-ethernet-stats` before Cumulus Linux 5.14):
 
 ```bash
 nv set system telemetry ai-ethernet-stats export state enabled

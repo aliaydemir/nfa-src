@@ -108,8 +108,12 @@ VALID_SPEEDS = {
     'auto'
 }
 
+# The addresses of an interface: "ip" up to Cumulus 5.14, a block for each family since 5.15
+IP_KEYS = ('ip', 'ipv4', 'ipv6')
+
 # Valid interface types
-VALID_INTERFACE_TYPES = {'swp', 'bond', 'svi', 'sub', 'loopback', 'eth', 'peerlink'}
+VALID_INTERFACE_TYPES = {'swp', 'bond', 'svi', 'sub', 'loopback', 'eth', 'peerlink',
+                         'tunnel', 'bridge', 'vrf'}
 
 # Valid bridge domain names
 VALID_BRIDGE_DOMAINS = {'br_default'}
@@ -140,7 +144,15 @@ VRR_MAC_PATTERN = re.compile(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
 VALID_ROUTE_EXPORT_OPTIONS = {'to-evpn'}
 
 # Valid address families
-VALID_ADDRESS_FAMILIES = {'ipv4-unicast', 'ipv6-unicast', 'l2vpn-evpn'}
+VALID_ADDRESS_FAMILIES = {'ipv4-unicast', 'ipv6-unicast', 'l2vpn-evpn',
+                          'ipv4-unreachability', 'ipv6-unreachability'}
+
+# Valid RoCE modes
+VALID_ROCE_MODES = {'lossless', 'lossy', 'lossless-single-ipool', 'lossy-multi-tc',
+                    'dci-1', 'dci-custom'}
+
+# Words the SNMP server takes in the place of an address
+SNMP_ADDRESS_WORDS = {'localhost', 'localhost-v6', 'all', 'all-v6'}
 
 
 # ============================================================================
@@ -283,8 +295,8 @@ class NVUEValidator:
                 self._validate_mlag(value, section_path)
             elif key == 'lldp':
                 self._validate_lldp(value, section_path)
-            elif key == 'platform':
-                pass  # Platform settings
+            elif key in ('platform', 'maintenance'):
+                pass
             elif key == 'system':
                 pass  # Already handled above
             else:
@@ -307,6 +319,10 @@ class NVUEValidator:
                 self._validate_hostname(value, section_path)
             elif key == 'timezone':
                 self._validate_timezone(value, section_path)
+            elif key == 'dns' and isinstance(value, dict):
+                self._validate_dns_servers(value.get('server'), f"{section_path}.server")
+            elif key == 'ntp' and isinstance(value, dict):
+                self._validate_ntp_servers(value.get('server'), f"{section_path}.server")
             elif key == 'message':
                 pass  # MOTD, usually OK
             elif key == 'aaa':
@@ -538,8 +554,9 @@ class NVUEValidator:
             addresses = data['listening-address']
             if isinstance(addresses, dict):
                 for addr in addresses.keys():
-                    addr_clean = addr.split(':')[0]
-                    if not self._is_valid_ip(addr_clean):
+                    addr_clean = str(addr).split(':')[0]  # 192.0.2.1:161
+                    if (addr not in SNMP_ADDRESS_WORDS and not self._is_valid_ip(addr)
+                            and not self._is_valid_ip(addr_clean)):
                         self.add_error(f"{path}.listening-address.{addr}",
                                      f"Invalid IP address: {addr}")
         
@@ -570,7 +587,7 @@ class NVUEValidator:
             traps = data['trap-destination']
             if isinstance(traps, dict):
                 for trap_host in traps.keys():
-                    if not self._is_valid_ip(trap_host):
+                    if trap_host not in SNMP_ADDRESS_WORDS and not self._is_valid_ip(trap_host):
                         self.add_error(f"{path}.trap-destination.{trap_host}",
                                      f"Invalid trap destination IP: '{trap_host}'")
     
@@ -622,8 +639,9 @@ class NVUEValidator:
         if 'bridge' in config:
             self._validate_interface_bridge(config['bridge'], f"{path}.bridge", name)
         
-        if 'ip' in config:
-            self._validate_interface_ip(config['ip'], f"{path}.ip")
+        for family in IP_KEYS:
+            if family in config:
+                self._validate_interface_ip(config[family], f"{path}.{family}")
         
         if 'bond' in config:
             self._validate_bond_config(config['bond'], f"{path}.bond", name)
@@ -857,12 +875,8 @@ class NVUEValidator:
         has_vlan = 'vlan' in config
         has_untagged = 'untagged' in config
         
-        # Required: either access or vlan must be defined
-        # Empty domain config (br_default: {}) is valid NVUE: port inherits all bridge VLANs
-        if config and not has_access and not has_vlan:
-            self.add_error(path,
-                         f"Interface '{iface_name}' has bridge domain but no VLAN configuration",
-                         "access: <VLAN_ID> (access port) or vlan: <VLAN_ID>: {} (trunk port)")
+        # Without access and vlan the port is a trunk with all VLANs of the bridge,
+        # whatever else is set for it: "vlan all" is the default of NVUE.
         
         # Access and trunk are mutually exclusive
         if has_access and has_vlan:
@@ -873,7 +887,7 @@ class NVUEValidator:
         # Validate access VLAN
         if has_access:
             vlan_id = config['access']
-            if not self._is_valid_vlan_id(vlan_id):
+            if vlan_id != 'auto' and not self._is_valid_vlan_id(vlan_id):
                 self.add_error(f"{path}.access", 
                              f"Invalid VLAN ID: {vlan_id} (must be between 1-4094)")
         
@@ -884,15 +898,15 @@ class NVUEValidator:
         # Validate untagged VLAN
         if has_untagged:
             untagged = config['untagged']
-            if not self._is_valid_vlan_id(untagged):
+            if untagged not in ('auto', 'none') and not self._is_valid_vlan_id(untagged):
                 self.add_error(f"{path}.untagged", 
                              f"Invalid untagged VLAN ID: {untagged}")
             
             # Untagged only makes sense with trunk
-            if not has_vlan:
+            if has_access:
                 self.add_warning(f"{path}.untagged",
                                "'untagged' is only meaningful with trunk port",
-                               "Use together with 'vlan:'")
+                               "Remove it, or 'access:'")
         
         # Validate STP settings
         if 'stp' in config:
@@ -968,6 +982,8 @@ class NVUEValidator:
                             'network', 'portadminedge', 'portautoedge', 'restrrole'}
         
         for key, value in config.items():
+            if key in ('path-cost', 'vlan'):
+                continue  # a number, and the settings of single VLANs (PVRST)
             if key not in valid_stp_options:
                 self.add_warning(f"{path}.{key}", f"Unknown STP option: '{key}'")
             
@@ -1119,7 +1135,7 @@ class NVUEValidator:
             if isinstance(mlag, dict):
                 if 'id' in mlag:
                     mlag_id = mlag['id']
-                    if not isinstance(mlag_id, int) or mlag_id < 1:
+                    if mlag_id != 'auto' and (not isinstance(mlag_id, int) or mlag_id < 1):
                         self.add_error(f"{path}.mlag.id",
                                      f"MLAG ID must be a positive integer: {mlag_id}")
         
@@ -1170,7 +1186,7 @@ class NVUEValidator:
                         # Validate MAC address (ES system MAC)
                         if 'mac-address' in segment:
                             mac = segment['mac-address']
-                            if not self._is_valid_mac(mac):
+                            if mac != 'auto' and not self._is_valid_mac(mac):
                                 self.add_error(f"{seg_path}.mac-address",
                                              f"Invalid ES MAC address: '{mac}'")
                         
@@ -1502,7 +1518,7 @@ class NVUEValidator:
             match = config['match']
             if isinstance(match, dict):
                 for prefix, prefix_config in match.items():
-                    if not self._is_valid_ip_prefix(prefix):
+                    if prefix != 'any' and not self._is_valid_ip_prefix(prefix):
                         self.add_error(f"{path}.match.{prefix}",
                                      f"Invalid prefix: '{prefix}'")
                     
@@ -1643,7 +1659,7 @@ class NVUEValidator:
         
         if 'router-id' in config:
             router_id = config['router-id']
-            if not self._is_valid_ip(router_id):
+            if router_id != 'auto' and not self._is_valid_ip(router_id):
                 self.add_error(f"{path}.router-id",
                              f"Invalid OSPF router-id: '{router_id}'")
         
@@ -1735,7 +1751,7 @@ class NVUEValidator:
         # Validate VLAN mapping
         if 'vlan' in config:
             vlan = config['vlan']
-            if not self._is_valid_vlan_id(vlan):
+            if vlan != 'auto' and not self._is_valid_vlan_id(vlan):
                 self.add_error(f"{path}.vlan",
                              f"Invalid EVPN VLAN: {vlan}")
     
@@ -1771,7 +1787,7 @@ class NVUEValidator:
                         
                         if isinstance(nh_config, dict) and 'type' in nh_config:
                             nh_type = nh_config['type']
-                            if nh_type not in ['ipv4-address', 'ipv6-address', 'interface', 'blackhole']:
+                            if nh_type not in ['ipv4-address', 'ipv6-address', 'interface', 'blackhole', 'reject']:
                                 self.add_warning(f"{route_path}.via.{nexthop}.type",
                                                f"Unknown nexthop type: '{nh_type}'")
     
@@ -1783,7 +1799,7 @@ class NVUEValidator:
         # Validate router-id
         if 'router-id' in config:
             router_id = config['router-id']
-            if not self._is_valid_ip(router_id):
+            if router_id != 'auto' and not self._is_valid_ip(router_id):
                 self.add_error(f"{path}.router-id",
                              f"Invalid router-id: '{router_id}'",
                              "Must be IPv4 address format (e.g. 10.0.0.1)")
@@ -1799,7 +1815,7 @@ class NVUEValidator:
         # Validate RD (Route Distinguisher)
         if 'rd' in config:
             rd = config['rd']
-            if not self._is_valid_rd(rd):
+            if rd != 'none' and not self._is_valid_rd(rd):
                 self.add_error(f"{path}.rd",
                              f"Invalid Route Distinguisher: '{rd}'",
                              "Format: IP:VNI or ASN:NN (e.g. 10.0.0.1:4001)")
@@ -2132,14 +2148,15 @@ class NVUEValidator:
                              f"DNS VRF '{vrf_name}' 'server' is missing",
                              "server: <IP>: {} add")
             
-            # Validate server IPs
-            if 'server' in vrf_config:
-                servers = vrf_config['server']
-                if isinstance(servers, dict):
-                    for server_ip in servers.keys():
-                        if not self._is_valid_ip(server_ip):
-                            self.add_error(f"{vrf_path}.server.{server_ip}",
-                                         f"Invalid DNS server IP: '{server_ip}'")
+            self._validate_dns_servers(vrf_config.get('server'), f"{vrf_path}.server")
+    
+    def _validate_dns_servers(self, servers: Any, path: str):
+        """The servers of service.dns.<vrf>, or of system.dns since Cumulus 5.15."""
+        if isinstance(servers, dict):
+            for server_ip in servers.keys():
+                if not self._is_valid_ip(server_ip):
+                    self.add_error(f"{path}.{server_ip}",
+                                 f"Invalid DNS server IP: '{server_ip}'")
     
     def _validate_ntp(self, config: Dict, path: str):
         """Validate NTP configuration."""
@@ -2159,15 +2176,16 @@ class NVUEValidator:
                              f"NTP VRF '{vrf_name}' 'server' is missing",
                              "server: <IP_OR_HOSTNAME>: iburst: on add")
             
-            # Validate server IPs/hostnames
-            if 'server' in vrf_config:
-                servers = vrf_config['server']
-                if isinstance(servers, dict):
-                    for server in servers.keys():
-                        # Can be IP or hostname
-                        if not self._is_valid_ip(server) and not self._is_valid_hostname(server):
-                            self.add_warning(f"{vrf_path}.server.{server}",
-                                           f"NTP server value should be verified: '{server}'")
+            self._validate_ntp_servers(vrf_config.get('server'), f"{vrf_path}.server")
+    
+    def _validate_ntp_servers(self, servers: Any, path: str):
+        """The servers of service.ntp.<vrf>, or of system.ntp since Cumulus 5.15."""
+        if isinstance(servers, dict):
+            for server in servers.keys():
+                # Can be IP or hostname
+                if not self._is_valid_ip(server) and not self._is_valid_hostname(server):
+                    self.add_warning(f"{path}.{server}",
+                                   f"NTP server value should be verified: '{server}'")
     
     def _is_valid_hostname(self, hostname: str) -> bool:
         """Check if hostname is valid."""
@@ -2296,7 +2314,7 @@ class NVUEValidator:
                     source = vxlan['source']
                     if isinstance(source, dict) and 'address' in source:
                         addr = source['address']
-                        if not self._is_valid_ip(addr):
+                        if addr != 'auto' and not self._is_valid_ip(addr):
                             self.add_error(f"{path}.vxlan.source.address",
                                          f"Invalid VTEP source IP: '{addr}'",
                                          "Usually loopback IP address is used")
@@ -2316,7 +2334,7 @@ class NVUEValidator:
                     mlag = vxlan['mlag']
                     if isinstance(mlag, dict) and 'shared-address' in mlag:
                         addr = mlag['shared-address']
-                        if not self._is_valid_ip(addr):
+                        if addr != 'none' and not self._is_valid_ip(addr):
                             self.add_error(f"{path}.vxlan.mlag.shared-address",
                                          f"Invalid MLAG anycast VTEP IP: '{addr}'")
                 
@@ -2335,7 +2353,7 @@ class NVUEValidator:
                             dscp = dir_config['dscp']
                             if isinstance(dscp, dict) and 'action' in dscp:
                                 action = dscp['action']
-                                valid_actions = {'preserve', 'copy', 'derive'}
+                                valid_actions = {'preserve', 'copy', 'derive', 'set'}
                                 if action not in valid_actions:
                                     self.add_warning(f"{path}.vxlan.{direction}.dscp.action",
                                                    f"Unknown DSCP action: '{action}'",
@@ -2362,9 +2380,10 @@ class NVUEValidator:
                 
                 if 'mode' in roce:
                     mode = roce['mode']
-                    if mode not in ['lossless', 'lossy']:
+                    if mode not in VALID_ROCE_MODES:
                         self.add_error(f"{path}.roce.mode",
-                                     f"Invalid RoCE mode: '{mode}' (must be lossless or lossy)")
+                                     f"Invalid RoCE mode: '{mode}'",
+                                     f"Valid modes: {', '.join(sorted(VALID_ROCE_MODES))}")
         
         # Validate PFC
         if 'pfc' in data:
@@ -2464,7 +2483,8 @@ class NVUEValidator:
         if 'action' in config:
             action = config['action']
             if isinstance(action, dict):
-                valid_actions = {'permit', 'deny', 'log'}
+                valid_actions = {'permit', 'deny', 'log', 'set', 'police', 'span', 'erspan',
+                                 'source-nat', 'dest-nat', 'recent'}
                 for act in action.keys():
                     if act not in valid_actions:
                         self.add_warning(f"{path}.action.{act}",
@@ -2615,7 +2635,7 @@ class NVUEValidator:
         # Validate MAC address
         if 'mac-address' in data:
             mac = data['mac-address']
-            if not self._is_valid_mac(mac):
+            if mac != 'auto' and not self._is_valid_mac(mac):
                 self.add_error(f"{path}.mac-address",
                              f"Invalid MLAG system MAC: '{mac}'")
         
@@ -2793,8 +2813,8 @@ class TopologyAnalyzer:
         
         for iface_name, iface_config in interfaces.items():
             if iface_name == 'lo' or (isinstance(iface_config, dict) and iface_config.get('type') == 'loopback'):
-                if isinstance(iface_config, dict) and 'ip' in iface_config:
-                    ip_config = iface_config['ip']
+                for family in IP_KEYS:
+                    ip_config = iface_config.get(family) if isinstance(iface_config, dict) else None
                     if isinstance(ip_config, dict) and 'address' in ip_config:
                         addresses = ip_config['address']
                         if isinstance(addresses, dict):

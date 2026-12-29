@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""nv-validate beside what NVUE itself allows (the schema of Cumulus 5.19).
+
+Settings that every switch accepts were called errors, "auto" for the MLAG id
+among them, which is NVUE's own default. And since Cumulus 5.15 the addresses of
+an interface stand under "ipv4" and "ipv6", DNS and NTP under "system": what was
+only looked for under the old names was not checked any more, and one loopback
+address on two switches passed as "All Configurations Valid".
+"""
+
+import importlib.util
+import unittest
+from pathlib import Path
+
+import yaml
+
+SCRIPT = Path(__file__).resolve().parent / "nv-validate.py"
+SPEC = importlib.util.spec_from_file_location("nv_validate_words", SCRIPT)
+VALIDATE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(VALIDATE)
+
+
+def issues(text, *severities):
+    found = VALIDATE.NVUEValidator().validate([{"set": yaml.safe_load(text)}], "leaf-01").issues
+    return [(issue.path.split(".set.", 1)[1], issue.message) for issue in found
+            if issue.severity.value in (severities or ("ERROR", "WARNING"))]
+
+
+ALLOWED = """
+interface:
+  bond1:
+    type: bond
+    bond: {mode: lacp, member: {swp1: {}}, mlag: {id: auto, state: enabled}}
+    bridge: {domain: {br_default: {untagged: 10, stp: {bpdu-guard: enabled, path-cost: 2000}}}}
+    evpn: {multihoming: {segment: {local-id: 1, mac-address: auto, state: enabled}}}
+  bond2:
+    type: bond
+    bond: {mode: lacp, member: {swp2: {}}}
+    bridge: {domain: {br_default: {untagged: none, vlan: {'10': {}}, stp: {vlan: {'10': {priority: 128, path-cost: 100}}}}}}
+  swp3:
+    type: swp
+    bridge: {domain: {br_default: {access: auto, learning: enabled}}}
+  tunnel1: {type: tunnel}
+mlag: {mac-address: auto, peer-ip: linklocal, state: enabled}
+maintenance: {unit: {all-protocols: {mode: enabled}}}
+nve: {vxlan: {source: {address: auto}, mlag: {shared-address: none}, encapsulation: {dscp: {action: set}}, state: enabled}}
+qos: {roce: {mode: lossless-single-ipool, state: enabled}}
+acl:
+  mark:
+    type: ipv4
+    rule: {'10': {action: {set: {dscp: 26}}}, '20': {action: {police: {mode: packet}}}, '30': {action: {span: swp4}}}
+router:
+  policy: {prefix-list: {all: {type: ipv4, rule: {'10': {action: permit, match: {any: {}}}}}}}
+system:
+  snmp-server:
+    listening-address: {localhost: {}, all: {}, all-v6: {}, '2001:db8::1': {}, '192.0.2.1:161': {}}
+    trap-destination: {localhost: {}, '2001:db8::9': {}}
+vrf:
+  RED:
+    evpn: {vlan: auto, vni: {'4001': {}}}
+    router:
+      bgp: {rd: none, router-id: auto, address-family: {ipv4-unreachability: {state: enabled}}}
+      ospf: {router-id: auto}
+      static: {198.51.100.0/24: {via: {reject: {type: reject}}}}
+"""
+
+
+class AllowedByNvueTests(unittest.TestCase):
+    def test_what_nvue_allows_is_no_issue(self):
+        names = [("interface.tunnel1", "Interface name does not match standard format: 'tunnel1'"),
+                 ("vrf.RED.router.static.198.51.100.0/24.via.reject", "Nexthop should be verified: 'reject'")]
+        self.assertEqual([issue for issue in issues(ALLOWED) if issue not in names], [])
+
+    def test_a_wrong_value_in_the_same_places_still_is_one(self):
+        for text, message in (
+                ("interface: {bond1: {bond: {member: {swp1: {}}, mlag: {id: 0}}}}", "MLAG ID must be a positive integer: 0"),
+                ("interface: {swp1: {bridge: {domain: {br_default: {access: 4095}}}}}", "Invalid VLAN ID: 4095 (must be between 1-4094)"),
+                ("interface: {swp1: {bridge: {domain: {br_default: {untagged: all}}}}}", "Invalid untagged VLAN ID: all"),
+                ("interface: {swp1: {bridge: {domain: {br_default: {stp: {bpdu-guard: maybe}}}}}}", "Invalid value: 'maybe' (must be on/off)"),
+                ("mlag: {mac-address: 44:38:39:ff}", "Invalid MLAG system MAC: '44:38:39:ff'"),
+                ("nve: {vxlan: {source: {address: none}}}", "Invalid VTEP source IP: 'none'"),
+                ("qos: {roce: {mode: lossles}}", "Invalid RoCE mode: 'lossles'"),
+                ("system: {snmp-server: {listening-address: {everywhere: {}}}}", "Invalid IP address: everywhere"),
+                ("system: {snmp-server: {trap-destination: {192.0.2.300: {}}}}", "Invalid trap destination IP: '192.0.2.300'"),
+                ("vrf: {RED: {router: {bgp: {router-id: none}}}}", "Invalid router-id: 'none'")):
+            with self.subTest(text=text):
+                self.assertIn(message, [found for _path, found in issues(text, "ERROR")])
+
+
+class NamesSince515Tests(unittest.TestCase):
+    def test_addresses_dns_and_ntp_are_checked_under_both_names(self):
+        for text, expected in (
+                ("interface: {eth0: {ip: {address: {192.0.2.300/24: {}}}}}", ("interface.eth0.ip.address", "Invalid IP address: '192.0.2.300/24'")),
+                ("interface: {eth0: {ipv4: {address: {192.0.2.300/24: {}}}}}", ("interface.eth0.ipv4.address", "Invalid IP address: '192.0.2.300/24'")),
+                ("interface: {eth0: {ipv6: {address: {'2001:db8::g/64': {}}}}}", ("interface.eth0.ipv6.address", "Invalid IP address: '2001:db8::g/64'")),
+                ("interface: {vlan10: {type: svi, vlan: 10, ipv4: {vrr: {address: {10.1.10.256/24: {}}}}}}",
+                 ("interface.vlan10.ipv4.vrr.address.10.1.10.256/24", "Invalid VRR VIP address: '10.1.10.256/24'")),
+                ("service: {dns: {mgmt: {server: {192.0.2.999: {}}}}}", ("service.dns.mgmt.server.192.0.2.999", "Invalid DNS server IP: '192.0.2.999'")),
+                ("system: {dns: {server: {192.0.2.999: {vrf: mgmt}}}}", ("system.dns.server.192.0.2.999", "Invalid DNS server IP: '192.0.2.999'")),
+                ("service: {ntp: {mgmt: {server: {192.0.2.999: {}}}}}", ("service.ntp.mgmt.server.192.0.2.999", "NTP server value should be verified: '192.0.2.999'")),
+                ("system: {ntp: {server: {192.0.2.999: {}}}}", ("system.ntp.server.192.0.2.999", "NTP server value should be verified: '192.0.2.999'"))):
+            with self.subTest(text=text):
+                self.assertEqual(issues(text), [expected])
+        self.assertEqual(issues("system: {dns: {domain: lab.example, server: {192.0.2.53: {}}}, ntp: {state: enabled, server: {ntp.example: {}}}}"), [])
+
+    def test_one_loopback_address_on_two_switches_is_found_under_both_names(self):
+        for one, two in (("ip", "ip"), ("ipv4", "ipv4"), ("ip", "ipv4"), ("ipv6", "ipv6")):
+            with self.subTest(one=one, two=two):
+                address = "2001:db8::21/128" if one == "ipv6" else "10.10.10.21/32"
+                topology = VALIDATE.TopologyAnalyzer()
+                for device, family in (("leaf-01", one), ("leaf-02", two)):
+                    topology.add_device(device, [{"set": {"interface": {"lo": {family: {"address": {address: {}}}}}}}])
+                self.assertEqual([(issue.category, issue.devices) for issue in topology.analyze().issues],
+                                 [("Loopback IP Conflict", ["leaf-01", "leaf-02"])])
+
+
+if __name__ == "__main__":
+    unittest.main()

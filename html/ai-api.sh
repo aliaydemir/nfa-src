@@ -2240,11 +2240,16 @@ def build_fabric_summary():
             if routes.get('route_drops_24h') or routes.get('vrfs_disappeared_24h'):
                 events = (_load_json_file(_mr_path('events', 'routes.json')) or {}).get('events') or []
                 recent = [e for e in events if isinstance(e, dict)][-8:]
+                # Whether the routes are back is in no event
+                rows = (_load_json_file(_mr_path('export', 'routes.json')) or {}).get('rows') or []
+                now = {(row.get('device'), row.get('vrf')): "; now %s BGP routes, %s in all" % (
+                    row.get('bgp_routes'), row.get('routes_total'))
+                    for row in rows if isinstance(row, dict) and row.get('status') == 'current'}
                 lines = [
-                    "  %s %s %s: %s" % (
+                    "  %s %s %s: %s%s" % (
                         time.strftime('%Y-%m-%d %H:%M', time.localtime(int(e.get('ts') or 0))),
                         e.get('device', '?'), e.get('object', ''),
-                        str(e.get('detail', ''))[:120])
+                        str(e.get('detail', ''))[:120], now.get((e.get('device'), e.get('object')), ''))
                     for e in reversed(recent)
                 ]
                 if lines:

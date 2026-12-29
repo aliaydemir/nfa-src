@@ -509,6 +509,21 @@ border-01 → spine-1(swp52): Active
         problems.write_text(section("gamma", *((f"swp{n}", "Fail", "host", "eth1", "None", "None", "DOWN") for n in range(50))))
         self.assertIn("  ... and 10 more", self.summary())
 
+    def test_a_loss_of_routes_says_what_is_there_now(self):
+        for folder in ("export", "events"):
+            (self.results / folder).mkdir()
+        self.write("summary/routes-summary.json", {"total_routes": 5748, "vrf_count": 8, "route_drops_24h": 3})
+        self.write("events/routes.json", {"events": [
+            {"ts": 1798540216 + n, "device": device, "object": "red", "detail": "BGP routes 9 → 0 (total 10 → 1)"}
+            for n, device in enumerate(("alpha", "zulu", "gone"))]})
+        # The table keeps the last numbers of a switch that cannot be read any more
+        self.write("export/routes.json", {"rows": [{"device": device, "vrf": "red", "status": status, "bgp_routes": now, "routes_total": now + 1}
+                                                   for device, status, now in (("alpha", "current", 9), ("zulu", "current", 0), ("gone", "unavailable", 9))]})
+        lines = self.summary().split("RECENT ROUTE EVENTS:\n")[1].splitlines()[:3]
+        self.assertEqual([line.split(": ", 1)[1] for line in lines], [
+            "BGP routes 9 → 0 (total 10 → 1)", "BGP routes 9 → 0 (total 10 → 1); now 0 BGP routes, 1 in all",
+            "BGP routes 9 → 0 (total 10 → 1); now 9 BGP routes, 10 in all"])
+
     def test_what_is_wrong_now_has_the_name_of_its_switch(self):
         self.assertNotIn("OPEN PROBLEMS", self.summary())
         (self.results / "export").mkdir()

@@ -292,7 +292,7 @@
                         <div class="p-toolbar">
                             <button class="btn secondary" type="button" onclick="addAliasRow('devices')">+ Add device</button>
                         </div>
-                        <label class="key-lbl" for="alias-device-bulk">Bulk paste: one <code>canonical name &lt;tab&gt; display label</code> pair per line (same order as the rows above). Import replaces the device rows.</label>
+                        <label class="key-lbl" for="alias-device-bulk">Bulk paste: one <code>canonical name &lt;tab&gt; display label</code> pair per line. The other order works too when NFA knows the devices. Import replaces the device rows.</label>
                         <textarea class="su-ta alias-bulk" id="alias-device-bulk" spellcheck="false" placeholder="tan-spine-01&#9;SPINE-01"></textarea>
                         <div class="p-toolbar"><button class="btn secondary" type="button" onclick="importAliasBulk('devices')">Import device rows</button></div>
                     </div>
@@ -302,7 +302,7 @@
                         <div class="p-toolbar">
                             <button class="btn secondary" type="button" onclick="addAliasRow('interfaces')">+ Add interface</button>
                         </div>
-                        <label class="key-lbl" for="alias-interface-bulk">Bulk paste: one <code>canonical name &lt;tab&gt; display label</code> pair per line (same order as the rows above). Import replaces the interface rows.</label>
+                        <label class="key-lbl" for="alias-interface-bulk">Bulk paste: one <code>canonical name &lt;tab&gt; display label</code> pair per line. The other order works too when the last scan has seen the ports. Import replaces the interface rows.</label>
                         <textarea class="su-ta alias-bulk" id="alias-interface-bulk" spellcheck="false" placeholder="enP22p3s0f0np0&#9;M1"></textarea>
                         <div class="p-toolbar"><button class="btn secondary" type="button" onclick="importAliasBulk('interfaces')">Import interface rows</button></div>
                     </div>
@@ -872,6 +872,7 @@ const UNINSTALL_JOB_STORAGE_KEY = 'nfa.setup.uninstall-job.v1';
 let aliasesLoaded = false;
 let aliasesDirty = false;
 let aliasesRevision = null;
+let aliasesKnown = {};
 let aliasesEditVersion = 0;
 let aliasesLoadSeq = 0;
 let aliasesOpSeq = 0;
@@ -1471,6 +1472,7 @@ async function loadAliases(force) {
         fillAliasRows('interfaces', aliases.interfaces || {});
         suppressAliasDirty = false;
         aliasesRevision = d.revision || null;
+        aliasesKnown = d.known || {};
         aliasesLoaded = true; aliasesDirty = false;
         setStatus('aliases-status', 'Loaded display-aliases.json', 'info');
         markDone('aliases', Object.keys(aliases.devices || {}).length + Object.keys(aliases.interfaces || {}).length > 0);
@@ -1552,6 +1554,14 @@ function splitAliasBulkLine(line) {
     return [real, label];
 }
 
+// Tables come with either name first. The side where NFA knows more of the names
+// is the real one; null when it knows none, or as many of both.
+function realNameFirst(rows, known) {
+    const names = new Set((known || []).map(name => name.toLowerCase()));
+    const found = side => rows.filter(row => names.has(row[side].toLowerCase())).length;
+    return found(0) === found(1) ? null : found(0) > found(1);
+}
+
 function importAliasBulk(section) {
     const textId = section === 'devices' ? 'alias-device-bulk' : 'alias-interface-bulk';
     const text = document.getElementById(textId).value;
@@ -1569,6 +1579,7 @@ function importAliasBulk(section) {
         return;
     }
     if (!rows.length) { setStatus('aliases-status', 'Paste at least one alias pair first.', 'err'); return; }
+    if (realNameFirst(rows, aliasesKnown[section]) === false) rows.forEach(function (row) { row.reverse(); });
     const info = aliasSectionInfo(section);
     const box = document.getElementById(info.container);
     box.replaceChildren();

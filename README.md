@@ -2264,12 +2264,15 @@ keys and fixing sudo, using the same saved inventory and selected-target API.
 Edit `display-aliases.json` without leaving Setup. Device names and
 interface/port names are separate maps from canonical names to display labels.
 The editor supports structured rows, bulk paste
-(`canonical-name<TAB>display-label`), and JSON upload/download. Aliases affect
+(`canonical-name<TAB>display-label`), and JSON upload/download. A table with the
+label first is recognized by the names NFA knows from `devices.yaml` and the last
+LLDP scan. Aliases affect
 presentation only; collected source data and topology validation remain
 unchanged.
 
 The same alias editor remains available from the LLDP page. Its bulk paste
-takes the label first, as a P2P table lists them (`P2P-name<TAB>real-name`).
+takes the label first, as a P2P table lists them (`P2P-name<TAB>real-name`),
+and recognizes the other order in the same way.
 Saving either editor reloads the server-normalized mapping and notifies other open NFA tabs.
 
 ### Notifications (step 7)

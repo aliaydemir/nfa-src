@@ -573,6 +573,25 @@ def load_devices(devices_yaml):
         return None, 'Invalid canonical device data: ' + str(e)
     return devices, None
 
+def known_names(devices_yaml):
+    """The real names NFA has met: its inventory, and the devices and ports of the last LLDP scan."""
+    devices, ports = {device['hostname'] for device in load_devices(devices_yaml)[0] or []}, set()
+    try:
+        path = os.path.join(os.path.dirname(devices_yaml), 'lldp-results', 'lldp_neighbors.json')
+        with open(path, encoding='utf-8') as handle:
+            scan = json.load(handle)
+        for section in ('ports', 'neighbors'):
+            for device, found in scan[section].items():
+                devices.add(device)
+                ports.update(found)
+        for found in scan['neighbors'].values():
+            devices.update(peer['device'] for peer in found.values())
+            ports.update(peer['port'] for peer in found.values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # no scan yet
+    return {'devices': sorted(devices), 'interfaces': sorted(ports)}
+
+
 def select_key_devices(devices, request, devices_yaml):
     """Resolve an explicit selection completely before any key/SSH operation.
 
@@ -1467,7 +1486,8 @@ if action == 'get-aliases':
         else:
             aliases = {'interfaces': {}, 'devices': {}}
         revision = snapshot['revision']
-        print(json.dumps({'success': True, 'aliases': aliases, 'revision': revision}))
+        print(json.dumps({'success': True, 'aliases': aliases, 'revision': revision,
+                          'known': known_names(devices_yaml)}))
     except Exception as exc:
         print(json.dumps({'success': False, 'error': 'Cannot load display aliases: ' + str(exc)[:300]}))
     sys.exit(0)

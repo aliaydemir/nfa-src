@@ -621,6 +621,7 @@
         let aliasEditorEditVersion = 0;
         let aliasEditorFilling = false;
         let aliasEditorRevision = null;
+        let aliasKnown = {};
         let aliasEditorReady = false;
         let p2pNamesOn = localStorage.getItem('nfa_port_alias_on') !== 'false'; // default ON
 
@@ -740,6 +741,7 @@
                 fillAliasRows('deviceAliasRows', deviceAliasMap, 'tan-spine-01', 'SPINE-01');
                 fillAliasRows('portAliasRows', portAliasMap, 'enP22p3s0f0np0', 'M1');
                 aliasEditorRevision = data.revision;
+                aliasKnown = data.known || {};
                 aliasEditorReady = true;
                 status.textContent = '';
             } catch (error) {
@@ -802,22 +804,25 @@
             });
             return map;
         }
+        // The side where NFA knows more of the names is the real one; null when it
+        // knows none, or as many of both.
+        function realNameFirst(rows, known) {
+            const names = new Set((known || []).map(name => name.toLowerCase()));
+            const found = side => rows.filter(row => names.has(row[side].toLowerCase())).length;
+            return found(0) === found(1) ? null : found(0) > found(1);
+        }
         // Bulk import: each line "P2P-name <tab/space/comma> real-name" (P2P first, as in
-        // the customer P2P table). Replaces the section's rows.
+        // the customer P2P table), or the other way round where NFA knows the names.
+        // Replaces the section's rows.
         function importAliasRows(containerId, textareaId) {
             const txt = document.getElementById(textareaId).value || '';
             const lines = txt.split('\n').map(l => l.trim()).filter(Boolean);
             const box = document.getElementById(containerId);
             box.replaceChildren();
-            let added = 0;
-            lines.forEach(line => {
-                const parts = line.split(/[\s,]+/).filter(Boolean);
-                if (parts.length >= 2) {
-                    addAliasRow(containerId, parts[1], parts[0], '', ''); // key=real, label=P2P
-                    added++;
-                }
-            });
-            if (added === 0) addAliasRow(containerId, '', '', '', '');
+            const rows = lines.map(line => line.split(/[\s,]+/).filter(Boolean)).filter(parts => parts.length >= 2);
+            const real = realNameFirst(rows, aliasKnown[containerId === 'deviceAliasRows' ? 'devices' : 'interfaces']) ? 0 : 1;
+            rows.forEach(parts => addAliasRow(containerId, parts[real], parts[1 - real], '', ''));
+            if (rows.length === 0) addAliasRow(containerId, '', '', '', '');
             document.getElementById(textareaId).value = '';
             markAliasEditorDirty();
         }
@@ -2516,7 +2521,7 @@
                 <div id="deviceAliasRows"></div>
                 <div style="display:flex; gap:8px; align-items:flex-start; margin-top:6px;">
                     <button onclick="addAliasRow('deviceAliasRows','','','tan-spine-01','SPINE-01')" class="btn btn-gray" type="button">+ Add device</button>
-                    <textarea id="deviceBulk" rows="2" placeholder="Bulk paste: P2P-name &lt;tab&gt; real-name  (one per line) — replaces rows" style="flex:1; background:#2d2d2d; color:#d4d4d4; border:1px solid #555; border-radius:4px; padding:6px 8px; font-size:12px; resize:vertical; outline:none;"></textarea>
+                    <textarea id="deviceBulk" rows="2" placeholder="Bulk paste: P2P-name &lt;tab&gt; real-name, or the other way round (one per line) — replaces rows" style="flex:1; background:#2d2d2d; color:#d4d4d4; border:1px solid #555; border-radius:4px; padding:6px 8px; font-size:12px; resize:vertical; outline:none;"></textarea>
                     <button onclick="importAliasRows('deviceAliasRows','deviceBulk')" class="btn btn-gray" type="button">Import</button>
                 </div>
 
@@ -2525,7 +2530,7 @@
                 <div id="portAliasRows"></div>
                 <div style="display:flex; gap:8px; align-items:flex-start; margin:6px 0 12px;">
                     <button onclick="addAliasRow('portAliasRows','','','enP22p3s0f0np0','M1')" class="btn btn-gray" type="button">+ Add port</button>
-                    <textarea id="portBulk" rows="2" placeholder="Bulk paste: P2P-name &lt;tab&gt; real-name  (one per line) — replaces rows" style="flex:1; background:#2d2d2d; color:#d4d4d4; border:1px solid #555; border-radius:4px; padding:6px 8px; font-size:12px; resize:vertical; outline:none;"></textarea>
+                    <textarea id="portBulk" rows="2" placeholder="Bulk paste: P2P-name &lt;tab&gt; real-name, or the other way round (one per line) — replaces rows" style="flex:1; background:#2d2d2d; color:#d4d4d4; border:1px solid #555; border-radius:4px; padding:6px 8px; font-size:12px; resize:vertical; outline:none;"></textarea>
                     <button onclick="importAliasRows('portAliasRows','portBulk')" class="btn btn-gray" type="button">Import</button>
                 </div>
             </div>

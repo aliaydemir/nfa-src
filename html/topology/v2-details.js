@@ -19,6 +19,7 @@
         ber: '/monitor-results/export/ber.json',
         optical: '/monitor-results/export/optical.json',
         mh: '/monitor-results/export/evpn-mh.json',
+        mlag: '/monitor-results/summary/evpn-mh-summary.json',
         drift: '/monitor-results/export/config-drift.json',
         routes: '/monitor-results/export/routes.json',
         logs: '/monitor-results/log_summary.json',
@@ -33,6 +34,8 @@
         ber: '/monitor-results/ber-analysis.html',
         optical: '/monitor-results/optical-analysis.html',
         mh: '/monitor-results/evpn-mh-analysis.html',
+        mlag: '/monitor-results/evpn-mh-analysis.html?view=mlag',
+        routes: '/monitor-results/routes-analysis.html',
         drift: '/monitor-results/config-drift-analysis.html',
         logs: '/monitor-results/log-analysis.html',
         wiring: '/lldp.html',
@@ -156,6 +159,15 @@
             });
         });
 
+        // The pairs with a finding: {switches, severity, cause}
+        ((src.mlag && src.mlag.mlag_open) || []).forEach((pair) => {
+            (pair.switches || []).forEach((name) => {
+                const device = mark(name, 'mlag');
+                if (device) device.mlag = { peer: pair.switches.filter((other) => other !== name).join(', '),
+                    level: levelOf(pair.severity) || 'warn', cause: text(pair.cause) };
+            });
+        });
+
         rowsOf(src.drift).forEach((row) => {
             const device = mark(row.device, 'drift');
             if (!device) return;
@@ -169,6 +181,10 @@
             const device = mark(row.device, 'routes');
             if (!device) return;
             const routes = device.routes || (device.routes = { vrfs: 0, total: 0, bgp: 0, ecmp: 0 });
+            // The analysis writes a note at the table of a switch that it read only where routes were lost
+            if (text(row.note) && upper(row.status) === 'CURRENT') {
+                (device.lost || (device.lost = [])).push('VRF ' + text(row.vrf) + ': ' + text(row.note));
+            }
             routes.vrfs += 1;
             routes.total += Number(row.routes_total) || 0;
             routes.bgp += Number(row.bgp_routes) || 0;
@@ -211,7 +227,7 @@
         });
 
         const generated = {};
-        ['bgp', 'hardware', 'flap', 'ber', 'optical', 'mh', 'drift', 'routes', 'logs'].forEach((domain) => {
+        ['bgp', 'hardware', 'flap', 'ber', 'optical', 'mh', 'mlag', 'drift', 'routes', 'logs'].forEach((domain) => {
             const stamp = epochOf(src[domain]);
             if (stamp) generated[domain] = stamp;
         });
@@ -280,6 +296,13 @@
                     count(bad.length, 'Ethernet segment') + ' not healthy: ' + (bad[0].reason || bad[0].status));
             }
         }
+        if (found && found.mlag) {
+            add(found.mlag.level, 'mlag', 'MLAG' + (found.mlag.peer ? ' with ' + found.mlag.peer : '') + ': ' + found.mlag.cause);
+        }
+        if (found && found.lost) {
+            const lost = found.lost;
+            add('crit', 'routes', lost[0] + (lost.length > 1 ? ', and ' + count(lost.length - 1, 'VRF') + ' more' : ''));
+        }
         if (found && found.logs && found.logs.critical) {
             // Log lines are history, not state: they flag the device, not fail it.
             add('warn', 'logs', count(found.logs.critical, 'critical log message'));
@@ -290,7 +313,7 @@
         }
 
         // "ok" takes at least one analysis that looked and found nothing.
-        // Routes, log lines and configuration changes judge no device.
+        // Route tables, log lines and configuration changes judge no device.
         const clean = !!found && ((found.hardware && judged(found.hardware.health))
             || (found.bgp && Array.from(found.bgp.sessions.values()).some((session) => !session.unread))
             || ['flap', 'ber', 'optical'].some((domain) => found[domain] && found[domain].judged)

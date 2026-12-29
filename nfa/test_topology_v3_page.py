@@ -68,7 +68,7 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("fetch(", self.tools)
         self.assertIn("const keys = Object.keys(D.SOURCES);", self.page)
         # A device is judged without the wiring: that is what the drawing shows.
-        self.assertIn("D.device(S.details, n.name, null)", self.page)
+        self.assertIn("D.device(S.details, n.name, { unreachable: info.unreachable })", self.page)
         self.assertEqual(self.page.count("D.device("), 1)
         self.assertIn("D.pairs(", self.page)
         self.assertIn("if (!S.signedIn || !S.model) return;", self.page)

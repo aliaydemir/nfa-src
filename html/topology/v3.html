@@ -1795,7 +1795,7 @@ void main() {
         // none of them changes the drawing, its colours or the tour: those
         // show the wiring and nothing else.
         const DOCUMENTS = { assets: 'Role and uptime', locations: 'Rack and unit', bgp: 'BGP', hardware: 'Hardware', flap: 'Link flaps',
-            ber: 'Bit errors', optical: 'Optics', mh: 'EVPN-MH', drift: 'Configuration changes', routes: 'Routes', logs: 'Logs' };
+            ber: 'Bit errors', optical: 'Optics', mh: 'EVPN-MH', mlag: 'MLAG', drift: 'Configuration changes', routes: 'Routes', logs: 'Logs' };
         const aboutDevice = (name) => S.details?.devices.get(name) || S.details?.devices.get(S.details.lower.get(name.toLowerCase()));
         const analysisAge = (domain) => {
             const { known, old, seconds } = M.freshness({ written: S.details?.generated[domain], now: now(), limit: S.limit });
@@ -1827,8 +1827,9 @@ void main() {
                 const list = el('ul', { class: 'findings' });
                 detail.findings.forEach(({ level, text, href, domain }) => {
                     const item = el('li', { class: level }), age = analysisAge(domain);
-                    item.append(el('i'), href ? el('a', { href, target: '_self' }, text) : el('span', null, text),
-                        el('small', age.old ? { class: 'aged', title: 'This analysis is old' } : null, age.text));
+                    item.append(el('i'), href ? el('a', { href, target: '_self' }, text) : el('span', null, text));
+                    // That it is not reachable comes with the map, which has its own time
+                    if (domain !== 'wiring') item.append(el('small', age.old ? { class: 'aged', title: 'This analysis is old' } : null, age.text));
                     list.appendChild(item);
                 });
                 body.appendChild(list);
@@ -1913,7 +1914,7 @@ void main() {
                 const pod = n.pod >= 0 ? (block.pods.find((p) => p.pod === n.pod) || {}).label : '';
                 $('panel-title').textContent = n.name;
                 // A made-up fabric has no analyses, and a server or host that none of them covers gets no verdict.
-                const detail = S.example ? null : D.device(S.details, n.name, null);
+                const detail = S.example ? null : D.device(S.details, n.name, { unreachable: info.unreachable });
                 const unit = detail?.unit ? (/^u/i.test(detail.unit) ? detail.unit : 'U' + detail.unit) : '';
                 const ages = Array.from(aboutDevice(n.name)?.domains || [], (domain) => ({ domain, ...analysisAge(domain) })).filter((age) => age.known);
                 const judged = !!detail && !(detail.level === 'unknown' && n.endpoint);

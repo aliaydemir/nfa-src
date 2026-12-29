@@ -136,6 +136,24 @@ test('wiring problems come from the drawing and are named first', () => {
     assert.equal(D.device(idx, 'leaf-9', { problems: 1 }).findings[0].level, 'warn');
 });
 
+test('a VRF without its routes and a broken MLAG pair are findings, not "ok"', () => {
+    const row = (vrf, note, status = 'current') => ({ device: 'spine-1', vrf, status, routes_total: 1, bgp_routes: 0, note });
+    const idx = D.index({
+        hardware: { generated_at: 1000, rows: ['spine-1', 'border-1', 'border-2'].map(device => ({ device, health: 'EXCELLENT' })) },
+        routes: { generated_at: 1000, rows: [row('infra', 'all BGP routes lost 10 min ago (34 → 0)'), row('blue', null), row('red', 'VRF disappeared (had 9 routes)')] },
+        mlag: { generated_at: 1000, mlag_open: [{ switches: ['border-1', 'border-2'], severity: 'critical', cause: 'border-1 does not see its peer alive' }] },
+    });
+    const found = name => { const { level, findings } = D.device(idx, name, null); return [level, findings.map(item => item.text), findings[0]?.href]; };
+    assert.deepEqual(found('spine-1'), ['crit', ['VRF infra: all BGP routes lost 10 min ago (34 → 0), and 1 VRF more'], '/monitor-results/routes-analysis.html']);
+    assert.deepEqual(found('border-2'), ['crit', ['MLAG with border-1: border-1 does not see its peer alive'], '/monitor-results/evpn-mh-analysis.html?view=mlag']);
+    // A switch that was not read has a note, too: that is no loss
+    const old = D.index({ hardware: { rows: [{ device: 'spine-1', health: 'EXCELLENT' }] }, routes: { rows: [row('-', 'no snapshot', 'missing')] } });
+    assert.equal(D.device(old, 'spine-1', null).level, 'ok');
+    // Nothing that was read before makes an unreachable switch "ok"
+    assert.equal(D.device(old, 'spine-1', { unreachable: true }).level, 'crit');
+    assert.match(read('html/topology/v3.html'), /D\.device\(S\.details, n\.name, \{ unreachable: info\.unreachable \}\)/);
+});
+
 test('a device no analysis covers is not called healthy', () => {
     const idx = D.index(sources());
     const host = D.device(idx, 'server-1', {});

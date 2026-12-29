@@ -1835,7 +1835,8 @@ it in one place, read from the documents every pipeline run publishes
   could be judged) with the findings behind it, each a link to its analysis
   page: BGP sessions the BGP analysis flags, hardware
   health, flapping ports, ports with bit errors or optical findings, Ethernet
-  segments that are not healthy, critical log messages, wiring problems. A
+  segments that are not healthy, a broken MLAG pair, a VRF that lost its routes,
+  critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
   lines flag a device as `warning`, because they are history rather than state
 - role, group, rack / unit (when Inventory holds locations), loopback, uptime

@@ -224,8 +224,8 @@ _NOTE_TAG_RE = re.compile(r"<[^>]+>")
 
 def _export_note(note):
     """Plain-text twin of a table note cell for the machine export: strips the
-    dim/emphasis markup and the '&mdash;' entity (a dash-only note -> None)."""
-    plain = _NOTE_TAG_RE.sub("", note).replace("&mdash;", "-").strip()
+    dim/emphasis markup and the entities (a dash-only note -> None)."""
+    plain = html.unescape(_NOTE_TAG_RE.sub("", note).replace("&mdash;", "-")).strip()
     return None if plain in ("", "-") else plain
 
 

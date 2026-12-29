@@ -153,6 +153,8 @@ class QuietAgeMarkerTests(unittest.TestCase):
 
         self.assertIn("%s &lt;1h" % QUIET, self.ip_note())
         self.assertNotIn("for 0", self.ip_note())
+        # The CSV and the JSON are no HTML
+        self.assertIn('%s <1h' % QUIET, (Path(self.tmp.name) / "export" / "duplicate.json").read_text())
 
     def test_the_marker_is_dim_like_the_aged_one(self):
         """Context under a finding, not part of the finding."""

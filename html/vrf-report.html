@@ -1597,6 +1597,7 @@
             let question = null;
             
             // Add VRF to new devices
+            let waited = 0;
             for (let start = 0; start < toAdd.length; start += 50) {
                 const some = toAdd.slice(start, start + 50);
                 btn.textContent = `Adding ${start + 1} to ${start + some.length} of ${toAdd.length}...`;
@@ -1614,6 +1615,11 @@
                         body: JSON.stringify(request)
                     });
                     const answer = await resp.json();
+                    if (answer.locked && waited++ < 15) {    // somebody else saves, nothing was done: the same fifty again
+                        await new Promise(done => setTimeout(done, 2000));
+                        start -= 50;
+                        continue;
+                    }
                     // Without results the request was refused as a whole
                     for (const result of answer.results || some.map(device => ({ ...answer, device }))) {
                         const options = !result.success && result.needs_source ? result.needs_source[vrfName] : null;

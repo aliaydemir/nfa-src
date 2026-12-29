@@ -1932,6 +1932,7 @@
         async function assignToDevices(devices, profileName, button) {
             const failedDevices = [];
             onbeforeunload = (event) => event.preventDefault();
+            let waited = 0;
             for (let start = 0; start < devices.length; start += 50) {
                 const some = devices.slice(start, start + 50);
                 button.textContent = `Assigning ${start + 1} to ${start + some.length} of ${devices.length}...`;
@@ -1943,6 +1944,11 @@
                         body: JSON.stringify({ devices: some, vlans: [profileName] })
                     });
                     const result = await response.json();
+                    if (result.locked && waited++ < 15) {    // somebody else saves, nothing was done: the same fifty again
+                        await new Promise(done => setTimeout(done, 2000));
+                        start -= 50;
+                        continue;
+                    }
                     if (Array.isArray(result.results)) result.results.filter(one => !one.success).forEach(one => failed(one.device, one.error));
                     else if (!result.success) some.forEach(device => failed(device, result.error));
                 } catch (e) { some.forEach(device => failed(device)); }

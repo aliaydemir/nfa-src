@@ -44,7 +44,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // assign-vrfs and unassign-vrf request; a success is applied to what the
 // next reload of the report shows.
 function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4', 'leaf-5', 'leaf-6', 'leaf-9']) {
-    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has], requests: [] };
+    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has], requests: [], locked: 0 };
     const element = id => {
         assert.ok(PAGE_IDS.has(id), `the page has no element #${id}`);
         if (!elements.has(id)) elements.set(id, new Element());
@@ -76,6 +76,9 @@ function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4',
                 body: options.body ? JSON.parse(options.body) : null };
             if (call.action === 'list-devices') {
                 return { json: async () => ({ success: true, devices: { leaf: devices } }) };
+            }
+            if (call.action === 'assign-vrfs' && state.locked-- > 0) {
+                return { json: async () => ({ success: false, locked: true, error: 'Another operation is in progress' }) };
             }
             if (call.action === 'assign-vrfs') {
                 // Many devices in one request, an answer for each: here every
@@ -494,4 +497,16 @@ test('hundreds of devices go in requests of fifty, and the button says how far i
     assert.deepEqual(seen, ['Adding 1 to 50 of 120...', 'Adding 51 to 100 of 120...', 'Adding 101 to 120 of 120...']);
     assert.equal(p.state.has.length, 120);
     assert.match(p.alerts.at(-1), /Add leaf-77: no lo_ip/);
+});
+
+test('switches that found the project locked are sent again, and not for ever', async () => {
+    for (const [locked, has] of [[3, 3], [99, 1]]) {
+        const p = open(() => added, ['leaf-1']);
+        p.state.locked = locked;
+        p.run('setTimeout = done => done()');
+        await p.openDialog('blue', 'leaf-1', 'leaf-4', 'leaf-5');
+        await p.apply();
+        assert.equal(p.state.has.length, has);
+        assert.equal(/Another operation is in progress/.test(p.alerts.at(-1)), has === 1, p.alerts.at(-1));
+    }
 });

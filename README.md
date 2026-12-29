@@ -422,7 +422,7 @@ access via web UI: `http://<server>/device.html`
 | Tab | Description |
 |-----|-------------|
 | **Overview** | Optical port health and log alert summary cards |
-| **Ports** | Interface status with speed, state, neighbors |
+| **Ports** | Interface status with speed, state, neighbors; above it the ports that the switch holds down itself, with its reason (BPDU guard, link flap protection, port security, MLAG, link tracking) |
 | **Optical** | SFP/QSFP diagnostics with power levels, temperature |
 | **NVT** | Runs the read-only `nvt` helper with a 45-second timeout and displays a colorized interface summary: admin/oper state, speed, MTU, type, VLANs, VRF, LLDP neighbor/port, description, and IP addresses. It is loaded on first use and can be refreshed independently. |
 | **BGP** | BGP neighbor status per VRF |
@@ -1548,7 +1548,9 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
   Port Status, Expected Neighbor and Expected Port, Active Neighbor and Active
   Port, Status (`FAILED`, `NO INFO`, `WARNING`, `SUCCESS`) and Connection
   Health, and the rack and U position of both ends where a
-  [rack mapping](#rack--unit-mapping) is loaded. The cards count Total,
+  [rack mapping](#rack--unit-mapping) is loaded. Under a `DOWN` stands why,
+  when the switch holds the port down itself: `shut by the switch: BPDU guard`.
+  The cards count Total,
   Successful, Failed and Warning ports and those with No Information, and a
   click on a card filters the table. **Download CSV** saves it, problems
   first. An admin has **Edit Topology** there, which changes `topology.dot`
@@ -1758,7 +1760,8 @@ All three pages have the same tools:
 - **Problems** lists what needs a pair of hands, one row per cable: the
   state, both ends with port, port status, rack and unit, since when, and
   what else is known of the two ports, for example where the plan sends a
-  cable that is in the wrong place. The end at the switch comes first. A
+  cable that is in the wrong place, or why the switch holds a port down
+  itself. The end at the switch comes first. A
   device the last scan could not read has a row of its own; its cables stand
   at the end of the list, because they may be fine. A click shows the row on
   the map, and **CSV** saves the listed rows for whoever goes into the data

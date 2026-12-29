@@ -880,6 +880,7 @@
     
     <!-- Ports Tab -->
     <div class="tab-content" id="tab-ports" role="tabpanel" aria-labelledby="tab-button-ports">
+        <div id="portsShut" hidden style="color:#ff9800;margin:0 0 10px"></div>
         <div id="portsContent">
             <div class="loading">Loading port status...</div>
         </div>
@@ -2498,9 +2499,41 @@
             }
         }
         
+        // The table of NVUE says "down" for a port that the switch holds down
+        // itself, and not why. The kernel keeps the reason.
+        const SHUT_REASONS = {
+            bpduguard: 'BPDU guard', clag: 'MLAG', frr: 'FRR', 'link-tracking': 'link tracking',
+            linkflap: 'link flap protection', portsecurity: 'port security'
+        };
+        function shutPortsOf(output) {
+            return String(output || '').split(/\n(?=\d+: )/).map(link => {
+                const name = /^\d+: ([^:@\s]+)/.exec(link);
+                const why = / protodown on .*protodown_reason <([^>]+)>/.exec(link.replace(/\n/g, ' '));
+                return name && why && name[1] + ' (' + why[1].split(',').map(word => SHUT_REASONS[word] || word).join(', ') + ')';
+            }).filter(Boolean);
+        }
+        async function loadShutPorts(requestContext) {
+            const box = document.getElementById('portsShut');
+            try {
+                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({device: requestContext.device, command: 'ip link show'})
+                });
+                const data = await response.json();
+                if (!isCurrentDeviceRequest(requestContext.device, requestContext.generation) || !data.success) return;
+                const shut = shutPortsOf(data.output);
+                box.textContent = 'Shut by the switch itself: ' + shut.join(', ');
+                box.hidden = !shut.length;
+            } catch (e) {
+                console.error('Failed to read why ports are down:', e);
+            }
+        }
+
         async function loadPortStatus(requestContext = getDeviceRequestContext()) {
             if (!requestContext.device) return false;
             setElementMessage('portsContent', 'Loading interfaces...', 'loading');
+            document.getElementById('portsShut').hidden = true;
             try {
                 const response = await fetch('/fabric-api.sh?action=run-device-command', {
                     method: 'POST',
@@ -2521,6 +2554,8 @@
                 if (document.getElementById('tab-ports').classList.contains('active')) {
                     document.getElementById('portsContent').scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
+                // Behind the table, and awaited: a switch takes one command at a time
+                await loadShutPorts(requestContext);
                 return true;
             } catch (e) {
                 if (!isCurrentDeviceRequest(requestContext.device, requestContext.generation)) return false;

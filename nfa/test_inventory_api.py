@@ -273,6 +273,17 @@ class InventoryApiTests(unittest.TestCase):
         self.assertIn("locations", recovered["warnings"][0])
         self.assertFalse(self.run_api("device-locations")["success"])
 
+    def test_ports_that_a_switch_shut_itself_come_with_the_locations(self):
+        self.assertEqual(self.run_api("device-locations")["shut_ports"], {})
+        sidecar = self.root / "lldp-results" / "lldp_neighbors.json"
+        sidecar.parent.mkdir()
+        sidecar.write_text(json.dumps({"ports": {
+            "Leaf-01": {"swp3": {"oper": "DOWN", "shut_by": "BPDU guard"}, "swp4": {"oper": "UP"}},
+            "leaf-02": {"swp3": {"oper": "DOWN"}}}}))
+        self.assertEqual(self.run_api("device-locations")["shut_ports"], {"leaf-01": {"swp3": "BPDU guard"}})
+        sidecar.write_text("{")
+        self.assertEqual(self.run_api("device-locations")["shut_ports"], {})
+
     def test_bad_ipam_pointer_does_not_hide_valid_versions_or_stop_recovery(self):
         version = "1700000001-aaaaaaaa.json"
         self.seed_version("ipam", version, {"fabric":[]})

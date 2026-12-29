@@ -175,6 +175,11 @@
             background: rgba(255, 152, 0, 0.2);
             color: #ffb74d;
         }
+        .port-shut {
+            font-size: 11px;
+            color: #ff9800;
+            margin-top: 3px;
+        }
         .badge-gray {
             background: rgba(158, 158, 158, 0.2);
             color: #999;
@@ -1025,6 +1030,7 @@
         let p2pDesign = null;              // design behind p2pIndex, re-fitted to each new report
         let deviceLocationsStatus = 'loading';
         let deviceLocations = Object.create(null);
+        let shutPorts = {};
         let deviceLocationsGeneration = 0;
         let xcvrInvStatus = 'loading';     // 'loading' | 'ready' | 'absent'
         let xcvrIndex = new Map();         // deviceKey | portAlias -> transceiver module
@@ -1131,6 +1137,7 @@
                 }
                 if (generation !== deviceLocationsGeneration) return;
                 deviceLocations = result.locations;
+                shutPorts = result.shut_ports || {};
                 deviceLocationsStatus = 'ready';
                 if (result.conflicts && result.conflicts.length) {
                     notice = 'Conflicting Rack / Unit information for: ' + result.conflicts.map(item => item.hostname).join(', ') + '. Location cells are left blank. Review the active files in Inventory.';
@@ -1240,6 +1247,11 @@
                 kvRow('Peer Transceiver', d.peer_transceiver) +
                 '</div>';
         }
+        // Why the switch itself holds a port down: BPDU guard, link flap protection ...
+        function shutBySwitch(conn) {
+            const ports = shutPorts[String(conn.localDevice).toLowerCase().replace(/\.$/, '')];
+            return conn.portStatus === 'DOWN' && ports ? ports[conn.localPort] || '' : '';
+        }
         function actualCardHtml(conn) {
             const st = determineLLDPStatus(conn);
             const xcvr = xcvrInvStatus === 'ready' && lookupByDevicePort(xcvrIndex, conn.localDevice, conn.localPort);
@@ -1255,6 +1267,7 @@
             return `<div class="peer-card"><div class="peer-title">ACTUAL</div>` +
                 kvRow('Local Device : Port', joinDevPort(conn.localDevice, conn.localPort)) +
                 kvRow('Port Status', conn.portStatus, portCls) +
+                (shutBySwitch(conn) ? kvRow('Shut by the switch', shutBySwitch(conn), 'bad') : '') +
                 kvRow('Active Neighbor', joinDevPort(conn.actualDevice, conn.actualPort)) +
                 kvRow('LLDP Status', st.status) +
                 kvRow('Installed Transceiver', xcvrText) +
@@ -1333,6 +1346,12 @@
                 portBadgeClass = 'badge badge-red';
             }
             portStatusCell.innerHTML = `<span class="${portBadgeClass}">${portStatus}</span>`;
+            if (shutBySwitch(connection)) {
+                const why = document.createElement('div');
+                why.className = 'port-shut';
+                why.textContent = 'shut by the switch: ' + shutBySwitch(connection);
+                portStatusCell.appendChild(why);
+            }
 
             setAliasedCell(row.insertCell(3), connection.expectedDevice, deviceAliasLc);
             setAliasedCell(row.insertCell(4), connection.expectedPort, portAliasLc);

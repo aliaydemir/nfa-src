@@ -1030,7 +1030,7 @@
         const statusText = (end) => {
             const speed = end.speed && end.speed !== 'N/A' ? end.speed : '';
             const status = end.status && end.status !== 'N/A' ? end.status : '';
-            return [status, speed].filter(Boolean).join(' · ') || '—';
+            return [status, T.shutText(end.shut), speed].filter(Boolean).join(' · ') || '—';
         };
         const info = (rows) => {
             const dl = el('dl');

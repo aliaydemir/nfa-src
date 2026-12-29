@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
 import sys
 from typing import Iterable, Iterator, Optional, Sequence
@@ -492,6 +493,36 @@ def normalize_advertised_port(
     if not candidate or candidate.upper().startswith("TLV"):
         return None
     return _strip_device_prefix(candidate, known_device_names)
+
+
+# What Cumulus calls the reasons, /etc/iproute2/protodown_reasons.d
+_SHUT_REASONS = {
+    "bpduguard": "BPDU guard", "clag": "MLAG", "frr": "FRR", "link-tracking": "link tracking",
+    "linkflap": "link flap protection", "portsecurity": "port security",
+}
+
+
+def parse_shut_ports(content):
+    """{port: why} of the ports that a switch holds down itself, from its raw file."""
+    block = content.partition("===PORT_SHUT_START===")[2].partition("===PORT_SHUT_END===")[0]
+    shut = {}
+    for port, reasons in re.findall(r"^(\S+) ([\w,-]{1,100})$", block, re.M):
+        shut[port] = ", ".join(_SHUT_REASONS.get(name, name) for name in reasons.split(",") if name)
+    return shut
+
+
+def add_shut_ports(links, directory, resolver):
+    """Give every end of a link that its own switch holds down the reason."""
+    shut = {}
+    for path in Path(directory).glob("*_lldp_result.ini"):
+        ports = parse_shut_ports(path.read_text(encoding="utf-8", errors="replace"))
+        if ports:
+            shut[resolver.key(path.name.removesuffix("_lldp_result.ini"))] = ports
+    for link in links if shut else ():
+        for side in ("src", "tgt"):
+            reason = shut.get(resolver.key(link[side + "Device"]), {}).get(link[side + "IfName"])
+            if reason:
+                link[side + "PortShut"] = reason
 
 
 def iter_lldp_neighbors(

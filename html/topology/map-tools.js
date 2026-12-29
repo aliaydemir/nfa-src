@@ -72,6 +72,9 @@
     // ---------- problems ----------
     const STATE = { missing: 'Missing', unexpected: 'Unexpected', nolldp: 'No LLDP', unreachable: 'Unreachable', ok: 'Normal' };
     const endText = (end) => end.device + (end.port ? ' ' + end.port : '');
+    // A port that its own switch holds down, and why (generate_topology.py).
+    const shutText = (reason) => (text(reason) ? 'shut by the switch: ' + text(reason) : '');
+    const downText = (reason) => ' is down' + (text(reason) ? ', ' + shutText(reason) : '');
     // A cable is looked for at the switch: that end is named first.
     const switchFirst = (a, b, endpoint) => (endpoint && endpoint(a.device) && !endpoint(b.device) ? [b, a] : [a, b]);
 
@@ -95,7 +98,7 @@
         }));
         const end = (device, info) => {
             const at = place(device);
-            return { device, port: text(info && info.port), status: known(info && info.status).toUpperCase(),
+            return { device, port: text(info && info.port), status: known(info && info.status).toUpperCase(), shut: text(info && info.shut),
                      rack: text(at.rack), unit: text(at.unit), reached: !nodes.get(device).unreachable };
         };
         // What else is known of a port: where the plan sends a cable that is
@@ -110,7 +113,7 @@
             }));
             [row.a, row.b].forEach((side) => {
                 if (row.state !== 'unexpected' && !side.reached) out.push(side.device + ' was not read in this scan');
-                if (row.state === 'missing' && side.reached && side.status === 'DOWN') out.push(endText(side) + ' is down');
+                if (row.state === 'missing' && side.reached && side.status === 'DOWN') out.push(endText(side) + downText(side.shut));
             });
             return out.join('; ');
         };
@@ -334,7 +337,7 @@
         return done;
     };
 
-    return { LIMIT, GRACE, STATE, known, clock, describeAge, writtenAt, serverNow, collection, freshness,
+    return { LIMIT, GRACE, STATE, shutText, downText, known, clock, describeAge, writtenAt, serverNow, collection, freshness,
              problems, problemCounts, PROBLEM_COLUMNS, problemTable, changes, sinceIndex, CHANGE_COLUMNS, changeNote, changeTable, csv,
              search, VIEW_KEYS, readLink, writeLink, findDevice, copyText };
 });

@@ -730,10 +730,22 @@ def location_preview(wrapper, version):
             'can_activate': not candidate_conflicts}
 
 
+def shut_ports():
+    """{device: {port: why}} of the ports a switch held down itself in the last scan."""
+    try:
+        with open(os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), encoding='utf-8') as handle:
+            devices = json.load(handle)['ports']
+        found = {device: {port: entry['shut_by'] for port, entry in ports.items() if entry.get('shut_by')}
+                 for device, ports in devices.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return {device_locations.hostname_key(device): ports for device, ports in found.items() if ports}
+
+
 def action_device_locations():
     p2p, _ = optional_active('p2p')
     locations, _ = optional_active('locations')
-    ok(**device_locations.resolve_locations(p2p, locations))
+    ok(shut_ports=shut_ports(), **device_locations.resolve_locations(p2p, locations))
 
 
 def action_location_template():

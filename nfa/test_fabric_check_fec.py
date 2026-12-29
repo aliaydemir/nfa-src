@@ -59,7 +59,7 @@ class PortLinkParserTests(unittest.TestCase):
 
     def test_sidecar_ports_map_carries_fec_and_autoneg(self):
         source = (SCRIPT_DIR / "lldp-validate.py").read_text(encoding="utf-8")
-        self.assertIn("for key in ('speed', 'mtu', 'fec', 'autoneg'):", source)
+        self.assertIn("for key in ('speed', 'mtu', 'fec', 'autoneg', 'shut_by'):", source)
 
 
 class FabricCheckFecTests(unittest.TestCase):

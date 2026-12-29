@@ -34,6 +34,7 @@ try:
         disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        parse_shut_ports,
         managed_addresses,
         parse_topology_file,
         port_key,
@@ -49,6 +50,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        parse_shut_ports,
         managed_addresses,
         parse_topology_file,
         port_key,
@@ -238,14 +240,17 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
         port_speed = _parse_port_metric_section(content, 'PORT_SPEED')
         port_mtu = _parse_port_metric_section(content, 'PORT_MTU')
         port_link = _parse_port_link_section(content)
+        port_shut = parse_shut_ports(content)
         port_attrs = {}
-        for port_name in set(port_speed) | set(port_mtu) | set(port_link):
+        for port_name in set(port_speed) | set(port_mtu) | set(port_link) | (set(port_shut) & set(port_status)):
             attrs = {}
             if port_name in port_speed:
                 attrs['speed'] = port_speed[port_name]
             if port_name in port_mtu:
                 attrs['mtu'] = port_mtu[port_name]
             attrs.update(port_link.get(port_name, {}))
+            if port_name in port_shut:
+                attrs['shut_by'] = port_shut[port_name]
             port_attrs[port_name] = attrs
 
     return neighbors, port_status, port_attrs
@@ -312,7 +317,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     rollback-capable wiring report transaction.
 
     The additive top-level ``ports`` map carries per-port oper/speed/mtu
-    (plus best-effort fec/autoneg from carrier-up ethtool queries) for every
+    (plus best-effort fec/autoneg from carrier-up ethtool queries, and why the
+    switch itself holds a port down) for every
     collected physical port (link-consistency analysis needs attributes for
     both ends of a link, including ports without a chosen neighbor).
     Existing ``neighbors`` consumers are unaffected.
@@ -361,7 +367,7 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             entry = {}
             if local_port in status_map:
                 entry['oper'] = status_map[local_port]
-            for key in ('speed', 'mtu', 'fec', 'autoneg'):
+            for key in ('speed', 'mtu', 'fec', 'autoneg', 'shut_by'):
                 value = (attrs_map.get(local_port) or {}).get(key)
                 if value is not None:
                     entry[key] = value

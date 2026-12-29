@@ -890,6 +890,14 @@ execute_commands_optimized() {
             fi
         done | sort -V
         echo '===PORT_STATUS_END==='
+
+        # Ports the switch holds down itself, with its own words for why:
+        # bpduguard, linkflap, portsecurity ...
+        echo ''
+        echo '===PORT_SHUT_START==='
+        ip -o link show 2>/dev/null | sed -n \
+            's/^[0-9]*: \([^:@]*\)[:@].* protodown on .*protodown_reason <\([^>]*\)>.*/\1 \2/p'
+        echo '===PORT_SHUT_END==='
         
         # Port speed. Use the same physical-interface selection as the status
         # section so host/HGX NICs do not become speed=N/A merely because their

@@ -1879,7 +1879,7 @@ void main() {
             // A port and what its own device says of it: the two ends of a bad cable often disagree.
             const port = (end) => {
                 const cell = el('td', null, shown(end?.port) || '?'), status = shown(end?.status);
-                const about = [shown(end?.speed), status].filter(Boolean).join(' · ');
+                const about = [shown(end?.speed), status, M.shutText(end?.shut)].filter(Boolean).join(' · ');
                 if (about) cell.appendChild(el('small', /^down$/i.test(status) ? { class: 'down' } : null, about));
                 return cell;
             };

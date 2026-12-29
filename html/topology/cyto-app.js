@@ -145,6 +145,8 @@ function convertToCytoscapeFormat(data, model, problems) {
                 tgtDevice: tgtDevice,
                 srcPortStatus: src.status,
                 tgtPortStatus: tgt.status,
+                srcPortShut: src.shut,
+                tgtPortShut: tgt.shut,
                 srcPortSpeed: src.speed || 'N/A',
                 tgtPortSpeed: tgt.speed || 'N/A',
                 color: LINK_COLORS[state],
@@ -811,10 +813,11 @@ function edgeTooltip(data) {
     const status = tooltipLine('Status:', data.state === 'nolldp' ? 'No LLDP on an up port' : TopologyMapTools.STATE[data.state], color);
     status.append(' \u00a0 ', el('span', 'label', 'BW:'), ' ' + linkSpeed(data));
     const content = [heading, end(data.srcDevice, data.srcIfName), el('p', '', '↕'), end(data.tgtDevice, data.tgtIfName), status];
-    [[data.srcDevice, data.srcIfName, data.srcPortStatus], [data.tgtDevice, data.tgtIfName, data.tgtPortStatus]].forEach(([device, port, state]) => {
+    [[data.srcDevice, data.srcIfName, data.srcPortStatus, data.srcPortShut],
+        [data.tgtDevice, data.tgtIfName, data.tgtPortStatus, data.tgtPortShut]].forEach(([device, port, state, shut]) => {
         const node = topologyModel.nodes.get(device);
         if (node && node.unreachable) content.push(el('p', 'unreachable', device + ' was not read in the last scan'));
-        else if (String(state).toUpperCase() === 'DOWN') content.push(el('p', 'unreachable', device + ' ' + (port || '') + ' is down'));
+        else if (String(state).toUpperCase() === 'DOWN') content.push(el('p', 'unreachable', device + ' ' + (port || '') + TopologyMapTools.downText(shut)));
     });
     return content;
 }
@@ -1663,7 +1666,8 @@ function renderDetails() {
             
             if (portStatus === 'DOWN') {
                 portStateClass = 'status-missing';  // Red for DOWN
-                portStateText = '✗ DOWN';
+                const shut = TopologyMapTools.shutText(isSource ? edgeData.srcPortShut : edgeData.tgtPortShut);
+                portStateText = '✗ DOWN' + (shut ? ' · ' + shut : '');
             } else if (portStatus === 'UNKNOWN' || portStatus === 'N/A') {
                 portStateClass = '';  // No color for unknown/N/A
             } else if (portStatus === 'UP') {

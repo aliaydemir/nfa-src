@@ -476,7 +476,7 @@ class BgpProfileDropdownTest(unittest.TestCase):
 
     NAMES = ["VxLAN_UNDERLAY_LEAF", "POD_VxLAN_UNDERLAY_LEAF", "MGMT_VxLAN_UNDERLAY_SPINE",
              "POD_LAB_UNDERLAY_LEAF", "my_underlay_x", "OVERLAY_LEAF", "POD_OVERLAY_LEAF",
-             "DEFAULT_PROFILE_LEAF"]
+             "DEFAULT_PROFILE_LEAF", "65001"]
 
     def test_every_underlay_profile_is_left_out_of_the_dropdown_only(self):
         with tempfile.TemporaryDirectory() as tmp:

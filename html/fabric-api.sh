@@ -4673,9 +4673,10 @@ try:
     config = filled(yaml.load(bgp_stream) or {})
 
     bgp_profiles = config.get('bgp_profiles', {})
-    # Filtered name list for dropdowns (exclude names containing UNDERLAY)
-    profiles = [{'name': name} for name in sorted(bgp_profiles.keys())
-                if 'UNDERLAY' not in str(name).upper()]
+    # Filtered name list for dropdowns (exclude names containing UNDERLAY;
+    # YAML reads a name of digits as a number, which no form can use)
+    profiles = [{'name': name} for name in sorted(name for name in bgp_profiles if isinstance(name, str))
+                if 'UNDERLAY' not in name.upper()]
 
     print(json.dumps({
         'success': True,

@@ -27,6 +27,21 @@ CREATED_PATTERN = re.compile(
 COLLECTION_OUTCOME_STATUSES = {"current", "unavailable", "failed"}
 
 
+def optics_left_out(release: str) -> str:
+    """Why monitor.sh read no module of a switch, and no PFC/ECN counters."""
+    return (f"not read on Cumulus Linux {release}: reading a module can crash switchd there "
+            "(NVIDIA issue 4683602, fixed in 5.11.5). Setup > Run NFA > Collection options can switch it on")
+
+
+def hosts_by_reason(reasons: Dict[str, str]):
+    """[("leaf-01, leaf-02 and 94 more", reason)]: one reason of many switches is told once."""
+    groups: Dict[str, list] = {}
+    for host in sorted(reasons):
+        groups.setdefault(reasons[host], []).append(host)
+    return [(", ".join(hosts) if len(hosts) <= 6 else f"{', '.join(hosts[:6])} and {len(hosts) - 6} more", reason)
+            for reason, hosts in groups.items()]
+
+
 def _nonnegative_environment_number(name: str, default: float) -> float:
     try:
         value = float(os.environ.get(name, str(default)))

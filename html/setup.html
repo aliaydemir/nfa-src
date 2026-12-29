@@ -439,6 +439,8 @@
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-fabric-scan" style="width:15px;height:15px;accent-color:#76b900;"> Skip fabric scan</label>
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-skip-alerts" style="width:15px;height:15px;accent-color:#76b900;"> Skip alerts</label>
                         </div>
+                        <label class="key-lbl" style="margin-top:12px;">Cumulus Linux 5.11.0 to 5.11.4 &mdash; reading a module can crash <code>switchd</code> there (NVIDIA issue 4683602, fixed in 5.11.5), so NFA leaves optics and PFC/ECN out on these switches:</label>
+                        <label style="display:flex;align-items:center;gap:6px;color:#ffb74d;font-size:13px;cursor:pointer;"><input type="checkbox" id="co-read-optics-5-11" style="width:15px;height:15px;accent-color:#f44336;"> Read them there all the same</label>
                         <div class="note danger-note" id="co-core-warn" style="display:none; margin:10px 0 0;">
                             Skipping <strong>LLDP check</strong> or <strong>monitor</strong> stops refreshing the Fabric, LLDP and Analysis pages &mdash; the whole dashboard goes stale until re-enabled. These are maintenance switches, not steady-state modes.
                         </div>
@@ -1109,7 +1111,7 @@ function initDirtyGuards() {
      'co-skip-optical', 'co-skip-l1', 'co-skip-duplicate', 'co-skip-evpn-mh',
      'co-skip-pfc-ecn', 'co-skip-config-drift', 'co-skip-routes',
      'co-skip-fabric-check', 'co-skip-predictive', 'co-skip-assets', 'co-skip-lldp', 'co-skip-monitor',
-     'co-skip-fabric-scan', 'co-skip-alerts',
+     'co-skip-fabric-scan', 'co-skip-alerts', 'co-read-optics-5-11',
      'tfw-skip-models', 'tfw-policy', 'tfw-max-parallel', 'tfw-min-interval',
      'tfw-ssh-timeout'].forEach(function (id) {
         const el = document.getElementById(id);
@@ -3079,7 +3081,8 @@ const COLLECTION_SKIP_IDS = {
     skip_lldp: 'co-skip-lldp',
     skip_monitor: 'co-skip-monitor',
     skip_fabric_scan: 'co-skip-fabric-scan',
-    skip_alerts: 'co-skip-alerts'
+    skip_alerts: 'co-skip-alerts',
+    read_optics_on_5_11: 'co-read-optics-5-11'
 };
 function updateCoreSkipWarning() {
     const warn = document.getElementById('co-core-warn');

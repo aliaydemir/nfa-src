@@ -153,6 +153,18 @@ test('an older refresh cannot replace a newer result or its error', async () => 
     assert.match(view.banner(), /unavailable/);
 });
 
+test('switches whose modules are not read for their release are named with the reason', async () => {
+    const left_out = { 'leaf-11': 'not read on 5.11.2: reason', 'leaf-12': 'not read on 5.11.2: reason', 'leaf-13': 'not read on 5.11.3: reason' };
+    let view = await page({ ...inventory, left_out });
+    assert.match(view.banner(), /Modules of 2 \(leaf-11, leaf-12\) are not read on 5\.11\.2: reason\. Modules of 1 \(leaf-13\) are not read on 5\.11\.3: reason\./);
+    assert.equal(view.text('total-modules'), '5');
+    view.context.nfaScopeTransceivers(new Set(['leaf1']));
+    assert.doesNotMatch(view.banner(), /Modules of/);
+    view = await page({ modules: [], left_out });
+    assert.equal(view.text('total-modules'), '—');
+    assert.match(view.element('module-table').innerHTML, /Optical data unavailable/);
+});
+
 test('network failure and malformed inventory cannot leave healthy cards or a working export', async () => {
     const view = await page(inventory);
     for (const fetch of [

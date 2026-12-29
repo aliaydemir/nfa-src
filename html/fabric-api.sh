@@ -14311,7 +14311,7 @@ if policy == 'ai-readonly':
     if policy_dir not in sys.path:
         sys.path.insert(0, policy_dir)
     try:
-        from ai_command_policy import validate_ai_readonly_command
+        from ai_command_policy import leave_modules_alone, validate_ai_readonly_command
         command_allowed, policy_error = validate_ai_readonly_command(command)
     except Exception:
         command_allowed, policy_error = False, 'Ask-AI command policy is unavailable'
@@ -15223,6 +15223,8 @@ try:
     if re.match(r'(?:sudo\s+)?(?:journalctl|systemctl)\b', command) and '--no-pager' not in command:
         command = re.sub(r'\b(journalctl|systemctl)\b', r'\1 --no-pager', command, count=1)
     execution_command = command
+    if policy == 'ai-readonly':
+        execution_command = leave_modules_alone(command, nfa_conf.get('READ_OPTICS_ON_5_11'))
     if scoped_cleanup_kind == 'kill':
         # Avoid pkill matching the short-lived remote shell that contains the
         # literal requested path. `[/]tmp/...` matches the worker marker but
@@ -15380,8 +15382,6 @@ if pack not in PACKS:
     print(json.dumps({'success': False, 'error': 'Unknown audit pack'}))
     exit()
 
-command = build_compound(pack)
-
 # Validate device name (must be a valid hostname pattern)
 if (
     not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}', device)
@@ -15440,6 +15440,7 @@ def read_nfa_conf():
     return conf
 
 nfa_conf = read_nfa_conf()
+command = build_compound(pack, nfa_conf.get('READ_OPTICS_ON_5_11'))
 ansible_dir = nfa_conf.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 nfa_user = nfa_conf.get('NFA_USER', os.environ.get('USER', 'root'))
 

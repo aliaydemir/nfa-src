@@ -38,7 +38,9 @@ import analysis_sidecar
 from collection_freshness import (
     asset_snapshot_is_authoritative,
     asset_snapshot_is_valid,
+    hosts_by_reason,
     is_current_collection,
+    optics_left_out,
     read_asset_snapshot,
 )
 import export_artifacts
@@ -69,6 +71,7 @@ INVENTORY_STATUS_RE = re.compile(
     r"^__NFA_PFC_ECN_INVENTORY_STATUS__:(OK|EMPTY|ERROR):([0-9]+)$",
     re.IGNORECASE,
 )
+NOT_READ_RE = re.compile(r"^__NFA_PFC_ECN_NOT_READ__:([0-9A-Za-z.]+)$", re.MULTILINE)
 INVENTORY_COUNT_RE = re.compile(
     r"^__NFA_PFC_ECN_INVENTORY_COUNT__:([0-9]+)$"
 )
@@ -1314,11 +1317,11 @@ def render_report(
         )
     partial_banner = ""
     if coverage_failures and not collection_unavailable:
-        failure_text = "; ".join(
-            f"{host}: {coverage_failures[host]}" for host in failure_hosts[:6]
-        )
-        if len(failure_hosts) > 6:
-            failure_text += " (+%d more)" % (len(failure_hosts) - 6)
+        groups = hosts_by_reason(coverage_failures)
+        failure_text = "; ".join(f"{hosts}: {reason}" for hosts, reason in groups[:6])
+        if len(groups) > 6:
+            left = set(coverage_failures.values()) - {reason for _hosts, reason in groups[:6]}
+            failure_text += " (+%d more)" % sum(reason in left for reason in coverage_failures.values())
         partial_banner = (
             '<div class="notice">Partial PFC/ECN collection. '
             + html.escape(failure_text)
@@ -2144,6 +2147,10 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         except OSError as exc:
             coverage_failures[hostname] = f"snapshot read failed: {exc}"
             print(f"Could not read {raw_file}: {exc}", file=sys.stderr)
+            continue
+        left_out = NOT_READ_RE.search(raw_content)
+        if left_out:
+            coverage_failures[hostname] = optics_left_out(left_out.group(1))
             continue
         inventory_valid, inventory_error = validate_inventory_contract(
             raw_content, parsed_ports

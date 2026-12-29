@@ -86,6 +86,11 @@ class SetupApiContractTests(unittest.TestCase):
         self.assertEqual(conf["SKIP_PREDICTIVE"], "true")
         self.assertTrue(request("set-collection-options", **fields, skip_predictive=False)["success"])
         self.assertFalse(request("get-collection-options")["skip_predictive"])
+        # Optics on Cumulus Linux 5.11.0 to 5.11.4: off, and a page from before keeps what is set
+        self.assertFalse(request("get-collection-options")["read_optics_on_5_11"])
+        self.assertTrue(request("set-collection-options", **fields, read_optics_on_5_11=True)["success"])
+        self.assertTrue(request("set-collection-options", **fields)["success"])
+        self.assertTrue(request("get-collection-options")["read_optics_on_5_11"])
 
     def test_transceiver_actions_and_ranges(self):
         self.assertIn("if action == 'get-transceiver-fw':", self.source)
@@ -101,7 +106,7 @@ class SetupApiContractTests(unittest.TestCase):
 
     def test_new_skip_keys_ride_backup_bundles(self):
         prefs = self.source.split("NFA_PREF_KEYS = (", 1)[1].split(")", 1)[0]
-        for key in SKIP_KEYS:
+        for key in (*SKIP_KEYS, "READ_OPTICS_ON_5_11"):
             self.assertIn(f"'{key}'", prefs)
 
 
@@ -115,7 +120,7 @@ class SetupHtmlContractTests(unittest.TestCase):
             "co-skip-optical", "co-skip-l1", "co-skip-duplicate",
             "co-skip-evpn-mh", "co-skip-pfc-ecn", "co-skip-assets",
             "co-skip-predictive", "co-skip-lldp", "co-skip-monitor", "co-skip-fabric-scan",
-            "co-skip-alerts", "save-collect-btn", "co-status", "co-core-warn",
+            "co-skip-alerts", "co-read-optics-5-11", "save-collect-btn", "co-status", "co-core-warn",
         ):
             self.assertIn(f'id="{element_id}"', self.source)
         self.assertIn("async function loadCollectionOptions()", self.source)

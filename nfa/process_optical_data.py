@@ -28,6 +28,7 @@ from collection_freshness import (
     asset_snapshot_is_valid,
     is_current_collection,
     mark_html_collection_unavailable,
+    optics_left_out,
     read_asset_snapshot,
 )
 
@@ -38,7 +39,7 @@ NO_TRANSCEIVER_DATA_RE = re.compile(
 OPTICAL_COLLECTION_ERROR_RE = re.compile(
     r'^__NFA_COLLECTION_ERROR__:'
     r'(?P<reason>OPTICAL_LINK_INVENTORY|OPTICAL_BUDGET|OPTICAL_TIMEOUT|'
-    r'OPTICAL_TOOL_UNAVAILABLE)'
+    r'OPTICAL_TOOL_UNAVAILABLE|OPTICAL_RELEASE)'
     r'(?::(?P<interface>[A-Za-z0-9_.:-]+))?$',
     re.MULTILINE,
 )
@@ -161,6 +162,8 @@ def describe_optical_collection_failure(reason, interface=None):
         return 'Capture is older than the last sample or dated in the future. Previous faults retained.'
     if reason == 'OPTICAL_PENDING_PORT':
         return f'{interface} has an unresolved optical fault and no confirmed optical reading'
+    if reason == 'OPTICAL_RELEASE':
+        return 'Optics are ' + optics_left_out(interface)
     if reason == 'OPTICAL_LINK_INVENTORY':
         return 'Physical interface inventory was unavailable'
     if reason == 'OPTICAL_BUDGET':

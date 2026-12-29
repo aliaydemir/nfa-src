@@ -3,14 +3,18 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "html"))
+HTML = ROOT / "html"
+sys.path.insert(0, str(HTML))
 
-from ai_command_policy import validate_ai_readonly_command  # noqa: E402
+import ai_audit_packs  # noqa: E402
+from ai_command_policy import leave_modules_alone, validate_ai_readonly_command  # noqa: E402
 
 
 class ReadOnlyPolicyTest(unittest.TestCase):
@@ -93,6 +97,44 @@ class ReadOnlyPolicyTest(unittest.TestCase):
         # The reboot reason and history are read, not done.
         self.assert_allowed("nv show system reboot reason")
         self.assert_allowed("nv show system")
+
+
+class ModulesTests(unittest.TestCase):
+    """The hourly analysis read modules where that can crash switchd (5.11.0 to 5.11.4)."""
+
+    def on(self, release, command):
+        with tempfile.TemporaryDirectory() as folder:
+            described = Path(folder) / "lsb-release"
+            described.write_text(f'DISTRIB_ID="Cumulus Linux"\nDISTRIB_RELEASE={release}\n')
+            tools = "".join(f"{name}() {{ echo ran {name} $*; }}\n" for name in ("sudo", "nv"))
+            return subprocess.run(["bash", "-c", tools + command.replace("/etc/lsb-release", str(described))],
+                                  capture_output=True, text=True, timeout=20, check=True).stdout
+
+    def test_the_ai_does_not_read_a_module_on_the_releases_that_crash(self):
+        for command in ("sudo l1-show swp7", "nv show platform transceiver", "nv show interface swp7 transceiver",
+                        "nv show interface swp7 counters", "sudo ethtool -m swp7"):
+            guarded = leave_modules_alone(command)
+            for release, left_out in (("5.11.0", True), ('"5.11.4"', True), ("5.11.3.0042", True), ("5.10.1", False),
+                                      ("5.11.5", False), ("5.11.40", False), ("5.19.0", False)):
+                with self.subTest(command=command, release=release):
+                    self.assertEqual(self.on(release, guarded).startswith("ran "), not left_out)
+                    self.assertTrue(self.on(release, leave_modules_alone(command, "true")).startswith("ran "))
+
+    def test_other_questions_are_as_they_were(self):
+        for command in ("nv show interface", "nv show interface swp7 link", "sudo ethtool swp7", "sudo smonctl"):
+            self.assertEqual(leave_modules_alone(command), command)
+
+    def test_a_pack_goes_on_behind_what_is_left_out(self):
+        told = self.on("5.11.2", ai_audit_packs.build_compound("optical"))
+        self.assertIn("===SECTION transceivers===\nnot read: ", told)
+        self.assertIn("===SECTION interfaces===\nran nv show interface\n", told)
+        self.assertNotIn("ran nv show platform transceiver", told)
+        self.assertIn("ran nv show platform transceiver", self.on("5.11.2", ai_audit_packs.build_compound("optical", "true")))
+
+    def test_the_server_puts_it_in_front_of_both_kinds_of_questions(self):
+        api = (HTML / "fabric-api.sh").read_text(encoding="utf-8")
+        self.assertIn("execution_command = leave_modules_alone(command, nfa_conf.get('READ_OPTICS_ON_5_11'))", api)
+        self.assertIn("command = build_compound(pack, nfa_conf.get('READ_OPTICS_ON_5_11'))", api)
 
 
 if __name__ == "__main__":

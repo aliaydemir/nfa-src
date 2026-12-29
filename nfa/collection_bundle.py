@@ -68,7 +68,7 @@ ISOLATED_SECTION_ERROR_PATTERNS = {
     "OPTICAL_DATA": (
         re.compile(rb"^OPTICAL_LINK_INVENTORY$"),
         re.compile(
-            rb"^OPTICAL_(?:BUDGET|TIMEOUT|TOOL_UNAVAILABLE):"
+            rb"^OPTICAL_(?:BUDGET|TIMEOUT|TOOL_UNAVAILABLE|RELEASE):"
             rb"[A-Za-z0-9_.:-]+$"
         ),
     ),

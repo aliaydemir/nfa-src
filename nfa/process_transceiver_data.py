@@ -18,6 +18,7 @@ import tempfile
 from datetime import datetime, timezone
 
 import export_artifacts
+from collection_freshness import optics_left_out
 from parse_devices import get_all_devices, load_devices_yaml
 
 try:
@@ -248,6 +249,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
     all_modules = []
     missing = set(inventory if inventory is not None else collection_outcomes)
     parse_failed = []
+    left_out = {}      # {switch: why monitor.sh read no module there}
     skipped_hosts = []
 
     for filename in sorted(os.listdir(optical_dir)):
@@ -266,6 +268,10 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         if vendor_info is None:
             parse_failed.append(hostname)
             continue
+        with open(optical_path, encoding='utf-8', errors='replace') as f:
+            release = re.search(r'^__NFA_COLLECTION_ERROR__:OPTICAL_RELEASE:(\S+)$', f.read(400), re.M)
+        if release:
+            left_out[hostname] = optics_left_out(release.group(1))
         fw_info, cable_byte130_info, fw_status, fw_detail = parse_transceiver_fw(transceiver_path)
         host_outcome = collection_outcomes.get(hostname)
         if not isinstance(host_outcome, dict):
@@ -370,6 +376,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
         'modules': all_modules,
         'parse_failed': parse_failed,
         'missing_optical': sorted(missing),
+        'left_out': left_out,
         'summary': {
             'total_modules': len(physical_modules),
             'total_ports': len(all_modules),
@@ -416,7 +423,7 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
     ]
     export_artifacts.write_export(
         output_dir, 'transceiver', export_rows, result['summary'],
-        'partial' if missing or parse_failed else None,
+        'partial' if missing or parse_failed or left_out else None,
         subdir=None, basename='transceiver-export')
 
     print(f"Transceiver inventory: {len(physical_modules)} modules on "

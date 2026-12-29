@@ -102,6 +102,13 @@ SKIP_MODEL_PATTERN=$(printf '%s' "$TRANSCEIVER_FW_SKIP_MODELS" | tr -cs '[:alnum
 SKIP_MODEL_PATTERN=${SKIP_MODEL_PATTERN#,}
 SKIP_MODEL_PATTERN=${SKIP_MODEL_PATTERN%,}
 
+# Cumulus Linux 5.11.0 to 5.11.4: reading a module can crash switchd (NVIDIA
+# issue 4683602). READ_OPTICS_ON_5_11=true reads them there all the same.
+case "${READ_OPTICS_ON_5_11:-false}" in
+    [Tt]rue|TRUE|1|[Yy]es|YES|[Yy]|[Oo]n|ON) READ_OPTICS_ON_5_11=true ;;
+    *) READ_OPTICS_ON_5_11=false ;;
+esac
+
 SSH_OPTS=(-o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR)
 MAX_PARALLEL="${TRANSCEIVER_FW_MAX_PARALLEL:-10}"
 case "$MAX_PARALLEL" in
@@ -192,10 +199,13 @@ collect_fw() {
     # without writing, and the last good collection must survive. The success
     # and skip branches below overwrite $outfile explicitly.
 
-    output=$(timeout "$TRANSCEIVER_FW_SSH_TIMEOUT" ssh "${SSH_OPTS[@]}" -q "$user@$device" bash -s -- "$SKIP_MODEL_PATTERN" "$TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY" "$known_model" <<'REMOTE_SCRIPT' 2>/dev/null
+    # ssh joins its words with blanks: an empty one would not arrive, and the
+    # next would take its place.
+    output=$(timeout "$TRANSCEIVER_FW_SSH_TIMEOUT" ssh "${SSH_OPTS[@]}" -q "$user@$device" bash -s -- "$SKIP_MODEL_PATTERN" "$TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY" "${known_model:-unknown}" "$READ_OPTICS_ON_5_11" <<'REMOTE_SCRIPT' 2>/dev/null
         skip_model_pattern=${1:-2010,2201,2210}
         unknown_model_policy=${2:-skip}
         known_model=${3:-}
+        read_optics_on_5_11=${4:-false}
 
         is_unknown_model() {
             local model=$1
@@ -270,6 +280,12 @@ collect_fw() {
         }
 
         model=$(get_model)
+        release=$(sed -n 's/^DISTRIB_RELEASE=//p' /etc/lsb-release 2>/dev/null | tr -d '"' | head -n 1)
+        case "$read_optics_on_5_11 $release" in
+            "false 5.11."[0-4]|"false 5.11."[0-4].*)
+                echo "__NFA_SKIPPED_MODEL__|on Cumulus Linux $release (NVIDIA issue 4683602)"
+                exit 0 ;;
+        esac
         if matches_skip_model "$model"; then
             echo "__NFA_SKIPPED_MODEL__|$model"
             exit 0

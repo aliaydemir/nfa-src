@@ -156,7 +156,7 @@ CLOCK_START = 1000
 
 
 @functools.lru_cache(maxsize=None)
-def remote_script(scope, budget=120, port_timeout=5):
+def remote_script(scope, budget=120, port_timeout=5, read_optics_on_5_11="false"):
     """Return the remote script as the local shell would hand it to ssh."""
     source = MONITOR.read_text(encoding="utf-8")
     start = source.index(
@@ -191,6 +191,7 @@ def remote_script(scope, budget=120, port_timeout=5):
                 'SKIP_DUPLICATE="false"',
                 'SKIP_EVPN_MH="false"',
                 'SKIP_PFC_ECN="false"',
+                f'READ_OPTICS_ON_5_11="{read_optics_on_5_11}"',
                 'ssh_umbrella_timeout="300"',
                 'PFC_ECN_COLLECTION_BUDGET_SECONDS="60"',
                 'PFC_ECN_PORT_TIMEOUT_SECONDS="5"',

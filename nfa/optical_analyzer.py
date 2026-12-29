@@ -19,6 +19,7 @@ import tempfile
 
 import analysis_sidecar
 from analysis_state import read_input
+from collection_freshness import hosts_by_reason
 from report_time import local_time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Any, Optional
@@ -3182,16 +3183,13 @@ class OpticalAnalyzer:
 
         coverage_warning_html = ''
         if missing_hosts:
-            coverage_rows = []
-            for hostname in missing_hosts:
-                reasons = coverage_failures.get(hostname) or [
-                    'No current optical collection was published'
-                ]
-                rendered_reasons = '; '.join(str(reason) for reason in reasons)
-                coverage_rows.append(
-                    '<li><strong>' + html.escape(str(hostname)) + '</strong>: '
-                    + html.escape(rendered_reasons) + '</li>'
-                )
+            coverage_rows = [
+                '<li><strong>' + html.escape(hosts) + '</strong>: ' + html.escape(reason) + '</li>'
+                for hosts, reason in hosts_by_reason({
+                    str(hostname): '; '.join(str(reason) for reason in coverage_failures.get(hostname) or [
+                        'No current optical collection was published'])
+                    for hostname in missing_hosts})
+            ]
             # The table comes below: hundreds of planned switches pushed it off the page
             if len(coverage_rows) > 10:
                 coverage_rows[10:] = [f'<li>and {len(coverage_rows) - 10} more</li>']

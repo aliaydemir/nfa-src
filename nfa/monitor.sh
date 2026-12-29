@@ -203,6 +203,7 @@ SKIP_L1="${SKIP_L1:-false}"
 SKIP_DUPLICATE="${SKIP_DUPLICATE:-false}"
 SKIP_EVPN_MH="${SKIP_EVPN_MH:-false}"
 SKIP_PFC_ECN="${SKIP_PFC_ECN:-false}"
+READ_OPTICS_ON_5_11="${READ_OPTICS_ON_5_11:-false}"
 # Local-only analyzers (no remote collection of their own).
 SKIP_CONFIG_DRIFT="${SKIP_CONFIG_DRIFT:-false}"
 SKIP_ROUTES="${SKIP_ROUTES:-false}"
@@ -233,6 +234,7 @@ apply_monitor_tuning() {
     SKIP_DUPLICATE="$(normalize_bool "${SKIP_DUPLICATE:-false}")"
     SKIP_EVPN_MH="$(normalize_bool "${SKIP_EVPN_MH:-false}")"
     SKIP_PFC_ECN="$(normalize_bool "${SKIP_PFC_ECN:-false}")"
+    READ_OPTICS_ON_5_11="$(normalize_bool "${READ_OPTICS_ON_5_11:-false}")"
     SKIP_CONFIG_DRIFT="$(normalize_bool "${SKIP_CONFIG_DRIFT:-false}")"
     SKIP_ROUTES="$(normalize_bool "${SKIP_ROUTES:-false}")"
     SKIP_FABRIC_CHECK="$(normalize_bool "${SKIP_FABRIC_CHECK:-false}")"
@@ -3098,6 +3100,7 @@ EOF
         SKIP_DUPLICATE="'"$SKIP_DUPLICATE"'"
         SKIP_EVPN_MH="'"$SKIP_EVPN_MH"'"
         SKIP_PFC_ECN="'"$SKIP_PFC_ECN"'"
+        READ_OPTICS_ON_5_11="'"$READ_OPTICS_ON_5_11"'"
         PFC_ECN_COLLECTION_BUDGET_SECONDS="'"$PFC_ECN_COLLECTION_BUDGET_SECONDS"'"
         PFC_ECN_PORT_TIMEOUT_SECONDS="'"$PFC_ECN_PORT_TIMEOUT_SECONDS"'"
         PFC_ECN_MAX_PARALLEL="'"$PFC_ECN_MAX_PARALLEL"'"
@@ -3117,6 +3120,15 @@ EOF
             timeout -k 2s "${MONITOR_COMMAND_TIMEOUT_SECONDS}s" "$@"
         }
         _nfa_net_class_root=/sys/class/net
+
+        # To read a module can crash switchd on Cumulus Linux 5.11.0 to 5.11.4
+        # (NVIDIA issue 4683602, fixed in 5.11.5). NVUE reads it as well when it
+        # is asked for the PFC/ECN counters of a port.
+        _nfa_no_optics=$(sed -n "s/^DISTRIB_RELEASE=//p" /etc/lsb-release 2>/dev/null | tr -d "\"" | head -n 1)
+        case "$READ_OPTICS_ON_5_11 $_nfa_no_optics" in
+            "false 5.11."[0-4]|"false 5.11."[0-4].*) ;;
+            *) _nfa_no_optics="" ;;
+        esac
 
         # Take shared snapshots once.  Several reports consume the same
         # underlying state; re-running these commands was both slower and
@@ -3895,7 +3907,9 @@ EOF
         echo "===OPTICAL_DATA_START==="
         if _nfa_scope_selected optical; then
         if [ "$SKIP_OPTICAL" != "true" ]; then
-            if [ "$_nfa_link_status" -ne 0 ]; then
+            if [ -n "$_nfa_no_optics" ]; then
+                echo "__NFA_COLLECTION_ERROR__:OPTICAL_RELEASE:${_nfa_no_optics}"
+            elif [ "$_nfa_link_status" -ne 0 ]; then
                 echo "__NFA_COLLECTION_ERROR__:OPTICAL_LINK_INVENTORY"
             else
                 _optical_deadline=$(($(date +%s) + OPTICAL_COLLECTION_BUDGET_SECONDS))
@@ -4162,7 +4176,9 @@ EOF
         # =====================================================================
         echo "===PFC_ECN_DATA_START==="
         if _nfa_scope_selected pfc-ecn; then
-        if [ "$SKIP_PFC_ECN" != "true" ]; then
+        if [ "$SKIP_PFC_ECN" != "true" ] && [ -n "$_nfa_no_optics" ]; then
+            echo "__NFA_PFC_ECN_NOT_READ__:${_nfa_no_optics}"
+        elif [ "$SKIP_PFC_ECN" != "true" ]; then
         _pfc_ecn_collection_utc=$(date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || true)
         echo "__NFA_PFC_ECN_COLLECTION_UTC__:${_pfc_ecn_collection_utc:-UNKNOWN}"
         _pfc_ecn_inventory=$(cat "$_nfa_snapshot_dir/pfc-interfaces")

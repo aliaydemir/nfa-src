@@ -23,6 +23,7 @@ from optical_analyzer import OpticalAnalyzer
 
 HOSTS = [f"plan-leaf-{number:03}" for number in range(1, 401)]
 FAILURES = {host: "asset status UNREACHABLE" for host in HOSTS}
+EACH_ITS_OWN = {host: f"no answer after {number} s" for number, host in enumerate(HOSTS)}
 
 
 class NoticesStayShortTests(unittest.TestCase):
@@ -45,15 +46,17 @@ class NoticesStayShortTests(unittest.TestCase):
         self.check(page, '<div class="coverage-banner">Partial collection: ', 6, "(+394 more)")
 
     def test_pfc_ecn(self):
-        page = process_pfc_ecn_data.render_report([], expected_hosts=401, current_hosts=1, coverage_failures=FAILURES)
-        self.check(page, '<div class="notice">Partial PFC/ECN collection. ', 6, "(+394 more)")
+        for failures, rest in ((FAILURES, "and 394 more: asset status"), (EACH_ITS_OWN, "(+394 more)")):
+            page = process_pfc_ecn_data.render_report([], expected_hosts=401, current_hosts=1, coverage_failures=failures)
+            self.check(page, '<div class="notice">Partial PFC/ECN collection. ', 6, rest)
 
     def test_optical(self):
-        analyzer = OpticalAnalyzer(str(self.root), load_history=False)
-        analyzer.coverage_missing_hosts, analyzer.coverage_failures = HOSTS, {host: [why] for host, why in FAILURES.items()}
-        analyzer.export_optical_data_for_web(str(self.root / "optical.html"))
-        page = (self.root / "optical.html").read_text(encoding="utf-8")
-        self.check(page, '<p>Other monitoring categories remain current.', 10, "and 390 more")
+        for failures, named, rest in ((FAILURES, 6, "and 394 more"), (EACH_ITS_OWN, 10, "and 390 more")):
+            analyzer = OpticalAnalyzer(str(self.root), load_history=False)
+            analyzer.coverage_missing_hosts, analyzer.coverage_failures = HOSTS, {host: [why] for host, why in failures.items()}
+            analyzer.export_optical_data_for_web(str(self.root / "optical.html"))
+            page = (self.root / "optical.html").read_text(encoding="utf-8")
+            self.check(page, '<p>Other monitoring categories remain current.', named, rest)
 
     def test_logs(self):
         analyzer = process_log_data.LogAnalyzer(str(self.root))

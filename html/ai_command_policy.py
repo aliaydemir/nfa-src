@@ -325,4 +325,25 @@ def validate_ai_readonly_command(command: str) -> Tuple[bool, str]:
     return _result(True)
 
 
-__all__ = ["validate_ai_readonly_command"]
+# What reads an optical module: NVUE does it for the counters of a port too.
+_READS_A_MODULE = re.compile(r"\bl1-show\b|\bnvt\b|\btransceiver\b|\bethtool\b.*\s(?:-m|--module-info)\b|"
+                             r"\bnv show interface \S+ (?:counters|qos|pluggable)\b")
+
+
+def leave_modules_alone(command: str, read_anyway: object = "") -> str:
+    """*command* for the shell of a switch, left out where reading a module can stop it.
+
+    On Cumulus Linux 5.11.0 to 5.11.4 that can crash switchd (NVIDIA issue
+    4683602, fixed in 5.11.5). Whoever types a command decides alone; the AI
+    looks every hour by itself. *read_anyway* is READ_OPTICS_ON_5_11.
+    """
+    if (str(read_anyway or "").strip().lower() in ("true", "1", "yes", "y", "on")
+            or not _READS_A_MODULE.search(command)):
+        return command
+    return ("case \"$(sed -n s/^DISTRIB_RELEASE=//p /etc/lsb-release 2>/dev/null | tr -d '\"')\" in "
+            "5.11.[0-4]|5.11.[0-4].*) echo 'not read: a look at a module can crash switchd on this release "
+            "(NVIDIA issue 4683602, fixed in 5.11.5)';; "
+            f"*) {command};; esac")
+
+
+__all__ = ["leave_modules_alone", "validate_ai_readonly_command"]

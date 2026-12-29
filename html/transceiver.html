@@ -361,7 +361,7 @@
 
 <script>
     let allModules = [];
-    let inventoryRows = [], opticalFailures = [], opticalMissing = [];
+    let inventoryRows = [], opticalFailures = [], opticalMissing = [], opticalLeftOut = {};
     let summary = {};
     let sortField = 'device';
     let sortAsc = true;
@@ -458,6 +458,7 @@
         summary = summarizeModules(allModules);
         summary.parseFailed = opticalFailures.filter(included);
         summary.missing = opticalMissing.filter(included);
+        summary.leftOut = Object.keys(opticalLeftOut).filter(included);
         mixedFwModels = summary.mixed_fw_models || [];
         fwByModel = summary.fw_versions || {};
         updateSummary();
@@ -483,6 +484,7 @@
             inventoryRows = data.modules;
             opticalFailures = Array.isArray(data.parse_failed) ? data.parse_failed : [];
             opticalMissing = Array.isArray(data.missing_optical) ? data.missing_optical : [];
+            opticalLeftOut = data.left_out || {};
             inventoryUpdated = data.last_update;
             inventoryLoaded = true;
 
@@ -561,11 +563,14 @@
                     : ' (these modules have no firmware data).'));
         }
 
-        const optical = (summary.parseFailed?.length || 0) + (summary.missing?.length || 0);
+        const optical = withoutModules();
         if (optical) {
             const describe = names => names.length + ' (' + esc(names.slice(0, 5).join(', '))
                 + (names.length > 5 ? ', …' : '') + ')';
             const details = [];
+            for (const reason of new Set(summary.leftOut.map(name => opticalLeftOut[name]))) {
+                details.push('Modules of ' + describe(summary.leftOut.filter(name => opticalLeftOut[name] === reason)) + ' are ' + esc(reason));
+            }
             if (summary.parseFailed.length) details.push('Unreadable files on ' + describe(summary.parseFailed));
             if (summary.missing.length) details.push('Missing files on ' + describe(summary.missing));
             parts.push('<strong>Incomplete optical inventory.</strong> ' + details.join('. ') + '.');
@@ -586,8 +591,13 @@
         showBanner(kind, '<span>' + msg + '</span>' + badges.join(' '));
     }
 
+    // Switches that have no module in the inventory although nobody knows that they have none
+    function withoutModules() {
+        return (summary.parseFailed?.length || 0) + (summary.missing?.length || 0) + (summary.leftOut?.length || 0);
+    }
+
     function updateSummary() {
-        if (!summary.total_modules && (summary.parseFailed?.length || summary.missing?.length)) {
+        if (!summary.total_modules && withoutModules()) {
             for (const id of ['total-modules', 'total-ports', 'unique-models', 'devices-count', 'mixed-fw']) {
                 document.getElementById(id).textContent = '—';
             }
@@ -720,7 +730,7 @@
 
         if (filtered.length === 0) {
             const hasData = allModules.length > 0;
-            if (!hasData && (summary.parseFailed?.length || summary.missing?.length)) {
+            if (!hasData && withoutModules()) {
                 tbody.innerHTML = '<tr><td colspan="9"><div class="no-data"><h3>Optical data unavailable</h3><p>Check the optical collection and retry.</p></div></td></tr>';
                 return;
             }
@@ -829,7 +839,7 @@
             case 'failed':
                 return `<span class="badge badge-red" title="${esc(detail || 'failed')}">failed</span>`;
             case 'skipped_model':
-                return `<span class="badge badge-gray" title="Skipped due to model: ${esc(detail || 'unknown')}">skipped (${esc(detail || 'model')})</span>`;
+                return `<span class="badge badge-gray" title="Skipped: ${esc(detail || 'unknown model')}">skipped (${esc(detail || 'model')})</span>`;
             case 'skipped_unknown':
                 return '<span class="badge badge-gray" title="Skipped: unknown model">skipped (unknown)</span>';
             case 'no_data':

@@ -65,10 +65,11 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 - **Ubuntu Server** 22.04+ (tested on 22.04, 24.04 and 26.04) — Python 3.9+ required
 - **NVIDIA Cumulus Linux 5.x switches** reachable through their management IPs.
   Two of its releases do not take the questions of NFA well, by NVIDIA's release notes:
-  - **5.11.0 to 5.11.4:** reading the optical modules (`ethtool -m`), which NFA does in
-    every scan, can crash `switchd` (issue 4683602, fixed in 5.11.5). Update these switches
-    first, or set `SKIP_OPTICAL=true` and `SKIP_PFC_ECN=true` before the first scan: NVUE
-    reads the modules as well when it is asked for the PFC/ECN counters
+  - **5.11.0 to 5.11.4:** reading the optical modules (`ethtool -m`) can crash `switchd`
+    (issue 4683602, fixed in 5.11.5). NFA leaves the optics of these switches out, and the
+    PFC/ECN counters, for which NVUE reads the modules as well; the two reports say so.
+    `READ_OPTICS_ON_5_11=true`, also under **Setup → Run NFA → Collection options**, reads
+    them all the same
   - **5.19.0:** an `l1-show` that is ended early can leave memory behind (issue 5499127).
     NFA ends it after 20 seconds. Where the PHY columns of the BER page read `N/A` for
     that reason, raise `MONITOR_COMMAND_TIMEOUT_SECONDS` or set `SKIP_L1=true`
@@ -3154,6 +3155,11 @@ recent successful full-run web baseline.
 **Skip optical:** `nfa -s`, `monitor.sh -s`, and `SKIP_OPTICAL=true` skip the
 periodic `ethtool -m` DOM collection and optical report refresh. They do not
 control transceiver firmware collection.
+
+**Cumulus Linux 5.11.0 to 5.11.4:** optics, PFC/ECN counters and the firmware of
+the modules are not read on switches with these releases, because reading a
+module can crash `switchd` there. `READ_OPTICS_ON_5_11=true` reads them (see
+[Requirements](#requirements-non-docker-install)).
 
 Transceiver firmware collection is a separate admin-only, on-demand `mlxlink`
 scan from the **Transceiver** page. It is rate-limited to 30 minutes by

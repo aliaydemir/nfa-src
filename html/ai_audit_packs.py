@@ -19,10 +19,10 @@ import sys
 from typing import Any, Dict, List, Tuple
 
 try:
-    from ai_command_policy import validate_ai_readonly_command
+    from ai_command_policy import leave_modules_alone, validate_ai_readonly_command
 except ImportError:  # imported outside WEB_ROOT (tests, CLI)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from ai_command_policy import validate_ai_readonly_command
+    from ai_command_policy import leave_modules_alone, validate_ai_readonly_command
 
 
 PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
@@ -87,7 +87,7 @@ for _pack, _entries in PACKS.items():
         )
 
 
-def build_compound(pack: str) -> str:
+def build_compound(pack: str, read_optics_on_5_11: object = "") -> str:
     """Compose the one-session compound command with self-labelling sentinels.
 
     Sections are chained with ';' so one failing command never hides the
@@ -101,7 +101,7 @@ def build_compound(pack: str) -> str:
     for name, command in entries:
         parts.append(
             'echo "===SECTION %s==="; %s; echo "===RC %s $?==="'
-            % (name, command, name)
+            % (name, leave_modules_alone(command, read_optics_on_5_11), name)
         )
     return "; ".join(parts)
 

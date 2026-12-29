@@ -12,16 +12,16 @@ END = "__NFA_PLATFORM_ENVIRONMENT_END__"
 SOURCE = "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_ENVIRONMENT:"
 BAD_STATES = {"bad", "failed", "failure", "fault", "critical", "error"}
 ABSENT_STATES = {"absent", "not-present", "not_present"}
-ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage|leakage)\s+(.+?)\s*$", re.I)
-# Cumulus Linux 5.6 to 5.8: "[PSU] PSU1          ok"
-OLD_ROW = re.compile(r"^\s*\[(psu|led|fan)\]\s+(\S+)\s+(.+?)\s*$", re.I)
+ROW = re.compile(r"^\s*(\S+)\s+(psu|ps_r_policy|led|fan|temperature|voltage|leakage)\s+(\S.*?)\s*$", re.I)
+# Cumulus Linux 5.6 to 5.8: "[PSU] PSU1          ok", "[SENSOR] TEMP1  ok"
+OLD_ROW = re.compile(r"^\s*\[(psu|led|fan|sensor)\]\s+(\S+)\s+(\S.*?)\s*$", re.I)
 
 
 def environment_row(line):
-    """(name, kind, state) of a line of ``nv show platform environment``, or None."""
+    """(name, kind, state) of a line of ``nv show platform environment``, or None without a state."""
     match = OLD_ROW.match(line)     # first: "[LED] FAN  ok" has the shape of a ROW, too
     if match:
-        return match[2], match[1], match[3]
+        return match[2], "temperature" if match[1].lower() == "sensor" else match[1], match[3]
     match = ROW.match(line)
     return match.groups() if match else None
 
@@ -254,26 +254,34 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
 
 
 # NFA's own limits know the CPU and the ASIC only. "high" is above the maximum
-# of that sensor; at "critical" a switch turns itself off after a minute.
-# "alert" is a leak of the coolant.
+# of that sensor; at "critical" a switch turns itself off after a minute. A leak
+# of the coolant is "leak" or "alert", by the release, and "bad" to smonctl.
 SENSOR_ALARMS = {("temperature", "high"): "WARNING", ("temperature", "critical"): "CRITICAL",
-                 ("leakage", "alert"): "CRITICAL"}
+                 ("leakage", "alert"): "CRITICAL", ("leakage", "leak"): "CRITICAL",
+                 ("leakage", "bad"): "CRITICAL"}
+SENSOR_GOOD = {"ok", "good", "normal", "low"}
 
 
 def parse_sensor_alarms(content):
-    """The temperature and leakage sensors that the switch itself calls out of range."""
-    result = {"sensors": [], "issues": [], "grade": None, "complete": False, "summary": "Sensors OK"}
+    """The temperature and leakage sensors that the switch itself calls out of range.
+
+    ``unread`` are the sensors that the switch lists and cannot read ("bad",
+    "absent"): they are no alarm, and do not end one either.
+    """
+    result = {"sensors": [], "unread": [], "issues": [], "grade": None, "complete": False,
+              "summary": "Sensors OK"}
     block, closed, _ = content.partition(START)[2].partition(END)
     for line in block.splitlines():
         found = environment_row(line)
         if not found or found[1].lower() not in ("temperature", "leakage"):
             continue
         name, kind, state = found[0], found[1].lower(), found[2].split()[0].lower()
-        result["sensors"].append({"name": name, "state": state})
         severity = SENSOR_ALARMS.get((kind, state))
+        result["sensors" if severity or state in SENSOR_GOOD else "unread"].append(
+            {"name": name, "state": state})
         if severity:
             result["issues"].append({"kind": "sensor", "name": name, "severity": severity,
-                                     "message": f"{name}: {state}" + (" (leak)" if kind == "leakage" else "")})
+                                     "message": f"{name}: {state}" + (" (leak)" if kind == "leakage" and state != "leak" else "")})
     source_ok = re.findall(r"^" + re.escape(SOURCE) + r"(\S+)\s*$", block, re.M) == ["OK"]
     result["complete"] = bool(closed) and source_ok and bool(result["sensors"])
     if result["issues"]:

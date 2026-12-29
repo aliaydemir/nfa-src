@@ -1000,8 +1000,9 @@ class NFAAlerts:
         # complete one, until they turn out not to exist any more.
         waiting = {' '.join(part) for part in
                    failed - failing - (observed if evidence['complete'] else set())}
+        unread = {f"{kind} {row['name']}" for kind, _ in row_keys for row in evidence.get('unread', ())}
         gone = self._parts_gone(
-            device, alert_type, waiting, waiting if evidence['complete'] else ())
+            device, alert_type, waiting, waiting - unread if evidence['complete'] else ())
         failed = {part for part in failed if ' '.join(part) not in gone}
         if grade not in ('EXCELLENT', 'WARNING', 'CRITICAL'):
             # Missing/unknown readings cannot clear an existing fault. After

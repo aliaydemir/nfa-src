@@ -175,8 +175,12 @@ class PowerPipelineTests(unittest.TestCase):
         self.assertEqual(self.efficiency(lost), (92.0, (500.0, 460.0)))
         self.assertEqual(self.efficiency(supply('1', '60.00', '54.00', '250.00 W', gap='')), (90.0, (60.0, 54.0)))
         self.assertEqual(self.efficiency(supply('1(L)', '1.00', '0.95', '3.00 kW', ('AC', 'DC')).replace('1.00 W', '1.00 kW').replace('0.95 W', '0.95 kW')), (95.0, (1000.0, 950.0)))
-        # At 6 % of its rating a supply loses a quarter, and nothing is wrong.
-        self.assertEqual(self.efficiency(supply('1', '46.00', '35.00', '564.00 W')), (None, (46.0, 35.0)))
+        # At 6 % of its rating a supply loses a quarter, and nothing is wrong: shown, not judged.
+        self.assertEqual(self.efficiency(supply('1', '46.00', '35.00', '564.00 W')), (76.08695652173914, (46.0, 35.0)))
+        self.assertIsNone(hardware.parse_psu_efficiency_from_hardware_file('leaf04', judged=True))
+        # One that takes power and delivers none does not make the load of the other a light one.
+        self.assertEqual(self.efficiency(supply('1', '400.00', '368.00') + supply('2', '100.00', '0.00')), (73.6, (500.0, 368.0)))
+        self.assertEqual(hardware.parse_psu_efficiency_from_hardware_file('leaf04', judged=True), 73.6)
 
     def test_supplies_without_labels(self):
         # An SN2700, as lm-sensors prints it. It was "Unknown" for good.
@@ -200,7 +204,7 @@ pin:         10.00 W
 pout1:       1.00 W
 '''
         self.assertEqual(self.efficiency(sensors.format('200.00', '184.00')), (92.0, (400.0, 368.0)))
-        self.assertEqual(self.efficiency(sensors.format('46.25', '34.50')), (None, (92.5, 69.0)))
+        self.assertEqual(self.efficiency(sensors.format('46.25', '34.50')), (74.5945945945946, (92.5, 69.0)))
         others = ''.join(line for line in SENSORS.splitlines(True) if not line.startswith('PSU-'))
         self.raw.write_text(others + '\n' + sensors.format('46.25', '34.50') + section('PSU1 psu ok\nPSU2 psu ok\nFAN1/1 fan ok\nPSU1/FAN fan ok\nPSU2/FAN fan ok'))
         self.assertEqual(hardware.calculate_device_health_grade('leaf04', {}), 'EXCELLENT')
@@ -215,7 +219,11 @@ pout1:       1.00 W
         for old, new, grade, summary in (
                 ('near-CPU   temperature  ok', 'near-CPU temperature high', 'WARNING', 'Board-Sensor-near-CPU: high'),
                 ('near-CPU   temperature  ok', 'near-CPU temperature critical', 'CRITICAL', 'Board-Sensor-near-CPU: critical'),
-                ('leakage   normal', 'leakage alert', 'CRITICAL', 'Leakage1: alert (leak)')):
+                ('leakage   normal', 'leakage alert', 'CRITICAL', 'Leakage1: alert (leak)'),
+                ('leakage   normal', 'leakage leak', 'CRITICAL', 'Leakage1: leak'),
+                ('leakage   normal', 'leakage bad', 'CRITICAL', 'Leakage1: bad (leak)'),
+                # Cumulus Linux 5.6 to 5.8
+                ('Leakage1   leakage   normal', '[SENSOR] TEMP1      high   ', 'WARNING', 'TEMP1: high')):
             with self.subTest(summary=summary):
                 alarmed = section(table.replace(old, new))
                 self.assertEqual({key: parse_sensor_alarms(alarmed)[key] for key in ('grade', 'summary', 'complete')},
@@ -225,18 +233,39 @@ pout1:       1.00 W
                 # The supplies are not to blame.
                 self.assertEqual(parse_platform_environment(alarmed)['issues'], [])
 
+    def test_a_row_without_a_state_is_no_row(self):
+        # One such row on one switch ended the report of all switches.
+        for row in ('Board-Sensor-near-CPU   temperature      ', 'Leakage1   leakage   ', 'FAN1/1   fan    ',
+                    '[SENSOR] TEMP1       ', '[FAN] Fan1       ', '[PSU] PSU1       ', '[LED] Fan        '):
+            with self.subTest(row=row):
+                table = section(HEALTHY + row + '\n')
+                self.assertEqual(parse_sensor_alarms(table)['issues'], [])
+                self.raw.write_text(SENSORS + table)
+                self.assertIn(hardware.calculate_device_health_grade('leaf04', {}), ('EXCELLENT', 'UNKNOWN'))
+
     def test_a_sensor_alarm_is_sent_once_and_taken_back(self):
         checker = check_alerts.NFAAlerts(self.root)
-        def look(state):
-            self.raw.write_text(SENSORS + section(HEALTHY + f'Leakage1   leakage   {state}\n'))
+        seen = []
+        def look(kind, state):
+            self.raw.write_text(SENSORS + section(HEALTHY + f'Sensor1   {kind}   {state}\n'))
+            os.utime(self.raw, (1000 * len(seen), 1000 * len(seen)))    # another collection
+            seen.append(state)
             checker.check_hardware_alerts('leaf04')
         sent = []
         keep = lambda title, message, severity, *_rest: sent.append((title, message, severity)) or True
+        recovered = [('Switch Sensor Critical', 'CRITICAL'), ('Switch Sensors Recovered', 'RECOVERED')]
         with mock.patch.object(checker, 'send_notification', side_effect=keep):
-            for state in ('normal', 'alert', 'alert', 'normal'):
-                look(state)
-        self.assertEqual([(title, severity) for title, _message, severity in sent if 'Sensor' in title],
-                         [('Switch Sensor Critical', 'CRITICAL'), ('Switch Sensors Recovered', 'RECOVERED')], sent)
+            for kind, alarm, good, unread in (('leakage', 'alert', 'normal', 'unknown'), ('temperature', 'critical', 'ok', 'bad')):
+                with self.subTest(kind=kind):
+                    sent.clear()
+                    for state in (good, alarm, alarm):
+                        look(kind, state)
+                    # A sensor that cannot be read any more is not good again.
+                    for _ in range(5):
+                        look(kind, unread)
+                    self.assertEqual([(title, severity) for title, _message, severity in sent if 'Sensor' in title], recovered[:1], sent)
+                    look(kind, good)
+                    self.assertEqual([(title, severity) for title, _message, severity in sent if 'Sensor' in title], recovered, sent)
 
     def test_physical_missing_power_status_is_unknown_but_vx_remains_healthy(self):
         self.raw.write_text(SENSORS)

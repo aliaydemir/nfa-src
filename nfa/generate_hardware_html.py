@@ -362,8 +362,8 @@ def psu_power(content):
     ]
 
 
-def parse_psu_efficiency_from_hardware_file(device_name):
-    """Parse PSU efficiency from raw hardware file"""
+def parse_psu_efficiency_from_hardware_file(device_name, judged=False):
+    """Parse PSU efficiency from raw hardware file; ``judged``: None where it says nothing"""
     
     hardware_file = f"monitor-results/hardware-data/{device_name}_hardware.txt"
     
@@ -378,8 +378,9 @@ def parse_psu_efficiency_from_hardware_file(device_name):
         total_psu_in = sum(supply[0] for supply in supplies)
         total_psu_out = sum(supply[1] for supply in supplies)
         if total_psu_in > 0 and total_psu_out > 0:
-            rated = [supply[2] for supply in supplies]
-            if all(rated) and total_psu_out < PSU_LIGHT_LOAD * sum(rated):
+            # What a supply that delivers nothing could deliver makes no light load.
+            rated = [supply[2] for supply in supplies if supply[1] > 0]
+            if judged and all(rated) and total_psu_out < PSU_LIGHT_LOAD * sum(rated):
                 return None
             efficiency = (total_psu_out / total_psu_in) * 100.0
             # A value above 100% is invalid telemetry, not an excellent PSU.
@@ -1161,7 +1162,7 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
         required_telemetry_missing = True
     
     # PSU Efficiency grade
-    psu_efficiency = parse_psu_efficiency_from_hardware_file(device_name)
+    psu_efficiency = parse_psu_efficiency_from_hardware_file(device_name, judged=True)
     # Not every supply measures its power, and under a light load it says
     # nothing. Their state, above, is what a healthy switch has to report.
     psu_grade = grade_low_is_bad(psu_efficiency, "psu_efficiency_percent")
@@ -1642,6 +1643,7 @@ def generate_hardware_html(collection_unavailable=False):
         # PSU Efficiency 
         psu_efficiency_parsed = parse_psu_efficiency_from_hardware_file(device_name)
         psu_efficiency = psu_efficiency_parsed if psu_efficiency_parsed is not None else 0.0
+        psu_efficiency_judged = parse_psu_efficiency_from_hardware_file(device_name, judged=True)
         
         fan_health = device_info['fan_health']
         fan_details = fan_health['fans']
@@ -1692,7 +1694,7 @@ def generate_hardware_html(collection_unavailable=False):
         mem_g = grade_memory(memory_usage if isinstance(memory_usage, (int, float)) else None)
         load_g = grade_load_per_core(cpu_load if isinstance(cpu_load, (int, float)) else None, cpu_cores)
         fan_g = fan_status if fan_status in ("EXCELLENT", "GOOD", "WARNING", "CRITICAL") else None
-        psu_g = grade_psu(psu_efficiency, psu_efficiency_parsed)
+        psu_g = grade_psu(psu_efficiency, psu_efficiency_judged)
 
         def dot_for(g, title=None):
             title_attr = html.escape(title or str(g).title(), quote=True)
@@ -1783,9 +1785,9 @@ def generate_hardware_html(collection_unavailable=False):
         else:
             cpu_load_str = "N/A"
         psu_efficiency_str = (
-            f"{psu_efficiency:.1f}%" if psu_efficiency_parsed is not None else
-            '<span title="Not judged below 20% of the rated load">&mdash;</span>'
-            if psu_in_w is not None else absent_metric
+            absent_metric if psu_efficiency_parsed is None else
+            f"{psu_efficiency:.1f}%" if psu_efficiency_judged is not None else
+            f'<span title="Not judged below 20% of the rated load">{psu_efficiency:.1f}%</span>'
         )
 
         device_details[str(device_name)] = {

@@ -217,9 +217,11 @@ is now in the group `www-data`, and a shell that was open before is not.
   warning/critical thresholds.
 - **hardware health**: cpu/asic temperatures, memory usage, fan speeds, psu
   efficiency, plus explicit Unknown coverage for unreachable/uncollected devices.
-  A fan that the switch itself calls `ok` is not judged by its limits. The
-  efficiency is judged where a supply reports it and delivers at least a fifth
-  of its rating
+  A fan that the switch itself calls `ok` is critical only when it runs more
+  than 30 % outside its limits, the most a switch tolerates. The efficiency is
+  judged where a supply reports it and delivers at least a fifth of its rating.
+  Temperature sensors that the switch calls `high` are a warning, `critical`
+  ones and a leak of the coolant are critical
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
@@ -3713,7 +3715,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 [DOCKER.md](DOCKER.md#behind-a-company-proxy).
 
 ### alert types:
-- **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical` or a coolant sensor in `alert`
+- **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, excessive link flaps, optical health, and BER
 - **system**: normalized 5-minute CPU load per core
 - **topology**: LLDP validation mismatches

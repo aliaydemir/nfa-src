@@ -5318,6 +5318,10 @@ def _provider_request_once(
         detail = _provider_error_detail(body)
         if detail:
             error.msg = f"{error.msg or ''}: {detail}".lstrip(': ')
+        # Gemini names the pause in its answer ("retryDelay": "34.07s"), not in a header.
+        delay = re.search(r'"retryDelay"\s*:\s*"(\d+)', body)
+        if delay and not error.headers.get('Retry-After'):
+            error.headers['Retry-After'] = str(int(delay[1]) + 1)
         raise
     # urllib's timeout is per socket operation, so a slow-dripping provider
     # could hold the worker far past the deadline. Read the body in bounded

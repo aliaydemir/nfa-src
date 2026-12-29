@@ -6,13 +6,17 @@ analysis sends two large prompts in a row: with an account that counts tokens a
 minute the second one was refused every time.
 """
 
+import io
+import json
 import sys
 import time
 import unittest
 import urllib.error
+import urllib.request
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -69,6 +73,37 @@ class RetryAfterTests(unittest.TestCase):
 
     def test_one_repetition_only(self):
         self.assertEqual(self.ask("1", refusals=5), (None, [1], ["primary"] * 2))
+
+
+class GeminiPauseTests(unittest.TestCase):
+    """Google names the pause in the answer, the other providers in a header."""
+
+    def refusal(self, body, headers=()):
+        ns = load_symbols("_provider_request_once", "DEFAULT_LLM_MAX_OUTPUT_TOKENS", "_build_gemini_payload", "_provider_error_detail",
+                          "_is_context_window_error", "_output_cap")
+        ns.update({"AI_PROVIDER": "gemini", "AI_API_KEY": "key", "AI_MODEL": "stand-in", "redact_secrets": str,
+                   "prepare_outbound_messages": lambda messages, provider=None: messages})
+        message = Message()
+        for name, value in headers:
+            message[name] = value
+
+        def refuse(request, timeout=None):
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", message, io.BytesIO(json.dumps(body).encode()))
+
+        with mock.patch.object(urllib.request, "urlopen", side_effect=refuse):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                ns["_provider_request_once"]([{"role": "user", "content": "question"}], "stand-in", 30, 100)
+        return caught.exception.headers.get("Retry-After")
+
+    def test_the_pause_is_read_from_the_answer(self):
+        quota = {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []}
+        for delay, expected in (("34s", "35"), ("34.074824224s", "35"), ("0.2s", "1")):
+            with self.subTest(delay=delay):
+                info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}
+                body = {"error": {"code": 429, "message": "You exceeded your current quota", "details": [quota, info]}}
+                self.assertEqual(self.refusal(body), expected)
+                self.assertEqual(self.refusal(body, [("Retry-After", "7")]), "7")
+        self.assertIsNone(self.refusal({"error": {"code": 429, "message": "You exceeded your current quota", "details": [quota]}}))
 
 
 class ProviderAddressTests(unittest.TestCase):

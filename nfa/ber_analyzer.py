@@ -1349,8 +1349,13 @@ class BERAnalyzer:
         grades = []
         reasons = []
 
+        counters_static = getattr(self, '_last_delta_details', {}).get(
+            port_name, {}
+        ).get('counters_static', False)
+        # A link that went down after its errors gives none any more: the port
+        # is idle, and graded again when the link is back in the same sample.
         low_sample_with_errors = (
-            sample_status == 'insufficient_traffic'
+            sample_status == 'insufficient_traffic' and not counters_static
             and (
                 stats.get('delta_rx_errors', 0)
                 + stats.get('delta_tx_errors', 0)
@@ -1422,9 +1427,6 @@ class BERAnalyzer:
         # still moved since the previous collection.
         error_delta = (stats.get('delta_rx_errors', 0)
                        + stats.get('delta_tx_errors', 0))
-        counters_static = getattr(self, '_last_delta_details', {}).get(
-            port_name, {}
-        ).get('counters_static', False)
         link_active = (
             sample_status == 'analyzed'
             or (not counters_static

@@ -111,6 +111,15 @@ class KeptGradeTests(AlertSiteTestCase):
         events = json.loads((self.results / "events/ber.json").read_text())["events"]
         self.assertEqual([event["kind"] for event in events], ["link-errors", "link-errors-ended"])
 
+    def test_a_port_that_gave_errors_and_went_down_is_idle(self):
+        self.scan(0, 0)
+        self.scan(10, 5000)
+        self.assertEqual(self.scan(20, 5100, 15)[0], "CRITICAL")
+        for minute in (30, 40):
+            self.assertEqual(self.scan(minute, 5100, 15), ("UNKNOWN", "idle", None))
+        self.assertEqual(self.scan(50, 5200, 15)[0], "CRITICAL")
+        self.assertEqual(self.scan(60, 9_999_999, 15)[0], "WARNING")
+
     def test_errors_without_a_good_frame_are_not_covered_by_the_last_grade(self):
         self.scan(0, 0)
         self.assertEqual(self.scan(10, 1200)[0], "EXCELLENT")

@@ -144,6 +144,15 @@ def extract_source(name: str) -> str:
     raise AssertionError(f"{name} not found in provision-api.sh")
 
 
+def answers(run):
+    """An ssh_sweep that asks ``run`` for the answer of each switch."""
+    def ssh_sweep(targets, command):
+        for key, target in targets.items():
+            result = run(["ssh", target, command])
+            yield key, result.returncode, result.stdout, result.stderr
+    return ssh_sweep
+
+
 def heredoc_bodies(text: str, tag: str) -> list[str]:
     """Every `<<'TAG' ... TAG` payload, in source order."""
     opener = f"<<'{tag}'\n"

@@ -20,7 +20,7 @@ from unittest import mock
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import yaml
-from nfa.test_dhcp_multi_pool import ApiFixture, Emitted, ROOT, extract_source
+from nfa.test_dhcp_multi_pool import ApiFixture, Emitted, ROOT, answers, extract_source
 
 
 def binding(ip='2001:db8::10', hostname='leaf-v6', **extra):
@@ -739,6 +739,7 @@ class DiscoveryTests(ApiFixture):
                 raise OSError('blocked')
             yield object()
 
+        self.api['ssh_sweep'] = answers(fake_run)
         with mock.patch('subprocess.run', side_effect=fake_run), \
                 mock.patch('socket.create_connection', side_effect=fake_connection), \
                 mock.patch('socket.if_nametoindex', return_value=7):

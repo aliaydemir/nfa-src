@@ -309,9 +309,6 @@ class ProvisionDiscoveryTests(ProvisionFixture):
                 return subprocess.CompletedProcess(command, 1, "", "")
             if command[:2] == ["ip", "neigh"]:
                 return subprocess.CompletedProcess(command, 0, "", "")
-            if "ssh" in command:
-                return subprocess.CompletedProcess(
-                    command, 255, "", "connection timed out")
             raise AssertionError(command)
 
         @contextlib.contextmanager
@@ -319,6 +316,8 @@ class ProvisionDiscoveryTests(ProvisionFixture):
             raise OSError("blocked")
             yield  # pragma: no cover
 
+        self.api["ssh_sweep"] = lambda targets, command: (
+            (ip, 255, "", "connection timed out") for ip in targets)
         with mock.patch("subprocess.run", side_effect=fake_run), \
                 mock.patch("socket.create_connection", side_effect=closed_port):
             return self.api["run_subnet_scan"](apply_post_provision=False), commands
@@ -343,7 +342,7 @@ class ProvisionDiscoveryTests(ProvisionFixture):
             ("", ""),
         )
         # Nothing but the mocked probes ran.
-        self.assertTrue(all(command[0] in ("ping", "ip", "sudo")
+        self.assertTrue(all(command[0] in ("ping", "ip")
                             for command in commands), commands)
 
 

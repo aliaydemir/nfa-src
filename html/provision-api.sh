@@ -2859,6 +2859,45 @@ def action_ping_scan():
     
     result_json({"success": True, "entries": entries, "scan_type": "ping"})
 
+# Runs as NFA_USER: one command on many switches, twenty at a time.
+SSH_SWEEP = """
+import json, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+targets, command, timeout = json.load(sys.stdin)
+def ask(key):
+    try:
+        r = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
+                            '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+                            '-o', 'LogLevel=ERROR', targets[key], command],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        return key, r.returncode, r.stdout, r.stderr
+    except Exception:
+        return key, None, '', ''
+with ThreadPoolExecutor(max_workers=20) as executor:
+    for answer in as_completed([executor.submit(ask, key) for key in targets]):
+        print(json.dumps(answer.result()), flush=True)
+"""
+
+
+def ssh_sweep(targets, command, timeout=10):
+    """Run one command on many switches: yields (key, returncode, stdout, stderr) as they answer.
+
+    One sudo session for all of them. sudo writes every call with its whole
+    command into the login log of the server: with a call per switch, a fabric
+    of 570 switches filled it with 200 MB a day.
+    """
+    with subprocess.Popen(['sudo', '-u', NFA_USER, 'bash', '-c', 'exec python3 -I -c "$0"', SSH_SWEEP],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as child:
+        try:
+            with child.stdin:
+                json.dump([targets, command, timeout], child.stdin)
+        except BrokenPipeError:
+            pass
+        for line in child.stdout:
+            yield json.loads(line)
+
+
 def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None):
     """Full subnet discovery: ping all IPs in range, ARP for MACs, SSH probe for classification,
     post-provision actions (sw-base, ztp disable, hostname set) for newly provisioned devices.
@@ -3062,93 +3101,83 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     ]
 
     # Step 3: SSH probe candidates for classification + per-action state.
-    def ssh_probe(ip):
-        """Try SSH with key auth using the device's configured SSH user
-        (runs as NFA_USER to use correct SSH keys).
-        Returns: probe dict with device_type, serial, and post-provision state."""
+    def probe_target(ip):
+        """SSH with key auth, as the device's configured SSH user."""
         binding = binding_by_ip.get(ip)
         probe_host = (binding.get('hostname', '') if binding else '') or devices_yaml.get(ip, '')
-        probe_user = resolve_scan_ssh_user(ip=ip, hostname=probe_host)
-        try:
-            r = subprocess.run(
-                ['sudo', '-u', NFA_USER, 'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
-                 '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
-                 '-o', 'LogLevel=ERROR', f'{probe_user}@{ip}',
-                 "echo NFA_OK; "
-                 "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
-                 "printf 'NFA_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
-                 f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
-                 # A switch provisioned by LLDPq carries /etc/lldpq-* markers
-                 # instead. They count as completed, so the first Scan after
-                 # moving to NFA is not a rollout across the whole fabric.
-                 f"{{ test -f {LEGACY_BASE_MARKER} || test -f /etc/lldpq-base-config.sha256 "
-                 f"|| test -f /etc/lldpq-base-deployed; }} "
-                 "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
-                 f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
-                 # Not "ztp -s": it prints this word too, and leaves an empty
-                 # folder in the /tmp of the switch each time it is asked.
-                 f"if test -f {ZTP_STATE_FILE}; then "
-                 f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled; then "
-                 "case $(systemctl is-enabled ztp.service 2>/dev/null) in "
-                 "disabled) echo NFA_ZTP_DISABLED=1;; "
-                 # Switched on again and at work: "ztp -d" would stop it. ztp
-                 # notes its process there and looks for it in the same way.
-                 "enabled) if test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" = ztp; "
-                 "then echo NFA_ZTP_DISABLED=unknown; else echo NFA_ZTP_DISABLED=0; fi;; "
-                 "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
-                 "else echo NFA_ZTP_DISABLED=unknown; fi; "
-                 "elif test -f /etc/lldpq-ztp-disabled; then echo NFA_ZTP_DISABLED=1; "
-                 "else echo NFA_ZTP_DISABLED=0; fi; "
-                 "printf 'NFA_HOSTNAME=%s\\n' \"$(hostname)\""],
-                capture_output=True, text=True, timeout=10
-            )
-            if r.returncode == 0 and 'NFA_OK' in r.stdout:
-                values = {}
-                for line in r.stdout.splitlines():
-                    if '=' in line:
-                        key, value = line.split('=', 1)
-                        values[key.strip()] = value.strip()
-                serial = values.get('NFA_SERIAL', '')
-                if not serial or serial.lower() in ('', 'na', 'n/a', 'not specified', 'none'):
-                    serial = ''
-                base_hash = values.get('NFA_BASE_HASH', '')
-                bad_hash = bool((base_hash or values.get('NFA_BASE_FILE') == '1')
-                                and not re.fullmatch(r'[0-9a-fA-F]{64}', base_hash))
-                return {
-                    'ip': ip, 'device_type': 'provisioned', 'serial': serial,
-                    'ssh_seen': True,
-                    'management_mac': normalize_identity_mac(
-                        values.get('NFA_MGMT_MAC', '')
-                    ),
-                    'base_hash': '' if bad_hash else base_hash,
-                    'base_marker_invalid': bad_hash,
-                    'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
-                    # Modern installs also touch the aggregate marker. Never
-                    # let that compatibility file hide a damaged manifest.
-                    'legacy_base': not bad_hash and values.get('NFA_LEGACY_BASE') == '1',
-                    'ztp_disabled': values.get('NFA_ZTP_DISABLED') == '1',
-                    'actual_hostname': values.get('NFA_HOSTNAME', ''),
-                }
-            stderr = r.stderr.lower()
-            if 'permission denied' in stderr:
-                return {'ip': ip, 'device_type': 'not_provisioned', 'serial': '', 'ssh_seen': True}
-            if 'connection refused' in stderr:
-                return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': True}
-            return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': False}
-        except subprocess.TimeoutExpired:
-            return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': False}
-        except Exception:
-            return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': False}
+        return f'{resolve_scan_ssh_user(ip=ip, hostname=probe_host)}@{ip}'
 
-    ssh_results = {}
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        futures = {executor.submit(ssh_probe, ip): ip for ip in probe_ips}
-        for future in as_completed(futures):
-            probe = future.result()
-            ssh_results[probe['ip']] = probe
-            # Per-completion: this sweep alone can exceed the stall window
-            if heartbeat:
-                heartbeat()
+    probe_command = (
+        "echo NFA_OK; "
+        "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
+        "printf 'NFA_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
+        f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
+        # A switch provisioned by LLDPq carries /etc/lldpq-* markers
+        # instead. They count as completed, so the first Scan after
+        # moving to NFA is not a rollout across the whole fabric.
+        f"{{ test -f {LEGACY_BASE_MARKER} || test -f /etc/lldpq-base-config.sha256 "
+        f"|| test -f /etc/lldpq-base-deployed; }} "
+        "&& echo NFA_LEGACY_BASE=1 || echo NFA_LEGACY_BASE=0; "
+        f"test ! -f {BASE_STATE_FILE} || echo NFA_BASE_FILE=1; "
+        # Not "ztp -s": it prints this word too, and leaves an empty
+        # folder in the /tmp of the switch each time it is asked.
+        f"if test -f {ZTP_STATE_FILE}; then "
+        f"if test \"$(cat {ZTP_STATE_FILE} 2>/dev/null)\" = disabled; then "
+        "case $(systemctl is-enabled ztp.service 2>/dev/null) in "
+        "disabled) echo NFA_ZTP_DISABLED=1;; "
+        # Switched on again and at work: "ztp -d" would stop it. ztp
+        # notes its process there and looks for it in the same way.
+        "enabled) if test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" = ztp; "
+        "then echo NFA_ZTP_DISABLED=unknown; else echo NFA_ZTP_DISABLED=0; fi;; "
+        "*) echo NFA_ZTP_DISABLED=unknown;; esac; "
+        "else echo NFA_ZTP_DISABLED=unknown; fi; "
+        "elif test -f /etc/lldpq-ztp-disabled; then echo NFA_ZTP_DISABLED=1; "
+        "else echo NFA_ZTP_DISABLED=0; fi; "
+        "printf 'NFA_HOSTNAME=%s\\n' \"$(hostname)\""
+    )
+
+    def read_probe(ip, returncode, stdout, stderr):
+        """Returns: probe dict with device_type, serial, and post-provision state."""
+        if returncode == 0 and 'NFA_OK' in stdout:
+            values = {}
+            for line in stdout.splitlines():
+                if '=' in line:
+                    key, value = line.split('=', 1)
+                    values[key.strip()] = value.strip()
+            serial = values.get('NFA_SERIAL', '')
+            if not serial or serial.lower() in ('', 'na', 'n/a', 'not specified', 'none'):
+                serial = ''
+            base_hash = values.get('NFA_BASE_HASH', '')
+            bad_hash = bool((base_hash or values.get('NFA_BASE_FILE') == '1')
+                            and not re.fullmatch(r'[0-9a-fA-F]{64}', base_hash))
+            return {
+                'ip': ip, 'device_type': 'provisioned', 'serial': serial,
+                'ssh_seen': True,
+                'management_mac': normalize_identity_mac(
+                    values.get('NFA_MGMT_MAC', '')
+                ),
+                'base_hash': '' if bad_hash else base_hash,
+                'base_marker_invalid': bad_hash,
+                'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
+                # Modern installs also touch the aggregate marker. Never
+                # let that compatibility file hide a damaged manifest.
+                'legacy_base': not bad_hash and values.get('NFA_LEGACY_BASE') == '1',
+                'ztp_disabled': values.get('NFA_ZTP_DISABLED') == '1',
+                'actual_hostname': values.get('NFA_HOSTNAME', ''),
+            }
+        stderr = stderr.lower()
+        if 'permission denied' in stderr:
+            return {'ip': ip, 'device_type': 'not_provisioned', 'serial': '', 'ssh_seen': True}
+        if 'connection refused' in stderr:
+            return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': True}
+        return {'ip': ip, 'device_type': 'other', 'serial': '', 'ssh_seen': False}
+
+    ssh_results = {ip: read_probe(ip, None, '', '') for ip in probe_ips}
+    for ip, *answer in ssh_sweep({ip: probe_target(ip) for ip in probe_ips}, probe_command):
+        ssh_results[ip] = read_probe(ip, *answer)
+        # Per-completion: this sweep alone can exceed the stall window
+        if heartbeat:
+            heartbeat()
 
     reachable_ips = [
         ip for ip in all_ips
@@ -7117,6 +7146,11 @@ def action_upgrade_precheck():
 def ensure_upgrade_jobs_dir():
     os.makedirs(UPGRADE_JOBS_DIR, exist_ok=True)
     try:
+        # The scheduler comes here every minute.
+        info = os.stat(UPGRADE_JOBS_DIR)
+        if (info.st_uid, info.st_gid, info.st_mode & 0o7777) == (
+                pwd.getpwnam(NFA_USER).pw_uid, grp.getgrnam('www-data').gr_gid, 0o775):
+            return
         subprocess.run(['sudo', 'chown', f'{NFA_USER}:www-data', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
         subprocess.run(['sudo', 'chmod', '775', UPGRADE_JOBS_DIR], capture_output=True, timeout=5)
     except Exception:

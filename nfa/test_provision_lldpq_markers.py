@@ -10,7 +10,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from unittest import mock
 
-from nfa.test_dhcp_multi_pool import ApiFixture, extract_source
+from nfa.test_dhcp_multi_pool import ApiFixture, answers, extract_source
 
 SWITCH = '192.0.2.10'
 
@@ -92,6 +92,7 @@ class LldpqMarkerTests(ApiFixture):
                 return subprocess.CompletedProcess(command, 0, reply, '')
             raise AssertionError(command)
 
+        self.api['ssh_sweep'] = answers(fake_run)
         with mock.patch('subprocess.run', side_effect=fake_run), \
                 mock.patch('socket.create_connection', side_effect=OSError('blocked')):
             result = self.api['run_subnet_scan'](apply_post_provision=True)

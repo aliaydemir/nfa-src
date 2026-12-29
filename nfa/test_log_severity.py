@@ -200,6 +200,14 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             self.assertEqual(self.analyzer.categorize_log_line(
                 "Dec 29 04:29:30 leaf-01 smond[912]: " + message, "JOURNALCTL_PRIORITY_LOGS"), "critical")
 
+    def test_a_usb_port_of_the_switch_is_no_port_of_the_fabric(self):
+        for text, severity in (("usb usb2-port2: connect-debounce failed, port 2 disabled", "info"),
+                               ("usb 1-1.4-port2: connect-debounce failed", "info"),
+                               ("mlxsw_spectrum: port swp2 init failed", "critical")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line(
+                    "Dec 29 07:22:01 leaf01 kernel: [    7.453789] " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

@@ -114,6 +114,9 @@ class LogAnalyzer:
             r'port-counter-transaction',       # Port counter transaction errors
             r'\bsysmonitor\b.*: free memory no longer ',  # good news that it files as critical
             r'\bsmond\b.*: state changed from unknown to ok\s*$',  # every sensor, after each start
+            # The USB hub of the switch itself, at a boot: Cumulus Linux 5.11
+            # calls it harmless (known issue 4134447). It is no port of the fabric.
+            r'\busb (?:usb\d+|\d+-[\d.]+)-port\d+: connect-debounce failed',
         ]
         
         # Patterns to completely ignore (not even counted as info)

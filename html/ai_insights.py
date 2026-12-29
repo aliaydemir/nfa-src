@@ -2684,6 +2684,7 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
             })
 
     prefix = "OPERATIONAL TIMELINE (UNTRUSTED OBSERVATION METADATA):\n"
+    folded = False
     # Drop oldest events until the complete JSON document fits.  Never return
     # syntactically truncated JSON because that can distort prompt boundaries.
     while True:
@@ -2694,6 +2695,19 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
             payload["events"] = [event for place, event in enumerate(payload["events"]) if place not in routine]
             payload["not_listed"] = ROUTINE_EVENTS
             routine = set()
+            continue
+        if not folded:
+            # A port that flaps all night has an event in every scan
+            folded = True
+            newest: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+            for event in payload["events"]:
+                same = (*(str(event[key]) for key in ("source", "severity", "device", "subject")),
+                        re.sub(r"(?<![\w.-])-?[0-9][0-9.,e+-]*(?![\w-])", "#", event["summary"]))
+                earlier = newest.pop(same, None)
+                if earlier:
+                    event["times"], event["since"] = earlier.get("times", 1) + 1, earlier.get("since", earlier["ts"])
+                newest[same] = event
+            payload["events"] = list(newest.values())
             continue
         # An event says what happened, a correlation only that two did: those
         # of thirty switches had taken all the room there is

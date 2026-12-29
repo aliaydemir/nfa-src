@@ -683,6 +683,29 @@ class AskAiInsightsTest(unittest.TestCase):
                 self.assertEqual(len(told["events"]) if routine else len(told["events"]) >= 15, 1 if routine else True)
                 self.assertEqual(bool(told["correlations"]), not routine)
         (self.monitor / "flap_history.json").unlink()
+        # A port that flaps all night, and a supply that failed at its beginning
+        self.write_monitor("flap_history.json", {"flapping_hist": {"leaf01:swp3": [
+            [NOW - 600 * n, 20, 2 + n % 4, NOW - 600 * n - 600, 600] for n in range(30, 0, -1)]}})
+        self.write_monitor("pfc_ecn_history.json", {"history": {}})
+        self.write_monitor("optical_history.json", {"optical_history": {}})
+        self.write_monitor("events/system.json", {"updated_at": NOW, "events": [
+            {"ts": NOW - 20000, "device": "leaf07", "kind": "hardware-problem", "object": "PSU1", "severity": "critical", "detail": "PSU1: bad"}]})
+        timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="6h", now=NOW, max_events=200)
+        self.assertEqual(len(timeline["events"]), 31)
+        told = json.loads(timeline_prompt_context(timeline, 3000).split("\n", 1)[1])
+        self.assertEqual([(event["device"], event.get("times"), event.get("since")) for event in told["events"]],
+                         [("leaf07", None, None), ("leaf01", 30, NOW - 18000)])
+        self.assertEqual((told["events"][1]["ts"], told["truncated"]), (NOW - 600, False))
+        whole = json.loads(timeline_prompt_context(timeline, 20000).split("\n", 1)[1])
+        self.assertEqual((len(whole["events"]), any("times" in event for event in whole["events"])), (31, False))
+        # Three other switches every hour are no repetition: each name stays
+        self.write_monitor("events/system.json", {"updated_at": NOW, "events": [
+            {"ts": NOW - 1800 * n, "device": f"leaf-{3 * n + k:02}", "kind": "device-reboot", "object": "system", "severity": "warning",
+             "detail": f"Switch rebooted (uptime {n} minutes)"} for n in range(1, 11) for k in range(3)]})
+        timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="6h", now=NOW, max_events=200)
+        self.assertEqual(sorted(re.findall(r"leaf-\d\d", timeline_prompt_context(timeline, 6000))), [f"leaf-{n:02}" for n in range(3, 33)])
+        for name in ("flap_history.json", "events/system.json"):
+            (self.monitor / name).unlink()
         # Where there is room they are listed, as long as the AI can be told all of them
         timeline, told = busy(3)
         self.assertTrue(100 < len(timeline["events"]) < 200)

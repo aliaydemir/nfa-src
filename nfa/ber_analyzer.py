@@ -1660,8 +1660,8 @@ class BERAnalyzer:
             if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
                 status = BERGrade.UNKNOWN.value
             for label in missing:
-                # Errored frames do not turn a critical link into a warning
-                if last_phy.get(label) == BERGrade.CRITICAL.value and status == BERGrade.WARNING.value:
+                # The last reading counts until the next one, for a day at most
+                if self._grade_priority(last_phy.get(label)) > self._grade_priority(status):
                     status, graded_at = last_phy[label], fault_times[label]
 
         # Persist the L1 snapshot on the current history record so the next run

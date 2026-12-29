@@ -207,7 +207,7 @@ class KeptGradeTests(AlertSiteTestCase):
             ("2e-9", "UNKNOWN", ""),
             ("2e-6", "WARNING", "raw PHY BER 2.00e-06", "BER Warning"),
             ("9e-7", "WARNING", "raw PHY BER 9.00e-07, not yet below half its limit"),
-            ("", "UNKNOWN", "Awaiting PHY measurement: raw BER"),
+            ("", "WARNING", "Awaiting PHY measurement: raw BER"),
             ("6e-7", "WARNING", "raw PHY BER 6.00e-07, not yet below half its limit"),
             ("9e-6", "WARNING", "raw PHY BER 9.00e-06"),
             ("2e-5", "CRITICAL", "raw PHY BER 2.00e-05", "BER Critical"),

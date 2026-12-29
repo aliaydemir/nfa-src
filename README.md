@@ -3275,9 +3275,9 @@ to collect `l1-show all -p` data for Physical BER, Effective BER, and PHY
 symbol counters.
 Set `SKIP_L1=true` only when intentionally trading those fields for a faster
 collection cycle. The affected BER columns also show `N/A` when `l1-show` is
-unavailable or its collection fails. A port that had a PHY fault waits up to
-24 hours for a failed collection to return; it does not wait where `l1-show`
-is skipped or not available.
+unavailable or its collection fails. A port that had a PHY fault keeps its
+grade, with the time of the reading beside it, until the next reading, for up
+to 24 hours; it does not wait where `l1-show` is skipped or not available.
 
 **Analyzer skip toggles:** `SKIP_DUPLICATE=true`, `SKIP_EVPN_MH=true` and
 `SKIP_PFC_ECN=true` disable the corresponding monitor sub-collection and

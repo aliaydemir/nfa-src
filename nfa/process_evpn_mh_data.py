@@ -1354,6 +1354,7 @@ def process_evpn_mh_data_files(
         mlag_rows=mlag_rows,
     )
     counts = summary_counts(rows)
+    mlag_counts = mlag_analysis.summary_counts(mlag_rows)
     summary_payload = {
         "domain": "evpn-mh",
         "generated_at": int(generated_at.timestamp()),
@@ -1370,6 +1371,9 @@ def process_evpn_mh_data_files(
         "warning_es": counts["warning"],
         "inconsistent_es": counts["inconsistent"],
         "orphan_es": counts["orphan"],
+        "mlag_pairs": mlag_counts["pairs"],
+        "mlag_critical": mlag_counts["critical"],
+        "mlag_warning": mlag_counts["warning"],
     }
     try:
         _atomic_write(result_dir / "evpn-mh-analysis.html", report)

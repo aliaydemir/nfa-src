@@ -1,0 +1,117 @@
+// The open issues of the start page: what is counted, and where a line leads.
+//
+// A switch that did not answer made 31 of them: itself, "no information" for
+// each of its ports, and every report that lacked it. A deploy made one per
+// switch for a day. The breakdown came up on hover only, and a click scrolled.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const page = readFileSync(new URL('../html/start.html', import.meta.url), 'utf8');
+const cut = (from, to) => page.slice(page.indexOf(from), page.indexOf(to, page.indexOf(from)));
+const code = cut('        const REPORT_PAGES = {', '        // Calculate overall network stats with real-time data')
+    + cut('        function summarizeAssetsReport(', '        async function fetchAssetsSummary(')
+    + cut('        function validLldpCalendarParts(', '        // A rounded 100.0% must never');
+
+function shell() {
+    const box = { open: false, classList: { contains: () => box.open, toggle(name, on) { box.open = on; } }, contains: target => target !== 'elsewhere' && !target.elsewhere };
+    const tooltip = { innerHTML: '' }, on = {};
+    const context = vm.createContext({ document: {
+        getElementById: id => (id === 'critical-tooltip' ? tooltip : box), addEventListener: (name, run) => { on[name] = run; } } });
+    vm.runInContext(code, context);
+    return { context, tooltip, box, click: target => on.click({ target }) };
+}
+
+// A fabric of ten switches with 32 ports each, of which these do not answer
+function reports(silent = [], more = {}) {
+    const names = Array.from({ length: 10 }, (_, i) => `leaf-${i + 1}`);
+    const { context } = shell();
+    const assetsData = context.summarizeAssetsReport('Created on 2026-12-29 10-00-00\nDEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n'
+        + names.map(name => `${name} 192.0.2.1 aa S M R up ${silent.includes(name) ? 'UNREACHABLE' : 'OK'} now`).join('\n'), 10);
+    const lldpData = context.summarizeLldpReport('Created on 2026-12-29 10-00-00\n' + names.map(name =>
+        `======= ${name} =======\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n` + Array.from({ length: 18 }, (_, i) =>
+            `swp${i} ${silent.includes(name) ? 'No-Info x y None None N/A' : 'Pass x y x y UP'}`).join('\n')).join('\n'));
+    const report = (more = {}) => ({ coverageExpected: 10, coverageCurrent: 10 - silent.length, coveragePartial: silent.length > 0, ...more });
+    const data = { assetsData, lldpData, bgpData: report(), evpnMhData: report(), opticalData: report({ unknown: 0 }), berData: report(),
+        pfcData: report({ notReady: 0 }), flapData: report(), hardwareData: report({ unknown: 0 }), logData: report(), dupData: report(),
+        routesData: { devicesExpected: 10, devicesReporting: 10 - silent.length, coveragePartial: silent.length > 0 },
+        fabricCheckData: { devicesExpected: 10, devicesCovered: 10 - silent.length, coveragePartial: silent.length > 0 },
+        unavailableDomainNames: [], pipelineNotCurrent: false, ...more };
+    data.otherReports = { 'assets': assetsData, 'lldp': lldpData, 'bgp/evpn': data.bgpData, 'evpn-mh': data.evpnMhData, 'optical': data.opticalData,
+        'ber': data.berData, 'pfc-ecn': data.pfcData, 'flap': data.flapData, 'hardware': data.hardwareData, 'log': data.logData,
+        'config-drift': { coveragePartial: false, changed24h: 24 }, 'routes': data.routesData, 'fabric-check': data.fabricCheckData };
+    return data;
+}
+const count = data => { const { context } = shell(); const issues = context.openIssues(data);
+    return Object.fromEntries(issues.filter(row => row.count).map(row => [row.source, row.count])); };
+
+test('a switch that does not answer is one issue', () => {
+    assert.deepEqual(count(reports()), {});
+    assert.deepEqual(count(reports(['leaf-7'])), { 'Assets Failed': 1 });
+    assert.deepEqual(count(reports(['leaf-7', 'leaf-8'])), { 'Assets Failed': 2 });
+});
+
+test('what has another reason is still counted beside it', () => {
+    const silent = ['leaf-7'];
+    // Two switches are missing in the log report, one of them answers
+    assert.deepEqual(count(reports(silent, { logData: { coverageExpected: 10, coverageCurrent: 8, coveragePartial: true } })),
+        { 'Assets Failed': 1, 'Partial Analyses': 1 });
+    assert.deepEqual(count(reports(silent, { opticalData: { coverageExpected: 10, coverageCurrent: 9, coveragePartial: true, unknown: 3 } })),
+        { 'Assets Failed': 1, 'Optical Unknown': 3, 'Partial Analyses': 1 });
+    // Every switch answered, and one of them only half
+    assert.deepEqual(count(reports([], { dupData: { coverageExpected: 10, coverageCurrent: 10, coveragePartial: true } })), { 'Duplicate Coverage Partial': 1 });
+    const data = reports(silent);
+    data.lldpData.noInfoByDevice['leaf-1'] = 2;
+    assert.deepEqual(count(data), { 'Assets Failed': 1, 'LLDP No Information': 2 });
+});
+
+test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
+    const data = reports([], { evpnMhData: { mlagCritical: 1, mlagWarning: 2 } });
+    assert.deepEqual(count(data), { 'MLAG Critical': 1, 'MLAG Warning': 2 });
+    const { context } = shell();
+    assert.ok(!context.openIssues(data).some(row => /drift/i.test(row.source)));
+    assert.equal(context.openIssues(data).find(row => row.source === 'MLAG Critical').critical, true);
+});
+
+test('every line leads to its page', () => {
+    const { context, tooltip } = shell();
+    const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));
+    for (const { source, page: to } of issues) {
+        if (/Analyses|Pipeline/.test(source)) assert.equal(to, '', source);
+        else assert.match(to, /^(assets|lldp|monitor-results\/[a-z-]+)\.html(\?view=mlag)?$/, source);
+    }
+    assert.equal(issues.find(row => row.source === 'Config vs Running MTU').page, 'monitor-results/fabric-check-analysis.html');
+    assert.equal(issues.find(row => row.source === 'Confirmed MAC Conflicts').page, 'monitor-results/duplicate-analysis.html');
+    assert.deepEqual({ ...context.drawOpenIssues(issues) }, { criticalIssues: 6, criticalOnlyCount: 4 });
+    assert.match(tooltip.innerHTML, /has-issues"><span class="source"><a href="monitor-results\/ber-analysis\.html">BER Critical<\/a><\/span><span class="count">3</);
+    assert.match(tooltip.innerHTML, /Assets Failed<\/a> <span class="domains">\(<span>leaf-7<\/span>\)/);
+    assert.match(tooltip.innerHTML, /<span>Unavailable Analyses<\/span> <span class="domains">\(<a href="monitor-results\/optical-analysis\.html">optical<\/a>, <a/);
+});
+
+test('a switch that was never seen is no switch that failed', () => {
+    const { context } = shell();
+    const assetsData = context.summarizeAssetsReport('Created on 2026-12-29 10-00-00\nDEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n'
+        + ['UNREACHABLE', 'NO-INFO', 'NO-INFO', 'OK', 'SSH-FAILED'].map((status, i) => `leaf-${i + 1} 192.0.2.1 aa S M R up ${status} now`).join('\n'), 5);
+    const issues = context.openIssues(reports([], { assetsData }));
+    const names = source => [...issues.find(row => row.source === source).names];
+    assert.deepEqual([names('Assets Failed'), names('Assets No Information')], [['leaf-1', 'leaf-5'], ['leaf-2', 'leaf-3']]);
+});
+
+test('Overall Health says why it is not calculated', () => {
+    const { context } = shell(), answered = true, manifest = {};
+    for (const [state, reason] of [[{ marker: { status: 'collecting' }, manifest, answered }, 'a collection is running'],
+        [{ marker: { status: 'stale' }, manifest, answered }, 'the last collection did not finish'], [{ manifest, answered }, 'the last collection is too old'],
+        [{ manifest: null, answered }, 'no collection has finished yet'], [{ manifest: null, answered: false }, 'NFA does not answer']]) {
+        assert.equal(context.whyNotCurrent(state), reason);
+    }
+});
+
+test('a click opens the breakdown and leaves it open for its lines', () => {
+    const { box, click } = shell(), inside = { closest: () => null }, link = { closest: () => ({}) };
+    click(inside); assert.equal(box.open, true);
+    click(link); assert.equal(box.open, true);
+    click(inside); assert.equal(box.open, false);
+    click(inside); click({ closest: () => null, elsewhere: true }); assert.equal(box.open, false);
+    click({ closest: () => null, elsewhere: true }); assert.equal(box.open, false);
+});

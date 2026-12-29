@@ -150,8 +150,23 @@
             border-bottom: 6px solid #555;
         }
         
-        #critical-issues-container:hover .critical-tooltip {
+        #critical-issues-container:hover .critical-tooltip,
+        #critical-issues-container.open .critical-tooltip {
             display: block;
+        }
+
+        #critical-issues-container .stat-label::after {
+            content: ' \25BE';
+        }
+
+        .critical-tooltip a {
+            color: inherit;
+            text-decoration: none;
+        }
+
+        .critical-tooltip a:hover {
+            color: #76b900;
+            text-decoration: underline;
         }
         
         .tooltip-title {
@@ -349,7 +364,7 @@
                     <div class="stat-value" id="overall-health">--</div>
                     <div class="stat-label">Overall Health</div>
                 </div>
-                <div class="stat-item" id="critical-issues-container" onclick="const section = document.querySelector('h2.section-title'); if (section) section.closest('.analysis-section').scrollIntoView({ behavior: 'smooth' });" style="position: relative; cursor: pointer;">
+                <div class="stat-item" id="critical-issues-container" style="position: relative; cursor: pointer;">
                     <div class="stat-value" id="critical-issues">--</div>
                     <div class="stat-label">Open Issues (all domains)</div>
                     <div class="critical-tooltip" id="critical-tooltip"></div>
@@ -1446,6 +1461,8 @@
                 failed: 0,
                 warning: 0,
                 noInfo: 0,
+                silent: [],     // the names behind failed and noInfo
+                neverSeen: [],  // those behind noInfo
                 unavailable: false,
                 coveragePartial: false
             };
@@ -1461,6 +1478,8 @@
                 else if (status === 'UNREACHABLE' || status === 'SSH-FAILED') summary.failed++;
                 else if (status === 'NO-INFO') summary.noInfo++;
                 else return null;
+                if (status !== 'OK') summary.silent.push(parts[0]);
+                if (status === 'NO-INFO') summary.neverSeen.push(parts[0]);
                 summary.totalDevices++;
             }
             if (Number.isInteger(expectedDevices) && summary.totalDevices !== expectedDevices) {
@@ -1546,6 +1565,7 @@
                 failed: 0,
                 warning: 0,
                 noInfo: 0,
+                noInfoByDevice: {},
                 unavailable: false,
                 coveragePartial: false
             };
@@ -1584,7 +1604,10 @@
                 const localPort = parts[0].trim().toLowerCase();
                 if (localPort === 'none' || localPort === 'n/a') summary.failed++;
                 else if (parts[1] === 'Pass') summary.successful++;
-                else if (parts[1] === 'No-Info') summary.noInfo++;
+                else if (parts[1] === 'No-Info') {
+                    summary.noInfo++;
+                    summary.noInfoByDevice[currentDevice] = (summary.noInfoByDevice[currentDevice] || 0) + 1;
+                }
                 else if (portStatus === 'DOWN') summary.failed++;
                 else summary.warning++;
             }
@@ -1824,6 +1847,8 @@
                 summaryData.warning = summaryData.warningEs;
                 summaryData.inconsistent = summaryData.inconsistentEs;
                 summaryData.orphan = summaryData.orphanEs;
+                summaryData.mlagCritical = number(payload.mlag_critical) || 0;
+                summaryData.mlagWarning = number(payload.mlag_warning) || 0;
             } else if (dataType === 'optical') {
                 summaryData.totalPorts = number(payload.total_ports);
                 summaryData.excellent = number(payload.excellent);
@@ -2487,6 +2512,154 @@
             }
         }
 
+        // The pages the issues are read on
+        const REPORT_PAGES = {
+            'assets': 'assets.html', 'lldp': 'lldp.html', 'bgp/evpn': 'monitor-results/bgp-analysis.html',
+            'evpn-mh': 'monitor-results/evpn-mh-analysis.html', 'mlag': 'monitor-results/evpn-mh-analysis.html?view=mlag',
+            'optical': 'monitor-results/optical-analysis.html', 'ber': 'monitor-results/ber-analysis.html',
+            'pfc-ecn': 'monitor-results/pfc-ecn-analysis.html', 'flap': 'monitor-results/link-flap-analysis.html',
+            'hardware': 'monitor-results/hardware-analysis.html', 'log': 'monitor-results/log-analysis.html',
+            'duplicate': 'monitor-results/duplicate-analysis.html',
+            'config-drift': 'monitor-results/config-drift-analysis.html', 'routes': 'monitor-results/routes-analysis.html',
+            'fabric-check': 'monitor-results/fabric-check-analysis.html'
+        };
+        const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
+            [/^MLAG/, 'mlag'], [/^Optical/, 'optical'], [/^BER/, 'ber'], [/^PFC/, 'pfc-ecn'], [/^Link Flap/, 'flap'],
+            [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts/, 'duplicate'], [/^Route/, 'routes'],
+            [/Mismatches|MTU/, 'fabric-check']];
+
+        // How many switches a report lacks, null when it does not say or lacks
+        // more than whole switches.
+        function missingSwitches(name, data) {
+            const first = keys => keys.map(key => data[key]).find(value => Number.isFinite(value));
+            const expected = first(['coverageExpected', 'devicesExpected']);
+            const current = first(['coverageCurrent', 'devicesReporting', 'devicesCovered', 'devicesWithConfig']);
+            if (expected === undefined || current === undefined || current > expected) return null;
+            if (['optical', 'hardware'].includes(name) && data.unknown > 0) return null;
+            if (name === 'pfc-ecn' && (data.notReady > 0 || data.discardPartial)) return null;
+            return expected - current;
+        }
+
+        // Why the reports are not current, for the figures that are left out then.
+        function whyNotCurrent({ marker, manifest, answered }) {
+            if (marker?.status === 'collecting') return 'a collection is running';
+            if (marker?.status) return 'the last collection did not finish';
+            if (!answered) return 'NFA does not answer';
+            return manifest ? 'the last collection is too old' : 'no collection has finished yet';
+        }
+
+        // Open issues with their breakdown: warning-class operational signals as
+        // well as critical failures. A switch that does not answer is one issue.
+        // What its ports would have said, and the reports that are incomplete
+        // because of it alone, are not counted again.
+        function openIssues({ assetsData, lldpData, bgpData, evpnMhData, opticalData, berData, pfcData, flapData,
+            hardwareData, logData, dupData, routesData, fabricCheckData, otherReports, unavailableDomainNames, pipelineNotCurrent }) {
+            const silent = new Set(assetsData.silent || []);
+            const incomplete = (name, data) => {
+                if (!data || data.unavailable || !data.coveragePartial) return false;
+                const missing = missingSwitches(name, data);
+                return missing === null || missing === 0 || missing > silent.size;
+            };
+            const partialDomainNames = Object.entries(otherReports)
+                .filter(([name, data]) => incomplete(name, data)).map(([name]) => name);
+            const lldpNoInfo = Object.entries(lldpData.noInfoByDevice || {})
+                .reduce((sum, [device, count]) => sum + (silent.has(device) ? 0 : count), 0);
+            const criticalBreakdown = {
+                'Assets Failed': assetsData.failed || 0,
+                'Assets Warnings': assetsData.warning || 0,
+                'Assets No Information': assetsData.noInfo || 0,
+                'LLDP Failed Ports': lldpData.failed || 0,
+                'LLDP Warning Ports': lldpData.warning || 0,
+                'LLDP No Information': lldpNoInfo,
+                'BGP Critical': bgpData.critical || 0,
+                'BGP Warning': bgpData.warning || 0,
+                'EVPN-MH Critical': evpnMhData.critical || 0,
+                'EVPN-MH Warning': evpnMhData.warning || 0,
+                'EVPN-MH Bypass Active': evpnMhData.bypassIssues || 0,
+                'EVPN-MH Inactive / Down': evpnMhData.inactive || 0,
+                'MLAG Critical': evpnMhData.mlagCritical || 0,
+                'MLAG Warning': evpnMhData.mlagWarning || 0,
+                'Optical Critical': opticalData.critical || 0,
+                'Optical Warning': opticalData.warning || 0,
+                'Optical Down': opticalData.down || 0,
+                'Optical Unplugged': opticalData.unplugged || 0,
+                'Optical Unknown': opticalData.unknown || 0,
+                'BER Critical': berData.critical || 0,
+                'BER Warning': berData.warning || 0,
+                'PFC Data Not Ready': pfcData.notReady || 0,
+                'PFC Ports with Discards': pfcData.discardActivePorts || 0,
+                'Link Flap Critical': flapData.critical || 0,
+                'Link Flap Warning': flapData.warning || 0,
+                'Hardware Critical': hardwareData.critical || 0,
+                'Hardware Warning': hardwareData.warning || 0,
+                'Log Critical': logData.critical || 0,
+                // The log analysis ranks an error above a warning; leaving
+                // it out made the total smaller than its own Warning row.
+                'Log Error': logData.error || 0,
+                'Log Warning': logData.warning || 0,
+                'Active IP Duplicates': dupData.confirmedIpActive || 0,
+                'Quiesced IP Duplicates': dupData.quiescedIp || 0,
+                'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
+                'Duplicate Coverage Partial': incomplete('duplicate', dupData) ? 1 : 0,
+                'Route Anomalies (24h)': routesData.anomalies24h || 0,
+                'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
+                'Speed Mismatches': fabricCheckData.speedMismatches || 0,
+                'Config vs Running MTU': fabricCheckData.configMtuMismatches || 0,
+                'Partial Analyses': partialDomainNames.length,
+                'Unavailable Analyses': unavailableDomainNames.length,
+                'Pipeline Not Current': pipelineNotCurrent ? 1 : 0
+            };
+            // Hard failures render red; advisory / warning-severity signals render yellow.
+            const CRITICAL_SOURCES = new Set([
+                'Assets Failed', 'LLDP Failed Ports', 'BGP Critical',
+                'EVPN-MH Critical', 'MLAG Critical',
+                'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
+                'Link Flap Critical',
+                'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
+                'Confirmed MAC Conflicts',
+                'Route Anomalies (24h)', 'MTU Mismatches', 'Speed Mismatches'
+            ]);
+            // Which reports or switches stand behind a number that names none
+            const neverSeen = assetsData.neverSeen || [];
+            const few = names => names.slice(0, 5).concat(names.length > 5 ? `and ${names.length - 5} more` : []);
+            const named = {
+                'Partial Analyses': partialDomainNames,
+                'Unavailable Analyses': unavailableDomainNames,
+                'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
+                'Assets No Information': few(neverSeen)
+            };
+            return Object.entries(criticalBreakdown).map(([source, count]) => ({
+                source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],
+                page: REPORT_PAGES[(ISSUE_REPORTS.find(([words]) => words.test(source)) || [])[1]] || ''
+            }));
+        }
+
+        function drawOpenIssues(issues) {
+            const link = (page, html, attributes = '') => page
+                ? `<a href="${page}"${attributes}>${html}</a>` : `<span${attributes}>${html}</span>`;
+            document.getElementById('critical-tooltip').innerHTML =
+                '<div class="tooltip-title">Open Issues Breakdown</div>' + issues.map(({ source, count, critical, names, page }) => {
+                    const list = names.map(name => link(REPORT_PAGES[name], String(name).replace(/[&<>"]/g, '')))
+                        .join(', ');
+                    return `<div class="tooltip-row ${count > 0 ? (critical ? 'has-issues' : 'is-warning') : ''}">` +
+                        `<span class="source">${link(page, source)}${list ? ` <span class="domains">(${list})</span>` : ''}</span>` +
+                        `<span class="count">${count}</span></div>`;
+                }).join('');
+            const sum = rows => rows.reduce((total, row) => total + row.count, 0);
+            return { criticalIssues: sum(issues), criticalOnlyCount: sum(issues.filter(row => row.critical)) };
+        }
+
+        // A click keeps the breakdown open, so that its lines can be followed.
+        function toggleOpenIssues(event) {
+            const box = document.getElementById('critical-issues-container');
+            if (event.target.closest('a')) return;
+            box.classList.toggle('open', box.contains(event.target) && !box.classList.contains('open'));
+        }
+        document.addEventListener('click', event => {
+            const box = document.getElementById('critical-issues-container');
+            if (box.contains(event.target) || box.classList.contains('open')) toggleOpenIssues(event);
+        });
+
         // Calculate overall network stats with real-time data
         async function updateNetworkStats() {
             try {
@@ -2792,7 +2965,9 @@
                     : null;
                 const bgpEvpnState = {
                     unavailable: Boolean(bgpData.unavailable || evpnData.unavailable),
-                    coveragePartial: Boolean(bgpData.coveragePartial || evpnData.coveragePartial)
+                    coveragePartial: Boolean(bgpData.coveragePartial || evpnData.coveragePartial),
+                    coverageExpected: bgpData.coverageExpected,
+                    coverageCurrent: Math.min(bgpData.coverageCurrent, evpnData.coverageCurrent)
                 };
                 const nonDuplicateReports = [assetsData, lldpData, bgpEvpnState,
                     evpnMhData, opticalData, berData, pfcData, flapData,
@@ -2802,22 +2977,12 @@
                 const unavailableAnalyses = analysisReports.filter(data =>
                     !data || data.unavailable
                 ).length;
-                const partialAnalyses = analysisReports.filter(data =>
-                    data && !data.unavailable && data.coveragePartial
-                ).length;
-                const otherPartialAnalyses = nonDuplicateReports.filter(data =>
-                    data && !data.unavailable && data.coveragePartial
-                ).length;
                 // Names aligned 1:1 with nonDuplicateReports so the Open Issues
                 // tooltip can name WHICH domains are partial/unavailable instead
                 // of only showing a count. (bgpEvpnState combines bgp+evpn.)
                 const nonDuplicateReportNames = ['assets', 'lldp', 'bgp/evpn',
                     'evpn-mh', 'optical', 'ber', 'pfc-ecn', 'flap', 'hardware',
                     'log', 'config-drift', 'routes', 'fabric-check'];
-                const partialDomainNames = nonDuplicateReports
-                    .map((data, i) => (data && !data.unavailable && data.coveragePartial)
-                        ? nonDuplicateReportNames[i] : null)
-                    .filter(Boolean);
                 const unavailableDomainNames = analysisReports
                     .map((data, i) => (!data || data.unavailable)
                         ? (nonDuplicateReportNames[i] || 'duplicate') : null)
@@ -2837,85 +3002,13 @@
                     ? Math.max(...interfaceSources.map(data => Number(data.totalPorts)))
                     : null;
                 
-            // Calculate open issues with breakdown for tooltip. This includes
-            // warning-class operational signals as well as critical failures.
-            const criticalBreakdown = {
-                'Assets Failed': assetsData.failed || 0,
-                'Assets Warnings': assetsData.warning || 0,
-                'Assets No Information': assetsData.noInfo || 0,
-                'LLDP Failed Ports': lldpData.failed || 0,
-                'LLDP Warning Ports': lldpData.warning || 0,
-                'LLDP No Information': lldpData.noInfo || 0,
-                'BGP Critical': bgpData.critical || 0,
-                'BGP Warning': bgpData.warning || 0,
-                'EVPN-MH Critical': evpnMhData.critical || 0,
-                'EVPN-MH Warning': evpnMhData.warning || 0,
-                'EVPN-MH Bypass Active': evpnMhData.bypassIssues || 0,
-                'EVPN-MH Inactive / Down': evpnMhData.inactive || 0,
-                'Optical Critical': opticalData.critical || 0,
-                'Optical Warning': opticalData.warning || 0,
-                'Optical Down': opticalData.down || 0,
-                'Optical Unplugged': opticalData.unplugged || 0,
-                'Optical Unknown': opticalData.unknown || 0,
-                'BER Critical': berData.critical || 0,
-                'BER Warning': berData.warning || 0,
-                'PFC Data Not Ready': pfcData.notReady || 0,
-                'PFC Ports with Discards': pfcData.discardActivePorts || 0,
-                'Link Flap Critical': flapData.critical || 0,
-                'Link Flap Warning': flapData.warning || 0,
-                'Hardware Critical': hardwareData.critical || 0,
-                'Hardware Warning': hardwareData.warning || 0,
-                'Log Critical': logData.critical || 0,
-                // The log analysis ranks an error above a warning; leaving
-                // it out made the total smaller than its own Warning row.
-                'Log Error': logData.error || 0,
-                'Log Warning': logData.warning || 0,
-                'Active IP Duplicates': dupData.confirmedIpActive || 0,
-                'Quiesced IP Duplicates': dupData.quiescedIp || 0,
-                'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
-                'Duplicate Coverage Partial': (!dupData.unavailable && dupData.coveragePartial) ? 1 : 0,
-                'Config Drift (24h)': configDriftData.changed24h || 0,
-                'Route Anomalies (24h)': routesData.anomalies24h || 0,
-                'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
-                'Speed Mismatches': fabricCheckData.speedMismatches || 0,
-                'Config vs Running MTU': fabricCheckData.configMtuMismatches || 0,
-                'Partial Analyses': otherPartialAnalyses,
-                'Unavailable Analyses': unavailableAnalyses,
-                'Pipeline Not Current': pipelineNotCurrent ? 1 : 0
-            };
-            
-            const criticalIssues = Object.values(criticalBreakdown).reduce((a, b) => a + b, 0);
-            
-            // Build tooltip HTML
-            // Hard failures render red; advisory / warning-severity signals render yellow.
-            const CRITICAL_SOURCES = new Set([
-                'Assets Failed', 'LLDP Failed Ports', 'BGP Critical',
-                'EVPN-MH Critical',
-                'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
-                'Link Flap Critical',
-                'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
-                'Confirmed MAC Conflicts',
-                'Route Anomalies (24h)', 'MTU Mismatches', 'Speed Mismatches'
-            ]);
-            // Name which domains drive the aggregate partial/unavailable rows so
-            // the operator does not have to guess which analysis is affected.
-            const breakdownDomains = {
-                'Partial Analyses': partialDomainNames,
-                'Unavailable Analyses': unavailableDomainNames
-            };
-            let tooltipHtml = '<div class="tooltip-title">Open Issues Breakdown</div>';
-            for (const [source, count] of Object.entries(criticalBreakdown)) {
-                const severityClass = count > 0
-                    ? (CRITICAL_SOURCES.has(source) ? 'has-issues' : 'is-warning')
-                    : '';
-                const domains = breakdownDomains[source];
-                const domainSuffix = (count > 0 && domains && domains.length)
-                    ? ` <span class="domains">(${domains.join(', ')})</span>`
-                    : '';
-                tooltipHtml += `<div class="tooltip-row ${severityClass}"><span class="source">${source}${domainSuffix}</span><span class="count">${count}</span></div>`;
-            }
-            document.getElementById('critical-tooltip').innerHTML = tooltipHtml;
-                
+            const { criticalIssues, criticalOnlyCount } = drawOpenIssues(openIssues({
+                assetsData, lldpData, bgpData, evpnMhData, opticalData, berData, pfcData,
+                flapData, hardwareData, logData, dupData, routesData, fabricCheckData,
+                otherReports: Object.fromEntries(nonDuplicateReportNames.map((name, i) => [name, nonDuplicateReports[i]])),
+                unavailableDomainNames, pipelineNotCurrent
+            }));
+
             // Average comparable domain health ratios.  Raw log-message volume
             // is an issue signal, not a population of healthy network objects.
             const healthDomains = [];
@@ -2951,11 +3044,8 @@
             addHealthDomain(flapData.totalPorts - (flapData.critical || 0), flapData.totalPorts, flapData);
             addHealthDomain(hardwareData.totalDevices - (hardwareData.critical || 0), hardwareData.totalDevices, hardwareData);
 
-            // Sum the hard-failure (red) breakdown rows; a perfect 100% must never
-            // show while any of these are open, even if the domain ratios round up.
-            const criticalOnlyCount = Object.entries(criticalBreakdown)
-                .filter(([source]) => CRITICAL_SOURCES.has(source))
-                .reduce((sum, [, count]) => sum + (count || 0), 0);
+            // A perfect 100% must never show while a hard failure (red) is open,
+            // even if the domain ratios round up.
             let overallHealth = blockingAnalysisProblems
                 ? null
                 : (healthDomains.length
@@ -2970,6 +3060,10 @@
             document.getElementById('total-network-devices').textContent = totalDevices === null ? 'N/A' : totalDevices;
             document.getElementById('total-interfaces').textContent = totalInterfaces === null ? 'N/A' : totalInterfaces;
             document.getElementById('overall-health').textContent = overallHealth === null ? 'N/A' : overallHealth + '%';
+            document.getElementById('overall-health').parentElement.title = overallHealth !== null ? ''
+                : pipelineNotCurrent ? 'Not calculated: ' + whyNotCurrent(pipelineState)
+                : unavailableDomainNames.length ? 'Not calculated: no current report of ' + unavailableDomainNames.join(', ')
+                : 'Not calculated: nothing was measured yet';
             document.getElementById('critical-issues').textContent = criticalIssues;
             
             // Color code the health percentage

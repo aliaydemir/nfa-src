@@ -1623,7 +1623,7 @@ filter it. The name above the logo is `NFA_HOSTNAME`
 | **Total Devices** | the devices of the Assets report | Assets |
 | **Total Interfaces** | the largest port count among the Optical, BER and PFC/ECN reports | Optical |
 | **Overall Health** | one percentage for the fabric, see below | Hardware Health |
-| **Open Issues (all domains)** | everything the analyses flag, warnings included, see below | scrolls to the analysis rows |
+| **Open Issues (all domains)** | everything the analyses flag, warnings included, see below | the list of what it adds up |
 
 **Overall Health** is the average of eight shares, each the part of a
 population that has no critical finding: devices that answered (Assets),
@@ -1636,23 +1636,28 @@ Log messages are not part of it. The result is rounded down, and it stays at
 of its devices is left out of the average, and so is an analysis that is
 switched off. The figure reads `N/A` when a report cannot be read or when the
 reports are not current: while a collection is running, after one failed, or
-past the freshness window. It is green from 95%, light green from 85%, orange
+past the freshness window; holding the pointer over it names the reason. It is green from 95%, light green from 85%, orange
 from 70% and red below.
 
-**Open Issues** is a sum, not a count of critical findings. Holding the
-pointer over it lists what it adds up:
+**Open Issues** is a sum, not a count of critical findings. A click lists what
+it adds up, and every line leads to its page:
 
 - Assets and LLDP: failed, warning and no-information rows
 - BGP, BER, Link Flap and Hardware: critical and warning
 - EVPN-MH: critical, warning, bypass active, inactive or down
+- MLAG: pairs that are critical or have a warning
 - Optical: critical, warning, down, unplugged and unknown ports
 - PFC/ECN: ports without a usable sample yet, and discarding ports
 - Logs: critical, error and warning
 - Duplicates: active and quiesced IP duplicates, confirmed MAC conflicts
-- Config drift and route anomalies of the last 24 hours
+- Route anomalies of the last 24 hours
 - Fabric check: MTU and speed mismatches, configured against running MTU
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
+
+A switch that does not answer is one issue. Its ports without information, and
+the reports that are partial because of it alone, are not counted again. A
+changed configuration is no issue: it stands on its card and on the Timeline.
 
 Hard failures are red in the list and the rest is orange. The number itself
 is red when at least one hard failure is open, orange when there are only

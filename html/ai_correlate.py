@@ -418,13 +418,13 @@ def _collect_ber(mr_dir, now=None):
         detail = "BER grade %s" % grade
         effective = _number(record.get("effective_ber"))
         raw = _number(record.get("raw_ber"))
-        density = _number(record.get("frame_error_density", record.get("ber_value")))
+        share = _number(record.get("frame_error_share"))
         if effective is not None:
             detail += "; effective PHY BER %.3g" % effective
         elif raw is not None:
             detail += "; raw PHY BER %.3g" % raw
-        elif density is not None:
-            detail += "; frame error-event density %.3g" % density
+        elif share:
+            detail += "; %.3g%% of the frames in one direction with errors" % (share * 100)
         anomalies.append(_anomaly(
             "ber", device, port, "grade", grade, grade, detail, "ber-history/",
         ))

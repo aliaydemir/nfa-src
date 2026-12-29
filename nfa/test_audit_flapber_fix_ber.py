@@ -350,13 +350,13 @@ class BerRecoveryWordingTests(AlertSiteTestCase):
 
         self.collect_ber(ports(BUSY, 0))
         self.immediate()
-        # 16000 errored frames in 8e9 received bits: density 2e-6 (warning).
-        self.collect_ber(ports(2 * BUSY, 16000))
+        # 50 errored frames among a million: 1 in 20,000 (warning).
+        self.collect_ber(ports(2 * BUSY, 50))
         warned = self.immediate()
         self.assertEqual(warned.get_alert_state(ALERT_HOST, "ber_health"),
                          "WARNINGS")
         self.collect_ber(dict(other_ports(3 * BUSY),
-                              swp1=(2 * BUSY, 2 * BUSY, 16000, 0)))
+                              swp1=(2 * BUSY, 2 * BUSY, 50, 0)))
         return self.immediate()
 
     def test_recovery_says_that_the_quiet_port_is_not_graded(self):
@@ -383,11 +383,11 @@ class BerRecoveryWordingTests(AlertSiteTestCase):
     def test_recovery_without_idle_ports_is_healthy(self):
         self.collect_ber({"swp1": (BUSY, BUSY, 0, 0)})
         self.assertEqual(self.immediate().delivered, [])   # a baseline is no fault
-        # 16000 errored frames in 8e9 received bits: density 2e-6 (warning).
-        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 16000, 0)})
+        # 50 errored frames among a million: 1 in 20,000 (warning).
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 50, 0)})
         self.assertEqual(
             [title for _, title, _ in self.immediate().delivered], ["BER Warning"])
-        self.collect_ber({"swp1": (3 * BUSY, 3 * BUSY, 16000, 0)})
+        self.collect_ber({"swp1": (3 * BUSY, 3 * BUSY, 50, 0)})
         graded = self.immediate()
         self.assertEqual(graded.delivered, [(
             "RECOVERED", "BER Recovered", "Processed BER analysis is healthy",

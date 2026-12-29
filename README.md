@@ -208,7 +208,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   Active optical cables are monitored like transceivers; copper cables and
   copper SFPs are not listed (see [Optical port states](#optical-port-states))
 - **link flap detection**: carrier transitions on every physical switch port (`swpN` and breakout sub-ports `swpNsM`), with time-windowed flap counts (1h / 12h / 24h). VLAN sub-interfaces (`swp6.100`) are not counted: they copy the carrier state of their parent port, so the parent's row already covers them. A port that no longer exists on a switch (breakout change) leaves the page, the export and the stored history only when a second complete carrier collection from that switch does not list it either; if the same name returns later (split, then merge) it starts from a new baseline, without its earlier counter and flap history. One short listing (switchd restarting, a breakout being applied) removes nothing, and neither does a collection that reports an inventory error or a malformed row.
-- **Link error / BER**: directional frame-error density from interface counters, plus separately graded raw/effective PHY BER and PHY symbol-error deltas. Any new PHY symbol error is a warning; critical is 1,000 or more in ten minutes, so the count of a longer gap between two collections is judged by its rate. Only physical ports are analysed: `swpN` and breakout `swpNsM` (and non-Cumulus NIC names such as `eth1`); a VLAN sub-interface such as `swp6.100` is never a BER row. A port without new packets, errors or drops since the previous collection, and whose L1 data shows no live link, is listed as `IDLE` under **Not Graded** and is not counted as awaiting a traffic sample: it is unused or its link is down, also when it went down in the middle of a sample. A port still collecting its first or a complete sample stays `UNKNOWN`. When a port leaves a switch (breakout split, merge back, rename), its BER baseline and history are dropped after the next complete interface-counter collection of that switch that still lists a physical port, so a re-created port starts with a fresh baseline; a collection without any physical port (switchd stopped) drops nothing. A frame-counter reset also restarts the PHY symbol-error comparison.
+- **Link error / BER**: the share of errored frames in the worse direction from interface counters (`1 in 200 frames`: a warning from 1 in 1,000,000, critical from 1 in 10,000, both only with at least 10 errored frames in the sample), plus separately graded raw/effective PHY BER and PHY symbol-error deltas. Any new PHY symbol error is a warning; critical is 1,000 or more in ten minutes, so the count of a longer gap between two collections is judged by its rate. Only physical ports are analysed: `swpN` and breakout `swpNsM` (and non-Cumulus NIC names such as `eth1`); a VLAN sub-interface such as `swp6.100` is never a BER row. A port without new packets, errors or drops since the previous collection, and whose L1 data shows no live link, is listed as `IDLE` under **Not Graded** and is not counted as awaiting a traffic sample: it is unused or its link is down, also when it went down in the middle of a sample. A port still collecting its first or a complete sample stays `UNKNOWN`. When a port leaves a switch (breakout split, merge back, rename), its BER baseline and history are dropped after the next complete interface-counter collection of that switch that still lists a physical port, so a re-created port starts with a fresh baseline; a collection without any physical port (switchd stopped) drops nothing. A frame-counter reset also restarts the PHY symbol-error comparison.
 - **PFC/ECN**: telemetry-free per-port analysis of traffic-class 3 ECN
   marks, transmitted frames, unicast-buffer/WRED discards, and
   switch-priority 3 RX/TX pause frames. The first usable sample establishes a
@@ -911,7 +911,7 @@ publish; use the index when that state is expected.
 | `/duplicate/export_json`, `/duplicate/export_csv` | JSON / CSV | Atomic monitor artifact | IP, MAC and APIPA findings |
 | `/flap/export_json`, `/flap/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port carrier-transition windows |
 | `/optical/export_json`, `/optical/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port DOM/health/lane data |
-| `/ber/export_json`, `/ber/export_csv` | JSON / CSV | Atomic monitor artifact | BER, frame-error density and counter deltas |
+| `/ber/export_json`, `/ber/export_csv` | JSON / CSV | Atomic monitor artifact | BER, share of errored frames and counter deltas |
 | `/pfc-ecn/export_json`, `/pfc-ecn/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port traffic signal/delta/rate data |
 | `/hardware/export_json`, `/hardware/export_csv` | JSON / CSV | Atomic monitor artifact | Per-device platform health |
 | `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held |
@@ -1155,9 +1155,12 @@ The complete version-1 registry is:
   `unplugged_modules` (see [Optical port states](#optical-port-states))
 - **BER:** `device`, `interface`, `neighbor_device`, `neighbor_port`, `status`,
   `sample_status`, `raw_ber`, `effective_ber`, `frame_error_density`,
-  `symbol_errors`, `symbol_error_delta`, `delta_packets`, `delta_rx_errors`,
-  `delta_tx_errors`, `delta_rx_dropped`, `delta_tx_dropped`, `sample_window`,
-  `severity_reasons`. `sample_status` is `analyzed`, `baseline`,
+  `frame_error_share`, `symbol_errors`, `symbol_error_delta`,
+  `delta_packets`, `delta_rx_errors`, `delta_tx_errors`, `delta_rx_dropped`,
+  `delta_tx_dropped`, `sample_window`, `severity_reasons`.
+  `frame_error_share` is the share of errored frames in the worse direction
+  (`0.005` is 1 in 200) and is what the port is graded by;
+  `frame_error_density` is the same count per bit. `sample_status` is `analyzed`, `baseline`,
   `counter_reset`, `insufficient_traffic` or `idle` (no new packets, errors
   or drops since the previous collection: an unused or down port; its
   `status` stays `UNKNOWN`). The BER `counts` object carries `unknown` (all

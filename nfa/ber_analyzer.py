@@ -67,6 +67,13 @@ SYMBOL_ERROR_RATE_SECONDS = 600.0
 PENDING_PHY_MAX_SECONDS = 24 * 3600
 
 
+def one_in(share, side=''):
+    """0.005 -> "1 in 200 frames", which is easier to judge than 5.00e-03."""
+    frames = {'rx': 'received ', 'tx': 'sent '}.get(side, '') + 'frames'
+    count = round(1 / share)
+    return f"1 in {count:,} {frames}" if count >= 10 else f"{share:.0%} of {frames}"
+
+
 def symbol_errors_per_ten_minutes(delta, seconds):
     """The symbol errors counted between two readings, as a number per ten minutes.
 
@@ -110,11 +117,12 @@ class BERAnalyzer:
     HISTORY_CONTEXT_POINTS = 2
     HISTORY_SYMBOL_CONTEXT_POINTS = 1
     # A "worsening" trend verdict additionally requires the recent-window
-    # average density to reach this fraction of the GOOD/WARNING boundary
-    # (frame_density_warning_threshold), i.e. one decade below the warning
-    # zone.  Healthy ports hold a zero baseline, so a purely relative ratio
-    # would otherwise flag a single errored frame on a GOOD port.
-    TREND_DENSITY_FLOOR_RATIO = 0.1
+    # average share of errored frames to reach this fraction of the
+    # GOOD/WARNING boundary (frame_error_warning_share), i.e. one decade below
+    # the warning zone, and as many errored frames as a warning needs.
+    # Healthy ports hold a zero baseline, so a purely relative ratio would
+    # otherwise flag a single errored frame on a GOOD port.
+    TREND_SHARE_FLOOR_RATIO = 0.1
     MAX_HISTORY_ENTRIES_PER_PORT = (
         TREND_ANALYSIS_POINTS
         + HISTORY_CONTEXT_POINTS
@@ -122,15 +130,19 @@ class BERAnalyzer:
     )
     HISTORY_SCHEMA_VERSION = 2
     
-    # Interface error-event density, raw (pre-FEC) BER, and effective
+    # The share of errored frames, raw (pre-FEC) BER, and effective
     # (post-FEC) BER are different metrics and intentionally have separate
     # contracts. NVIDIA's cable-validation guidance accepts raw BER through
     # 1e-6; applying the post-FEC service threshold to raw BER makes healthy
     # high-speed FEC links appear critical. The configured network BER limit
     # therefore applies only to effective BER.
     DEFAULT_CONFIG = {
-        "frame_density_warning_threshold": 1.0E-6,
-        "frame_density_critical_threshold": 1.0E-5,
+        # Errored frames among the frames of one direction. Large networks
+        # take a link out of service from one in a million on; a handful of
+        # them says nothing about a share.
+        "frame_error_warning_share": 1.0E-6,
+        "frame_error_critical_share": 1.0E-4,
+        "frame_error_min_count": 10,
         "raw_phy_ber_warning_threshold": 1.0E-6,
         "raw_phy_ber_critical_threshold": 1.0E-5,
         "effective_phy_ber_warning_threshold": 1.0E-12,
@@ -552,8 +564,8 @@ class BERAnalyzer:
     def _history_record(record: Dict[str, Any]) -> Dict[str, Any]:
         """Slim per-sample projection persisted in the history shards.
 
-        Later runs only read timestamp/ber_value/sample_status (trend and
-        retention) plus the newest integer symbol_errors (the L1 counter
+        Later runs only read timestamp/ber_value/sample_status and a share of
+        errored frames (trend and retention) plus the newest integer symbol_errors (the L1 counter
         baseline); ai_insights additionally reads delta_errors for its
         error-onset events, so a positive count survives, and the combined
         per-port status so L1 (raw/effective/symbol) grade transitions
@@ -596,6 +608,8 @@ class BERAnalyzer:
                 delta_errors = None
         if isinstance(delta_errors, int) and delta_errors > 0:
             slim["delta_errors"] = delta_errors
+        if record.get("frame_error_share"):
+            slim["frame_error_share"] = record["frame_error_share"]
         return slim
 
     def _write_history_shard(self, shard_dir: str, host: str,
@@ -1059,10 +1073,7 @@ class BERAnalyzer:
             directional_density(delta_tx_errors, delta_tx_bytes, delta_tx_packets),
         )
         error_density = max((v for v in densities if v is not None), default=0.0)
-        # Errors without any observed bits in that direction have no
-        # denominator. A busy, healthy reverse direction cannot clear them.
-        # Retain independently measured warning/critical evidence.
-        if None in densities and error_density < self.config["frame_density_warning_threshold"]:
+        if self.frame_errors(self._last_delta_details[port_key])[0] is None:
             error_density = None
 
         if total_delta_packets < self.config["min_packets_for_analysis"]:
@@ -1088,44 +1099,36 @@ class BERAnalyzer:
 
         return error_density, False, total_delta_errors, total_delta_bytes, total_delta_packets
 
-    def calculate_ber(self, rx_packets: int, tx_packets: int, rx_errors: int, tx_errors: int, rx_bytes: int, tx_bytes: int) -> float:
-        """Legacy whole-counter interface error density calculation.
+    def frame_errors(self, stats: Dict[str, Any]) -> tuple:
+        """(share, direction, grade) of the errored frames in the worse direction.
 
-        Note: Use calculate_delta_ber() for current interval measurements.
+        The share is None where errors came without a single good frame:
+        nothing says how many frames there were, and the other direction does
+        not clear them. Its own warning or critical share still counts.
         """
-        total_packets = rx_packets + tx_packets
-        if total_packets < self.config["min_packets_for_analysis"]:
-            return 0.0  # Not enough data for reliable BER calculation
-
-        if rx_errors + tx_errors == 0:
-            return 0.0  # Perfect transmission
-
-        def directional_density(errors, byte_count, packet_count):
+        worst = (0.0, '', BERGrade.EXCELLENT)
+        unmeasured = False
+        for side in ('rx', 'tx'):
+            errors = stats.get(f'delta_{side}_errors') or 0
+            packets = stats.get(f'delta_{side}_packets') or 0
             if errors <= 0:
-                return 0.0
-            if byte_count > 0:
-                return errors / (byte_count * 8)
-            avg_bits_per_packet = 12000  # 1500 bytes as conservative estimate
-            return (errors / (packet_count * avg_bits_per_packet)
-                    if packet_count > 0 else 0.0)
-
-        return max(
-            directional_density(rx_errors, rx_bytes, rx_packets),
-            directional_density(tx_errors, tx_bytes, tx_packets),
-        )
-    
-    def get_ber_grade(self, ber_value: Optional[float]) -> BERGrade:
-        """Determine interface error-density grade (compatibility name)."""
-        if ber_value is None:
-            return BERGrade.UNKNOWN
-        if ber_value == 0.0:
-            return BERGrade.EXCELLENT
-        elif ber_value < self.config["frame_density_warning_threshold"]:
-            return BERGrade.GOOD
-        elif ber_value < self.config["frame_density_critical_threshold"]:
-            return BERGrade.WARNING
-        else:
-            return BERGrade.CRITICAL
+                continue
+            if packets <= 0:
+                unmeasured = True
+                continue
+            share = errors / (packets + errors)
+            if (errors < self.config['frame_error_min_count']
+                    or share < self.config['frame_error_warning_share']):
+                grade = BERGrade.GOOD
+            elif share < self.config['frame_error_critical_share']:
+                grade = BERGrade.WARNING
+            else:
+                grade = BERGrade.CRITICAL
+            worst = max(worst, (share, side, grade), key=lambda found: (
+                self._grade_priority(found[2].value), found[0]))
+        if unmeasured and worst[2] not in (BERGrade.WARNING, BERGrade.CRITICAL):
+            return None, '', BERGrade.UNKNOWN
+        return worst
 
     @staticmethod
     def _get_phy_ber_grade(ber_value: float, warning_threshold: float,
@@ -1159,61 +1162,18 @@ class BERAnalyzer:
         """Compatibility alias for the service-impacting effective BER grade."""
         return self.get_effective_phy_ber_grade(ber_value)
     
-    def update_interface_ber(self, port_name: str, interface_stats: Dict[str, int]):
-        """Update BER statistics for an interface"""
-        current_time = time.time()
-        
-        # Calculate BER
-        ber_value = self.calculate_ber(
-            interface_stats.get('rx_packets', 0),
-            interface_stats.get('tx_packets', 0), 
-            interface_stats.get('rx_errors', 0),
-            interface_stats.get('tx_errors', 0),
-            interface_stats.get('rx_bytes', 0),
-            interface_stats.get('tx_bytes', 0)
-        )
-        
-        # Get quality grade
-        grade = self.get_ber_grade(ber_value)
-        
-        # Create BER record
-        ber_record = {
-            'timestamp': current_time,
-            'ber_value': ber_value,
-            'grade': grade.value,
-            'rx_packets': interface_stats.get('rx_packets', 0),
-            'tx_packets': interface_stats.get('tx_packets', 0),
-            'rx_errors': interface_stats.get('rx_errors', 0),
-            'tx_errors': interface_stats.get('tx_errors', 0),
-            'total_packets': interface_stats.get('rx_packets', 0) + interface_stats.get('tx_packets', 0)
-        }
-        
-        # Update history
-        if port_name not in self.ber_history:
-            self.ber_history[port_name] = []
-        
-        self.ber_history[port_name].append(ber_record)
-        
-        # Update current stats
-        self.current_ber_stats[port_name] = ber_record
-        
-        return ber_record
-    
     def get_ber_trend(self, port_name: str) -> Dict[str, Any]:
         """Analyze BER trend for a port"""
         if port_name not in self.ber_history or len(self.ber_history[port_name]) < self.config["trend_analysis_points"]:
             return {"trend": "insufficient_data", "confidence": "low"}
         
-        history = self.ber_history[port_name]
-        analyzed_history = [
-            entry for entry in history
+        # A sample with errors from before 0.1.84 has no share
+        recent = [
+            entry for entry in self.ber_history[port_name]
             if entry.get('sample_status', 'analyzed') == 'analyzed'
-            and isinstance(entry.get('ber_value'), (float, int))
-        ]
-        recent_values = [
-            entry['ber_value']
-            for entry in analyzed_history[-self.config["trend_analysis_points"]:]
-        ]
+            and (entry.get('frame_error_share') or entry.get('ber_value') == 0)
+        ][-self.config["trend_analysis_points"]:]
+        recent_values = [entry.get('frame_error_share') or 0.0 for entry in recent]
         
         # Simple trend analysis
         if len(recent_values) < 2:
@@ -1229,16 +1189,18 @@ class BERAnalyzer:
         # Floor the baseline so the reported ratio stays bounded: against the
         # zero baseline that is the norm on healthy ports, a raw relative
         # ratio would divide a single errored frame by ~1e-15.
-        density_floor = (self.config["frame_density_warning_threshold"]
-                         * self.TREND_DENSITY_FLOOR_RATIO)
-        change_ratio = (avg_second - avg_first) / max(avg_first, density_floor)
+        share_floor = (self.config["frame_error_warning_share"]
+                       * self.TREND_SHARE_FLOOR_RATIO)
+        change_ratio = (avg_second - avg_first) / max(avg_first, share_floor)
+        recent_errors = sum(entry.get('delta_errors') or 0 for entry in recent[len(recent)//2:])
 
         if abs(change_ratio) < 0.1:
             trend = "stable"
         elif change_ratio > 0.1:
             # Worsening only when the absolute level nears the warning zone;
-            # a rising but negligible density is still a stable port.
-            trend = "worsening" if avg_second >= density_floor else "stable"
+            # a rising but negligible share is still a stable port.
+            trend = ("worsening" if avg_second >= share_floor
+                     and recent_errors >= self.config["frame_error_min_count"] else "stable")
         else:
             trend = "improving"
         
@@ -1333,7 +1295,7 @@ class BERAnalyzer:
 
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
-        """Combine frame-density, PHY BER and symbol-delta evidence once."""
+        """Combine errored-frame, PHY BER and symbol-delta evidence once."""
         if "collection_id" in stats and "calculated_grades" in stats:
             return self._port_summary(port_name, stats)
         device, _, interface = port_name.partition(':')
@@ -1350,7 +1312,8 @@ class BERAnalyzer:
         effective_ber = l1_extras.get('effective_ber')
         symbol_errors = l1_extras.get('symbol_errors')
 
-        frame_density = stats.get('ber_value', 0)
+        frame_share, frame_side, observed_frame_grade = self.frame_errors(stats)
+        observed_frame_grade = observed_frame_grade.value
         sample_status = stats.get('sample_status', 'analyzed')
         grades = []
         reasons = []
@@ -1363,8 +1326,7 @@ class BERAnalyzer:
             ) > 0
         )
         if ((sample_status == 'analyzed' or low_sample_with_errors)
-                and isinstance(frame_density, (int, float))):
-            observed_frame_grade = self.get_ber_grade(frame_density).value
+                and frame_share is not None):
             is_actionable = (
                 self._grade_priority(observed_frame_grade)
                 >= self._grade_priority(BERGrade.WARNING.value)
@@ -1382,7 +1344,7 @@ class BERAnalyzer:
                     'provisional low-sample ' if low_sample_with_errors else ''
                 )
                 reasons.append(
-                    f"{qualifier}interface error density {frame_density:.2e}"
+                    f"{qualifier}{one_in(frame_share, frame_side)} with errors"
                 )
         else:
             frame_grade = BERGrade.UNKNOWN.value
@@ -1495,7 +1457,7 @@ class BERAnalyzer:
         status = (max(grades, key=self._grade_priority)
                   if grades else BERGrade.UNKNOWN.value)
 
-        if frame_density is None and error_delta:
+        if frame_share is None and error_delta:
             reasons.append("Interface errors without measurable traffic in the affected direction")
             if status in (BERGrade.EXCELLENT.value, BERGrade.GOOD.value):
                 status = BERGrade.UNKNOWN.value
@@ -1555,6 +1517,8 @@ class BERAnalyzer:
         # Persist the L1 snapshot on the current history record so the next run
         # can calculate a real symbol counter delta.
         stats.update({
+            'frame_error_share': frame_share,
+            'frame_error_side': frame_side,
             'raw_ber': raw_ber,
             'effective_ber': effective_ber,
             'symbol_errors': symbol_errors,
@@ -1577,6 +1541,7 @@ class BERAnalyzer:
             "port": port_name,
             "ber_value": frame_density,
             "frame_error_density": frame_density,
+            "frame_error_share": stats.get("frame_error_share"),
             "frame_grade": frame_grade,
             "raw_ber": raw_ber if isinstance(raw_ber, (int, float)) else None,
             "raw_grade": raw_grade,
@@ -1665,11 +1630,12 @@ class BERAnalyzer:
                     "message": f"Critical link error condition: {reason_text}",
                     "details": {
                         "frame_error_density": frame_density,
+                        "frame_error_share": port_info.get('frame_error_share'),
                         "raw_ber": port_info.get('raw_ber'),
                         "effective_ber": port_info.get('effective_ber'),
                         "symbol_error_delta": port_info.get('symbol_error_delta'),
-                        "frame_density_threshold": self.config[
-                            "frame_density_critical_threshold"
+                        "frame_error_share_limit": self.config[
+                            "frame_error_critical_share"
                         ],
                         "raw_phy_ber_threshold": self.config[
                             "raw_phy_ber_critical_threshold"
@@ -1697,11 +1663,12 @@ class BERAnalyzer:
                     "message": f"Elevated link error condition: {reason_text}",
                     "details": {
                         "frame_error_density": frame_density,
+                        "frame_error_share": port_info.get('frame_error_share'),
                         "raw_ber": port_info.get('raw_ber'),
                         "effective_ber": port_info.get('effective_ber'),
                         "symbol_error_delta": port_info.get('symbol_error_delta'),
-                        "frame_density_threshold": self.config[
-                            "frame_density_warning_threshold"
+                        "frame_error_share_limit": self.config[
+                            "frame_error_warning_share"
                         ],
                         "raw_phy_ber_threshold": self.config[
                             "raw_phy_ber_warning_threshold"
@@ -1728,7 +1695,7 @@ class BERAnalyzer:
                     "interface": port_name.split(':')[1] if ':' in port_name else port_name,
                     "type": "LINK_ERROR_TREND_WORSENING",
                     "severity": "warning",
-                    "message": f"Interface error-density trend worsening on {port_name}",
+                    "message": f"Errored frames are increasing on {port_name}",
                     "details": {
                         "trend": trend_info["trend"],
                         "change_ratio": trend_info.get("change_ratio", 0),
@@ -2115,12 +2082,12 @@ class BERAnalyzer:
                     meta_bits.append(
                         f"raw BER {raw_ber} (thr {raw_thr})" if raw_thr else f"raw BER {raw_ber}"
                     )
-                frame_density = _fmt_e(details.get('frame_error_density'))
-                if frame_density:
-                    density_thr = _fmt_e(details.get('frame_density_threshold'))
+                frame_share = details.get('frame_error_share')
+                if frame_share:
+                    limit = details.get('frame_error_share_limit')
                     meta_bits.append(
-                        f"error density {frame_density} (thr {density_thr})"
-                        if density_thr else f"error density {frame_density}"
+                        f"{one_in(frame_share)} with errors"
+                        + (f" (thr 1 in {round(1 / limit):,})" if limit else "")
                     )
                 symbol_delta = details.get('symbol_error_delta')
                 if isinstance(symbol_delta, int) and symbol_delta > 0:
@@ -2134,7 +2101,7 @@ class BERAnalyzer:
                     # change_ratio is a relative delta (0.5 == +50%), not a
                     # multiplier; render it as a signed percentage.
                     meta_bits.append(
-                        f"error density +{change_ratio * 100:.0f}% vs baseline"
+                        f"errored frames +{change_ratio * 100:.0f}% vs baseline"
                     )
 
                 # Remote end of the link from LLDP, so both ends of the cable
@@ -2191,7 +2158,7 @@ class BERAnalyzer:
                         <th class="sortable" data-column="2" data-type="string">Neighbor Device <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="3" data-type="port">Neighbor Port <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="4" data-type="ber-status">Status <span class="sort-arrow"></span></th>
-                        <th class="sortable" data-column="5" data-type="ber-value" title="Frame Error Density">Frame Err Dens <span class="sort-arrow"></span></th>
+                        <th class="sortable" data-column="5" data-type="number" title="Errored frames among all frames of the worse direction in the sample">Frame Errors <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="6" data-type="ber-value">Physical BER <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="7" data-type="ber-value">Effective BER <span class="sort-arrow"></span></th>
                         <th class="sortable" data-column="8" data-type="number" title="PHY symbol errors: Δ since last sample / lifetime total">PHY Symbol Δ <span class="sort-arrow"></span></th>
@@ -2246,6 +2213,7 @@ class BERAnalyzer:
             # Status = effective grade (frame BER escalated by raw/physical BER), computed once
             # in get_ber_summary so the summary cards and this table always agree.
             ber_value = port_info['ber_value']
+            frame_share = port_info.get('frame_error_share')
             status = str(port_info.get('status') or 'unknown').upper()
             badge_class = {
                 "EXCELLENT": "badge badge-green",
@@ -2262,12 +2230,12 @@ class BERAnalyzer:
             idle_attr = ' data-idle="1"' if is_idle else ''
             delta_packets = port_info.get('delta_packets', 0)
             sample_target = self.config['min_packets_for_analysis']
+            observed = one_in(frame_share) if frame_share else "N/A" if ber_value else "0"
             if ber_value is None:
                 ber_display = "N/A"
             elif (sample_status == 'insufficient_traffic'
                     and isinstance(ber_value, (int, float))
                     and delta_packets > 0):
-                observed = f"{ber_value:.2e}" if ber_value > 0 else "0"
                 ber_display = (
                     f'<span title="Observed low-traffic value; grading waits '
                     f'for {sample_target:,} packets while the baseline keeps '
@@ -2283,8 +2251,9 @@ class BERAnalyzer:
             elif port_info.get('frame_grade') == BERGrade.UNKNOWN.value:
                 ber_display = "N/A"
             else:
-                ber_display = f"{ber_value:.2e}" if ber_value > 0 else "0"
-            
+                ber_display = observed
+            ber_sort = (frame_share or 0) if observed in ber_display and observed != "N/A" else ''
+
             # RAW PHY BER (pre-FEC) — already parsed during classification.
             raw_phy_val = port_info.get('raw_ber')
             raw_phy_display = f"{raw_phy_val:.2e}" if isinstance(raw_phy_val, (int, float)) else "N/A"
@@ -2336,6 +2305,7 @@ class BERAnalyzer:
                 'severity_reasons': port_info.get('severity_reasons') or [],
                 'sample_status': port_info.get('sample_status'),
                 'frame_error_density': port_info.get('frame_error_density'),
+                'frame_error_share': port_info.get('frame_error_share'),
                 'raw_ber': port_info.get('raw_ber'),
                 'effective_ber': port_info.get('effective_ber'),
                 'symbol_errors': port_info.get('symbol_errors'),
@@ -2359,6 +2329,7 @@ class BERAnalyzer:
                 'raw_ber': detail['raw_ber'],
                 'effective_ber': detail['effective_ber'],
                 'frame_error_density': detail['frame_error_density'],
+                'frame_error_share': detail['frame_error_share'],
                 'symbol_errors': detail['symbol_errors'],
                 'symbol_error_delta': detail['symbol_error_delta'],
                 'delta_packets': detail['delta_packets'],
@@ -2379,7 +2350,7 @@ class BERAnalyzer:
                     <td>{nbr_device_display}</td>
                     <td>{nbr_port_display}</td>
                     <td><span class="{badge_class}">{badge_label}</span></td>
-                    <td>{ber_display}</td>
+                    <td data-sort="{ber_sort}">{ber_display}</td>
                     <td>{raw_phy_display}</td>
                     <td>{eff_display}</td>
                     <td data-sort="{sym_sort}">{sym_display}</td>
@@ -2440,11 +2411,11 @@ class BERAnalyzer:
                 </thead>
                 <tbody>
                     <tr><td>Excellent</td><td>Zero new errors</td><td>No new error events in the sample</td></tr>
-                    <tr><td>Frame Density</td><td>Warning &ge; {self.config['frame_density_warning_threshold']:.0e}; Critical &ge; {self.config['frame_density_critical_threshold']:.0e}</td><td>Interface error events per observed bit volume</td></tr>
+                    <tr><td>Frame Errors</td><td>Warning from {one_in(self.config['frame_error_warning_share'])}; Critical from {one_in(self.config['frame_error_critical_share'])}</td><td>Errored frames among all frames of one direction, when there are at least {self.config['frame_error_min_count']} of them in the sample</td></tr>
                     <tr><td>Raw PHY BER (pre-FEC)</td><td>Warning &ge; {self.config['raw_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['raw_phy_ber_critical_threshold']:.0e}</td><td>Physical-link quality before FEC correction</td></tr>
                     <tr><td>Effective PHY BER (post-FEC)</td><td>Warning &ge; {self.config['effective_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['effective_phy_ber_critical_threshold']:.0e}</td><td>Configured by notifications.yaml network.ber_error_rate (critical is 10×)</td></tr>
                     <tr><td>PHY Symbol Δ</td><td>Warning &ge; {self.config['symbol_error_warning_delta']:,}; Critical &ge; {self.config['symbol_error_critical_delta']:,} per ten minutes</td><td>New symbol errors since the previous L1 sample; a sample longer than ten minutes is Critical by its rate</td></tr>
-                    <tr><td>Analysis Method</td><td>Worst RX/TX direction</td><td>Interface error events per observed bit volume; this is not a physical BER</td></tr>
+                    <tr><td>Analysis Method</td><td>Worst RX/TX direction</td><td>Counted from the interface counters; this is not a physical BER</td></tr>
                 </tbody>
             </table>
         </div>
@@ -2457,11 +2428,11 @@ class BERAnalyzer:
         </div>
         <div class="section-content" style="font-size: 13px; color: #888;">
             <ul style="margin-left: 20px; line-height: 1.8;">
-                <li><strong style="color: #d4d4d4;">Frame Error Density</strong>: The worse RX/TX <code>/proc/net/dev</code> error-event count divided by that direction's observed bit volume. It is an operational density indicator, not a physical bit-error rate.</li>
+                <li><strong style="color: #d4d4d4;">Frame Errors</strong>: How many of the frames of the worse direction had errors, from the counters of the interface (<code>/proc/net/dev</code>). A switch passes a frame on before it has read its end, so an errored frame can also come from the switch before this one: then the ports behind it count errors too.</li>
                 <li><strong style="color: #d4d4d4;">Physical BER</strong>: Physical layer bit error rate from l1-show/PCS layer. Shows actual fiber and optics health including FEC-corrected errors.</li>
                 <li><strong style="color: #d4d4d4;">Effective BER</strong>: Post-FEC bit error rate from l1-show (<code>effective_ber_coef × 10^-effective_ber_magnitude</code>, both without their sign: up to Cumulus Linux 5.11 the coefficient has it, since 5.12 the magnitude). This is the error rate the traffic actually sees after FEC correction — the primary day-to-day health metric.</li>
                 <li><strong style="color: #d4d4d4;">PHY Symbol Errors</strong>: The table shows new symbol errors and the lifetime total from <code>l1-show</code>. Severity uses only the new delta; a reset establishes a fresh baseline. Any new symbol error is a Warning. Critical is judged by the delta's rate per ten minutes when the previous sample is older than that, so a long gap between two collections does not make a slow count Critical.</li>
-                <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Error Density. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
+                <li><strong style="color: #d4d4d4;">Sample window</strong>: The Δ packet/error columns and the window beside Updated describe the exact interval used for Frame Errors. A value followed by progress such as <code>0 (509/1,000)</code> is the observed low-traffic value; the baseline keeps accumulating and a zero-error sample is not graded until the target is reached. Errors observed before the target are evaluated immediately. Raw and Effective BER are current L1 snapshots.</li>
                 <li><strong style="color: #d4d4d4;">Idle</strong>: A port without new packets, errors or drops since the previous collection, and whose L1 data shows no sign of a live link, is unused or down. It is listed as <code>IDLE</code> under Not Graded and is not waiting for a traffic sample.</li>
             </ul>
         </div>
@@ -3056,6 +3027,16 @@ class BERAnalyzer:
             return n.toExponential(2);
         }
 
+        function berFmtShare(details) {
+            const share = Number(details.frame_error_share);
+            if (details.frame_error_share === null || isNaN(share)) return 'N/A';
+            if (share === 0) return '0';
+            const frames = ({ rx: 'received ', tx: 'sent ' }[details.frame_error_side] || '') + 'frames';
+            const count = Math.round(1 / share);
+            return count < 10 ? Math.round(share * 100) + '% of ' + frames
+                : '1 in ' + count.toLocaleString('en-US') + ' ' + frames;
+        }
+
         function berFmtInt(v) {
             if (v === null || v === undefined || v === '') return 'N/A';
             const n = Number(v);
@@ -3121,7 +3102,7 @@ class BERAnalyzer:
                     + '<div class="detail-kv">'
                     + '<span>Status</span><span>' + berEsc(String(details.effective_grade || row.dataset.status || '').toUpperCase()) + '</span>'
                     + '<span>Sample State</span><span>' + berEsc(String(details.sample_status || 'analyzed')) + '</span>'
-                    + '<span>Frame Error Density</span><span>' + berFmtBer(details.ber_value) + '</span>'
+                    + '<span>Frame Errors</span><span>' + berFmtShare(details) + '</span>'
                     + '<span>Physical BER (pre-FEC)</span><span>' + berFmtBer(details.raw_ber) + '</span>'
                     + '<span>Effective BER (post-FEC)</span><span>' + berFmtBer(details.effective_ber) + '</span>'
                     + '<span>PHY Symbol Errors</span><span>' + berEsc(symText) + '</span>'

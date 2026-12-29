@@ -1571,15 +1571,13 @@ def _extract_ber(path: Path, start: float, now: float, max_age: int, deadline: O
                 if parts:
                     effective_ber = _number(current.get("effective_ber"))
                     raw_ber = _number(current.get("raw_ber"))
-                    frame_density = _number(
-                        current.get("frame_error_density", current.get("ber_value"))
-                    )
+                    frame_share = _number(current.get("frame_error_share"))
                     if effective_ber is not None:
                         parts.append("effective PHY BER %.3g" % effective_ber)
                     elif raw_ber is not None:
                         parts.append("raw PHY BER %.3g" % raw_ber)
-                    elif frame_density is not None:
-                        parts.append("frame error-event density %.3g" % frame_density)
+                    elif frame_share:
+                        parts.append("%.3g%% of the frames in one direction with errors" % (frame_share * 100))
                     events.add(_event(
                         timestamp=stamp,
                         category="ber",

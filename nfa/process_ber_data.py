@@ -13,7 +13,7 @@ import time
 import zlib
 from datetime import datetime
 import export_artifacts
-from ber_analyzer import BERAnalyzer
+from ber_analyzer import BERAnalyzer, one_in
 from collection_freshness import (
     asset_snapshot_is_authoritative,
     asset_snapshot_is_valid,
@@ -87,9 +87,9 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
     
     print("Processing link error analysis data")
     print(
-        "Using frame-density thresholds: "
-        f"Warning >= {ber_analyzer.config['frame_density_warning_threshold']:.2e}, "
-        f"Critical >= {ber_analyzer.config['frame_density_critical_threshold']:.2e}"
+        "Using errored-frame limits: "
+        f"Warning from {one_in(ber_analyzer.config['frame_error_warning_share'])}, "
+        f"Critical from {one_in(ber_analyzer.config['frame_error_critical_share'])}"
     )
     print(
         "Using raw/pre-FEC BER thresholds: "
@@ -352,6 +352,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                             'delta_errors': delta_errors,
                             'delta_bytes': delta_bytes,
                             'delta_packets': delta_packets,
+                            'delta_rx_packets': delta_details.get('delta_rx_packets', 0),
+                            'delta_tx_packets': delta_details.get('delta_tx_packets', 0),
                             'delta_rx_errors': delta_details.get('delta_rx_errors', 0),
                             'delta_tx_errors': delta_details.get('delta_tx_errors', 0),
                             'delta_rx_dropped': delta_details.get('delta_rx_dropped', 0),
@@ -369,7 +371,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                     
                     # Create BER record manually since we're using delta calculation
                     current_time = time.time()
-                    grade = ber_analyzer.get_ber_grade(ber_value)
+                    grade = ber_analyzer.frame_errors(delta_details)[2]
                     
                     ber_record = {
                         'collection_id': collection_id,
@@ -384,6 +386,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
                         'delta_errors': delta_errors,
                         'delta_bytes': delta_bytes,
                         'delta_packets': delta_packets,
+                        'delta_rx_packets': delta_details.get('delta_rx_packets', 0),
+                        'delta_tx_packets': delta_details.get('delta_tx_packets', 0),
                         'delta_rx_errors': delta_details.get('delta_rx_errors', 0),
                         'delta_tx_errors': delta_details.get('delta_tx_errors', 0),
                         'delta_rx_dropped': delta_details.get('delta_rx_dropped', 0),
@@ -485,12 +489,11 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
         print("\nCritical Link Error Issues (Immediate Attention):")
         for port_info in summary['critical_ports'][:5]:  # Show first 5
             port = port_info['port']
-            ber_value = port_info['ber_value']
+            share = port_info['frame_error_share']
             rx_errors = port_info['rx_errors']
             tx_errors = port_info['tx_errors']
-            density = f"{ber_value:.2e}" if ber_value is not None else "N/A"
             print(
-                f"    {port}: ErrorDensity={density}, "
+                f"    {port}: FrameErrors={one_in(share) if share else 'N/A' if share is None else 0}, "
                 f"RX_Errors={rx_errors}, TX_Errors={tx_errors}"
             )
     

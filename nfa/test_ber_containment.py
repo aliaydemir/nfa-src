@@ -5,7 +5,7 @@ monitor.sh rolls back every domain's analysis state when one analyzer exits
 non-zero, so one device's empty/unparseable counter file must degrade that
 host to partial coverage (flap-analyzer precedent) instead of failing the
 run.  Trend detection must not flag a worsening anomaly on a port whose
-absolute error density is nowhere near the warning zone: healthy ports hold
+share of errored frames is nowhere near the warning zone: healthy ports hold
 a zero baseline, so a single errored frame would otherwise yield an
 astronomical relative ratio.
 """
@@ -75,45 +75,57 @@ class BerTrendGateTests(unittest.TestCase):
         return BERAnalyzer(temporary.name), Path(temporary.name)
 
     @staticmethod
-    def _history(densities):
+    def _history(errors, packets):
+        """One sample per number of errored frames, as it is on disk."""
         now = time.time()
         return [
             {
-                "timestamp": now - 60 * (len(densities) - index),
-                "ber_value": value,
-                "grade": "excellent" if value == 0.0 else "good",
+                "timestamp": now - 60 * (len(errors) - index),
+                "ber_value": count / (packets * 12000),
+                "grade": "good" if count else "excellent",
                 "sample_status": "analyzed",
+                **({"delta_errors": count, "frame_error_share": count / packets} if count else {}),
             }
-            for index, value in enumerate(densities)
+            for index, count in enumerate(errors)
         ]
 
     def test_zero_baseline_single_errored_frame_not_worsening(self):
         analyzer, _tmp = self._analyzer()
-        # Nine clean samples plus one errored frame over ~100 GB: density
-        # 1.25e-12 sits six decades under the 1e-6 warning threshold.
-        history = self._history([0.0] * 9 + [1.25e-12])
-        analyzer.ber_history = {"leaf1:swp1": history}
-        analyzer.current_ber_stats = {"leaf1:swp1": dict(history[-1])}
+        # Nine clean samples and one errored frame: negligible among many
+        # frames, and too few to tell among a few.
+        for packets in (10 ** 9, 5000):
+            with self.subTest(packets=packets):
+                history = self._history([0] * 9 + [1], packets)
+                analyzer.ber_history = {"leaf1:swp1": history}
+                analyzer.current_ber_stats = {"leaf1:swp1": dict(history[-1])}
 
-        trend = analyzer.get_ber_trend("leaf1:swp1")
-        self.assertNotEqual(trend["trend"], "worsening")
-        anomaly_types = [
-            anomaly["type"] for anomaly in analyzer.detect_ber_anomalies()
-        ]
-        self.assertNotIn("LINK_ERROR_TREND_WORSENING", anomaly_types)
+                trend = analyzer.get_ber_trend("leaf1:swp1")
+                self.assertNotEqual(trend["trend"], "worsening")
+                anomaly_types = [
+                    anomaly["type"] for anomaly in analyzer.detect_ber_anomalies()
+                ]
+                self.assertNotIn("LINK_ERROR_TREND_WORSENING", anomaly_types)
+
+    def test_samples_with_errors_from_before_the_shares_give_no_trend(self):
+        analyzer, _tmp = self._analyzer()
+        history = self._history([0] * 5 + [500] * 5, 10 ** 9)
+        for entry in history:
+            entry.pop("frame_error_share", None)
+        analyzer.ber_history = {"leaf1:swp1": history}
+        self.assertEqual(analyzer.get_ber_trend("leaf1:swp1")["trend"], "stable")
 
     def test_rising_density_near_warning_zone_flags_worsening(self):
         analyzer, tmp = self._analyzer()
-        # 0 -> 5e-7 crosses the trend density floor (one decade below the
-        # 1e-6 GOOD/WARNING boundary): a genuine early-warning trend.
-        history = self._history([0.0] * 5 + [5e-7] * 5)
+        # 0 -> 5 in ten million crosses the floor of the trend (one decade
+        # below the one in a million of a warning): a genuine early warning.
+        history = self._history([0] * 5 + [500] * 5, 10 ** 9)
         analyzer.ber_history = {"leaf1:swp1": history}
         analyzer.current_ber_stats = {"leaf1:swp1": dict(history[-1])}
 
         trend = analyzer.get_ber_trend("leaf1:swp1")
         self.assertEqual(trend["trend"], "worsening")
         self.assertEqual(trend["confidence"], "high")
-        # The ratio is normalized against the density floor, not ~1e-15.
+        # The ratio is normalized against the floor, not ~1e-15.
         self.assertAlmostEqual(trend["change_ratio"], 5.0)
 
         summary = analyzer.get_ber_summary()
@@ -126,8 +138,8 @@ class BerTrendGateTests(unittest.TestCase):
             str(output), summary=summary, anomalies=anomalies)
         report = output.read_text()
         # change_ratio is a relative delta, rendered as a signed percentage.
-        self.assertIn("error density +500% vs baseline", report)
-        self.assertNotIn("error density ×", report)
+        self.assertIn("errored frames +500% vs baseline", report)
+        self.assertNotIn("errored frames ×", report)
 
 
 if __name__ == "__main__":

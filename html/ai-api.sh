@@ -1968,7 +1968,7 @@ def build_fabric_summary():
     except Exception:
         pass
 
-    # 6. BER / interface error density summary
+    # 6. BER / interface error summary
     try:
         ber_stats = _load_ber_current_stats()
         if ber_stats:
@@ -4239,14 +4239,14 @@ def build_optical_context(hosts=None, max_chars=9000):
 
 
 def build_ber_context(hosts=None, max_chars=16000):
-    """Per-port interface error density plus raw/effective physical BER."""
+    """Per-port share of errored frames plus raw/effective physical BER."""
     hosts, cap_note = _capped_shard_filter(hosts, 'ber-history')
     stats = _load_ber_current_stats(set(hosts) if hosts else None)
     if not stats:
         return ''
     header = (
-        "INTERFACE ERROR DENSITY / PHY BER "
-        "(host:port: frameDensity frameGrade rawBER effectiveBER grade "
+        "INTERFACE FRAME ERRORS / PHY BER "
+        "(host:port: frameErrorShare frameGrade rawBER effectiveBER grade "
         "rxErr txErr totalPkt dRxErr dTxErr):"
     )
     _SEVERITY_ORDER = {'critical': 0, 'warning': 1, 'good': 2, 'excellent': 3, 'unknown': 4}
@@ -4264,13 +4264,14 @@ def build_ber_context(hosts=None, max_chars=16000):
         lines.append(cap_note)
         budget -= len(cap_note) + 1
     for key, v in items:
-        frame_density = v.get('frame_error_density', v.get('ber_value', ''))
+        frame_share = v.get('frame_error_share')
         delta_rx = v.get('delta_rx_errors')
         delta_tx = v.get('delta_tx_errors')
         if delta_rx is None and delta_tx is None and v.get('delta_errors') is not None:
             delta_rx = v.get('delta_errors')
             delta_tx = ''
-        line = (f"  {key}: frameDensity={frame_density} frameGrade={v.get('frame_grade','')} "
+        line = (f"  {key}: frameErrorShare={'' if frame_share is None else format(frame_share, '.3g')} "
+                f"frameGrade={v.get('grade','')} "
                 f"rawBER={v.get('raw_ber','')} effectiveBER={v.get('effective_ber','')} "
                 f"grade={v.get('status', v.get('grade',''))} "
                 f"rxErr={v.get('rx_errors','')} txErr={v.get('tx_errors','')} "
@@ -4843,10 +4844,10 @@ rx_dBm / tx_dBm (light levels), temp_C, voltage, bias_mA, link margin, health.
 - Very low rx (near/below the optic's floor) = dirty/failing fiber or weak far-end Tx.
 - health WARN/CRITICAL and low margin = pre-failure; correlate with flaps and BER.
 
-## INTERFACE ERROR DENSITY / PHY BER (per host:port, when present)
-frame_error_density (legacy field: ber_value) is interface error events per observed bit
-volume; it is NOT physical BER. raw_ber is pre-FEC PHY BER and effective_ber is post-FEC
-PHY BER. grade combines available signals; rxErr/txErr and dErr are interface counters.
+## INTERFACE FRAME ERRORS / PHY BER (per host:port, when present)
+frameErrorShare is the share of errored frames in the worse direction (0.005 = 1 in 200;
+warning from 1 in 1,000,000, critical from 1 in 10,000, both from 10 errored frames on); it is
+NOT physical BER. raw_ber is pre-FEC PHY BER and effective_ber is post-FEC PHY BER. grade combines available signals; rxErr/txErr and dErr are interface counters.
 - Rising dErr / poor grade can indicate an optic/cable/connector issue; cross-check
   raw/effective BER, OPTICAL, and flap evidence before inferring physical degradation.
 

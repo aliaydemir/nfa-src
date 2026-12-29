@@ -355,16 +355,16 @@ class IdlePortImmediateTests(AlertSiteTestCase):
         self.assertEqual(delivered, [])
 
     def test_warning_recovers_when_the_port_goes_quiet(self):
-        # 16000 errored frames in 8e9 received bits: density 2e-6 (warning).
+        # 50 errored frames among a million: 1 in 20,000 (warning).
         self.collect_ber({"swp1": (BUSY, BUSY, 0, 0)})
         self.immediate()
-        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 16000, 0)})
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 50, 0)})
         warned = self.immediate()
         self.assertEqual(warned.get_device_ber_status(HOST), "warnings")
         self.assertEqual(warned.get_alert_state(HOST, "ber_health"), "WARNINGS")
 
         # The link went down: no packets and no new errors since.
-        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 16000, 0)})
+        self.collect_ber({"swp1": (2 * BUSY, 2 * BUSY, 50, 0)})
         quiet = self.immediate()
         self.assertEqual(quiet.get_device_ber_status(HOST), "ok")
         self.assertEqual(quiet.get_alert_state(HOST, "ber_health"), "OK")
@@ -384,7 +384,7 @@ class IdlePortImmediateTests(AlertSiteTestCase):
     def test_low_traffic_cannot_hide_frame_or_phy_faults(self):
         self.collect_ber({"swp1": (0, 0, 0, 0)})
         self.immediate()
-        self.collect_ber({"swp1": (50, 50, 5, 0)})
+        self.collect_ber({"swp1": (50, 50, 20, 0)})
         first = self.immediate()
         self.assertEqual([title for _, title, _ in first.delivered], ["BER Critical"])
         shard = self.results / "ber-history" / f"{HOST}.json"

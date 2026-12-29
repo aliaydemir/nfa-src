@@ -17,12 +17,6 @@ from ber_analyzer import BERAnalyzer
 from process_log_data import LogAnalyzer
 
 
-def stats(errors, packets):
-    return {name: value for direction in ("rx", "tx") for name, value in (
-        (direction + "_errors", errors), (direction + "_dropped", 0),
-        (direction + "_packets", packets), (direction + "_bytes", packets * 1500))}
-
-
 class OrderOfEqualRowsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -33,9 +27,9 @@ class OrderOfEqualRowsTests(unittest.TestCase):
         analyzer = BERAnalyzer(data_dir=self.root)
         ports = ["leaf-02:swp10", "leaf-02:swp2", "leaf-01:swp1s1", "leaf-02:swp1", "leaf-01:swp1s0"]
         for port in ports:
-            analyzer.update_interface_ber(port, stats(0, 200000))
-        for port in ports:
-            analyzer.update_interface_ber(port, stats(9000 if port == "leaf-02:swp10" else 0, 900000))
+            analyzer.current_ber_stats[port] = {
+                "sample_status": "analyzed", "delta_packets": 700000, "delta_rx_packets": 700000,
+                "delta_rx_errors": 9000 if port == "leaf-02:swp10" else 0}
         analyzer.export_ber_data_for_web(os.path.join(self.root, "ber-analysis.html"))
         self.assertEqual([(row["device"], row["interface"]) for row in analyzer.export_rows], [
             ("leaf-02", "swp10"),  # the one with a problem

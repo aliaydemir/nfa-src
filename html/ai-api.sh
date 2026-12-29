@@ -8650,6 +8650,18 @@ def action_get_timeline():
     })
 
 
+def _provider_is_set_up():
+    """Not the settings an installation comes with, or an Ollama answers there."""
+    if (AI_PROVIDER, AI_MODEL, OLLAMA_URL.rstrip('/')) != ('ollama', 'llama3.2', 'http://localhost:11434'):
+        return True
+    import urllib.request
+    try:
+        urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def action_get_config():
     """Return current AI configuration."""
     # Mask API key
@@ -8659,6 +8671,7 @@ def action_get_config():
     
     result_json({
         "success": True,
+        "set_up": _provider_is_set_up(),
         "provider": AI_PROVIDER,
         "model": AI_MODEL,
         "api_url": AI_API_URL,

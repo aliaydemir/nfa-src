@@ -667,7 +667,7 @@ correlations, and the checks performed by the agent.
 - Optional critical/error/warning logs can be attached to the request.
 - Persistent site facts can be saved in **Memory**, including with `remember: ...` or `hatırla: ...`; a fact can be removed with `forget: <fragment>`.
 - Chats can be exported for later review.
-- Supported providers include Ollama, Gemini, OpenAI, Claude/Anthropic, NVIDIA inference, and custom OpenAI-compatible endpoints. Provider settings include endpoint URL, API key, model, optional search model, and proxy.
+- Supported providers include Ollama, Gemini, OpenAI, Claude/Anthropic, NVIDIA inference, and custom OpenAI-compatible endpoints. Provider settings include endpoint URL, API key, model, optional search model, and proxy. Until one is set up the page says `No AI provider is set up yet` and sends no question.
 
 > **Data handling:** When a cloud or custom provider is selected, the user
 > question, bounded conversation history, relevant persistent Memory facts,
@@ -2276,7 +2276,7 @@ Saving either editor reloads the server-normalized mapping and notifies other op
 
 Configure Slack alerting entirely from the web UI — no manual YAML editing:
 - **Master enable/disable** toggle
-- **Slack webhook URL** + channel
+- **Slack webhook URL** + channel; Slack switched on without a webhook is saved with a warning, because no alert can be sent
 - **Alert mode** and minimum repeat interval for individual-alert strategies
 - **Per-type toggles** for hardware, network, system, topology, and log alerts
 - **Key thresholds** (temperature, link-flap count, …) editable inline. The

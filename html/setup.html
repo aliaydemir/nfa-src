@@ -3258,7 +3258,11 @@ async function saveNotifications(){
         if(op!==notifOpSeq) return;
         if(d.success){
             notifRevision=d.revision||notifRevision;
-            if(notifEditVersion===startedVersion){ notifDirty=false; setStatus('nf-status','Saved notifications.yaml \u2713','ok'); }
+            if(notifEditVersion===startedVersion){
+                notifDirty=false;
+                if(nfChk('nf-slack')&&!nfVal('nf-webhook').trim()) setStatus('nf-status','Saved, but no alert can be sent: Slack is on, but has no webhook.','err');
+                else setStatus('nf-status','Saved notifications.yaml \u2713','ok');
+            }
             else setStatus('nf-status','Saved the submitted notification settings, but newer form changes remain unsaved.','info');
         } else setStatus('nf-status', d.conflict ? ((d.error||'notifications.yaml changed on disk.')+' Your form was kept; reload to review.') : (d.error||'Save failed'),'err');
     }catch(e){ if(op!==notifOpSeq) return; setStatus('nf-status','Save failed: '+e.message,'err'); }

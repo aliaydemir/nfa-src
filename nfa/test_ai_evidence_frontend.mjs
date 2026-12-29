@@ -294,6 +294,7 @@ test('oversized user input is rejected before streaming state is claimed', async
   vm.runInNewContext(
     `let isStreaming = false;
 let isAnalysisRunning = false;
+let providerMissing = false;
 const MAX_CHAT_MESSAGE_CHARS = 12000;
 function showToast(message, type) { globalThis.toast = { message, type }; }
 ${match[0]}

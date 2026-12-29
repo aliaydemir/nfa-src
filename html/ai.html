@@ -28,6 +28,7 @@
 
         /* Context bar */
         .context-bar { padding: 8px 20px; background: #1a1a1a; border-bottom: 1px solid #2d2d2d; font-size: 11px; color: #666; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+        .context-bar[hidden] { display: none; }
         .context-dot { width: 6px; height: 6px; border-radius: 50%; background: #555; flex-shrink: 0; }
         .context-dot.connected { background: #4caf50; }
         .context-dot.error { background: #f44336; }
@@ -232,6 +233,11 @@
 <div class="context-bar">
     <div class="context-dot" id="contextDot"></div>
     <span id="contextText">Loading fabric context...</span>
+</div>
+
+<div class="context-bar" id="noProvider" hidden>
+    <span style="color:#ff9800;">No AI provider is set up yet.</span>
+    <button class="btn btn-secondary btn-sm" onclick="toggleSettings()">Open settings</button>
 </div>
 
 <!-- Chat area -->
@@ -727,6 +733,8 @@ function exportChat() {
 }
 
 // ===================== CONFIG =====================
+let providerMissing = false;
+
 async function loadConfig() {
     const data = await apiCall('get-config');
     if (data.success) {
@@ -746,9 +754,19 @@ async function loadConfig() {
         keyInput.placeholder = data.has_key
             ? `Saved key ${data.api_key_masked || ''} — leave blank to keep`
             : 'sk-... or key-...';
-        updateProviderBadge(data.provider, data.model);
+        providerMissing = data.set_up === false;
+        document.getElementById('noProvider').hidden = !providerMissing;
+        if (providerMissing) document.getElementById('providerBadge').textContent = 'No AI provider';
+        else updateProviderBadge(data.provider, data.model);
         onProviderChange(false);
     }
+}
+
+// Asked again before a question: an Ollama may have been started meanwhile.
+async function providerIsSetUp() {
+    await loadConfig();
+    if (providerMissing) showToast('No AI provider is set up yet', 'error');
+    return !providerMissing;
 }
 
 function updateProviderBadge(provider, model) {
@@ -1977,6 +1995,7 @@ async function sendMessage() {
     const input = document.getElementById('chatInput');
     const message = input.value.trim();
     if (!message || isStreaming || isAnalysisRunning) return;
+    if (providerMissing && (!await providerIsSetUp() || isStreaming || isAnalysisRunning)) return;
     if (message.length > MAX_CHAT_MESSAGE_CHARS) {
         showToast(
             `Message is too long (${message.length.toLocaleString()} characters). ` +
@@ -2295,6 +2314,7 @@ async function showPersistedAnalysis(event) {
 
 async function runAnalysis() {
     if (isStreaming || isAnalysisRunning) return;
+    if (providerMissing && (!await providerIsSetUp() || isStreaming || isAnalysisRunning)) return;
     isAnalysisRunning = true;
     const generation = ++requestGeneration;
     const controller = new AbortController();

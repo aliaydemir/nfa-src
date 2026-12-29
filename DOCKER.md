@@ -744,7 +744,8 @@ sudo docker run -d --name nfa \
 
 `nfa-system-config` stores `/etc/nfa.conf`, `dhcpd.conf`, `dhcpd.hosts`
 and the ISC DHCP interface setting. The entrypoint keeps their normal `/etc`
-paths as symlinks. `nfa-app-config` stores inventory, lifecycle tracking,
+paths as symlinks. It also holds the CA of a company
+(see [Behind a company proxy](#behind-a-company-proxy)). `nfa-app-config` stores inventory, lifecycle tracking,
 topology, notification, login, ZTP, serial-mapping and display-alias settings;
 `nfa-ssh` stores switch SSH keys, and `nfa-ansible` stores
 inventory/playbooks/host and group vars.
@@ -893,13 +894,20 @@ directly. List other addresses that must not go through the proxy, for example a
 Prometheus or Ollama server, in `no_proxy` (`noProxy` in that file).
 
 A proxy that looks into TLS signs with a CA of the company, and Slack or the AI
-fail with `CERTIFICATE_VERIFY_FAILED`. Add that CA (PEM, a name that ends in
-`.crt`), and again after every update, which starts from a new image:
+fail with `CERTIFICATE_VERIFY_FAILED`. Put that CA into the folder `ca` of the
+`nfa-system-config` volume, under a name that ends in `.crt`, `.cer` or `.pem`,
+and restart the container:
 
 ```bash
-sudo docker cp company-ca.crt nfa:/usr/local/share/ca-certificates/
-sudo docker exec nfa update-ca-certificates
+sudo docker cp company-ca.crt nfa:/home/nfa/nfa/system-config/ca/
+sudo docker restart nfa
+sudo docker logs nfa 2>&1 | grep system-config/ca
 ```
+
+The folder is read at every start, so the container of the next update trusts
+the CA as well. Take the file out again and restart, and it is not trusted any
+more. A file may hold several certificates. The folder itself, which the first
+start makes, has to belong to root.
 
 ## HTTPS
 

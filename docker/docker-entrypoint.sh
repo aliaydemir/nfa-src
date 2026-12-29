@@ -1269,6 +1269,50 @@ if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
 fi
 _environment=$(grep -viE '^((https?|no)_proxy|ansible_[a-z0-9_]+)=' /etc/environment 2>/dev/null || true; _proxy_settings)
 printf '%s\n' "$_environment" > /etc/environment
+# The CA of a company, for a proxy that looks into TLS. What is copied into the
+# list of the container is gone with its next image; this folder stays.
+_trust_company_ca() {
+    local folder="$SYSTEM_CONFIG_DIR/ca" store=/usr/local/share/ca-certificates staged file pem count=0
+    if [ ! -d "$folder" ]; then
+        mkdir -p "$folder" && chown root:root "$folder" && chmod 755 "$folder" || return 1
+    fi
+    # The web server may write beside this folder and could put another in its
+    # place. The files keep the owner they have on the host with "docker cp".
+    if [ "$(stat -c %u "$folder")" != 0 ] && ! mountpoint -q "$folder"; then
+        echo "WARNING: $folder does not belong to root; the CA certificates in it are not trusted" >&2
+        folder=/nonexistent
+    fi
+    staged=$(mktemp -d) || return 1
+    for file in "$folder"/*; do
+        [ -f "$file" ] || continue
+        case "${file,,}" in *.crt|*.cer|*.pem) ;; *)
+            echo "WARNING: $file is not read: its name has to end in .crt, .cer or .pem" >&2
+            continue ;;
+        esac
+        # Every certificate of the file, or one in the binary form of Windows
+        pem=$(openssl crl2pkcs7 -nocrl -certfile "$file" 2>/dev/null | openssl pkcs7 -print_certs 2>/dev/null) || true
+        case "$pem" in *"BEGIN CERTIFICATE"*) ;; *) pem=$(openssl x509 -inform DER -in "$file" 2>/dev/null) || true ;; esac
+        case "$pem" in *"BEGIN CERTIFICATE"*) ;; *)
+            echo "WARNING: $file holds no certificate" >&2
+            continue ;;
+        esac
+        # One file for each: the links that OpenSSL looks for lead to single ones
+        printf '%s\n' "$pem" | awk -v out="$staged/nfa-ca-" -v n="$count" '
+            /BEGIN CERTIFICATE/ { name = out sprintf("%03d", ++n) ".crt" }
+            name != "" { print > name }
+            /END CERTIFICATE/ { close(name); name = "" }' || { rm -rf "$staged"; return 1; }
+        count=$(find "$staged" -name 'nfa-ca-*.crt' | wc -l)
+    done
+    if [ "$(cat "$staged"/nfa-ca-*.crt 2>/dev/null)" != "$(cat "$store"/nfa-ca-*.crt 2>/dev/null)" ]; then
+        rm -f "$store"/nfa-ca-*.crt
+        [ "$count" = 0 ] || install -m 644 "$staged"/nfa-ca-*.crt "$store/"
+        update-ca-certificates --fresh >/dev/null 2>&1 || { rm -rf "$staged"; return 1; }
+    fi
+    rm -rf "$staged"
+    [ "$count" = 0 ] || echo "  CA certificates from system-config/ca: $count"
+}
+_trust_company_ca || echo "WARNING: the CA certificates in $SYSTEM_CONFIG_DIR/ca could not be added" >&2
+
 # requests, which sends the alerts, trusts a list of its own. The CA that
 # somebody adds for a proxy that looks into TLS is in the list of the system,
 # which curl and the AI use.

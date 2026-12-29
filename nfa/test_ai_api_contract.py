@@ -1089,7 +1089,7 @@ class AskAiApiContractTest(unittest.TestCase):
         )
         self.assertNotIn("BGP_DOWN", leaf10_line)
         # The BGP-only problem device is no longer counted healthy.
-        self.assertIn("HEALTHY: 0/2 devices", text)
+        self.assertIn("\nRESPONDING, NO REBOOT, NO BGP SESSION DOWN: 0/2 devices", text)
         self.assertNotIn("1 leaf", text)
 
         # Same-device merge: BGP info is appended to the existing problem line.
@@ -1101,7 +1101,7 @@ class AskAiApiContractTest(unittest.TestCase):
         )
         self.assertIn("STATUS:down", leaf10_line)
         self.assertIn("BGP_DOWN:3_sessions", leaf10_line)
-        self.assertIn("HEALTHY: 1/2 devices (1 leaf)", text)
+        self.assertIn("\nRESPONDING, NO REBOOT, NO BGP SESSION DOWN: 1/2 devices (1 leaf)", text)
 
     def test_shared_state_files_force_group_rw_after_create(self):
         # os.open's 0o660 create mode is masked by the process umask (022 ->

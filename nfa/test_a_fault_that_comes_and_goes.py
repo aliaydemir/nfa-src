@@ -30,7 +30,8 @@ QUIET = {"routes": {"open_losses": []}, "fabric-check": {"open_checks": []}, "ev
 
 
 def isolated(*leaves):
-    return {"evpn": {"isolated_vnis": [{"device": leaf, "vni": 100102, "vlan": 102, "others": ["leaf-08"]} for leaf in leaves], "vnis_read": LEAVES}}
+    return {"evpn": {"isolated_vnis": [{"device": leaf, "vnis": [100102], "vlans": [102], "others": ["leaf-08"], "others_total": 1} for leaf in leaves],
+                     "vnis_read": LEAVES}}
 
 
 class Site(unittest.TestCase):

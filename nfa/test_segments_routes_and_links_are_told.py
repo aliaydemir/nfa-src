@@ -182,7 +182,7 @@ class SummaryTests(Site):
         self.assertEqual(self.summary(), [("INFO", [])])
         for change, line in (({"losses": self.LOST}, "Routes: 1 VRF without its BGP routes (leaf-04 infra)"),
                              ({"loops": [LoopTests.LOOP]}, "Possible loop in VLAN 100: 30 MACs move between leaf-05 and leaf-06"),
-                             ({"vnis": [{"device": "leaf-05", "vni": 100102, "vlan": None, "others": ["leaf-06"]}]},
+                             ({"vnis": [{"device": "leaf-05", "vnis": [100102], "vlans": [None], "others": ["leaf-06"], "others_total": 1}]},
                               "EVPN: 1 switch with isolated VNIs (leaf-05: VNI 100102 reaches no other switch (leaf-06 carries it too))"),
                              ({"checks": [self.MTU]}, "Fabric Check: 1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"),
                              ({"switches": pair(False)}, "EVPN Multihoming: 1 critical segment (leaf-05 / leaf-06 bond_1_14_18: no active PE is DF)")):

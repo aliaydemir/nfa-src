@@ -74,7 +74,7 @@ function parse(html) {
     const body = html.slice(html.indexOf('<body')).replace(/<(script|style)\b[\s\S]*?<\/\1>/g, '').replace(/<!--[\s\S]*?-->/g, '');
     for (const [, close, tag, attributes, text] of body.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+)/g)) {
         if (text !== undefined) at.children.push(decode(text));
-        else if (close) { for (let e = at; e; e = e.parent) if (e.tag === tag.toLowerCase()) { at = e.parent; break; } }
+        else if (close) { for (let e = at; e; e = e.parent) if (e.tag === tag.toLowerCase()) { at = e.parent || root; break; } }
         else {
             const values = {};
             for (const [, name, a, b, c] of attributes.matchAll(/([\w-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) values[name] = decode(a ?? b ?? c ?? '');
@@ -123,6 +123,12 @@ with tempfile.TemporaryDirectory() as tmp:
     case = t.FabricCheckAnalyzerTests()
     case._run(tmp, case.SIDECAR, config_lines='nv set interface swp49-50 link mtu 9000\\n')
     pages['fabric-check'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
+import test_vni_that_reaches_no_other_switch as v
+case = v.VniTests('test_a_leaf_without_a_remote_vtep'); case.setUp()
+leaves = ['Leaf1', 'Leaf2', 'Leaf3', 'Leaf4']
+case.scan({leaf: {100102: 3, 100103: 3} for leaf in leaves})
+for again in range(2): case.scan({leaf: {100102: 1, 100103: 1} if leaf < 'Leaf3' else {100102: 0, 100103: 0} for leaf in leaves})
+pages['bgp'] = case.page; case.doCleanups()
 print('PAGES' + json.dumps(pages))
 `], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
 assert.equal(built.status, 0, built.stderr);
@@ -152,6 +158,7 @@ async function report(name, scope, names) {
     await settle();
     const hiddenRow = row => row.classList.contains('nfa-lifecycle-hidden') || row.style.display === 'none' || !!row.closest('.nfa-lifecycle-global-only');
     return {
+        document, hidden: hiddenRow,
         cards: Object.fromEntries(document.querySelectorAll('.summary-card').map(card =>
             [card.querySelector('.metric-label').textContent, card.querySelector('.metric').textContent])),
         colours: Object.fromEntries(document.querySelectorAll('.summary-card').map(card =>
@@ -200,6 +207,20 @@ test('Routes counts what the switches of the scope have', async () => {
     assert.deepEqual([two.cards['ROUTE ANOMALIES (24H)'], two.colours['ROUTE ANOMALIES (24H)']], ['0', 'excellent']);
     assert.equal(two.exported('rtt'), 2);
     assert.equal(two.exported('evt'), 0);
+});
+
+test('BGP shows the VNIs that reach no other switch for the switches in the scope', async () => {
+    const all = ['Leaf1', 'Leaf2', 'Leaf3', 'Leaf4'];
+    const list = async scope => {
+        const { document, hidden } = await report('bgp', scope, all);
+        const box = document.getElementById('isolated-vnis');
+        return { count: document.getElementById('isolated-vnis-count').textContent, box: hidden(box), numbers: hidden(document.querySelector('#evpn .summary-grid')),
+            rows: box.querySelectorAll('tr').filter(row => row.cells[0].tag === 'td' && !hidden(row)).map(row => row.cells[0].textContent) };
+    };
+    assert.deepEqual(await list(null), { count: '4', box: false, numbers: false, rows: ['Leaf3', 'Leaf4'] });
+    // What the scope cannot count is hidden, the list is not: also when the scope was that very switch it had gone
+    assert.deepEqual(await list({ name: 'leaf3' }), { count: '2', box: false, numbers: true, rows: ['Leaf3'] });
+    assert.deepEqual(await list({ name: 'leaf1' }), { count: '0', box: true, numbers: true, rows: [] });
 });
 
 test('Config-Drift counts the changes of the switches in the scope', async () => {

@@ -3650,9 +3650,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if isinstance(run_manifest, dict) and "bgp" in run_manifest.get("skipped", []):
             return [], "OK", False, ""
         stats = self._load_domain_summary("evpn-summary.json") or {}
-        opened, state, closed, told = self._open_by_name("evpn_vni", {f"{row['device']} {row['vni']}": {
-            "switches": [row["device"]], "vni": f"{row['vni']}" + (f" (VLAN {row['vlan']})" if row.get("vlan") else ""), "others": row["others"],
-        } for row in stats.get("isolated_vnis") or []}, stats.get("vnis_read"), "{name}")
+        opened, state, closed, told = self._open_by_name("evpn_vni", {f"{row['device']} {vni}": {
+            "switches": [row["device"]], "vni": f"{vni}" + (f" (VLAN {vlan})" if vlan else ""),
+            "others": row["others"][0] + (f" and {row['others_total'] - 1} more carry" if row["others_total"] > 1 else " carries"),
+        } for row in stats.get("isolated_vnis") or [] for vni, vlan in zip(row["vnis"], row["vlans"])}, stats.get("vnis_read"), "{name}")
         switches = {}
         for item in opened:
             switches.setdefault(item["switches"][0], []).append(item)
@@ -3663,9 +3664,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         seen = [item for item in items if not item.get("unread")]
         if not seen:
             return f"{name}: not read completely in this scan"
-        one, others = len(seen) == 1, seen[0]["others"]
+        one, same = len(seen) == 1, len({item["others"] for item in seen}) == 1
         return (f"{name}: {'VNI' if one else 'VNIs'} {self._names_text([item['vni'] for item in seen])} {'reaches' if one else 'reach'} no other switch "
-                f"({others[0]}{f' and {len(others) - 1} more carry' if len(others) > 1 else ' carries'} {'it' if one else 'them'} too)")
+                f"({seen[0]['others']} {'it' if one else 'them' if same else seen[0]['vni'].split()[0]} too)")
 
     def _open_by_name(self, key, found, read, words, partial=None):
         """(open, state, closed, told) of what has a name and switches; ``words`` name one that was

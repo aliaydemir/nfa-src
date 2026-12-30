@@ -128,7 +128,7 @@
             const device = mark(row.device, 'hardware');
             if (device) {
                 device.hardware = { health: upper(row.health), memory: row.memory_pct, cpu: row.cpu_temp_c,
-                                    stopped: /not running/.test(text(row.services)) ? text(row.services) : '' };
+                                    stopped: /not (running|started)/.test(text(row.services)) ? text(row.services) : '' };
             }
         });
 
@@ -136,7 +136,7 @@
         const evpn = src.bgp && src.bgp.extra && src.bgp.extra.evpn;
         ((evpn && evpn.isolated_vnis) || []).forEach((row) => {
             const device = mark(row.device, 'bgp');
-            if (device) (device.isolated || (device.isolated = [])).push(row.vni);
+            if (device) (device.isolated || (device.isolated = [])).push(...row.vnis);
         });
 
         const perPort = (rows, domain, field) => rows.forEach((row) => {

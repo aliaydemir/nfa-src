@@ -43,7 +43,7 @@ class ReportTests(unittest.TestCase):
         write = lambda name, document: (self.results / name).write_text(json.dumps({"generated_at": 1000, **document}))
         both = lambda **row: {"rows": [{"device": leaf, **row} for leaf in ("leaf-01", "LEAF-02")]}
         write("export/bgp.json", {**both(neighbor="spine-01(swp1)", state="IDLE", health="CRITICAL"),
-                                  "extra": {"evpn": {"total_vnis": 9, "isolated_vnis": [{"device": leaf, "vni": 100102, "others": []} for leaf in ("leaf-01", "leaf-03")]}}})
+                                  "extra": {"evpn": {"total_vnis": 9, "isolated_vnis": [{"device": leaf, "vnis": [100102], "others": []} for leaf in ("leaf-01", "leaf-03")]}}})
         write("export/hardware.json", both(health="CRITICAL", services="frr is not running"))
         write("export/evpn-mh.json", {"rows": [{"esi": number, "device_a": a, "device_b": b, "status": "healthy"}
                                                for number, a, b in ((1, "leaf-01", "leaf-02"), (2, "leaf-02", "leaf-01"), (3, "leaf-03", "leaf-04"))]})
@@ -66,7 +66,7 @@ class ReportTests(unittest.TestCase):
         reports = answer["reports"]
         self.assertEqual(sorted(reports), ["bgp", "hardware", "logs", "mh", "mlag"])
         self.assertEqual({row["device"] for name in ("bgp", "hardware") for row in reports[name]["rows"]}, {"leaf-01"})
-        self.assertEqual(reports["bgp"]["extra"], {"evpn": {"isolated_vnis": [{"device": "leaf-01", "vni": 100102, "others": []}]}})
+        self.assertEqual(reports["bgp"]["extra"], {"evpn": {"isolated_vnis": [{"device": "leaf-01", "vnis": [100102], "others": []}]}})
         self.assertEqual([row["esi"] for row in reports["mh"]["rows"]], [1, 2])
         self.assertEqual([pair["switches"] for pair in reports["mlag"]["mlag_open"]], [["leaf-01", "leaf-02"]])
         self.assertEqual(reports["logs"], {"timestamp": "2026-12-30T10:00:00+00:00", "device_counts": {"leaf-01": {"critical": 2}}})

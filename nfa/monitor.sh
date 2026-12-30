@@ -3582,9 +3582,11 @@ EOF
                 awk '\''
                     /^EVPN type-/ { next }
                     index($0, "[2]:") { type2++ }
+                    /^[^[]*\[3\]:/ { type3++ }
                     index($0, "[5]:") { type5++ }
                     END {
                         printf "__NFA_EVPN_ROUTE_COUNT__:2:%d\n", type2 + 0
+                        printf "__NFA_EVPN_ROUTE_COUNT__:3:%d\n", type3 + 0
                         printf "__NFA_EVPN_ROUTE_COUNT__:5:%d\n", type5 + 0
                     }
                 '\'' "$_evpn_tmp"

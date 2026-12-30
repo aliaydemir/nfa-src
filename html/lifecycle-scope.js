@@ -322,9 +322,12 @@
         metric('#health-ratio', rows.length ? (100 * healthy / rows.length).toFixed(1) + '%' : 'N/A');
         // A session may span several address families. Its flap history, EVPN
         // and collection coverage cannot be reconstructed from neighbor rows.
-        document.querySelectorAll('#evpn, #total-neighbors-card .metric-sub').forEach(function (section) {
+        // The VNIs that reach no other switch have a row for each switch.
+        var isolated = scopedRows('#isolated-vnis > table > tbody > tr');
+        document.querySelectorAll((isolated.length ? '#evpn .summary-grid' : '#evpn') + ', #total-neighbors-card .metric-sub').forEach(function (section) {
             section.classList.add(GLOBAL_CLASS);
         });
+        metric('#isolated-vnis-count', isolated.reduce(function (sum, row) { return sum + Number(row.dataset.vnis); }, 0));
         metric('#bgp-flaps-24h', '—');
         metric('#stale-devices', '—');
         metric('#unknown-devices', '—');

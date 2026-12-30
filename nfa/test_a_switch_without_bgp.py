@@ -57,7 +57,7 @@ class SwitchWithoutBgpTests(unittest.TestCase):
     def test_a_daemon_that_is_switched_off_is_an_answer(self):
         said = self.ask(running=False, daemons="zebra=yes\nbgpd=no\nospfd=no\n")
         self.assertEqual(said, ["0 0 0", "% BGP process not configured: bgpd is switched off", "{}", "{}",
-                                "__NFA_EVPN_ROUTE_COUNT__:2:0", "__NFA_EVPN_ROUTE_COUNT__:5:0"])
+                                "__NFA_EVPN_ROUTE_COUNT__:2:0", "__NFA_EVPN_ROUTE_COUNT__:3:0", "__NFA_EVPN_ROUTE_COUNT__:5:0"])
         self.assertTrue(bgp_output_is_valid(self.analyzer, said[1]), said[1])
 
     def test_a_daemon_that_should_run_is_an_error(self):

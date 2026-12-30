@@ -211,15 +211,21 @@ def evpn_output_is_valid(evpn_data):
     )
 
 def read_vtep_ips(result_dir, hosts):
-    """{switch: its own VTEP addresses}, which the scan reads for the duplicate analysis."""
+    """{switch: its own VTEP addresses}, which the scan reads for the duplicate analysis and, those of a pair, for MLAG."""
     found = {}
     for host in hosts:
-        try:
-            with open(os.path.join(result_dir, "dup-data", f"{host}_dup.txt"), encoding="utf-8", errors="replace") as handle:
-                section = handle.read().partition("=== DUP SELF ===")[2].partition("\n===")[0]
-        except OSError:
-            continue
-        found[host] = set(re.findall(r"(?i)local vtep ip:\s*([0-9a-f.:]+)", section)) - {"0.0.0.0"}
+        for folder, start, end, address in (
+                ("dup-data", "=== DUP SELF ===", "\n===", r"(?i)local vtep ip:\s*([0-9a-f.:]+)"),
+                ("evpn-mh-data", "", None, r'"vxlanAnycast":\s*"([0-9a-f.:]+)"')):
+            try:
+                with open(os.path.join(result_dir, folder, f"{host}_{'dup' if folder == 'dup-data' else 'evpn_mh'}.txt"),
+                          encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except OSError:
+                continue
+            if start:
+                text = text.partition(start)[2].partition(end)[0]
+            found.setdefault(host, set()).update(set(re.findall(address, text)) - {"0.0.0.0"})
     return found
 
 

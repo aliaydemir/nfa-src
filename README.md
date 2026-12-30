@@ -190,11 +190,15 @@ is now in the group `www-data`, and a shell that was open before is not.
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **isolated VNIs**: an L2 VNI for which a switch has no remote VTEP, though other
-  switches carry it, is critical. A VXLAN interface that is down looks like that: the
+  switches carry it, is critical when it is still so after five minutes, as a rule in
+  the second scan. A VXLAN interface that is down looks like that: the
   BGP sessions stay up, and the hosts of the VLAN reach nobody behind the other
   switches. An MLAG pair with one VTEP address counts as one switch, and the same number
-  in another fabric does not count. When only two switches have the VNI, both are named,
-  once they have reached each other before
+  in another fabric does not count: the switches of a fabric are those that EVPN sessions
+  connect. When only two switches have the VNI, both are named,
+  once they have reached each other before. Where BUM traffic is not replicated to
+  each VTEP (multicast, or flooding switched off) a VNI without hosts has no remote
+  VTEP, so none is judged
 - **evpn multi-homing**: ESI correlation across PEs, DF/non-DF election,
   bond/LACP member state and LACP rate (fast or slow, of the switch and of
   what the far end asked for), bypass activity, VNI consistency and BGP ES
@@ -975,7 +979,7 @@ publish; use the index when that state is expected.
 | `/export_json` | JSON | Generated on request | Discovery/freshness index; no CSV form |
 | `/lldp_results/export_json` | JSON | Generated on request from published `lldp_results.ini` | Counts and classified wiring rows |
 | `/lldp_results/export_csv` | CSV | Generated on request | The rows of the LLDP page's default problems-first Download CSV, except that the P2P design columns of a three-part breakout port can name another design line (see [03a]); optional `?p2p=1` renders the display-alias labels |
-| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary, with the VNIs that reach no other switch in `isolated_vnis` |
+| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary, with the VNIs that reach no other switch in `isolated_vnis`, one entry for each switch |
 | `/evpn-mh/export_json`, `/evpn-mh/export_csv` | JSON / CSV | Atomic monitor artifact | Ethernet Segment/PE/LACP/DF findings |
 | `/duplicate/export_json`, `/duplicate/export_csv` | JSON / CSV | Atomic monitor artifact | IP, MAC and APIPA findings |
 | `/flap/export_json`, `/flap/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port carrier-transition windows |

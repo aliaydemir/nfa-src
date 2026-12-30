@@ -133,7 +133,7 @@ test('a switch with VNIs that reach no other switch is one issue, however many i
         total_vnis: 6, l2_vnis: 5, l3_vnis: 1, type2_routes: 4, type5_routes: 4 };
     const issue = more => context.openIssues(reports([], { evpnData: reader.summaryDataFromDomainJson('evpn', { ...summary, ...more }) }))
         .find(row => row.source === 'Switches with Isolated VNIs');
-    const found = issue({ isolated_vnis: [100102, 100103].map(vni => ({ device: 'leaf-3', vni })).concat({ device: 'leaf-4', vni: 100102 }) });
+    const found = issue({ isolated_vnis: [{ device: 'leaf-3', vnis: [100102] }, { device: 'leaf-3', vnis: [100103] }, { device: 'leaf-4', vnis: [100102] }] });
     assert.deepEqual([found.count, found.critical, [...found.names], found.page],
         [2, true, ['leaf-3: 2 VNIs', 'leaf-4: 1 VNI'], 'monitor-results/bgp-analysis.html']);
     assert.equal(issue({}).count, 0);           // written by an earlier version

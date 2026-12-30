@@ -1786,8 +1786,8 @@
                 summaryData.l3Vnis = number(payload.l3_vnis);
                 summaryData.type2Routes = number(payload.type2_routes);
                 summaryData.type5Routes = number(payload.type5_routes);
-                const isolated = (payload.isolated_vnis || []).reduce((counts, { device }) =>
-                    counts.set(device, (counts.get(device) || 0) + 1), new Map());
+                const isolated = (payload.isolated_vnis || []).reduce((counts, { device, vnis }) =>
+                    counts.set(device, (counts.get(device) || 0) + vnis.length), new Map());
                 summaryData.isolatedSwitches = isolated.size;
                 summaryData.isolatedVnis = [...isolated].map(([device, count]) => `${device}: ${count} VNI${count > 1 ? 's' : ''}`);
                 if ([summaryData.totalVnis, summaryData.l2Vnis, summaryData.l3Vnis,

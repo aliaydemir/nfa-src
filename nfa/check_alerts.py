@@ -239,8 +239,8 @@ class NFAAlerts:
             address = str(config["notifications"].get("server_url") or "").strip()
             if address and "://" not in address:
                 address = config["notifications"]["server_url"] = "http://" + address
-            # Setup saved this one when it was opened through an SSH tunnel.
-            if re.match(r"https?://(localhost|127\.[0-9.]+|\[::1\])([:/]|$)", address, re.IGNORECASE):
+            # Setup saved this one when it was opened through an SSH tunnel; the file comes with 100.64.1.1.
+            if re.match(r"https?://(localhost|127\.[0-9.]+|\[::1\]|100\.64\.1\.1)([:/]|$)", address, re.IGNORECASE):
                 config["notifications"]["server_url"] = ""
 
             if not config.get('notifications', {}).get('enabled', False):

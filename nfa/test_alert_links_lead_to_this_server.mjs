@@ -46,7 +46,7 @@ test('an address somebody set stays', async () => {
 
 test('an address in use that the page has replaced is not in the alerts yet, and says so', async () => {
     const inUse = { enabled: true, slack_enabled: true };
-    for (const stored of ['http://localhost:8080', 'http://100.64.1.1', '']) {
+    for (const stored of ['http://localhost:8080', 'http://100.64.1.1']) {
         const page = await opened(stored, 'http://nfa.example:8090', inUse);
         assert.deepEqual([page.shown, page.unsaved], ['http://nfa.example:8090', true], stored);
         assert.match(page.said, /The alerts link to this Server URL once it is saved\.$/);
@@ -54,5 +54,7 @@ test('an address in use that the page has replaced is not in the alerts yet, and
         assert.equal((await opened(stored)).unsaved, false);
         assert.equal((await opened(stored, 'http://localhost:8080', inUse)).unsaved, false);
     }
+    // Left out by somebody who wants no link: every visit asked to discard a change that nobody had made
+    assert.deepEqual(await opened('', 'http://nfa.example:8090', inUse), { shown: 'http://nfa.example:8090', unsaved: false, said: 'Loaded notifications.yaml' });
     assert.deepEqual(await opened('https://nfa.corp.example', 'http://nfa.example:8090', inUse), { shown: 'https://nfa.corp.example', unsaved: false, said: 'Loaded notifications.yaml' });
 });

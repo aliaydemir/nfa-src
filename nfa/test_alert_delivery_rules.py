@@ -999,7 +999,8 @@ class HandWrittenSettingsTests(AlertSite):
     def test_an_address_without_http_is_an_address(self):
         for written, address in (("nfa.example.com", "http://nfa.example.com"), ("192.0.2.5:8090", "http://192.0.2.5:8090"),
                                  ("https://nfa.example.com/", "https://nfa.example.com/"), ('""', ""), ("", None),
-                                 # Saved by Setup when it was opened through an SSH tunnel: no address for anybody else
+                                 # The one the file comes with, and what Setup saved when it was opened through an SSH tunnel: no address for anybody else
+                                 ("http://100.64.1.1", ""), ("http://100.64.1.10", "http://100.64.1.10"),
                                  ("http://localhost:8080", ""), ("http://127.0.0.1", ""), ('"http://[::1]:8080/"', ""), ("localhost:8080", ""),
                                  ("http://localhost.example.com", "http://localhost.example.com")):
             with self.subTest(written):

@@ -3316,7 +3316,7 @@ async function loadNotifications(force){
         var th=n.thresholds||{};
         nfPut('thr-bgp',th.bgp); nfPut('thr-flapw',th.flap_warn); nfPut('thr-flapc',th.flap_crit); nfPut('thr-optical',th.optical); nfPut('thr-cpu',th.cpu); nfPut('thr-asic',th.asic); nfPut('thr-disk',th.disk);
         suppressNotifDirty=false; notificationsReady=true; notifRevision=d.revision||null;
-        notifDirty=!!(n.enabled&&n.slack_enabled&&server&&server!==n.server_url);
+        notifDirty=!!(n.enabled&&n.slack_enabled&&server&&n.server_url&&server!==n.server_url);
         setStatus('nf-status', d.exists===false ? 'notifications.yaml not found \u2014 saving will create it.'
             : 'Loaded notifications.yaml'+(notifDirty ? '. The alerts link to this Server URL once it is saved.' : ''),'info');
     }catch(e){ if(op!==notifOpSeq) return; suppressNotifDirty=false; setStatus('nf-status','Load failed: '+e.message,'err'); }

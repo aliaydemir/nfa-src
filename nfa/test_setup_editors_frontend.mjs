@@ -55,6 +55,15 @@ test('a file in another encoding says so, on the server as from this computer', 
     assert.match(h.status(), /^info: Loaded "other\.yaml"/);
 });
 
+test('a session that has ended says how to go on, and other errors stay as they are', async () => {
+    const context = vm.createContext({});
+    vm.runInContext(slice('async function readEditorResponse(', 'async function loadFile(key, force)'), context);
+    const read = (status, data) => context.readEditorResponse({ ok: status < 400, status, json: async () => data }).then(reply => reply.error);
+    assert.match(await read(401, { success: false, error: 'Not authenticated' }), /Sign in in another tab, then save again/);
+    assert.equal(await read(403, { success: false, error: 'Admin access required' }), 'Admin access required');
+    assert.match(await read(502, null), /^HTTP 502/);
+});
+
 test('a conflict tells how to keep the own text before the reload', async () => {
     const h = harness({ reply: { success: false, conflict: true, error: 'Configuration changed.' } });
     Object.assign(h.devices, { loaded: true, revision: 'r1' });

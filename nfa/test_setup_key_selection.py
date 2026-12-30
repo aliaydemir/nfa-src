@@ -134,6 +134,10 @@ devices:
         self.assertFalse(result["success"], result)
         self.assert_no_key_operations()
 
+    def test_no_switch_yet_is_no_error(self):
+        self.inventory.write_text("defaults:\n  username: cumulus\ndevices: {}\n")
+        self.assertEqual(self.call("list-key-devices"), {"success": True, "devices": []})
+
     def test_verify_only_selected_ipv4_ipv6_scoped_and_alias_devices(self):
         for address in self.addresses:
             with self.subTest(address=address):

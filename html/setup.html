@@ -326,7 +326,7 @@
                         </div>
                         <div class="status info" id="ans-status"></div>
                     </div>
-                    <p class="p-desc" style="color:#888;">After saving, reload the app (or switch pages) to see the left menu update.</p>
+                    <p class="p-desc" style="color:#888;">After saving, reload the app to see the left menu update.</p>
                 </div>
 
                 <!-- Step 8: Run NFA -->
@@ -1218,7 +1218,8 @@ async function readEditorResponse(response) {
         const fallback = response.status === 413
             ? 'HTTP 413: The request exceeds the server upload limit. Your editor content has been kept.'
             : 'HTTP ' + response.status + ': The server could not complete the request.';
-        return { ...(data || {}), success: false, error: (data && data.error) || fallback };
+        const error = response.status === 401 ? 'Your session has ended. Sign in in another tab, then save again: your text is kept.' : (data && data.error) || fallback;
+        return { ...(data || {}), success: false, error };
     }
     return data;
 }
@@ -3983,7 +3984,7 @@ async function purgeBackups(){
     try{
         const r=await fetch('/setup-api.sh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'purge-data',target:'update_backups'})});
         const d=await r.json().catch(()=>({}));
-        if(d.success){ setStatus('mt-status','Removed '+(d.removed||0)+' backup(s), freed '+(d.freed_mb||0)+' MB \u2713','ok'); loadMaintenance(); }
+        if(d.success){ await loadMaintenance(); setStatus('mt-status','Removed '+(d.removed||0)+' backup(s), freed '+(d.freed_mb||0)+' MB \u2713','ok'); }
         else setStatus('mt-status', d.error||'Failed','err');
     }catch(e){ setStatus('mt-status','Failed: '+e.message,'err'); }
 }

@@ -1573,10 +1573,11 @@ if action == 'get-private-key':
 # ─── Action: List devices eligible for SSH-key operations (no device contact) ───
 if action == 'list-key-devices':
     all_devices, load_error = load_devices(devices_yaml)
-    if load_error:
+    # On the first day there is none yet: the page has a sentence for that, and it is no error.
+    if load_error and not load_error.endswith('No devices found'):
         print(json.dumps({'success': False, 'error': load_error}))
     else:
-        print(json.dumps({'success': True, 'devices': all_devices}))
+        print(json.dumps({'success': True, 'devices': all_devices or []}))
     sys.exit(0)
 
 # ─── Action: Verify which devices already trust the collector key (no password) ───
@@ -3407,7 +3408,8 @@ if action == 'backup-export':
                     # cannot reach any switch. Fail loudly with an actionable hint.
                     raise RuntimeError(
                         'No collector private key (id_ed25519 or id_rsa) was found to '
-                        'include; generate or import a key in the SSH Keys step first.')
+                        'include; generate or import a key in the SSH Keys step first, or '
+                        'untick "Include the collector SSH key".')
             # Portable preferences from /etc/nfa.conf: ONLY tunable knobs (schedules, parallelism,
             # toggles, AI provider/model). Deliberately excludes host paths/identity (NFA_DIR,
             # NFA_USER, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) and secrets (AI_API_KEY).

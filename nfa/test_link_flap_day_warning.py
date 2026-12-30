@@ -285,5 +285,22 @@ class AlertTests(unittest.TestCase):
                     status, {FlapStatus.WARNING: "warnings", FlapStatus.OK: "stable"}[report])
 
 
+class EventOfTheTimelineTests(unittest.TestCase):
+    def severities(self, critical, *flaps):
+        """The events of collections ten minutes apart with so many flaps in each."""
+        with tempfile.TemporaryDirectory() as root:
+            analyzer = analyzer_in(root)
+            analyzer.thresholds["critical_flaps_per_hour"] = critical
+            read(analyzer, [((len(flaps) - at) / 6, count) for at, count in enumerate((0, *flaps))])
+            return [event["severity"] for event in analyzer.cycle_events]
+
+    def test_it_is_critical_when_the_port_is(self):
+        """Five flaps were critical there, while the page called the port OK."""
+        self.assertEqual(self.severities(20, 5), ["warning"])
+        self.assertEqual(self.severities(20, 5, 5, 5, 5), ["warning"] * 3 + ["critical"])
+        self.assertEqual(self.severities(20, 25), ["critical"])
+        self.assertEqual(self.severities(0, 25), ["warning"])      # this grade is switched off
+
+
 if __name__ == "__main__":
     unittest.main()

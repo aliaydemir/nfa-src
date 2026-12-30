@@ -481,9 +481,12 @@ class LinkFlapAnalyzer:
             # Timeline events deduplicate by timestamp/device/interface, so
             # publish one combined event even when history needs two windows.
             device, _, interface = port_name.partition(":")
+            # Critical there is critical on the page: five flaps were, and the port "OK"
+            limit = self.thresholds["critical_flaps_per_hour"]
             self.cycle_events.append({
                 "ts": int(curr_time),
-                "severity": "critical" if detected_flaps >= 5 else "warning",
+                "severity": ("critical" if limit and self._hourly_rate_for_grading(port_name)[0] >= limit
+                             else "warning"),
                 "device": device,
                 "object": interface or port_name,
                 "kind": "link-flap",

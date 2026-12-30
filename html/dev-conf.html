@@ -606,6 +606,7 @@
                         .map(a => a.getAttribute('href'))
                         .filter(file => file !== '../');
                     extractDevices();
+                    loadConfig();  // of the open device, after a new collection
                 })
                 .catch(error => {
                     console.error('Error fetching file list:', error);
@@ -684,6 +685,7 @@
 
         function renderDeviceList() {
             const container = document.getElementById('deviceList');
+            const open = new Set([...container.querySelectorAll('.group-header:not(.collapsed)')].map(header => header.parentNode.dataset.group));
             container.innerHTML = '';
             
             // Use same order as fabric-config.html (from API)
@@ -696,8 +698,9 @@
                 groupDiv.dataset.group = group;
                 
                 // Start collapsed like fabric-config.html
+                const collapsed = open.has(group) ? '' : ' collapsed';
                 const header = document.createElement('div');
-                header.className = 'group-header collapsed';
+                header.className = 'group-header' + collapsed;
                 header.innerHTML = `
                     <span class="arrow">▼</span>
                     ${escapeHtml(group)} (${deviceGroups[group].length})
@@ -705,11 +708,11 @@
                 header.onclick = () => toggleGroup(header);
                 
                 const devicesDiv = document.createElement('div');
-                devicesDiv.className = 'group-devices collapsed';
+                devicesDiv.className = 'group-devices' + collapsed;
                 
                 deviceGroups[group].forEach(device => {
                     const item = document.createElement('div');
-                    item.className = 'device-item';
+                    item.className = 'device-item' + (device === selectedDevice ? ' selected' : '');
                     item.dataset.device = device;
                     item.innerHTML = `
                         <div class="device-icon"></div>
@@ -727,6 +730,7 @@
             document.getElementById('deviceCount').textContent = totalDeviceCount > 0
                 ? deviceCountText(devices.length, totalDeviceCount, ansibleOnlyCount)
                 : `${devices.length} devices`;
+            if (document.getElementById('deviceSearch').value) filterDevices();
         }
         
         function toggleGroup(header) {
@@ -783,7 +787,6 @@
             
             // Update header
             document.getElementById('contentTitle').textContent = device;
-            document.getElementById('contentSubtitle').textContent = 'Configuration file';
             document.getElementById('formatSelector').style.display = 'flex';
             
             // Load config
@@ -909,6 +912,7 @@
         
         function resetConfigView() {
             currentConfigContent = '';
+            document.getElementById('contentSubtitle').textContent = 'Configuration file';
             document.getElementById('configTitle').textContent = 'Configuration';
             document.getElementById('configSize').textContent = 'Size: 0 bytes';
         }
@@ -919,6 +923,7 @@
             const fileName = `${selectedDevice}.${selectedFormat}`;
             const reqId = ++configRequestId;
             resetConfigView();
+            let collected = NaN;
 
             if (!files.includes(fileName)) {
                 document.getElementById('welcomeScreen').style.display = 'none';
@@ -934,12 +939,15 @@
             fetch(`/configs/${fileName}`, { cache: 'no-store' })
                 .then(response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    // A switch that is not read any more keeps its last file
+                    collected = Date.parse(response.headers.get('Last-Modified'));
                     return response.text();
                 })
                 .then(data => {
                     if (reqId !== configRequestId) return;
                     hideLoading();
                     displayConfig(data, fileName);
+                    if (collected) document.getElementById('contentSubtitle').textContent = `Collected ${new Date(collected).toLocaleString('sv-SE')}`;
                 })
                 .catch(error => {
                     if (reqId !== configRequestId) return;

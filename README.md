@@ -1580,7 +1580,9 @@ sudo there (see [SSH setup](#08-ssh-setup)). The page follows the selected
 [cron jobs](#04-cron-jobs-auto-setup)). **NV-SET** is the applied
 configuration (`nv config show -o commands`), **YAML** the startup
 configuration (`/etc/nvue.d/startup.yaml`); the two differ while an applied
-change is not saved. **Download All NV-SET** and **Download All YAML** take
+change is not saved. The line under the name of the switch says when it was
+collected: a switch that cannot be read keeps its last configuration.
+**Download All NV-SET** and **Download All YAML** take
 the configurations of the whole fabric. An admin also has **Collect Configs**,
 which collects at once; the page then says whether every switch was read, and
 names the ones that were not. **Drift History** opens

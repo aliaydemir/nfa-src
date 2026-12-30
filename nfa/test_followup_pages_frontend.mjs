@@ -320,7 +320,7 @@ test('Telemetry: what a device printed reaches the progress log as text, never a
 
 // Configs page: listFiles() with the given /configs/ response
 async function configsListing(response) {
-    const state = { extracted: 0, errors: [] };
+    const state = { extracted: 0, shown: 0, errors: [] };
     const count = { textContent: '2/2 devices' };
     const context = vm.createContext({
         files: ['leaf-1.txt', 'leaf-1.yaml'],
@@ -333,7 +333,7 @@ async function configsListing(response) {
             }
         },
         fetch: async url => { assert.equal(url, '/configs/'); return response; },
-        extractDevices: () => { state.extracted++; },
+        extractDevices: () => { state.extracted++; }, loadConfig: () => { state.shown++; },
     });
     vm.runInContext(fragment(read('html/dev-conf.html'), '        function listFiles() {',
         '        function extractDevices() {'), context);
@@ -347,7 +347,7 @@ test('Configs page reads the device list from a successful /configs/ listing', a
         '<a href="leaf-2.yaml">leaf-2.yaml</a></pre></body></html>';
     const page = await configsListing({ ok: true, status: 200, text: async () => body });
     assert.deepEqual(page.files, ['leaf-2.txt', 'leaf-2.yaml']);
-    assert.equal(page.extracted, 1);
+    assert.deepEqual([page.extracted, page.shown], [1, 1]);
     assert.equal(page.errors.length, 0);
     assert.equal(page.count, '2/2 devices');
 });
@@ -390,6 +390,53 @@ test('Configs page names the format that is there when the other one was not col
     context.selectedDevice = 'leaf-2';
     context.loadConfig();
     assert.match(content.innerHTML, /not found: leaf-2\.txt</);
+});
+
+test('Configs page says when the configuration was collected', async () => {
+    const elements = {}, headers = new Map([['Last-Modified', 'Fri, 25 Dec 2026 03:00:00 GMT']]);
+    const element = id => elements[id] ??= { style: {}, textContent: '' };
+    const context = vm.createContext({
+        files: ['leaf-1.txt'], selectedDevice: 'leaf-1', selectedFormat: 'txt', configRequestId: 0, currentConfigContent: '',
+        showLoading() {}, hideLoading() {}, displayConfig() {}, escapeHtml: text => text, document: { getElementById: element },
+        fetch: async () => ({ ok: true, headers, text: async () => 'nv set system hostname leaf-1' }),
+    });
+    vm.runInContext(fragment(read('html/dev-conf.html'), '        function resetConfigView() {', '        function displayConfig('), context);
+    const subtitle = async () => { context.loadConfig(); await settle(); return element('contentSubtitle').textContent; };
+    assert.equal(await subtitle(), 'Collected ' + new Date('2026-12-25T03:00:00Z').toLocaleString('sv-SE'));
+    headers.clear();
+    assert.equal(await subtitle(), 'Configuration file');
+    context.selectedFormat = 'yaml';
+    assert.equal(await subtitle(), 'Configuration file');
+});
+
+test('Configs page keeps the open groups and the chosen device when a collection brings a new list', () => {
+    // Just enough of a page for the list
+    class Node {
+        constructor() { this.className = ''; this.dataset = {}; this.style = {}; this.children = []; this.value = ''; }
+        set innerHTML(text) { if (!text) this.children = []; }
+        appendChild(node) { node.parentNode = this; this.children.push(node); }
+        get classList() {
+            const names = () => this.className.split(' ');
+            return { contains: name => names().includes(name), toggle: name => { this.className = names().includes(name) ? names().filter(n => n !== name).join(' ') : this.className + ' ' + name; } };
+        }
+        get nextElementSibling() { return this.parentNode.children[this.parentNode.children.indexOf(this) + 1]; }
+        querySelectorAll() { return this.children.map(group => group.children[0]).filter(header => !header.classList.contains('collapsed')); }
+    }
+    const list = new Node(), others = new Node();
+    const context = vm.createContext({
+        devices: ['leaf-1', 'leaf-2', 'spine-1'], deviceGroups: { leaf: ['leaf-1', 'leaf-2'], spine: ['spine-1'] }, groupOrder: ['leaf', 'spine'],
+        totalDeviceCount: 0, ansibleOnlyCount: 0, selectedDevice: null, escapeHtml: text => text, selectDevice() {}, filterDevices() {},
+        document: { getElementById: id => (id === 'deviceList' ? list : others), createElement: () => new Node() },
+    });
+    vm.runInContext(fragment(read('html/dev-conf.html'), '        function renderDeviceList() {', '        function filterDevices() {'), context);
+    const state = () => list.children.map(group => group.children.map(part => part.className).concat(group.children[1].children.map(item => item.className)));
+    context.renderDeviceList();
+    assert.deepEqual(state()[0], ['group-header collapsed', 'group-devices collapsed', 'device-item', 'device-item']);
+    list.children[0].children[0].onclick();
+    context.selectedDevice = 'leaf-2';
+    context.renderDeviceList();
+    assert.deepEqual(state()[0], ['group-header', 'group-devices', 'device-item', 'device-item selected']);
+    assert.deepEqual(state()[1], ['group-header collapsed', 'group-devices collapsed', 'device-item']);
 });
 
 test('Configs page reports a refused or failed /configs/ request instead of an empty device list', async () => {

@@ -235,6 +235,10 @@ class NFAAlerts:
                     parent[section[-1]] = {}
                 elif not isinstance(parent[section[-1]], dict):
                     raise ValueError(f"{'.'.join(section)} must be a mapping")
+            # An address without http:// is no link in Slack.
+            address = str(config["notifications"].get("server_url") or "").strip()
+            if address and "://" not in address:
+                config["notifications"]["server_url"] = "http://" + address
 
             if not config.get('notifications', {}).get('enabled', False):
                 print("Notifications disabled in config")
@@ -2407,7 +2411,7 @@ class NFAAlerts:
             
         # Get alert strategy
         alert_strategy = self.config.get('alert_strategy', {})
-        mode = alert_strategy.get('mode') or 'summary'
+        mode = re.sub(r'[-\s]+', '_', str(alert_strategy.get('mode') or 'summary').strip().lower())
         
         print(f"Checking alerts for all devices (mode: {mode})...")
         

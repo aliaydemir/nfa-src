@@ -956,5 +956,42 @@ class SummaryTimeTests(AlertSite):
                 self.assertEqual(slot, due and f"2026-12-30 {due}")
 
 
+class HandWrittenSettingsTests(AlertSite):
+    STEPS = {"summary": "send_summary_alert", "change_only": "check_changes_only", "immediate": "check_immediate_alerts"}
+
+    def test_the_mode_as_people_write_it(self):
+        """The mode "Summary" was none: not one alert came, and only the log of the scan said so."""
+        import contextlib
+        import io
+        import os
+        import re
+        setup = (SCRIPT_DIR.parent / "html/setup-api.sh").read_text(encoding="utf-8")
+        page = setup[setup.index("if action == 'get-notifications':"):setup.index("# ─── Action: Write notifications.yaml")]
+        for written, mode in (("Summary", "summary"), ("' summary '", "summary"), ("", "summary"), ("IMMEDIATE", "immediate"),
+                              ("change-only", "change_only"), ("Change only", "change_only"), ("daily", None)):
+            with self.subTest(written):
+                text = CONFIG + f"alert_strategy:\n  mode: {written}\n"
+                (self.root / "notifications.yaml").write_text(text)
+                alerts, ran = self.alerts(), []
+                for name in self.STEPS.values():
+                    setattr(alerts, name, lambda devices, name=name: ran.append(name) or True)
+                with mock.patch.multiple(alerts, monitor_is_stale=lambda: False, load_run_manifest=lambda: {"device_count": 1},
+                                         get_inventory_devices=lambda: [HOST], check_always_immediate_alerts=lambda devices: None):
+                    self.assertEqual(alerts.check_all_devices(), mode is not None)
+                self.assertEqual(ran, [self.STEPS[mode]] if mode else [])
+                shown = io.StringIO()
+                with contextlib.redirect_stdout(shown), self.assertRaises(SystemExit):
+                    exec(page, {"action": "get-notifications", "nfa_dir": str(self.root), "os": os, "re": re, "sys": sys, "json": json,
+                                "service_safe_read": lambda path: {"success": True, "exists": True, "content": text, "revision": "1"}})
+                self.assertEqual(json.loads(shown.getvalue())["notifications"]["mode"], mode or written)
+
+    def test_an_address_without_http_is_an_address(self):
+        for written, address in (("nfa.example.com", "http://nfa.example.com"), ("192.0.2.5:8090", "http://192.0.2.5:8090"),
+                                 ("https://nfa.example.com/", "https://nfa.example.com/"), ('""', ""), ("", None)):
+            with self.subTest(written):
+                (self.root / "notifications.yaml").write_text(CONFIG.replace("  slack:", f"  server_url: {written}\n  slack:"))
+                self.assertEqual(self.alerts().config["notifications"]["server_url"], address)
+
+
 if __name__ == "__main__":
     unittest.main()

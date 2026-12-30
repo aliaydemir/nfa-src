@@ -3102,6 +3102,11 @@ What reports and messages say differently on a network that has not changed:
 - **Download CSV**: a name that Excel would take for a formula gets an apostrophe
   in front, on every page. The file of the Timeline names every device of a group,
   the MAC and ARP files of Search have every address.
+- **Duplicate**: a loop on a link is called **Possible loop** also when FRR has
+  already flagged the addresses in it. It was a list of single conflicts.
+- **Slack**: a mode written as `Summary` or `change-only` and a summary time without
+  quotation marks, `17:00`, count in `notifications.yaml`. A server that ignored
+  them starts to send.
 - **Ask-AI**: the hourly report is told by name which switch, cable, neighbor or
   module is in trouble. In a fabric with much RoCE traffic it hears of real
   events again: ECN marks and pause frames had filled its timeline. It is

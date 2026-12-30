@@ -3167,7 +3167,7 @@ if action == 'get-notifications':
         'slack_enabled': bool(slack.get('enabled', False)),
         'webhook': slack.get('webhook', '') or '',
         'channel': slack.get('channel', '#nfa') or '#nfa',
-        'mode': strat.get('mode', 'summary') or 'summary',
+        'mode': re.sub(r'[-\s]+', '_', str(strat.get('mode') or 'summary').strip().lower()),
         'min_interval': freq.get('min_interval_minutes', 30),
         't_hardware': bool(at.get('hardware_alerts', True)),
         't_network': bool(at.get('network_alerts', True)),

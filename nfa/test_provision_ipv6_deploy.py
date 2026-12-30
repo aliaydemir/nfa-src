@@ -671,6 +671,17 @@ class DeploymentTests(unittest.TestCase):
         self.assertLess(script.rindex('sudo install'), script.rindex('sudo tee'))
         self.assertFalse(list(Path(self.api['deploy_jobs_dir']()).glob('.base-*')))
 
+    def test_base_config_writes_the_home_of_cumulus_also_with_another_login(self):
+        # "username: admin": .profile was written without sudo, behind the last file of eight.
+        (self.base / 'bash.bashrc').write_text('# prompt\n')
+        result = self.action('action_deploy_base_config', {'devices': [dict(self.devices[0], username='admin')], 'files': ['bash.bashrc']})
+        self.assertEqual(result['summary']['ok'], 1, result)
+        script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
+        home = [line for line in script.splitlines() if '/home/cumulus/' in line]
+        self.assertEqual(len(home), 3, home)
+        for line in home:
+            self.assertRegex(line, r'(^|\| )sudo (install|rm|tee) [^>]*/home/cumulus/\.\w+', line)
+
     def test_base_device_identity_failure_never_copies_or_installs(self):
         self.remote_identity_ok = False
         result = self.action('action_deploy_base_config', {'devices': [self.devices[0]], 'files': ['tmux.conf']})

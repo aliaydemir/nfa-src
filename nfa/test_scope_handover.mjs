@@ -178,6 +178,34 @@ test('Manage Handover refreshes an existing table after another admin moves a sw
     assert.equal(vm.runInContext('trackingRevision', h.ctx), 'rev2');
 });
 
+test('Handover looks for changes whenever its tab opens, and its list stays usable meanwhile', async () => {
+    const h = harness({search: '?tab=handover'});
+    await h.init();
+    h.ctx.toggleTrackingSelection('leaf-2', true);
+    let list = devices, drawn = 0, answer;
+    const {renderTracking} = h.ctx;
+    h.ctx.renderTracking = () => { drawn++; return renderTracking(); };
+    h.ctx.apiCall = async () => { await new Promise(resolve => { answer = resolve; }); return {success: true, devices: list, revision: 'rev', handed_over_switches: ['leaf-3']}; };
+    // A colleague added a switch in another tab
+    for (const [next, redrawn] of [[devices, 0], [[...devices, {hostname: 'leaf-9', role: 'compute_p2_leaf'}], 1], [devices, 1]]) {
+        list = next;
+        drawn = 0;
+        h.ctx.onTabSwitch('handover');
+        await settle();
+        assert.equal(h.el('btnTrackingSelectFiltered').disabled, false);
+        assert.doesNotMatch(h.el('handoverBody').innerHTML, /Loading/);
+        answer();
+        await settle(); await settle();
+        assert.deepEqual([drawn, h.names().includes('leaf-9')], [redrawn, next.length > devices.length]);
+        assert.equal(vm.runInContext('[...trackingSelected].join()', h.ctx), 'leaf-2');
+    }
+    // No answer: the list that is there stays
+    h.ctx.apiCall = async () => ({success: false, error: 'busy'});
+    h.ctx.onTabSwitch('handover');
+    await settle();
+    assert.equal(h.names().length, devices.length);
+});
+
 test('failed Handover refresh leaves old rows and selections unavailable until a valid response', async () => {
     const h = harness();
     await h.init();

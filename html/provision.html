@@ -1597,6 +1597,7 @@ let knownRoles = []; // populated from devices.yaml via list-roles API
 let pendingRemovals = []; // hostnames to remove from devices.yaml on save
 let trackingDevices = [];
 let trackingRevision = '';
+let trackingShown = '';           // the reply that the list is from
 let trackingLoaded = false;
 let trackingBusy = false;
 let trackingReadGeneration = 0;
@@ -1701,13 +1702,15 @@ function onTabSwitch(tab) {
     }
     if (tab === 'handover') {
         if (!trackingLoaded) loadTracking();
-        else renderTracking();
+        else recheckTracking();
     }
     if (tab === 'ztp-script') {
         if (!ztpLoaded) loadZTPScript();
         else loadGeneratedConfigs(false);
     }
     if (tab === 'upgrade') loadUpgradeCandidates();
+    // The list was that of the page load, without a switch added or renamed since, here or in another tab.
+    if (tab === 'base-config' && !baseDeploymentBusy()) loadDeviceList();
 }
 
 function setDiscoveredFilter(status) {
@@ -1854,6 +1857,16 @@ async function applyTrackingPayload(data, fallbackDevices = [], generation = tra
     renderTracking();
 }
 
+// The list stays usable until something in it has changed: a switch was added or renamed, here or in another tab.
+async function recheckTracking() {
+    const generation = trackingReadGeneration;
+    const data = await apiCall('get-tracking');
+    if (generation !== trackingReadGeneration || trackingBusy || trackingPendingState) return;
+    if (!data?.success || !data.revision || !Array.isArray(data.devices) || trackingShown === JSON.stringify([data.revision, data.devices])) return;
+    trackingShown = JSON.stringify([data.revision, data.devices]);
+    await applyTrackingPayload(data, [], generation);
+}
+
 async function loadTracking(force = false, preserveSelection = false) {
     // A shell preview can supersede an older read, never an in-flight save.
     if (trackingBusy && (!preserveSelection || trackingLoaded)) return;
@@ -1891,6 +1904,7 @@ async function loadTracking(force = false, preserveSelection = false) {
         return;
     }
 
+    trackingShown = JSON.stringify([data.revision, data.devices]);
     await applyTrackingPayload(data, [], generation);
 }
 
@@ -4693,6 +4707,7 @@ function observeDeployment(kind, label, job, uncertainStart = false, onProgress 
         const message = `${label} ${job.id.slice(0,8)} · ${outcome}`;
         if (kind === 'base' && !baseDeploymentBusy()) {
             document.getElementById('deployStatusText').textContent = message;
+            endDeployRows(outcome);
         }
         showToast(message, data.success && !failed ? 'success' : 'error');
     });
@@ -6227,16 +6242,16 @@ async function saveZTPScript(selectedImage) {
 }
 
 // ===================== TAB 5: UPGRADE =====================
-function sameDeployTarget(a, b) {
+function sameDeployTarget(a, b, known = true) {
     return !!a && !!b && a.ip === b.ip && !!a.hostname &&
         a.hostname.toLowerCase() === String(b.hostname || '').toLowerCase() &&
-        !!(a.expected_mac || a.expected_serial) &&
+        (!known || !!(a.expected_mac || a.expected_serial)) &&
         a.expected_mac === b.expected_mac && a.expected_serial === b.expected_serial;
 }
 
-function retainDeploySelections(selected, previous, current) {
+function retainDeploySelections(selected, previous, current, known = true) {
     const before = new Map(previous.map(d => [d.ip, d]));
-    const retained = new Set(current.filter(d => sameDeployTarget(d, before.get(d.ip))).map(d => d.ip));
+    const retained = new Set(current.filter(d => sameDeployTarget(d, before.get(d.ip), known)).map(d => d.ip));
     for (const ip of selected) if (!retained.has(ip)) selected.delete(ip);
 }
 
@@ -6913,6 +6928,7 @@ async function cancelUpgradeJob() {
 
 // ===================== TAB 6: BASE CONFIG =====================
 let bcDeviceGroups = {};
+let bcOpenGroups = new Set();
 let bcSelected = new Set();
 function bcSetSel(ip, checked) {
     if (!ip) return;
@@ -6922,7 +6938,11 @@ function bcSetSel(ip, checked) {
 async function loadDeviceList() {
     const data = await apiCall('list-devices');
     if (data.success) {
-        retainDeploySelections(bcSelected, deviceList, data.devices || []);
+        const ticked = deviceList.filter(d => bcSelected.has(d.ip));
+        // Unlike an upgrade, Base Config takes a device whose MAC and serial nobody knows.
+        retainDeploySelections(bcSelected, deviceList, data.devices || [], false);
+        const lost = ticked.filter(d => !bcSelected.has(d.ip)).map(d => d.hostname);
+        if (lost.length) showToast(`Changed in Inventory and no longer selected: ${lost.join(', ')}`, 'info');
         deviceList = data.devices || [];
         bcDeviceGroups = data.groups || {};
         renderBCDeviceList();
@@ -6956,7 +6976,7 @@ function renderBCDeviceList() {
                     <span style="color:#76b900; font-size:12px; font-weight:600; text-transform:uppercase;">${escHtml(role)}</span>
                     <span style="color:#888; font-size:11px; margin-left:auto;">${filtered.length}</span>
                 </div>
-                <div id="bcd-${groupId}" style="display:none;">
+                <div id="bcd-${groupId}" style="${bcOpenGroups.has(groupId) ? '' : 'display:none;'}">
                     ${filtered.map(d => `
                         <label style="display:flex; align-items:center; gap:8px; padding:4px 10px 4px 28px; cursor:pointer; font-size:12px; transition:background 0.1s;" onmouseover="this.style.background='#2a2a2a'" onmouseout="this.style.background=''">
                             <input type="checkbox" class="bc-dev-cb" data-ip="${escHtml(d.ip)}" data-hostname="${escHtml(d.hostname)}" data-username="${escHtml(d.username || 'cumulus')}" data-mac="${escHtml(d.expected_mac || '')}" data-serial="${escHtml(d.expected_serial || '')}" data-group="${groupId}" ${bcSelected.has(d.ip) ? 'checked' : ''} style="accent-color:#76b900; width:13px; height:13px;" onchange="bcSetSel(this.dataset.ip, this.checked); bcUpdateCounts()">
@@ -6977,6 +6997,7 @@ function renderBCDeviceList() {
 function bcToggleGroup(groupId) {
     const div = document.getElementById('bcd-' + groupId);
     div.style.display = div.style.display === 'none' ? '' : 'none';
+    if (div.style.display) bcOpenGroups.delete(groupId); else bcOpenGroups.add(groupId);
 }
 
 function bcToggleGroupDevices(groupId) {
@@ -6986,15 +7007,14 @@ function bcToggleGroupDevices(groupId) {
 }
 
 function bcSelectAll(checked) {
+    if (!checked) bcSelected.clear();       // also those that a search hides
     document.querySelectorAll('.bc-dev-cb').forEach(cb => { if (!cb.disabled) { cb.checked = checked; bcSetSel(cb.dataset.ip, checked); } });
     document.querySelectorAll('[id^="bcg-"]').forEach(cb => cb.checked = checked);
     bcUpdateCounts();
 }
 
 function bcUpdateCounts() {
-    const total = document.querySelectorAll('.bc-dev-cb').length;
-    const selected = document.querySelectorAll('.bc-dev-cb:checked').length;
-    document.getElementById('bcSelectedCount').textContent = `${selected} selected`;
+    document.getElementById('bcSelectedCount').textContent = `${bcSelected.size} selected`;
 
     // Update group checkboxes
     for (const role of Object.keys(bcDeviceGroups)) {
@@ -7016,6 +7036,12 @@ async function deployBaseConfig() {
     if (baseDeploymentBusy()) {
         showToast('Wait for the current Base Config job before submitting another.', 'error');
         return;
+    }
+    // A search hides the devices that were ticked before it. They are still meant.
+    const search = document.getElementById('bcDeviceSearch');
+    if (search && search.value) {
+        search.value = '';
+        renderBCDeviceList();
     }
     const selectedDevices = Array.from(document.querySelectorAll('.bc-dev-cb:checked')).map(cb => ({
         ip: cb.dataset.ip,
@@ -7102,6 +7128,7 @@ async function deployBaseConfig() {
 
     if (data.unknown) {
         document.getElementById('deployStatusText').textContent = 'Outcome unknown. Verify the devices before retrying.';
+        endDeployRows('Outcome unknown');
     } else if (data.success && data.results) {
         const { okCount, failCount } = renderDeployRows(data.results);
         document.getElementById('deployStatusText').textContent = `Done: ${okCount} OK, ${failCount} failed`;
@@ -7109,8 +7136,17 @@ async function deployBaseConfig() {
     } else {
         showToast('Deploy failed: ' + (data.error || ''), 'error');
         document.getElementById('deployStatusText').textContent = 'Failed';
+        endDeployRows(data.error || 'No result');
     }
     btn.disabled = baseDeploymentBusy();
+}
+
+// No answer comes any more for the rows that still turn.
+function endDeployRows(text) {
+    document.querySelectorAll('#deployBody .spinner').forEach(spinner => {
+        spinner.closest('tr').lastElementChild.textContent = text;
+        spinner.remove();
+    });
 }
 
 // ===================== UTILS =====================

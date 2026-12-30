@@ -6435,8 +6435,9 @@ def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
             has_bashrc = True
 
     if has_bashrc:
-        install_commands.append('rm -f /home/cumulus/.bash_login')
-        install_commands.append("printf '%s\\n' '[ -f ~/.bashrc ] && . ~/.bashrc' > /home/cumulus/.profile")
+        # NFA may log in with another account than cumulus.
+        install_commands.append('sudo rm -f /home/cumulus/.bash_login')
+        install_commands.append("printf '%s\\n' '[ -f ~/.bashrc ] && . ~/.bashrc' | sudo tee /home/cumulus/.profile >/dev/null")
 
     install_commands.extend([
         f'sudo touch {LEGACY_BASE_MARKER}',

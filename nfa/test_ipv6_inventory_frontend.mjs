@@ -897,6 +897,79 @@ test('explicit Base Config sends mixed addresses and updates scoped IPv6 progres
     assert.equal(h.element('btnDeploy').disabled, false);
 });
 
+test('Base Config goes to every ticked device, also to one that the search hides now', async () => {
+    const h = harness(), search = h.element('bcDeviceSearch');
+    const devices = ['leaf-01', 'leaf-02', 'spine-01'].map((hostname, at) => ({ ip: `192.0.2.${at + 1}`, hostname, username: 'cumulus' }));
+    h.context.document.querySelectorAll = selector => selector === '.bc-dev-cb:checked'
+        ? devices.filter(d => d.hostname.includes(search.value) && h.run(`bcSelected.has('${d.ip}')`)).map(dataset => ({ dataset })) : [];
+    for (const [text, ip] of [['leaf-01', '192.0.2.1'], ['spine', '192.0.2.3']]) {
+        search.value = text;
+        h.context.bcSetSel(ip, true);
+        h.context.bcUpdateCounts();
+    }
+    assert.equal(h.element('bcSelectedCount').textContent, '2 selected');
+    h.context.apiCall = async (action, payload) => { h.requests.push({ action, payload }); return { success: false, error: 'refused' }; };
+    const row = { lastElementChild: {} }, spinner = { closest: () => row, remove() { this.gone = true; } }, find = h.context.document.querySelectorAll;
+    h.context.document.querySelectorAll = selector => selector === '#deployBody .spinner' ? [spinner] : find(selector);
+    await h.context.deployBaseConfig();
+    assert.deepEqual([...h.requests[0].payload.devices].map(d => d.hostname), ['leaf-01', 'spine-01']);
+    assert.deepEqual([row.lastElementChild.textContent, spinner.gone], ['refused', true]);
+    search.value = 'leaf';
+    h.context.bcSelectAll(false);
+    assert.equal(h.element('bcSelectedCount').textContent, '0 selected');
+});
+
+test('the device list of Base Config is read whenever its tab opens', async () => {
+    const h = harness();
+    for (const time of [1, 2]) {
+        h.context.onTabSwitch('base-config');
+        assert.deepEqual(h.requests.map(r => r.action), Array(time).fill('list-devices'));
+    }
+});
+
+test('a new device list of Base Config keeps the opened groups and the ticks that still mean the same device', async () => {
+    const h = harness(), list = h.element('bcDeviceList'), group = open => assert[open ? 'match' : 'doesNotMatch'](list.innerHTML, /id="bcd-leaf" style=""/);
+    const device = (hostname, end, expected_mac = '') => ({hostname, ip: `192.0.2.${end}`, username: 'cumulus', expected_mac, expected_serial: ''});
+    const before = [device('leaf-01', 1), device('leaf-02', 2, '02:00:00:00:00:02'), device('leaf-03', 3, '02:00:00:00:00:03'), device('leaf-04', 4)];
+    let devices = before;
+    h.context.apiCall = async () => ({success: true, devices, groups: {leaf: devices}});
+    await h.context.loadDeviceList();
+    group(false);
+    h.element('bcd-leaf').style.display = 'none';
+    h.context.bcToggleGroup('leaf');
+    for (const {ip} of before) h.context.bcSetSel(ip, true);
+    // Nothing changed: neither MAC nor serial is known of two of them, and Base Config takes those
+    await h.context.loadDeviceList();
+    group(true);
+    assert.deepEqual([h.run('bcSelected.size'), h.events.length], [4, 0]);
+    // One was replaced, one has left
+    devices = [before[0], before[1], device('leaf-03', 3, '02:00:00:00:00:99'), device('leaf-05', 5)];
+    await h.context.loadDeviceList();
+    assert.equal(h.run('[...bcSelected].join()'), '192.0.2.1,192.0.2.2');
+    assert.match(h.events.at(-1).message, /no longer selected: leaf-03, leaf-04$/);
+    h.context.bcToggleGroup('leaf');
+    await h.context.loadDeviceList();
+    group(false);
+});
+
+test('no row of a Base Config job turns for ever when its outcome stays unknown', async () => {
+    const h = harness(), rows = [];
+    h.context.document.querySelectorAll = selector => selector === '#deployBody .spinner'
+        ? rows.filter(row => !row.gone).map(row => ({closest: () => row, remove() { row.gone = true; }})) : [];
+    h.context.pollDeployJob = async () => ({success: false, unknown: true});
+    rows.push({lastElementChild: {}});
+    h.context.observeDeployment('base', 'Base Config', {id: '12345678-1'}, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(rows[0].lastElementChild.textContent, /^outcome unknown/);
+    rows.push({lastElementChild: {}});
+    h.context.document.querySelectorAll = (find => selector => selector === '.bc-dev-cb:checked'
+        ? [{dataset: {ip: '192.0.2.1', hostname: 'leaf-01'}}] : find(selector))(h.context.document.querySelectorAll);
+    h.context.submitDeployment = async () => ({success: true, job: {id: 'x', complete: false}});
+    await h.context.deployBaseConfig();
+    assert.deepEqual(rows.map(row => row.gone), [true, true]);
+    assert.equal(rows[1].lastElementChild.textContent, 'Outcome unknown');
+});
+
 test('scoped IPv6 interfaces with punctuation retain independent deployment progress rows', async () => {
     const h = harness();
     const devices = [

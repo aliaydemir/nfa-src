@@ -934,5 +934,27 @@ class SlackKeepsTheScanWaitingTests(AlertSite):
                 self.assertEqual([10] * 6, self.paused)
 
 
+class SummaryTimeTests(AlertSite):
+    def test_the_times_of_the_summary_as_people_write_them(self):
+        """17:00 without quotation marks is the number 1020 for YAML: that summary never came."""
+        import datetime
+
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 30, *at)
+        for written, at, due in (
+                ('["09:00", "17:00"]', (17, 5), "17:00"), ("[09:00, 17:00]", (17, 5), "17:00"),
+                ("[09:00, 17:00]", (16, 59), "09:00"), ("[8:30, '9:15']", (9, 20), "09:15"), ("[8:30, '9:15']", (9, 10), "08:30"),
+                ("17:00", (17, 0), "17:00"), ("'09:00'", (12, 0), "09:00"), ("[12:30:00, noon, 7.5, true]", (23, 59), None),
+                ("[00:10]", (0, 10), "00:10"), ("[]", (9, 0), "09:00"), ("[17:00]", (8, 0), None),
+                ("[9, 17]", (0, 30), None), ("[9, 17]", (16, 0), "09:00"), ("[09, 17]", (17, 0), "17:00"), ("[45, 0900]", (23, 59), None)):
+            with self.subTest(written, at=at):
+                (self.root / "notifications.yaml").write_text(CONFIG + f"alert_strategy:\n  summary_times: {written}\n")
+                with mock.patch.object(check_alerts.datetime, "datetime", Clock):
+                    slot = self.alerts().due_summary_slot()
+                self.assertEqual(slot, due and f"2026-12-30 {due}")
+
+
 if __name__ == "__main__":
     unittest.main()

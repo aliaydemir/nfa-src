@@ -5111,12 +5111,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if not summary_times:
             summary_times = ['09:00']
 
+        # Written by hand: one time without a list, 9:00, the hour alone, or
+        # 17:00 without quotation marks, which YAML reads as 1020, a number of base 60.
+        times = [
+            "%02d:%02d" % divmod(slot, 60) if type(slot) is int and slot > 59
+            else re.sub(r"^\d\d?$", r"\g<0>:00", str(slot).strip()).zfill(5)
+            for slot in (summary_times if isinstance(summary_times, list) else [summary_times])
+        ]
         now = datetime.datetime.now()
         current_time = now.strftime("%H:%M")
         due_times = [
-            slot for slot in summary_times
-            if isinstance(slot, str) and re.fullmatch(r'\d{2}:\d{2}', slot)
-            and slot <= current_time
+            slot for slot in times
+            if re.fullmatch(r'\d{2}:\d{2}', slot) and slot <= current_time
         ]
         if not due_times:
             return None

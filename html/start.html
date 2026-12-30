@@ -1699,7 +1699,7 @@
                 'vrfs_disappeared_24h'],
             'fabric-check': ['collection_status', 'devices_expected',
                 'devices_covered', 'links_checked', 'mtu_mismatches',
-                'speed_mismatches', 'config_mtu_mismatches', 'findings_total', 'vlans_missing']
+                'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'findings_total', 'vlans_missing']
         };
 
         function summaryJsonNumber(value) {
@@ -2009,6 +2009,8 @@
                     payload.speed_mismatches, payload.links_speed_compared);
                 summaryData.configMtuMismatches = mismatches(
                     payload.config_mtu_mismatches, payload.ports_config_compared);
+                summaryData.fecMismatches = number(payload.fec_mismatches) || 0;
+                summaryData.autonegMismatches = number(payload.autoneg_mismatches) || 0;
                 summaryData.vlansMissing = number(payload.vlans_missing) || 0;
                 summaryData.vlanPorts = (Array.isArray(payload.open_checks) ? payload.open_checks : [])
                     .filter(([kind]) => kind === 'vlan-missing').map(([, ends]) => ends[0].join(' '));
@@ -2511,6 +2513,8 @@
                                 summaryData.mtuMismatches = attrNumber('data-mtu-mismatches') || 0;
                                 summaryData.speedMismatches = attrNumber('data-speed-mismatches') || 0;
                                 summaryData.configMtuMismatches = attrNumber('data-config-mtu-mismatches') || 0;
+                                summaryData.fecMismatches = attrNumber('data-fec-mismatches') || 0;
+                                summaryData.autonegMismatches = attrNumber('data-autoneg-mismatches') || 0;
                                 summaryData.vlansMissing = attrNumber('data-vlans-missing') || 0;
                                 summaryData.findingsTotal = attrNumber('data-findings-total') || 0;
                                 if (summaryData.linksChecked === null) {
@@ -2631,6 +2635,8 @@
                 'Route Anomalies': routesData.openLosses || 0,
                 'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
                 'Speed Mismatches': fabricCheckData.speedMismatches || 0,
+                'FEC Mismatches': fabricCheckData.fecMismatches || 0,
+                'Autoneg Mismatches': fabricCheckData.autonegMismatches || 0,
                 'Config vs Running MTU': fabricCheckData.configMtuMismatches || 0,
                 'Ports without their VLAN': fabricCheckData.vlansMissing || 0,
                 'Partial Analyses': partialDomainNames.length,
@@ -2645,7 +2651,7 @@
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
                 'Confirmed MAC Conflicts', 'Possible Loops', 'Switches with Isolated VNIs',
-                'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches', 'Ports without their VLAN'
+                'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches', 'FEC Mismatches', 'Ports without their VLAN'
             ]);
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];

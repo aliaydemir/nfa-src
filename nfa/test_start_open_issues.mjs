@@ -102,6 +102,18 @@ test('routes that are back are no open issue, and the card stays yellow for the 
     assert.match(page, /'routes-anomalies', routesData, routesData\.openLosses, routesData\.anomalies24h/);
 });
 
+test('every finding of Fabric Check is counted', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const kinds = ['mtu_mismatches', 'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'vlans_missing'];
+    const summary = { collection_status: 'current', devices_expected: 10, devices_covered: 10, links_checked: 9, findings_total: 21,
+        ...Object.fromEntries(kinds.map((kind, index) => [kind, index + 1])) };
+    const issues = context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', summary) })).filter(row => row.count);
+    assert.deepEqual(Array.from(issues, row => [row.source, row.count, row.critical]), [['MTU Mismatches', 1, true], ['Speed Mismatches', 2, true], ['FEC Mismatches', 3, true],
+        ['Autoneg Mismatches', 4, false], ['Config vs Running MTU', 5, false], ['Ports without their VLAN', 6, true]]);
+    assert.ok(issues.every(row => row.page === 'monitor-results/fabric-check-analysis.html'));
+});
+
 test('a port without its VLAN is an issue that names the port', () => {
     const { context } = shell(), reader = vm.createContext({});
     vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);

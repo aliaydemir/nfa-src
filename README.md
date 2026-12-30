@@ -1745,8 +1745,8 @@ it adds up, and every line leads to its page:
 - Route anomalies that are not over: a VRF without its BGP routes, or one that
   disappeared, until they are back; a route table that lost a fifth of its routes
   or more in one scan, until it has them again, for a day at most
-- Fabric check: MTU and speed mismatches, configured against running MTU, and
-  ports without a VLAN of their configuration
+- Fabric check: MTU, speed, FEC and autoneg mismatches, configured against
+  running MTU, and ports without a VLAN of their configuration
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
@@ -3268,6 +3268,7 @@ What reports and messages say differently on a network that has not changed:
   open issue and one message, a loop. They were red rows on that page only. Where
   duplicates are frozen, the loop stays open while FRR holds its addresses.
 - **Open issues**: a log line that more than five switches wrote is one, not one each.
+  FEC and autoneg mismatches of Fabric Check count now.
 - **Predictive**: pause frames count from 100 a second on. Below that they are what a
   healthy lossless fabric has.
 - **Timeline**: a broken MLAG pair, a cable in the wrong port, a port that the switch has

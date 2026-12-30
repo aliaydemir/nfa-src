@@ -1693,7 +1693,7 @@ class Connections:
                                 self.LoadedServersDict[Hostname]['identity'] = DefaultIdentity
                             if Role:
                                 # Populate roles key so the -r/--role filter works
-                                self.LoadedServersDict[Hostname]['roles'] = [Role]
+                                self.LoadedServersDict[Hostname]['roles'] = [str(Role).lower()]
                             DeviceCount += 1
                         LogWrite.debug('Loaded {} devices from devices.yaml'.format(DeviceCount))
             except Exception as Exc:
@@ -1750,7 +1750,7 @@ class Connections:
                         ConnectionsToRemove.append(Looper)
                         continue
 
-                    if GlobalConfig.Role not in self.LoadedServersDict[Looper]['roles']:
+                    if GlobalConfig.Role not in [str(Role).lower() for Role in self.LoadedServersDict[Looper]['roles']]:
                         LogWrite.debug('Role not in approved roles list - removing from connections list...')
                         ConnectionsToRemove.append(Looper)
                         continue
@@ -1957,6 +1957,12 @@ class Connections:
             LogWrite.error('Error loading connection. ServerXSNum == {} , FriendlyName == {}'
                 .format(ServerXSNum, FriendlyName))
             raise Exc
+
+        if not self.FullServersList:
+            # A new installation, a role that nobody has, a wrong file: it was a traceback.
+            sys.exit('zzh: no devices{} in {}'.format(
+                ' with the role @' + GlobalConfig.Role if GlobalConfig.Role else '',
+                DevicesYamlFile or ' or '.join(GlobalConfig.DevicesYamlPath) + ' (no such file)'))
 
         LogWrite.debug('Setting up the HelpBox next ...')
         # Since we loaded SecureLogging from nccm.yml (or got it earlier
@@ -3084,7 +3090,7 @@ def ParseArgs():
         LogWrite.debug( {
             'unsafe':   'role == "{}"'.format(args.role),
             'safe':     'role == CENSORED' } )
-        GlobalConfig.Role = args.role.rstrip()
+        GlobalConfig.Role = args.role.strip().lstrip('@').lower()
 
     LogWrite.debug('parser object = {}'.format(parser))
     LogWrite.debug( {
@@ -3123,6 +3129,8 @@ def ParseArgs():
 def main(*args):
 
     ParseArgs()     # Command line args processing happens here
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        sys.exit('zzh: it needs a terminal (docker exec -it, ssh -t)')
     InitialLogging()
         # ^ Moved it after ParseArgs so that we have debugging info logged if
         #   started using 'nccm -d' .

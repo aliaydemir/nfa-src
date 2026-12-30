@@ -20,6 +20,11 @@ case " $* " in
             '  get-conf -    the same with its output'
         exit 0 ;;
 esac
+# A line of somebody's crontab may have one: it goes on, as nfa does.
+case "${1:-}" in
+    ""|-) ;;
+    *) printf 'get-conf: argument ignored: %s (it copies from every switch, see get-conf -h)\n' "$1" >&2 ;;
+esac
 
 # A scheduled collector must use the configured installation.  Falling back to
 # $HOME/nfa after a partial upgrade silently runs the wrong tree on custom

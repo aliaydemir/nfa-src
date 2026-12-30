@@ -395,6 +395,8 @@ main() {
             f) file_path="$OPTARG" ;;
             r) role_filter="$OPTARG" ;;
             h) show_usage; exit 0 ;;
+            :)  echo -e "\e[91mOption -$OPTARG needs a value\e[0m" >&2
+                exit 1 ;;
             \?) echo -e "\e[91mInvalid option: -$OPTARG\e[0m" >&2
                 echo -e "\e[91mUse: \e[32mpping -h\e[0m for help" >&2
                 exit 1 ;;

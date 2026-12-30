@@ -52,6 +52,7 @@ role_filter=""
 devices_file=""
 
 # Check for --roles first
+[[ "$1" == "--help" ]] && show_help
 if [[ "$1" == "--roles" ]]; then
     source "$SCRIPT_DIR/load_devices.sh"     # the right python3
     python3 "$SCRIPT_DIR/parse_devices.py" --list-roles

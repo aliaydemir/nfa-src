@@ -222,7 +222,7 @@ def var_files(folder):
 def src_mtime(dev):
     # The variables of a device are a file or a folder
     p = os.path.join(hostvars_dir, dev)
-    return newest([p + ext for ext in ('.yaml', '.yml', '.json')] + list(var_files(p)))
+    return newest([p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p)))
 
 
 global_mt = newest(var_files(groupvars_dir)) if groupvars_dir else 0.0
@@ -262,11 +262,16 @@ PYEOF
     if ! printf '%s' "$GEN_STATE" | python3 -c 'import sys,json; json.load(sys.stdin)' 2>/dev/null; then
         GEN_STATE='{"missing_devices": [], "stale_devices": [], "needs_generate": false}'
     fi
+    # Deploy and Diff ask this much before they start
+    if [[ "$QUERY" =~ (^|&)state=only(&|$) ]]; then
+        echo '{"success": true, "generate_state": '"$GEN_STATE"'}'
+        exit 0
+    fi
     
     STDERR_FILE=$(mktemp)
     # fcgiwrap SIGTERMs the CGI on the fastcgi timeout mid-validation; without
     # an EXIT trap the sequential rm's below never run and the spool files leak.
-    trap 'rm -f -- "${STDERR_FILE-}"; [ -n "${TEMP_DIR:-}" ] && rm -rf -- "$TEMP_DIR"' EXIT
+    trap 'rm -f -- "${STDERR_FILE-}"; [ -n "${TEMP_DIR:-}" ] && rm -rf -- "$TEMP_DIR"; [ -n "${FABRIC_DIR:-}" ] && rm -rf -- "$FABRIC_DIR"' EXIT
     # If specific devices requested, create temp dir with symlinks
     if [ -n "$DEVICES" ]; then
         TEMP_DIR=$(mktemp -d)
@@ -289,9 +294,38 @@ PYEOF
             echo '{"success": false, "needs_generate": true, "generate_state": '"$GEN_STATE"', "error": '"$ERROR"'}'
             exit 0
         fi
-        RESULT=$(python3 "$VALIDATE_SCRIPT" --dir "$TEMP_DIR" --json --no-topology 2>"$STDERR_FILE")
+        # A new leaf that was copied from another has its loopback: seen only beside the
+        # others. A generated file of a device that is neither in host_vars nor in the
+        # inventory is that of a device that is gone.
+        FABRIC_DIR=$(mktemp -d)
+        CONFIG_DIR="$CONFIG_DIR" FABRIC_DIR="$FABRIC_DIR" INVENTORY="$ANSIBLE_DIR/inventory" NFA_DIR="$NFA_DIR" python3 << 'PYEOF'
+import os, sys
+
+inventory, generated = os.environ['INVENTORY'], os.environ['CONFIG_DIR']
+known = set()
+host_vars = os.path.join(inventory, 'host_vars')
+for name in os.listdir(host_vars) if os.path.isdir(host_vars) else ():
+    stem, ext = os.path.splitext(name)
+    known.add(stem if ext in ('.yaml', '.yml', '.json') else name)
+try:
+    sys.path.insert(0, os.environ['NFA_DIR'])
+    from fabric_inventory import read_inventory
+    for name in ('inventory.ini', 'hosts'):
+        if os.path.isfile(os.path.join(inventory, name)):
+            for members in read_inventory(os.path.join(inventory, name))[0].values():
+                known.update(members)
+            break
+except (ImportError, OSError, ValueError):
+    pass  # the names in host_vars are left
+for device in known:
+    for ext in ('.yaml', '.yml'):
+        if os.path.isfile(os.path.join(generated, device + ext)):
+            os.symlink(os.path.join(generated, device + ext), os.path.join(os.environ['FABRIC_DIR'], device + ext))
+            break
+PYEOF
+        RESULT=$(python3 "$VALIDATE_SCRIPT" --dir "$TEMP_DIR" --topology-dir "$FABRIC_DIR" --json 2>"$STDERR_FILE")
         rc=$?
-        rm -rf "$TEMP_DIR"
+        rm -rf "$TEMP_DIR" "$FABRIC_DIR"
     else
         # Run validator on all configs
         RESULT=$(python3 "$VALIDATE_SCRIPT" --dir "$CONFIG_DIR" --json 2>"$STDERR_FILE")

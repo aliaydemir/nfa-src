@@ -2676,7 +2676,7 @@
 
         async function readOldFileNote(host) {
             try {
-                const response = await fetch(`/edit-config?action=validate&devices=${encodeURIComponent(host)}`);
+                const response = await fetch(`/edit-config?action=validate&state=only&devices=${encodeURIComponent(host)}`);
                 const data = await response.json();
                 return oldFileNote(host, data.generate_state || (data.needs_generate ? { missing_devices: [host] } : null));
             } catch (e) {

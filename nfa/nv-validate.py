@@ -2772,6 +2772,7 @@ class TopologyAnalyzer:
             'system_mac': None,
             'mlag_mac': None,
             'vtep_ip': None,
+            'router_ids': set(),
             'vlan_vni': {},
             'vrf_l3vni': {},
             'vrf_asn': {},
@@ -2799,6 +2800,9 @@ class TopologyAnalyzer:
             # Extract VTEP IP
             if 'nve' in data:
                 self._extract_vtep_ip(data['nve'], device_data)
+            
+            if 'router' in data:
+                self._extract_router_ids(data['router'], device_data)
             
             # Extract VLAN-VNI mappings
             if 'bridge' in data:
@@ -2879,6 +2883,13 @@ class TopologyAnalyzer:
                 if isinstance(source, dict) and source.get('address', 'auto') != 'auto':
                     device_data['vtep_ip'] = source['address']
     
+    def _extract_router_ids(self, router: Dict, device_data: Dict):
+        """Extract the router IDs of BGP and OSPF, of the switch or of one VRF."""
+        for protocol in ('bgp', 'ospf'):
+            config = router.get(protocol) if isinstance(router, dict) else None
+            if isinstance(config, dict) and config.get('router-id', 'auto') != 'auto':
+                device_data['router_ids'].add(str(config['router-id']))
+    
     def _extract_vlan_vni(self, bridge: Dict, device_data: Dict):
         """Extract VLAN to VNI mappings."""
         if not isinstance(bridge, dict) or 'domain' not in bridge:
@@ -2932,6 +2943,7 @@ class TopologyAnalyzer:
             # Extract ASN
             if 'router' in vrf_config:
                 router = vrf_config['router']
+                self._extract_router_ids(router, device_data)
                 if isinstance(router, dict) and 'bgp' in router:
                     bgp = router['bgp']
                     if isinstance(bgp, dict) and bgp.get('autonomous-system', 'auto') != 'auto':
@@ -2959,8 +2971,22 @@ class TopologyAnalyzer:
     
     def _check_loopback_conflicts(self):
         """Check for duplicate loopback IPs."""
+        shared = {ip for ip, devices in self.report.loopback_ips.items() if len(devices) > 1}
         for ip, devices in self.report.loopback_ips.items():
-            if len(devices) > 1:
+            facts = [self.report.devices[device] for device in devices]
+            # An IPv6 address of its own is no other identity for a copied IPv4 one
+            if len(devices) > 1 and all(any((':' in own) == (':' in ip) for own in set(data['loopback_ips']) - shared)
+                                        and ip not in data['router_ids'] and ip != data['vtep_ip'] for data in facts):
+                # The rendezvous point of a multicast fabric: beside an address of their own, and the identity of none
+                self.report.issues.append(TopologyIssue(
+                    severity=Severity.WARNING,
+                    category="Loopback IP Conflict",
+                    message=f"Loopback IP '{ip}' is on multiple devices, beside an address of their own",
+                    devices=devices,
+                    suggestion="Right for an anycast address, such as that of a rendezvous point; "
+                               "otherwise each device must have a unique loopback IP"
+                ))
+            elif len(devices) > 1:
                 self.report.issues.append(TopologyIssue(
                     severity=Severity.ERROR,
                     category="Loopback IP Conflict",
@@ -3078,7 +3104,21 @@ class TopologyAnalyzer:
         
         # Check for inconsistencies
         for vrf, l3vni_devices in global_vrf_l3vni.items():
+            main = max(l3vni_devices, key=lambda vni: len(l3vni_devices[vni]))
+            if len(l3vni_devices[main]) >= 3:
+                # One device beside many is the wrong one. The others are not: whoever
+                # validates one of them has nothing to repair there.
+                for vni in [vni for vni, devices in l3vni_devices.items() if len(devices) == 1]:
+                    self.report.issues.append(TopologyIssue(
+                        severity=Severity.ERROR,
+                        category="VRF L3VNI Mismatch",
+                        message=f"VRF '{vrf}' has L3VNI {vni} here and {main} on {len(l3vni_devices[main])} other devices",
+                        devices=l3vni_devices.pop(vni),
+                        suggestion="Within one fabric the same VRF must use the same L3VNI"
+                    ))
             if len(l3vni_devices) > 1:
+                # Several devices on each side can be two fabrics
+                severity = Severity.WARNING if all(len(devices) > 1 for devices in l3vni_devices.values()) else Severity.ERROR
                 # Format nicely
                 mapping_lines = []
                 for vni, devs in sorted(l3vni_devices.items()):
@@ -3086,11 +3126,11 @@ class TopologyAnalyzer:
                 
                 all_devices = [d for devs in l3vni_devices.values() for d in devs]
                 self.report.issues.append(TopologyIssue(
-                    severity=Severity.ERROR,
+                    severity=severity,
                     category="VRF L3VNI Mismatch",
                     message=f"VRF '{vrf}' has different L3VNIs",
                     devices=list(set(all_devices)),
-                    suggestion="Same VRF must use same L3VNI across all devices",
+                    suggestion="Within one fabric the same VRF must use the same L3VNI",
                     details=mapping_lines
                 ))
 
@@ -3382,6 +3422,47 @@ def load_yaml(input_file: Path) -> Any:
         return yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
 
 
+def load_identity(input_file: Path) -> Any:
+    """What the topology analysis reads of a file: its loopback, router IDs, MLAG, VXLAN, system and VRF settings.
+
+    Nearly all of a generated file is ports and VLANs. Left out before the text is
+    parsed, the files of 504 switches take two seconds and not forty. They are written
+    one key per line; a file that is not is read as a whole.
+    """
+    kept: List[str] = []
+    top = port = skip = None      # indentation of a key below "set", of a port, and of what is left out
+    only: Tuple[str, ...] = ()    # of a port, or of a protocol: what is kept
+    with open(input_file, 'r') as f:
+        for line in f:
+            text = line.lstrip(' ')
+            if not text.strip() or text.startswith(('#', '---')):
+                continue
+            indent = len(line) - len(text)
+            if skip is not None and indent > skip:
+                continue
+            skip = None
+            key = text.partition(':')[0].strip('\'" ')
+            if text.startswith('- '):
+                top, only = None, ()
+            elif not kept:
+                return load_yaml(input_file)
+            elif top is None or indent <= top:
+                top, port, only = indent, None, {'interface': ('lo',), 'router': ('bgp', 'ospf')}.get(key, ())
+                if key not in ('interface', 'mlag', 'nve', 'router', 'system', 'vrf'):
+                    skip = indent
+                    continue
+            elif only and (port is None or indent <= port):
+                port = indent
+                if key not in only:
+                    skip = indent
+                    continue
+            kept.append(line)
+    try:
+        return yaml.load(''.join(kept), Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+    except yaml.YAMLError:
+        return load_yaml(input_file)
+
+
 def validate_file(input_file: Path) -> ValidationResult:
     """Validate a single YAML file."""
     try:
@@ -3507,6 +3588,7 @@ Topology analysis checks for IP conflicts, MAC conflicts, VLAN-VNI consistency, 
     parser.add_argument('-r', '--report', action='store_true', help='Full topology report')
     parser.add_argument('-o', '--output', dest='output_file', help='Save report to file (e.g., report.txt)')
     parser.add_argument('--no-topology', action='store_true', help='Skip topology analysis')
+    parser.add_argument('--topology-dir', help='With --dir: compare its files with all files of this directory, and report what concerns them')
     parser.add_argument('-s', '--strict', action='store_true', help='Strict mode: also check VLAN-VNI consistency across all devices')
     parser.add_argument('--json', action='store_true', help='JSON format output')
     
@@ -3568,14 +3650,19 @@ Topology analysis checks for IP conflicts, MAC conflicts, VLAN-VNI consistency, 
         
         if not args.no_topology:
             # Load YAML content for topology analysis
-            yaml_files = list(input_dir.glob('*.yaml')) + list(input_dir.glob('*.yml'))
-            for yaml_file in yaml_files:
+            selected = {Path(result.filename).stem for result in results}
+            yaml_files = {}
+            for directory in (Path(args.topology_dir) if args.topology_dir else input_dir, input_dir):
+                yaml_files.update((path.stem, path) for path in list(directory.glob('*.yaml')) + list(directory.glob('*.yml')))
+            for yaml_file in yaml_files.values():
+                read = load_yaml if yaml_file.stem in selected else load_identity
                 try:
-                    topology_analyzer.add_device(yaml_file.stem, expand_names(load_yaml(yaml_file)))
+                    topology_analyzer.add_device(yaml_file.stem, expand_names(read(yaml_file)))
                 except Exception:
                     pass
             
             topology_report = topology_analyzer.analyze(strict=args.strict)
+            topology_report.issues = [issue for issue in topology_report.issues if selected & set(issue.devices)]
             topology_errors = topology_report.error_count
         
         total_errors = sum(r.error_count for r in results)

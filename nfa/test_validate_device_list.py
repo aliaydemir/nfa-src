@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from urllib.parse import quote
 
@@ -26,11 +27,17 @@ class ValidateDeviceListTests(unittest.TestCase):
         (self.root / "nv-validate.py").write_text(
             "import json, os, sys\n"
             "folder = sys.argv[sys.argv.index('--dir') + 1]\n"
-            "print(json.dumps({'files': sorted(os.listdir(folder)), 'topology': '--no-topology' not in sys.argv}))\n")
+            "reply = {'files': sorted(os.listdir(folder))}\n"
+            "if '--topology-dir' in sys.argv:\n"
+            "    reply['beside'] = sorted(os.listdir(sys.argv[sys.argv.index('--topology-dir') + 1]))\n"
+            "print(json.dumps(reply))\n")
         self.generated = self.root / "ansible/files/generated_config_folder"
         self.generated.mkdir(parents=True)
         self.devices = [f"rack{number:03d}-leaf01" for number in range(20)]
-        for device in self.devices:
+        host_vars = self.root / "ansible/inventory/host_vars"
+        host_vars.mkdir(parents=True)
+        for number, device in enumerate(self.devices):
+            (host_vars / f"{device}.{'yml' if number % 2 else 'yaml'}").write_text("{}\n")
             (self.generated / f"{device}.yaml").write_text("- set: {}\n")
 
     def validate(self, query="action=validate", body=None):
@@ -51,14 +58,71 @@ class ValidateDeviceListTests(unittest.TestCase):
         body = "devices=" + quote(",".join(names))
         self.assertGreater(len(body), 8192)
         reply = self.validate(body=body)
-        self.assertEqual(reply["result"], {"files": [name + ".yaml" for name in wanted], "topology": False})
+        self.assertEqual(reply["result"], {"files": [name + ".yaml" for name in wanted], "beside": [name + ".yaml" for name in self.devices]})
         self.assertEqual(len(reply["generate_state"]["missing_devices"]), 400)
 
     def test_the_list_in_the_url_still_works(self):
         reply = self.validate("action=validate&devices=" + quote(",".join(self.devices[:2])))
         self.assertEqual(reply["result"]["files"], [name + ".yaml" for name in self.devices[:2]])
         everything = self.validate()
-        self.assertEqual((len(everything["result"]["files"]), everything["result"]["topology"]), (20, True))
+        self.assertEqual((len(everything["result"]["files"]), "beside" in everything["result"]), (20, False))
+
+    def test_a_device_that_is_gone_is_no_neighbor(self):
+        """The generated file of a switch that got another name has the loopback of the switch."""
+        (self.generated / "rack000-old-name.yaml").write_text("- set: {}\n")
+        self.assertNotIn("rack000-old-name.yaml", self.validate("action=validate&devices=" + self.devices[0])["result"]["beside"])
+
+    def test_variables_in_a_folder_are_those_of_a_device_too(self):
+        host_vars = self.root / "ansible/inventory/host_vars"
+        (host_vars / f"{self.devices[1]}.yml").unlink()
+        (host_vars / self.devices[1]).mkdir()
+        (host_vars / self.devices[1] / "main.yml").write_text("{}\n")
+        for path in self.generated.iterdir():
+            os.utime(path, (time.time() + 60,) * 2)
+        reply = self.validate("action=validate&devices=" + self.devices[0])
+        self.assertIn(self.devices[1] + ".yaml", reply["result"]["beside"])
+        self.assertEqual(reply["generate_state"]["stale_devices"], [])
+        os.utime(host_vars / self.devices[1] / "main.yml", (time.time() + 120,) * 2)
+        self.assertEqual(self.validate()["generate_state"]["stale_devices"], [self.devices[1]])
+
+    def test_every_device_of_the_inventory_is_a_neighbor(self):
+        """One has its variables in NAME.json, one in NAME, and others only those of a group."""
+        shutil.copy(ROOT / "nfa/fabric_inventory.py", self.root)
+        host_vars = self.root / "ansible/inventory/host_vars"
+        for number, (old, new) in enumerate(((".yaml", ".json"), (".yml", ""))):
+            (host_vars / (self.devices[number] + old)).rename(host_vars / (self.devices[number] + new))
+        for device in self.devices[2:6]:
+            for path in host_vars.glob(device + ".y*ml"):
+                path.unlink()
+        beside = lambda: self.validate("action=validate&devices=" + self.devices[7])["result"]["beside"]
+        everybody = [name + ".yaml" for name in self.devices]
+        self.assertEqual(beside(), everybody[:2] + everybody[6:])
+        (self.root / "ansible/inventory/hosts").write_text(
+            f"[leafs]\n{self.devices[2]}:2222 ansible_host=192.0.2.1\nrack[003:004]-leaf01  # new\n[leafs:vars]\n{self.devices[5]}=1\n")
+        self.assertEqual(beside(), everybody[:5] + everybody[6:])
+
+    def test_a_host_file_without_an_extension_makes_its_file_old(self):
+        path = self.root / "ansible/inventory/host_vars" / self.devices[1]
+        path.with_name(path.name + ".yml").rename(path)
+        os.utime(path, (time.time() + 60,) * 2)
+        self.assertEqual(self.validate("action=validate&state=only")["generate_state"]["stale_devices"], [self.devices[1]])
+
+    def test_a_group_file_without_an_extension_makes_the_files_old(self):
+        group_vars = self.root / "ansible/inventory/group_vars"
+        group_vars.mkdir()
+        for name, old in (("all", True), ("leafs.json", True), ("notes.txt", False)):
+            with self.subTest(name):
+                (group_vars / name).write_text("{}\n")
+                os.utime(group_vars / name, (time.time() + 60,) * 2)
+                self.assertEqual(self.validate("action=validate&state=only")["generate_state"]["needs_generate"], old)
+                (group_vars / name).unlink()
+
+    def test_the_state_alone_starts_no_validation(self):
+        (self.root / "nv-validate.py").write_text("raise SystemExit('not asked for')\n")
+        (self.generated / f"{self.devices[1]}.yaml").unlink()
+        reply = self.validate("action=validate&state=only&devices=" + ",".join(self.devices[:2]))
+        self.assertEqual(set(reply), {"success", "generate_state"})
+        self.assertEqual((reply["generate_state"]["missing_devices"], reply["generate_state"]["needs_generate"]), ([self.devices[1]], True))
 
     def test_a_post_without_devices_does_not_validate_everything(self):
         for body in ("", "devices=", "other=1"):

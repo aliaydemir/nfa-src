@@ -2001,9 +2001,13 @@ def load_lldp_data(all_data):
             raw_timestamp = timestamp_match.group(1)
             timestamp_format = '%Y-%m-%d %H-%M-%S' if raw_timestamp.count('-') == 4 else '%Y-%m-%d %H-%M'
             try:
-                parsed_timestamp = datetime.strptime(raw_timestamp, timestamp_format).replace(tzinfo=local_timezone)
+                # Written before the clock was changed for summer time, or in
+                # the hour that comes twice: the reading that is nearer to now.
+                wall_time, now = datetime.strptime(raw_timestamp, timestamp_format), datetime.now(timezone.utc)
+                parsed_timestamp = min((wall_time.replace(fold=fold).astimezone() for fold in (0, 1)),
+                                       key=lambda reading: abs(now - reading))
                 quality['timestamp'] = parsed_timestamp.isoformat()
-                quality['age_seconds'] = int((datetime.now(timezone.utc) - parsed_timestamp).total_seconds())
+                quality['age_seconds'] = int((now - parsed_timestamp).total_seconds())
             except ValueError:
                 quality['timestamp'] = None
         

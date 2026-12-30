@@ -190,3 +190,36 @@ test('an address of a switch itself is named first, a shared gateway as one line
     assert.doesNotMatch(none, /Switch Address/);
     assert.match(none, /No results found/);
 });
+
+test('the CSV of a list that was cut has the whole list, or says that it has not', async () => {
+    const take = (start, end) => page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)));
+    const element = value => ({ value, innerHTML: '', textContent: '' });
+    const run = async (answers) => {
+        const asked = [], alerts = [], fields = {}, saved = [];
+        const ctx = vm.createContext({
+            document: { getElementById: name => (fields[name] ??= element('')), createElement: () => ({ click() {} }) },
+            beginRequest: () => 1, isCurrentRequest: () => true, getSelectedDeviceName: () => '', renderDataWarnings: () => '',
+            escapeHtml: String, attachSortHandlers() {}, alert: text => alerts.push(text), nfaCSV: text => saved.push(text),
+            URL: { createObjectURL: () => '', revokeObjectURL() {} },
+            apiFetchJson: async url => { asked.push(url); return answers(url); },
+        });
+        vm.runInContext(`let currentMacData = [], currentArpData = []; ${take('let wholeList =', '\n')}
+            ${take('async function loadMacTable(', '// ============ ARP TABLE')} ${take('async function loadArpTable(', '// ============ VTEP TABLE')}
+            ${take('function csvCell(', '// Enter key support')}`, ctx);
+        await vm.runInContext("loadMacTable().then(() => exportTable('mac')).then(loadArpTable).then(() => exportTable('arp'))", ctx);
+        return { asked, alerts, rows: saved.map(text => text.trim().split('\n').slice(1).map(row => row.split(',')[1])) };
+    };
+    const list = count => Array.from({ length: count }, (_, i) => ({ device: 'leaf-1', mac: 'm' + i, ip: 'a' + i, interface: i === 1 ? 'vxlan1' : 'swp1' }));
+    const cut = url => ({ success: true, entries: list(url.endsWith('&all=1') ? 5 : 3), total: 5, truncated: !url.endsWith('&all=1') });
+    let seen = await run(cut);
+    assert.deepEqual(seen.asked.map(url => url.replace('search-api.sh?action=search-cached-', '')), ['mac', 'mac&all=1', 'arp', 'arp&all=1']);
+    assert.deepEqual(seen.rows, [['"m0"', '"m2"', '"m3"', '"m4"'], ['"a0"', '"a1"', '"a2"', '"a3"', '"a4"']]);
+    // A list that was not cut is not asked for again
+    seen = await run(url => ({ ...cut(url), truncated: false }));
+    assert.equal(seen.asked.length, 2);
+    assert.deepEqual(seen.rows.map(rows => rows.length), [2, 3]);
+    seen = await run(url => (url.endsWith('&all=1') ? { success: false, error: 'busy' } : cut(url)));
+    assert.deepEqual([seen.rows, seen.alerts], [[], Array(2).fill('The whole list could not be loaded, nothing was saved: busy')]);
+    // A table that is cleared, or replaced by that of another switch, takes its list with it
+    assert.match(take('function invalidateTabData(', '\n        }\n'), /wholeList\[tab\] = null;/);
+});

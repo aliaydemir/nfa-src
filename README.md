@@ -412,7 +412,7 @@ access via web UI: `http://<server>/search.html`
 - sortable table columns (click headers)
 - the LLDP tab lists neighbors by local port in natural order (`swp1`, `swp1s0`, `swp2`, `swp10`), ignoring case, until a column header is clicked
 - search/filter support
-- CSV export for MAC/ARP tables
+- CSV export for MAC/ARP tables; the page shows the first 500 rows of a list (200 MAC addresses of one switch), the file has all
 - "All Devices" mode serves results from the fabric-scan cache; single-device queries run live over SSH
 - **fast subnet search**: cached-only queries for subnet patterns (e.g. `192.168.64`)
 

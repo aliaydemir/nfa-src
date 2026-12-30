@@ -189,6 +189,7 @@ get_mac_table() {
     # Keep SSH output on stdin so device-controlled text is never Python source.
     printf '%s' "$ssh_output" | python3 /dev/fd/3 "$search" 3<<'PYTHON'
 import json
+import os
 import re
 import sys
 
@@ -264,7 +265,7 @@ for line in output.strip().split('\n'):
 if parse_candidates and parsed_count == 0:
     print(json.dumps({"success": False, "error": "Unable to parse MAC table response"}))
 else:
-    limit = 200
+    limit = len(entries) if os.environ.get("NFA_SEARCH_ALL") else 200
     # The page hides remote EVPN entries (vxlan), which usually outnumber
     # the local ones; rank local entries first so the limit cannot drop them.
     entries.sort(key=lambda entry: entry["interface"].startswith("vxlan"))
@@ -330,6 +331,7 @@ get_arp_table() {
     printf '%s' "$ssh_output" | python3 /dev/fd/3 "$search" 3<<'PYTHON'
 import ipaddress
 import json
+import os
 import re
 import sys
 
@@ -423,7 +425,7 @@ for line in arp_lines:
         else:
             entries.append(entry)
 
-limit = 500
+limit = len(entries) if os.environ.get("NFA_SEARCH_ALL") else 500
 returned = entries[:limit]
 print(json.dumps({
     "success": True,
@@ -4435,7 +4437,7 @@ try:
     
     warnings = sorted(set(warnings))
     expected_device_count = len(summary_devices) if summary_devices else candidate_file_count
-    limit = 500
+    limit = len(entries) if os.environ.get("NFA_SEARCH_ALL") else 500
     # The page hides remote EVPN entries (vxlan), which usually outnumber the
     # local ones; rank local entries first so the limit cannot drop them. The
     # device order also keeps a truncated view the same between requests
@@ -4476,6 +4478,9 @@ PYTHON
 
 # Main routing
 parse_query
+
+# The page shows the first rows of a long MAC or ARP list; its CSV asks for all
+[[ "&$QUERY_STRING&" == *"&all=1&"* ]] && export NFA_SEARCH_ALL=1
 
 case "$ACTION" in
     "list-devices")

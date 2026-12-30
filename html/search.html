@@ -861,6 +861,8 @@
     <script>
         let currentMacData = [];
         let currentArpData = [];
+        // When the answer was cut: asks for the whole list, for the CSV
+        let wholeList = { mac: null, arp: null };
         const requestTokens = {
             global: 0,
             mac: 0,
@@ -951,6 +953,7 @@
 
             if (tab === 'mac') currentMacData = [];
             if (tab === 'arp') currentArpData = [];
+            wholeList[tab] = null;
             if (tab === 'route') {
                 currentRouteData = null;
                 currentRouteVrf = 'all';
@@ -1196,6 +1199,7 @@
             const results = document.getElementById('macResultsContent');
             const resultCount = document.getElementById('macResultCount');
             currentMacData = [];
+            wholeList.mac = null;
             
             results.innerHTML = '<div class="loading-message">Loading MAC table...</div>';
             
@@ -1212,13 +1216,15 @@
                 if (data.success) {
                     // Filter out vxlan interfaces (remote learned MACs)
                     const responseEntries = Array.isArray(data.entries) ? data.entries : [];
-                    let entries = responseEntries
+                    const localRows = list => list
                         .filter(e => !e.interface || !e.interface.startsWith('vxlan'))
                         .map(entry => ({
                             ...entry,
                             device: entry.device || deviceName || device
                         }));
+                    const entries = localRows(responseEntries);
                     currentMacData = entries;
+                    if (data.truncated) wholeList.mac = async () => localRows(await fetchWholeList(url));
                     const apiTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : responseEntries.length;
                     resultCount.textContent = entries.length + ' displayed of ' + apiTotal + ' API entries';
                     const warningHtml = renderDataWarnings(data);
@@ -1271,6 +1277,7 @@
             const results = document.getElementById('arpResultsContent');
             const resultCount = document.getElementById('arpResultCount');
             currentArpData = [];
+            wholeList.arp = null;
             
             results.innerHTML = '<div class="loading-message">Loading ARP table...</div>';
             
@@ -1286,11 +1293,13 @@
                 
                 if (data.success) {
                     const responseEntries = Array.isArray(data.entries) ? data.entries : [];
-                    const entries = responseEntries.map(entry => ({
+                    const withDevice = list => list.map(entry => ({
                         ...entry,
                         device: entry.device || deviceName || device
                     }));
+                    const entries = withDevice(responseEntries);
                     currentArpData = entries;
+                    if (data.truncated) wholeList.arp = async () => withDevice(await fetchWholeList(url));
                     const apiTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : responseEntries.length;
                     resultCount.textContent = entries.length + ' displayed of ' + apiTotal + ' API entries';
                     const warningHtml = renderDataWarnings(data);
@@ -2292,8 +2301,22 @@
             return '"' + text.replace(/"/g, '""') + '"';
         }
 
-        function exportTable(type) {
-            const data = type === 'mac' ? currentMacData : currentArpData;
+        async function fetchWholeList(url) {
+            const data = await apiFetchJson(url + '&all=1');
+            if (!data.success || !Array.isArray(data.entries)) throw new Error(data.error || 'Failed to load');
+            return data.entries;
+        }
+
+        async function exportTable(type) {
+            let data = type === 'mac' ? currentMacData : currentArpData;
+            if (wholeList[type]) {
+                try {
+                    data = await wholeList[type]();
+                } catch (e) {
+                    alert('The whole list could not be loaded, nothing was saved: ' + e.message);
+                    return;
+                }
+            }
             if (!data || data.length === 0) {
                 alert('No data to export');
                 return;

@@ -115,7 +115,7 @@ class SearchApiFixesTests(unittest.TestCase):
 
     # ── live get-mac bond_ports enrichment ──
 
-    def _run_mac_parser(self, payload, search=""):
+    def _run_mac_parser(self, payload, search="", **environment):
         func = extract_heredoc_function(self.api, "get_mac_table")
         parser = extract_python_heredoc(func)
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
@@ -123,7 +123,7 @@ class SearchApiFixesTests(unittest.TestCase):
             parser_path = handle.name
         try:
             result = subprocess.run(
-                [sys.executable, parser_path, search],
+                [sys.executable, parser_path, search], env={**os.environ, **environment},
                 input=payload, capture_output=True, text=True, check=False,
             )
         finally:
@@ -170,6 +170,9 @@ class SearchApiFixesTests(unittest.TestCase):
         data = self._run_mac_parser(payload)
         self.assertTrue(data["truncated"])
         self.assertEqual(data["entries"][0]["interface"], "swp5")
+        # The CSV of the page asks for all of them
+        data = self._run_mac_parser(payload, NFA_SEARCH_ALL="1")
+        self.assertEqual((data["truncated"], len(data["entries"])), (False, 401))
 
     def test_cached_mac_limit_keeps_local_entries_from_every_device(self):
         func = extract_heredoc_function(self.api, "search_cached_tables")
@@ -184,11 +187,13 @@ class SearchApiFixesTests(unittest.TestCase):
                           "vlan": "10"} for i in range(1, 6)]
                 (tables / (device + ".json")).write_text(
                     json.dumps({"mac": remote + local, "arp": []}), encoding="utf-8")
-            result = subprocess.run(
+            result, whole = (subprocess.run(
                 [sys.executable, "-", "mac", ""], input=parser, capture_output=True,
-                text=True, check=False, env=dict(os.environ, NFA_DIR=tmp),
-            )
+                text=True, check=False, env=dict(os.environ, NFA_DIR=tmp, NFA_SEARCH_ALL=every),
+            ) for every in ("", "1"))
         self.assertEqual(result.returncode, 0, result.stderr)
+        whole = json.loads(whole.stdout)
+        self.assertEqual((whole["truncated"], len(whole["entries"]), whole["total"]), (False, 915, 915))
         data = json.loads(result.stdout)
         self.assertTrue(data["truncated"], data.get("error"))
         local = [e for e in data["entries"] if not e["interface"].startswith("vxlan")]

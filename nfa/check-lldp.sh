@@ -952,13 +952,14 @@ execute_commands_optimized() {
         echo '===PORT_MTU_END==='
 
         # The VLANs of the bridge ports: what the configuration the switch runs
-        # gives them (NVUE writes that file when it applies one), and what the
-        # bridge has at this moment. One file and one netlink dump. In full:
-        # "-c" is "-compressvlans" for older bridge programs, "-color" for newer.
+        # gives them (NVUE writes that file when it applies one; with those that
+        # it sources, as ifupdown2 reads it), and what the bridge has at this
+        # moment. The option of the bridge program in full: its short form "-c"
+        # is "-compressvlans" for an older one, "-color" for a newer one.
         echo ''
         echo '===BRIDGE_VLANS_START==='
-        cat /etc/network/interfaces /etc/network/interfaces.d/*.intf 2>/dev/null | grep -E \
-            '^[[:space:]]*(iface|bridge-(access|vids|pvid|ports|allow-untagged|vlan-aware|vlan-vni-map))[[:space:]]'
+        grep -hsE '^[[:space:]]*(%|(iface|bridge-(access|vids|trunk|pvid|ports|allow-untagged|vlan-aware|vlan-vni-map))[[:space:]])' \
+            /etc/network/interfaces \$(sed -n 's/^[[:space:]]*source[[:space:]]*//p' /etc/network/interfaces 2>/dev/null)
         echo '---'
         (cd /sys/class/net && grep -Hs . */operstate)
         echo '---'

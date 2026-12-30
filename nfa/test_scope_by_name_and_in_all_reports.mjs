@@ -132,8 +132,8 @@ with tempfile.TemporaryDirectory() as tmp:
     case._run(tmp, fine)
     pages['no-finding'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
     lacks = {'swp21': {'missing': '102', 'configured': '102', 'running': ''}}
-    for scan in ('1', '2'):
-        case._run(tmp, {**fine, 'created': scan, 'bridge_vlans': {'Leaf1': {'checked': ['swp20', 'swp21'], 'missing': lacks}}})
+    for age in (660, 60):
+        case._run(tmp, {**fine, 'bridge_vlans': {'Leaf1': {'checked': ['swp20', 'swp21'], 'missing': lacks}}}, sidecar_age=age)
     pages['without-vlan'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
 import test_vni_that_reaches_no_other_switch as v
 case = v.VniTests('test_a_leaf_without_a_remote_vtep'); case.setUp()

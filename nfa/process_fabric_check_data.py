@@ -69,6 +69,9 @@ WIRING_DATA_MAX_AGE_SEC = 2 * 3600
 # A mismatch stays open while its link cannot be compared, because a gap
 # proves no repair. The wait ends after a day.
 UNVERIFIED_MAX_AGE_SEC = 24 * 3600
+# Two scans in a row have to see that a port lacks a VLAN, not two looks at the
+# moment in which its configuration is applied.
+SECOND_LOOK_SEC = 240
 
 
 def _atomic_write(path, content):
@@ -312,7 +315,8 @@ class FabricCheckAnalyzer:
         self.unverified = set()
         self.unverified_since = {}
         self.open_since = {}        # when each open check was first seen; one that an older version found has 0
-        self.vlans_seen = {}        # a port that lacks a VLAN in one scan: (that scan, when)
+        self.vlans_seen = {}        # a port that lacks a VLAN in one scan: when that was
+        self.vlans_lacking = {}     # "host port" of a finding: the VLANs
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -355,8 +359,8 @@ class FabricCheckAnalyzer:
                 ((kind, tuple(tuple(end) for end in ends)), since)
                 for kind, ends, since in summary.get("open_since") or []
                 if isinstance(since, int) and since <= self.now)
-            self.vlans_seen = {("vlan-missing", ((host, port),)): (scan, since)
-                               for host, port, scan, since in summary.get("vlans_seen") or []}
+            self.vlans_seen = {("vlan-missing", ((host, port),)): since
+                               for host, port, since in summary.get("vlans_seen") or []}
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -675,9 +679,10 @@ class FabricCheckAnalyzer:
 
         The host behind such a port reaches nobody, and the link, the configuration and
         LLDP are all well. A switch that applies a configuration at the moment of the scan
-        looks the same: it counts when the next scan of the switch sees it again.
+        looks the same: it counts when the next scan sees it again. A scan in between that did
+        not read the switch begins it anew.
         """
-        scan = str(sidecar.get("scan_id") or sidecar.get("created"))
+        seen_at = self.now - (self.sidecar_age or 0)
         reported = sidecar.get("bridge_vlans")
         reported = reported if isinstance(reported, dict) else {}
         compared, seen_before, self.vlans_seen = {}, self.vlans_seen, {}
@@ -693,12 +698,13 @@ class FabricCheckAnalyzer:
                 lacks = vlans["missing"].get(port)
                 if not lacks:
                     continue
-                first_scan, since = seen_before.get(check, (scan, self.now))
                 if check not in self.unverified:
-                    if first_scan == scan:
-                        self.vlans_seen[check] = first_scan, since
+                    since = seen_before.get(check, seen_at)
+                    if seen_at - since < SECOND_LOOK_SEC:
+                        self.vlans_seen[check] = since
                         continue
                     self.open_since[check] = since
+                self.vlans_lacking[" ".join(check[1][0])] = _few_vlans(lacks["missing"])
                 several = not lacks["missing"].isdigit()
                 self.findings.append({
                     "check": "vlan-missing", "severity": "critical",
@@ -709,9 +715,6 @@ class FabricCheckAnalyzer:
                     "detail": "VLAN%s %s of its configuration %s not on the port" % (
                         "s" if several else "", _few_vlans(lacks["missing"]), "are" if several else "is"),
                 })
-        # A switch that was not read this time says nothing about its ports.
-        self.vlans_seen.update((check, seen) for check, seen in seen_before.items()
-                               if check[1][0][0] not in compared)
         return compared
 
     # ------------------------------------------------------------------
@@ -886,12 +889,12 @@ class FabricCheckAnalyzer:
             ) % (len(self.unverified), html.escape(", ".join(details)))
         coverage_banner = stale_banner + coverage_banner
 
-        def check_card(bad_class, mismatches, compared, label, action):
+        def check_card(bad_class, mismatches, compared, label, action, *counted):
             # A check that compared nothing has no result; zero is not "clean".
             if not compared:
                 return ("card-info", "N/A", label, action)
             return (bad_class if mismatches else "card-excellent",
-                    mismatches, label, action)
+                    mismatches, label, action, *counted)
 
         cards = [
             ("card-info", counts["links_checked"], "LINKS CHECKED", "",
@@ -910,7 +913,8 @@ class FabricCheckAnalyzer:
                        "CONFIG &ne; RUNNING MTU", "config"),
             check_card("card-critical", counts["vlans_missing"],
                        counts["ports_vlan_compared"],
-                       "PORTS WITHOUT THEIR VLAN", "vlan"),
+                       "PORTS WITHOUT THEIR VLAN", "vlan",
+                       "of %s bridge ports that are up" % "{:,}".format(counts["ports_vlan_compared"])),
             ("card-info", "%d/%d" % (counts["devices_covered"],
                                      counts["devices_expected"]),
              "DEVICES COVERED", ""),
@@ -963,7 +967,9 @@ class FabricCheckAnalyzer:
                     html.escape(str(finding["value_a"])),
                     side_b,
                     html.escape(str(finding["value_b"])),
-                    html.escape(finding["detail"]),
+                    html.escape(finding["detail"]) + (
+                        ", since %s" % local_time(self.open_since[_finding_key(finding)])
+                        if finding["check"] == "vlan-missing" else ""),
                 ))
         if not finding_html:
             if status == "current":
@@ -1034,7 +1040,8 @@ class FabricCheckAnalyzer:
             "unverified_since": sorted(
                 [kind, ends, since] for (kind, ends), since
                 in self.unverified_since.items()),
-            "vlans_seen": sorted([*ends[0], *seen] for (_kind, ends), seen in self.vlans_seen.items()),
+            "vlans_seen": sorted([*ends[0], since] for (_kind, ends), since in self.vlans_seen.items()),
+            "vlans_lacking": self.vlans_lacking,
             "checks_retired": self.scope_changed,
             **summary_counts,
         }) + "\n")

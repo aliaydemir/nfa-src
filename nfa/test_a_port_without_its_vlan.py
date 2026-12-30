@@ -4,6 +4,10 @@
 Somebody took VLAN 102 off swp21 by hand. LLDP, the configuration and the counters of the port
 were as before, so no page said a word. The switch itself has both sides: what NVUE wrote into
 /etc/network/interfaces, and the table of the bridge. It is told when a second scan sees it.
+
+A file that somebody writes by hand can say more than NFA reads: a template, a range, a glob, a
+folder of its own, and a backup beside it that ifupdown2 never opens. A port that NFA cannot
+judge from such a file was critical for good.
 """
 
 import contextlib
@@ -95,6 +99,25 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(self.missing(running={"swp21": ""}, states={"swp21": "down"}), {})
         self.assertNotIn("swp99", lldp_validate._parse_bridge_vlans(section())["checked"])
 
+    def test_what_somebody_writes_by_hand(self):
+        port, bridge = "iface swp20\n    bridge-access 102\n", "iface br_default\n    bridge-ports {}\n    bridge-vlan-aware yes\n    bridge-vids 101-105\n"
+        for name, text, answer in (
+                ("a range", port.replace("swp20", "swp[20-21]") + bridge.format("swp20 swp21"), {"checked": [], "missing": {}}),
+                ("a glob", port + bridge.format("glob swp20-21 swp22"), {"checked": [], "missing": {}}),
+                ("a template", "%for number in range(20, 22):\niface swp${number}\n    bridge-access 102\n%endfor\n" + bridge.format("swp20 swp21"), None),
+                ("the older name of bridge-vids", "iface bond1\n    bridge-trunk 101 103-105\n    bridge-pvid 101\n" + bridge.format("bond1"), {"checked": ["bond1"], "missing": {}})):
+            with self.subTest(name):
+                self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces=text)), answer)
+
+    def test_the_vlan_that_a_radius_server_gave(self):
+        """hostapd writes a second stanza for the port, in a file whose name sorts before that of the switch."""
+        by_radius = "iface swp21\n    bridge-access 700\n"
+        for running, missing in (("700", {}), ("102", {}), ("1", {"swp21": ("102", "102", "1")})):
+            for text in (INTERFACES + by_radius, by_radius + INTERFACES, INTERFACES + "iface swp21 inet6 static\n"):
+                if running != "700" or by_radius in text:
+                    found = self.missing(interfaces=text, running={"swp21": running})
+                    self.assertEqual({port: row[2] for port, row in found.items()}, {port: row[2] for port, row in missing.items()})
+
     def test_an_answer_that_cannot_be_read_says_nothing(self):
         for table in ("", "Error: any valid prefix is expected", "[{}]", '{"swp1": 3}', "null"):
             with self.subTest(table=table):
@@ -104,14 +127,15 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces="iface eth0 inet dhcp\n", table="[]")), {"checked": [], "missing": {}})
 
     def test_the_command_that_asks_the_switch(self):
-        """The lines of the collector, run on a machine with these files."""
+        """The lines of the collector, run on a machine with these files. It reads what ifupdown2 reads."""
         script = (HERE / "check-lldp.sh").read_text()
         lines = script[script.index("echo '===BRIDGE_VLANS_START==='"):script.index("echo '===BRIDGE_VLANS_END==='")] + "echo '===BRIDGE_VLANS_END==='"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "interfaces.d").mkdir()
-            (root / "interfaces").write_text("# made by NVUE\nauto swp20\niface swp20\n\talias to host-7\n\tbridge-access 102\n    mtu 9216\n")
+            (root / "interfaces").write_text(f"# made by NVUE\nsource {folder}/interfaces.d/*.intf\nauto swp20\niface swp20\n\talias to host-7\n\tbridge-access 102")
             (root / "interfaces.d/more.intf.old").write_text("iface swp20\n    bridge-access 7\n")
+            (root / "interfaces.d/ports").write_text("iface swp20\n    bridge-access 7\n")
             (root / "interfaces.d/more.intf").write_text("auto br_default\niface br_default\n    bridge-ports swp20\n    bridge-vlan-aware yes\n")
             (root / "net/swp20").mkdir(parents=True)
             (root / "net/swp20/operstate").write_text("up\n")
@@ -142,12 +166,13 @@ class Fabric(unittest.TestCase):
         self.now += 60 * minutes
         self.number += not again
         sidecar = self.root / "lldp_neighbors.json"
-        sidecar.write_text(json.dumps({
-            "version": 1, "created": "2026-12-30 18-20-00", "scan_id": f"{self.number:032x}", "neighbors": {},
-            "ports": {leaf: {"swp20": {"oper": "UP", "mtu": 9216}, "swp21": {"oper": "UP", "mtu": 9216}} for leaf in leaves},
-            "bridge_vlans": {leaf: {"checked": list(checked), "missing": (missing or {}).get(leaf, {})} for leaf in leaves if leaf not in old}}))
-        os.utime(sidecar, (self.now, self.now))
-        (self.root / "lldp_results.ini").write_text(f"Created on 2026-12-30 18-20-00\n# NFA LLDP scan: {self.number:032x}\n")
+        if not again:
+            sidecar.write_text(json.dumps({
+                "version": 1, "created": "2026-12-30 18-20-00", "scan_id": f"{self.number:032x}", "neighbors": {},
+                "ports": {leaf: {"swp20": {"oper": "UP", "mtu": 9216}, "swp21": {"oper": "UP", "mtu": 9216}} for leaf in leaves},
+                "bridge_vlans": {leaf: {"checked": list(checked), "missing": (missing or {}).get(leaf, {})} for leaf in leaves if leaf not in old}}))
+            os.utime(sidecar, (self.now, self.now))
+            (self.root / "lldp_results.ini").write_text(f"Created on 2026-12-30 18-20-00\n# NFA LLDP scan: {self.number:032x}\n")
         analyzer = fabric_check.FabricCheckAnalyzer(str(self.root / "monitor-results"), sidecar_path=str(sidecar), configs_dir=str(self.root / "configs"), now=self.now)
         analyzer.managed_devices = ["Leaf1", "Leaf2"]
         with contextlib.redirect_stdout(io.StringIO()):
@@ -169,9 +194,12 @@ class TwoScansTests(Fabric):
         self.assertEqual([self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS})], [self.FOUND, self.FOUND])
         self.assertEqual(self.summary["open_since"], [["vlan-missing", [["leaf1", "swp21"]], first]])
         self.assertRegex(self.page, r"<span class='badge badge-red'>critical</span></td><td>VLAN missing on the port</td><td>Leaf1</td><td class='mono'>swp21</td><td class='mono'>none</td>")
-        self.assertRegex(self.page, r"card-critical' onclick=\"cardFilter\('vlan', this\)\"><div class='metric'>1</div><div class='metric-label'>PORTS WITHOUT THEIR VLAN")
+        self.assertIn(f"not on the port, since {fabric_check.local_time(first)}<", self.page)
+        self.assertRegex(self.page, r"card-critical' onclick=\"cardFilter\('vlan', this\)\"><div class='metric'>1</div><div class='metric-label'>PORTS WITHOUT THEIR VLAN"
+                                    r"</div><div[^>]*>of 6 bridge ports that are up<")
+        self.assertEqual(self.summary["vlans_lacking"], {"leaf1 swp21": "102"})
         self.assertEqual(self.scan(), [])
-        self.assertEqual((self.summary["open_checks"], self.summary["vlans_seen"], self.summary["checks_retired"]), ([], [], False))
+        self.assertEqual((self.summary["open_checks"], self.summary["vlans_seen"], self.summary["vlans_lacking"], self.summary["checks_retired"]), ([], [], {}, False))
 
     def test_one_scan_is_nothing(self):
         """A configuration that is just being applied."""
@@ -182,9 +210,16 @@ class TwoScansTests(Fabric):
         self.assertEqual([self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS}, again=True), self.scan({"Leaf1": LACKS}, again=True)], [[]] * 3)
         self.assertEqual([self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS}, again=True)], [self.FOUND] * 2)
 
+    def test_two_looks_at_one_moment_are_one(self):
+        """The scan falls into the moment in which a configuration is applied, and somebody presses Run Analysis."""
+        self.assertEqual([self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS}, minutes=1), self.scan({"Leaf1": LACKS}, minutes=2)], [[]] * 3)
+        self.assertEqual(self.scan({"Leaf1": LACKS}, minutes=1), self.FOUND)
+
     def test_a_switch_that_was_not_read(self):
+        # Two scans in a row have to see it: whoever is away in between begins anew
         self.scan({"Leaf1": LACKS})
-        self.assertEqual(self.scan(leaves=("Leaf2",)), [])
+        self.assertEqual([self.scan(leaves=("Leaf2",)), self.summary["vlans_seen"]], [[], []])
+        self.assertEqual(self.scan({"Leaf1": LACKS}), [])
         self.assertEqual(self.scan({"Leaf1": LACKS}), self.FOUND)
         self.assertEqual(self.scan(leaves=("Leaf2",)), [])
         self.assertEqual((self.summary["open_checks"], self.summary["unverified_checks"]), ([["vlan-missing", [["leaf1", "swp21"]]]], 1))
@@ -215,17 +250,24 @@ class TwoScansTests(Fabric):
 
 
 class MessageTests(faults.Site):
-    CHECK = {"fabric-check": {"open_checks": [["vlan-missing", [["leaf-02", "swp21"]]]], "vlans_missing": 1, "wiring_current": True}}
+    CHECK = {"fabric-check": {"open_checks": [["vlan-missing", [["leaf-02", "swp21"]]]], "vlans_missing": 1, "vlans_lacking": {"leaf-02 swp21": "102"},
+                              "wiring_current": True}}
 
     def test_the_summary_names_the_port(self):
         self.scan(0)
         [(_minute, severity, lines)] = self.scan(10, self.CHECK)
-        self.assertEqual((severity, lines[0]), ("CRITICAL", "[CRITICAL] Fabric Check: 1 port without a VLAN of its configuration (leaf-02/swp21)"))
+        self.assertEqual((severity, lines[0]), ("CRITICAL", "[CRITICAL] Fabric Check: 1 port without a VLAN of its configuration (leaf-02/swp21 VLAN 102)"))
 
     def test_the_message_of_the_immediate_mode(self):
-        sent = []
-        for checks, title, text in ((self.CHECK["fabric-check"], "VLAN Missing on a Port", r"ports without a VLAN of their configuration: 1\. .*Open checks: vlan-missing leaf-02/swp21$"),
-                                    ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0\. ")):
+        sent, link = [], ["mtu-mismatch", [["leaf-01", "swp1"], ["spine-01", "swp3"]]]
+        one, port = self.CHECK["fabric-check"], ["vlan-missing", [["leaf-02", "bond7"]]]
+        two = {**one, "open_checks": [*one["open_checks"], port], "vlans_missing": 2, "vlans_lacking": {**one["vlans_lacking"], "leaf-02 bond7": "10-19"}}
+        for checks, title, text in (
+                (one, "VLAN Missing on a Port", r"^leaf-02/swp21 VLAN 102: configured, and not on the port\. The host behind it does not reach that VLAN\. See the Fabric-Check"),
+                (two, "VLAN Missing on a Port", r"^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102: configured, and not on the ports\. The hosts behind them do not reach those VLANs\. See"),
+                ({**two, "open_checks": [*two["open_checks"], link], "mtu_mismatches": 1}, "Fabric Link Mismatches",
+                 r"^MTU mismatches: 1; .*; ports without a VLAN of their configuration: 2\. .*Open checks: mtu-mismatch leaf-01/swp1 ↔ spine-01/swp3; vlan-missing leaf-02/bond7;"),
+                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0\. ")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
             now = time.time()
             (self.root / "monitor-results/summary/fabric-check-summary.json").write_text(json.dumps(
@@ -234,12 +276,17 @@ class MessageTests(faults.Site):
             checker.send_notification = lambda title, message, severity, device, alert_type="": (sent.append((title, message)) or True)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(checker.check_fabric_check_alerts())
-            for marker in (self.root / "alert-states").glob("*"):
-                if marker.suffix == ".again":
-                    marker.unlink()
             self.assertEqual(sent[-1][0], title)
             self.assertRegex(sent[-1][1], text)
-        self.assertEqual(len(sent), 2)
+        self.assertEqual(len(sent), 4)
+
+    def test_of_four_ports_that_are_repaired_one_by_one_the_last_one_is_told(self):
+        """Each repair was one more critical message."""
+        port = lambda *numbers: {"fabric-check": {"open_checks": [["vlan-missing", [["leaf-02", f"swp{number}"]]] for number in numbers], "vlans_missing": len(numbers)}}
+        told = []
+        for minute, numbers in ((0, ()), (10, (1, 2, 3, 4)), (60, (2, 3, 4)), (120, (3, 4)), (180, (4,)), (190, (4, 9)), (250, ())):
+            told.append([severity for _minute, severity, _text in self.scan(minute, port(*numbers), "fabric")])
+        self.assertEqual(told, [[], ["CRITICAL"], [], [], [], ["CRITICAL"], ["RECOVERED"]])
 
 
 if __name__ == "__main__":

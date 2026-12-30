@@ -10,6 +10,7 @@ PURPOSE:
 Copyright (c) 2024 LLDPq Project
 Licensed under MIT License - see LICENSE file for details
 """
+import functools
 import json
 import os
 import pwd
@@ -202,6 +203,7 @@ def _parse_port_link_section(content):
     return values
 
 
+@functools.lru_cache(maxsize=1024)      # the ports of a fabric have the same few lists
 def _vlan_numbers(text):
     """The numbers of "10 20-29", also with commas."""
     numbers = set()
@@ -209,7 +211,7 @@ def _vlan_numbers(text):
         ends = [int(end) for end in part.split('-') if end.isdigit()]
         if ends and 0 < ends[0] <= ends[-1] < 4096:
             numbers.update(range(ends[0], ends[-1] + 1))
-    return numbers
+    return frozenset(numbers)
 
 
 def _vlan_ranges(numbers):
@@ -223,12 +225,24 @@ def _vlan_ranges(numbers):
     return ','.join(f'{first}-{last}' if last > first else str(first) for first, last in ranges)
 
 
+def _configured_vlans(port, bridge):
+    """What ifupdown2 gives a port with the lines *port* in a bridge with the lines *bridge*."""
+    if 'bridge-vlan-vni-map' in port:
+        return _vlan_numbers(' '.join(pair.partition('=')[0] for pair in port['bridge-vlan-vni-map'].split()))
+    if 'bridge-access' in port:
+        return _vlan_numbers(port['bridge-access'])
+    vlans = _vlan_numbers(port.get('bridge-vids', bridge.get('bridge-vids', '')))
+    return vlans if port.get('bridge-allow-untagged') == 'no' else vlans | _vlan_numbers(port.get('bridge-pvid', bridge.get('bridge-pvid', '1')))
+
+
 def _parse_bridge_vlans(content):
     """The ports of the VLAN-aware bridges that are up, and which of them lack a VLAN of their configuration.
 
     ``{"checked": [port], "missing": {port: {"missing", "configured", "running"}}}``, or
     None without a reading of both sides. A host that is configured into a VLAN reaches
     nobody when the bridge does not have it on that port, and the link is up all the same.
+    A port is judged by lines of its own only: what a template, a range or a glob of a
+    file that somebody writes by hand makes of it does not stand there.
     """
     blocks = re.findall(r'===BRIDGE_VLANS_START===\n(.*?)===BRIDGE_VLANS_END===', content, re.DOTALL)
     parts = blocks[-1].split('---\n') if blocks else ()
@@ -242,30 +256,28 @@ def _parse_bridge_vlans(content):
     stanzas, stanza = {}, {}
     for line in parts[0].splitlines():
         word, value = (line.split(None, 1) + [''])[:2]
+        if word.startswith('%'):
+            return None
         if word == 'iface':
-            stanza = stanzas.setdefault((value.split() or [''])[0], {})
+            stanza = {}
+            stanzas.setdefault((value.split() or [''])[0], []).append(stanza)
         elif word in ('bridge-ports', 'bridge-vlan-vni-map'):
             stanza[word] = f"{stanza.get(word, '')} {value}"
         else:
-            stanza.setdefault(word, value.strip())      # of several lines ifupdown2 takes the first
+            # Of several lines ifupdown2 takes the first
+            stanza.setdefault('bridge-vids' if word == 'bridge-trunk' else word, value.strip())
     states = dict(line.split('/operstate:', 1) for line in parts[1].splitlines() if '/operstate:' in line)
     checked, missing = [], {}
-    for bridge in stanzas.values():
+    for bridge in (stanza for found in stanzas.values() for stanza in found):
         if bridge.get('bridge-vlan-aware') != 'yes':
             continue
         for port in bridge.get('bridge-ports', '').split():
             # A VXLAN device has no carrier to tell of: "unknown"
-            if states.get(port) not in ('up', 'unknown'):
+            if states.get(port) not in ('up', 'unknown') or port not in stanzas:
                 continue
-            own = stanzas.get(port, {})
-            if 'bridge-vlan-vni-map' in own:
-                configured = _vlan_numbers(' '.join(pair.partition('=')[0] for pair in own['bridge-vlan-vni-map'].split()))
-            elif 'bridge-access' in own:
-                configured = _vlan_numbers(own['bridge-access'])
-            else:
-                configured = _vlan_numbers(own.get('bridge-vids', bridge.get('bridge-vids', '')))
-                if own.get('bridge-allow-untagged') != 'no':
-                    configured |= _vlan_numbers(own.get('bridge-pvid', bridge.get('bridge-pvid', '1')))
+            # With 802.1X hostapd writes a second one, with the VLAN of the RADIUS server
+            own = [stanza for stanza in stanzas[port] if stanza] or [{}]
+            configured = min((_configured_vlans(stanza, bridge) for stanza in own), key=lambda vlans: len(vlans - running.get(port, set())))
             checked.append(port)
             lacking = configured - running.get(port, set())
             if lacking:

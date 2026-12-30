@@ -169,11 +169,15 @@ class BGPNeighbor:
     timers_pending: bool = False
     # Non-flap reasons behind the neighbor alert at the time of collection.
     neighbor_issues: Optional[List[str]] = None
-    # A session that brings nothing any more: what it brought before, since
-    # when it is up without any, and whether a second scan has seen that.
+    # A session that brings nothing any more: what it brought before and who
+    # did, since when it is up without any, the first of the scans in a row
+    # that saw that, whether it counts, and whether the Timeline has it.
     prefixes_before: Optional[int] = None
+    prefixes_from: Optional[str] = None
     no_prefixes_since: Optional[float] = None
+    no_prefixes_look: Optional[float] = None
     no_prefixes: bool = False
+    prefixes_event: bool = False
 
 @dataclass
 class EVPNStats:
@@ -237,7 +241,11 @@ class BGPAnalyzer:
     # recorded, and names the ones older versions judged against it.
     STORM_ASSUMED_QUIET_RATE = 20.0
     # A session without the prefixes it had: after a week that is how it is.
+    # Two scans in a row have to see it, not two looks at one moment, and a
+    # session that came up a moment ago may still wait for its routes.
     NO_PREFIXES_SECONDS = 7 * 86400
+    SECOND_LOOK_SECONDS = 240
+    SETTLE_SECONDS = 300
 
     def __init__(self, data_dir="monitor-results"):
         self.data_dir = data_dir
@@ -247,6 +255,8 @@ class BGPAnalyzer:
         self.reached_vnis = {}  # hostname -> L2 VNIs that have had a remote VTEP
         self.isolated_vnis = {}  # hostname -> {VNI: since when it has none}
         self.evpn_peers = {}  # hostname -> the neighbors of its EVPN sessions
+        self.switches = set()  # the inventory, by the first label of the names
+        self.bringing = {}  # (VRF, family, AS) -> the neighbors outside of it that bring prefixes
         # Session-flap tracking (slim: 3 ints per peer, sparse events only).
         self.flap_baselines = {}  # hostname -> {"vrf|neighbor": {dropped, established, ts}}
         self.flap_events = {}  # hostname -> [{ts, vrf, neighbor, count, estimated?}]
@@ -677,21 +687,56 @@ class BGPAnalyzer:
             issues.append("session_flaps")
         return issues
     
-    def follow_prefixes(self, neighbor, before, now, same_scan):
+    def note_the_others(self, stats, switches):
+        """What the scan before saw of neighbors that are no *switches* of the inventory: who brought prefixes."""
+        self.switches = {str(name).lower().partition(".")[0] for name in switches}
+        for device in stats.values():
+            if isinstance(device, dict):
+                for row in (device.get("last_known_stats") or device).get("neighbors") or []:
+                    self._note_who_brings(row)
+
+    def _note_who_brings(self, row):
+        host = self.peer_host(row)
+        if row.get("prefixes_received") and str(host).lower().partition(".")[0] not in self.switches:
+            self.bringing.setdefault((row.get("vrf"), row.get("address_family"), row.get("asn")), set()).add(host or row.get("neighbor_ip"))
+
+    @staticmethod
+    def peer_host(row):
+        """The name of the neighbor, None for one that is known by its address or port alone."""
+        name, named, _ = str(row.get("neighbor_name") or "").partition("(")
+        return row.get("peer_hostname") or (name if named else None)
+
+    def follow_prefixes(self, neighbor, before, now, missed):
         """Note an established session that brings no prefix any more, though it did before.
 
         A route filter that takes everything leaves the session up and green. It counts once
-        a second scan sees it. A session that never brought any, like that of a firewall which
-        only takes the default route, has no number from before.
+        a second scan in a row sees it (*missed*: the scan before did not read the switch). A
+        session that never brought any, like that of a firewall which only takes the default
+        route, has no number from before, and neither has another neighbor on the same port. Of
+        servers and firewalls that share an AS one announces and another one does not, and
+        that changes in a normal week: they count when none of them brings anything.
         """
-        had, since = before.get("prefixes_received") or before.get("prefixes_before"), before.get("no_prefixes_since")
-        if neighbor.prefixes_received or not had:
+        had, host = before.get("prefixes_received") or before.get("prefixes_before"), self.peer_host(neighbor.__dict__)
+        source = before.get("prefixes_from") or self.peer_host(before)
+        if neighbor.prefixes_received or not had or source and host and host != source:
             return
-        neighbor.prefixes_before = had
-        if neighbor.state == BGPState.ESTABLISHED:
-            neighbor.no_prefixes_since = now if since is None else since
-            seen_twice = before.get("no_prefixes") or since is not None and not same_scan
-            neighbor.no_prefixes = bool(seen_twice) and not self._long_without_prefixes(neighbor, now)
+        neighbor.prefixes_before, neighbor.prefixes_from = had, source
+        neighbor.no_prefixes_since, neighbor.prefixes_event = before.get("no_prefixes_since"), bool(before.get("prefixes_event"))
+        if neighbor.state != BGPState.ESTABLISHED:
+            return
+        up = self.parse_uptime(neighbor.uptime)
+        if up is not None and up.total_seconds() < self.SETTLE_SECONDS:
+            neighbor.no_prefixes = bool(before.get("no_prefixes"))
+            return
+        if neighbor.no_prefixes_since is None:
+            neighbor.no_prefixes_since = now
+        neighbor.no_prefixes_look = (None if missed else before.get("no_prefixes_look")) or now
+        seen_twice = before.get("no_prefixes") or now - neighbor.no_prefixes_look >= self.SECOND_LOOK_SECONDS
+        neighbor.no_prefixes = bool(seen_twice) and not self._long_without_prefixes(neighbor, now) and not self._others_bring(neighbor, host)
+
+    def _others_bring(self, neighbor, host):
+        return bool(self.switches) and str(host).lower().partition(".")[0] not in self.switches and bool(
+            self.bringing.get((neighbor.vrf, neighbor.address_family, neighbor.asn), set()) - {host, neighbor.neighbor_ip})
 
     def _long_without_prefixes(self, neighbor, now=None):
         since = neighbor.no_prefixes_since
@@ -699,22 +744,28 @@ class BGPAnalyzer:
 
     def _prefix_events(self, device, neighbors, now):
         """What *neighbors*, [(session, its record of the scan before)], lost or have again, for the Timeline."""
-        names = lambda found: ", ".join(found[:3]) + (f" (+{len(found) - 3} more)" if len(found) > 3 else "")
-        lost, back = {}, {}
-        for neighbor, before in neighbors:
-            if neighbor.no_prefixes and not before.get("no_prefixes"):
-                lost.setdefault(neighbor.neighbor_name, neighbor)
-            elif before.get("no_prefixes") and neighbor.prefixes_received:
-                back.setdefault(neighbor.neighbor_name, neighbor)
+        def names(found, text, other_way):
+            """"spine-02(swp2) (103 before)", with its family while another one of the session is the *other_way* round."""
+            told = {}
+            for neighbor in found:
+                partly = any(other_way(other) for other, _ in neighbors
+                             if (other.vrf, other.neighbor_name) == (neighbor.vrf, neighbor.neighbor_name))
+                told.setdefault(neighbor.neighbor_name + (f" {neighbor.address_family}" if partly else ""), text(neighbor))
+            listed = [f"{name} ({count})" for name, count in sorted(told.items())]
+            return ", ".join(listed[:3]) + (f" (+{len(listed) - 3} more)" if len(listed) > 3 else "")
+        lost = [neighbor for neighbor, _ in neighbors if neighbor.no_prefixes and not neighbor.prefixes_event]
+        back = [neighbor for neighbor, before in neighbors if before.get("prefixes_event") and neighbor.prefixes_received]
+        for neighbor in lost:
+            neighbor.prefixes_event = True
         if lost:
             self.cycle_events.append({
-                "ts": int(min(neighbor.no_prefixes_since for neighbor in lost.values())), "severity": "warning", "device": device,
+                "ts": int(min(neighbor.no_prefixes_since for neighbor in lost)), "severity": "warning", "device": device,
                 "object": "bgp", "kind": "bgp-prefixes-lost",
-                "detail": "no prefixes any more from " + names([f"{name} ({lost[name].prefixes_before} before)" for name in sorted(lost)])})
+                "detail": "no prefixes any more from " + names(lost, lambda n: f"{n.prefixes_before} before", lambda n: n.prefixes_received)})
         if back:
             self.cycle_events.append({
                 "ts": int(now), "severity": "info", "device": device, "object": "bgp", "kind": "bgp-prefixes-back",
-                "detail": "prefixes again from " + names([f"{name} ({back[name].prefixes_received})" for name in sorted(back)])})
+                "detail": "prefixes again from " + names(back, lambda n: n.prefixes_received, lambda n: n.prefixes_event)})
 
     def parse_uptime(self, uptime_str: str) -> Optional[timedelta]:
         """Parse BGP uptime string to timedelta"""
@@ -1516,6 +1567,7 @@ class BGPAnalyzer:
             and previous_stats.get("data_status", "current") == "current"
             and previous_stats.get("compared_sessions", {}).get("inventory")
             == compared_sessions["inventory"])
+        missed = isinstance(previous_stats, dict) and previous_stats.get("data_status") in ("stale", "unknown")
         if (
             isinstance(previous_stats, dict)
             and previous_stats.get("data_status") in ("stale", "unknown")
@@ -1630,10 +1682,16 @@ class BGPAnalyzer:
                 "interface": n.interface if n else None,
                 "address_family": n.address_family if n else key[1],
                 "state": "unknown", "conflict_only": True,
+                # What follow_prefixes() has to know of it in the next scan
+                **{name: before.get(key, {}).get(name) for name in ("prefixes_from", "no_prefixes_since", "prefixes_event")},
                 "prefixes_before": (before.get(key, {}).get("prefixes_received")
                                     or before.get(key, {}).get("prefixes_before")),
             })
         
+        for neighbor in neighbors:
+            detail = neighbor_details.get(self.flap_peer_key(neighbor.vrf, neighbor.neighbor_name, neighbor.interface))
+            neighbor.peer_hostname = (detail or {}).get("peer_hostname")
+            self._note_who_brings(neighbor.__dict__)
         # Set hostname for all neighbors
         for neighbor in neighbors:
             neighbor.hostname = hostname
@@ -1652,7 +1710,7 @@ class BGPAnalyzer:
                                      neighbor.state == BGPState.ESTABLISHED)
                 if detail["last_reset"] and age is not None:
                     neighbor.last_reset_at = max(0.0, current_time - age)
-            self.follow_prefixes(neighbor, before.get(neighbor_key(neighbor), {}), current_time, revised)
+            self.follow_prefixes(neighbor, before.get(neighbor_key(neighbor), {}), current_time, missed)
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
@@ -1689,6 +1747,8 @@ class BGPAnalyzer:
             else:
                 neighbor.down_since = current_time
         
+        self._prefix_events(hostname, [(n, before.get(neighbor_key(n), {})) for n in neighbors], current_time)
+
         # Update current stats (convert enums to strings for JSON serialization)
         neighbor_dicts = []
         for neighbor in neighbors:
@@ -1713,7 +1773,7 @@ class BGPAnalyzer:
             neighbor_dict = neighbor.__dict__.copy()
             neighbor_dict['state'] = get_enum_value(neighbor.state)
             if neighbor.prefixes_before is None:
-                for name in ("prefixes_before", "no_prefixes_since", "no_prefixes"):
+                for name in ("prefixes_before", "prefixes_from", "no_prefixes_since", "no_prefixes_look", "no_prefixes", "prefixes_event"):
                     del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor_dict["neighbor_issues"] = [
@@ -1847,8 +1907,6 @@ class BGPAnalyzer:
                         previous_down, current_down,
                         history_entry["total_neighbors"]),
                 })
-
-        self._prefix_events(hostname, [(n, before.get(neighbor_key(n), {})) for n in neighbors], current_time)
 
         if revised and self.bgp_history[hostname]:
             self.bgp_history[hostname][-1] = history_entry
@@ -2067,15 +2125,16 @@ class BGPAnalyzer:
             gone = {vni for vni in over if int(vni) not in details}
             since = {vni: isolated[vni]["since"] for vni in begun if isolated[vni]["since"]}    # nobody knows when an old one began
             for when in sorted(set(since.values())):
-                self._vni_event(device, when, "critical", "vni-isolated", [vni for vni in since if since[vni] == when], "has no remote VTEP any more")
-            self._vni_event(device, now, "info", "vni-recovered", over - gone, "is no longer isolated")
-            self._vni_event(device, now, "info", "vni-recovered", gone, "is not on the switch any more")
+                self._vni_event(device, when, "critical", "vni-isolated", {"has no remote VTEP any more": [vni for vni in since if since[vni] == when]})
+            self._vni_event(device, now, "info", "vni-recovered", {"is no longer isolated": over - gone, "is not on the switch any more": gone})
 
-    def _vni_event(self, device, when, severity, kind, vnis, what):
-        if vnis:
-            names = ", ".join(sorted(vnis, key=int)[:5]) + (f" (+{len(vnis) - 5} more)" if len(vnis) > 5 else "")
+    def _vni_event(self, device, when, severity, kind, found):
+        """One event for {what: VNIs}: a second one of the same kind and moment would take its place."""
+        parts = [f"VNI {', '.join(sorted(vnis, key=int)[:5])}" + (f" (+{len(vnis) - 5} more)" if len(vnis) > 5 else "") + f" {what}"
+                 for what, vnis in found.items() if vnis]
+        if parts:
             self.cycle_events.append({"ts": when, "severity": severity, "device": device, "object": "evpn",
-                                      "kind": kind, "detail": f"VNI {names} {what}"})
+                                      "kind": kind, "detail": "; ".join(parts)})
 
     def _evpn_fabrics(self):
         """{switch: a name for all that EVPN sessions connect it with, over any number of switches}
@@ -2092,8 +2151,9 @@ class BGPAnalyzer:
             for row in stats.get("neighbors") or []:
                 if "evpn" not in str(row.get("address_family")).lower():
                     continue
-                shown = re.match(r"([^()\s]+)\(", str(row.get("neighbor_name") or ""))
-                peer = str(row.get("peer_hostname") or (shown.group(1) if shown else "")).lower()
+                # A route reflector that does not say its name is known by its address
+                address = str(row.get("neighbor_ip") or "")
+                peer = str(self.peer_host(row) or (address if re.search(r"[.:]", address) else "")).lower()
                 same = short.get(peer.partition(".")[0], [])
                 if peer in names or len(same) == 1:
                     peers.add(names.get(peer) or same[0])
@@ -3486,10 +3546,14 @@ class BGPAnalyzer:
                 "last_reset": neighbor.last_reset or None,
                 "last_reset_at": epoch(neighbor.last_reset_at),
                 "bfd": neighbor.bfd,
-                "prefixes_before": (neighbor.prefixes_before if neighbor.no_prefixes
-                                    or self._long_without_prefixes(neighbor) else None),
+                "prefixes_before": None,
                 "no_prefixes_since": epoch(neighbor.no_prefixes_since),
+                "prefixes_note": "",
             }
+            if neighbor.no_prefixes or neighbor.no_prefixes_look and time.time() - neighbor.no_prefixes_look >= self.SECOND_LOOK_SECONDS:
+                row_details[row_id].update(prefixes_before=neighbor.prefixes_before, prefixes_note=(
+                    "" if neighbor.no_prefixes else ", no longer counted after a week" if self._long_without_prefixes(neighbor)
+                    else f", another neighbor of AS {neighbor.asn} brings some"))
             prefixes_received = neighbor.prefixes_received
             if neighbor.no_prefixes:
                 prefixes_received = (f'<span class="badge badge-orange" title="No prefixes any more, '
@@ -3620,7 +3684,7 @@ class BGPAnalyzer:
                 kvRow('Uptime', d.uptime) +
                 kvRow('Down Since', d.down_since_at ? bgpTime(d.down_since_at) : d.down_since) +
                 kvRow('Prefixes RX / TX', d.prefixes_received + ' / ' + d.prefixes_sent +
-                    (d.prefixes_before ? ' — none any more since ' + bgpTime(d.no_prefixes_since) + ', ' + d.prefixes_before + ' before' : '')) +
+                    (d.prefixes_before ? ' — none any more since ' + bgpTime(d.no_prefixes_since) + ', ' + d.prefixes_before + ' before' + d.prefixes_note : '')) +
                 kvRow('Messages RX / TX', d.messages_received + ' / ' + d.messages_sent) +
                 kvRow('Queue In / Out', d.in_queue + ' / ' + d.out_queue) +
                 kvRow('Flaps (24h)', d.flaps_24h == null ? '0' : d.flaps_24h) +
@@ -4631,7 +4695,7 @@ class BGPAnalyzer:
              if key not in ("flaps_24h", "msg_rate_per_min", "timers",
                             "timers_configured", "timers_pending",
                             "down_since_at", "last_reset", "last_reset_at",
-                            "bfd", "no_prefixes_since")}
+                            "bfd", "no_prefixes_since", "prefixes_note")}
             for row in row_details.values()
         ]
         export_artifacts.write_export(

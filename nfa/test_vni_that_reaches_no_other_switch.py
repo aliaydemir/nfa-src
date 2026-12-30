@@ -202,6 +202,19 @@ class VniTests(rules.AlertSite):
         begun = [event["ts"] for event in json.loads((self.results / "events/bgp.json").read_text())["events"] if event["kind"] == "vni-isolated"]
         self.assertEqual(sorted(begun), [1_750_000_000 + 600 * scan for scan in (2, 6)])
 
+    def test_two_ends_of_one_scan_are_one_event(self):
+        good = {"leaf-01": {100102: 2, 100103: 2}, "leaf-02": {100102: 2, 100103: 2}, "leaf-03": {100102: 2, 100103: 2}}
+        lost = {**good, "leaf-03": {100102: 0, 100103: 0}}
+        for tables in (good, lost, lost, {**good, "leaf-03": {100102: 2}}):
+            self.scan(tables)
+        self.assertIn(("leaf-03", "info", "VNI 100102 is no longer isolated; VNI 100103 is not on the switch any more"), self.events())
+
+    def test_a_route_reflector_that_does_not_say_its_name(self):
+        real = sessions
+        with mock.patch.dict(globals(), sessions=lambda family, names: real(family, names).replace("spine-01(swp1)", "10.0.0.250")):
+            self.scan(self.GOOD)
+            self.assertEqual(self.twice(self.LOST), [("leaf-03", 100102, ["leaf-01", "leaf-02"])])
+
     def told(self, vnis, summary=False, **more):
         self.scan(vnis, **more)
         checker = self.alerts()

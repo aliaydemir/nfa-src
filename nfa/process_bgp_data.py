@@ -261,6 +261,8 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
     if snapshot_valid:
         asset_statuses = snapshot_statuses
     
+    bgp_analyzer.note_the_others(previous_current_stats, asset_statuses)
+
     # Process all BGP neighbor files
     for filename in sorted(os.listdir(data_dir)):
         if filename.endswith("_bgp.txt"):

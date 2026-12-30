@@ -13,6 +13,15 @@ if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
     exec nfa-vrf "$BASH" "$0" "$@"
 fi
 
+case " $* " in
+    *" -h "*|*" --help "*)
+        printf '%s\n' 'Usage: nfa [-] [-s]' \
+            '  nfa      collect from all switches and write the reports, without output' \
+            '  nfa -    the same with its output' \
+            '  -s       leave out the periodic collection of optical modules'
+        exit 0 ;;
+esac
+
 # Load the installed path fail-closed. Explicit NFA_DIR remains supported for
 # isolated tests/source-tree runs, but a partial production upgrade must never
 # fall back to a different $HOME/nfa tree.
@@ -70,6 +79,7 @@ for arg in "$@"; do
     case "$arg" in
         -) QUIET=false ;;
         -s) MONITOR_FLAGS+=("-s") ;;
+        *) printf 'nfa: argument ignored: %s (see nfa -h)\n' "$arg" >&2 ;;
     esac
 done
 

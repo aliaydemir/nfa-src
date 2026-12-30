@@ -3276,12 +3276,14 @@ zzh -h                             # show help
 # config backup
 get-conf                           # backup configs from all devices (quiet: only the reason of a failure)
 get-conf -                         # backup configs from all devices and show output
+get-conf -h                        # show help
 
 # complete pipeline
 nfa                              # assets + outage pre-check + LLDP + monitor + fabric scan + alerts
 nfa -                            # same pipeline with visible output
 nfa -s                           # skip periodic optical DOM collection
 nfa - -s                         # visible output + skip periodic optical DOM collection
+nfa -h                           # show help
 
 # direct/scoped monitoring
 cd ~/nfa && ./monitor.sh --help

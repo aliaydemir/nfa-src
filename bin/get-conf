@@ -13,6 +13,14 @@ if [ -z "${NFA_IN_VRF:-}" ] && command -v nfa-vrf >/dev/null 2>&1 &&
     exec nfa-vrf "$BASH" "$0" "$@"
 fi
 
+case " $* " in
+    *" -h "*|*" --help "*)
+        printf '%s\n' 'Usage: get-conf [-]' \
+            '  get-conf      copy the configuration of every switch, print only failures' \
+            '  get-conf -    the same with its output'
+        exit 0 ;;
+esac
+
 # A scheduled collector must use the configured installation.  Falling back to
 # $HOME/nfa after a partial upgrade silently runs the wrong tree on custom
 # installs, so treat the fixed helper and NFA_DIR as required runtime state.

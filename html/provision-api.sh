@@ -2726,15 +2726,9 @@ def validate_dhcp_hosts_candidate(hosts_content, live_hosts_path):
     conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
     if not os.path.exists(conf_path):
         return
-    try:
-        with open(conf_path, 'r') as handle:
-            conf_content = handle.read()
-    except PermissionError:
-        result = subprocess.run(['sudo', 'cat', conf_path], capture_output=True,
-                                text=True, timeout=5)
-        if result.returncode != 0:
-            raise RuntimeError('Could not read DHCP config for validation')
-        conf_content = result.stdout
+    conf_content = read_dhcp_conf_text()
+    if is_packaged_dhcp_sample(conf_content):
+        return
     validate_dhcp_config_candidate(conf_content, hosts_content,
                                    live_hosts_path, require_binary=False)
 
@@ -4902,6 +4896,22 @@ def _read_dhcp_subnet_block(plain, header, body_start, body_end):
     return pool
 
 
+def is_packaged_dhcp_sample(content):
+    """The sample of the package, as it lies in a new container, or an empty file.
+
+    They serve no network and hold nothing of anybody. One statement more, and
+    the file is somebody's own.
+    """
+    # Every active statement of the sample that Ubuntu and Debian ship.
+    sample = {'option domain-name "example.org"',
+              'option domain-name-servers ns1.example.org, ns2.example.org',
+              'default-lease-time 600', 'max-lease-time 7200',
+              'ddns-update-style none', 'log-facility local7'}
+    _, plain = _mask_dhcp_comments(content)
+    return all(' '.join(statement.split()) in sample
+               for statement in plain.split(';') if statement.strip())
+
+
 def parse_dhcp_pools(content):
     """Parse every DHCP pool out of a dhcpd.conf.  Returns (pools, error).
 
@@ -4921,6 +4931,8 @@ def parse_dhcp_pools(content):
             'read. Fix /etc/dhcp/dhcpd.conf by hand before saving from the '
             'Provision UI.'
         )
+    if is_packaged_dhcp_sample(content):
+        return [], ''
     # Only the reservation include is regenerated. Other includes can define
     # additional ranges that neither the editor nor its validators can see.
     includes = re.findall(r'(?:^|[;{}])\s*include\s+([^;]+)', scan, re.M | re.I)

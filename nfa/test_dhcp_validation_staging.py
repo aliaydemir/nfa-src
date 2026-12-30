@@ -59,6 +59,8 @@ FUNCTIONS = (
     "_discard_validation_file",
     "dhcp_validation_lock",
     "validate_dhcp_config_candidate",
+    "read_dhcp_conf_text",
+    "is_packaged_dhcp_sample",
     "validate_dhcp_hosts_candidate",
 )
 
@@ -391,6 +393,16 @@ class DhcpValidationStagingTest(unittest.TestCase):
             self.api["validate_dhcp_hosts_candidate"](
                 "host leaf01 { fixed-address 192.168.100.11; }\n", str(self.hosts))
         self.assertIn(PROVISION_SUDOERS, str(caught.exception))
+
+    def test_a_new_container_has_no_pool_to_check_a_reservation_against(self):
+        """dhcpd.conf is the sample of the package there: "does not include the managed hosts file"
+        was the answer to the first switch with a MAC."""
+        conf = Path(os.environ["DHCP_CONF_FILE"])
+        conf.write_text('# Sample configuration file\noption domain-name "example.org";\nddns-update-style none;\n')
+        self.api["validate_dhcp_hosts_candidate"]("host leaf01 { fixed-address 192.168.100.11; }\n", str(self.hosts))
+        conf.write_text(conf.read_text() + "subnet 192.168.100.0 netmask 255.255.255.0 {}\n")
+        with self.assertRaisesRegex(RuntimeError, "does not include the managed hosts file"):
+            self.api["validate_dhcp_hosts_candidate"]("host leaf01 { fixed-address 192.168.100.11; }\n", str(self.hosts))
 
     # ---------- a real syntax error must still stop the save ----------
     def test_a_genuine_syntax_error_is_reported_in_dhcpds_own_words(self):

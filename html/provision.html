@@ -6250,6 +6250,7 @@ function upgradeSetSel(ip, checked) {
     syncUpgradeSelectAll();
 }
 let upgradeImages = [];
+let upgradeImageGone = '';      // the chosen image, when it is no longer on the server
 let upgradeJobId = null;
 let upgradePollTimer = null;
 let upgradePollGeneration = 0;
@@ -6335,11 +6336,18 @@ function renderUpgradeImages() {
         onUpgradeImageChange();
         return;
     }
-    sel.innerHTML = upgradeImages.map(img => {
+    const chosen = sel.value || upgradeImageGone;
+    const there = upgradeImages.some(img => img.name === chosen);
+    // The first image of the list can be an older release: nobody chose that one.
+    upgradeImageGone = there ? '' : chosen;
+    sel.innerHTML = (upgradeImageGone ? `<option value="">${escHtml(chosen)} is no longer on the server</option>` : '') + upgradeImages.map(img => {
         const version = img.version || imageVersionFromName(img.name);
         return `<option value="${escAttr(img.name)}" data-version="${escAttr(version)}">${escHtml(img.name)}${version ? ` (${escHtml(version)})` : ''}</option>`;
     }).join('');
-    onUpgradeImageChange();
+    if (there) {
+        sel.value = chosen;
+        invalidateUpgradePrecheck();        // draws the new candidates
+    } else onUpgradeImageChange();
 }
 
 function onUpgradeImageChange() {

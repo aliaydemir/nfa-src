@@ -1789,6 +1789,36 @@ test('no restart is offered while the DHCP server is stopped: it would start it'
     }
 });
 
+test('a new list of upgrade images keeps the chosen one and the version beside it', () => {
+    const h = harness(), select = h.element('upgradeImage'), version = h.element('upgradeTargetVersion');
+    // As a browser does: a new list begins with its first entry.
+    Object.defineProperty(select, 'innerHTML', { set(html) { this.value = (html.match(/value="([^"]*)"/) || [])[1] || ''; } });
+    const images = ['5.11.3', '5.16.1'].map(release => ({ name: `cumulus-linux-${release}-mlx-amd64.bin`, version: release }));
+    let drawn = 0;
+    h.context.renderUpgradeTable = () => drawn++;
+    h.run(`upgradeImages = ${JSON.stringify(images)}`);
+    h.context.renderUpgradeImages();
+    assert.deepEqual([select.value, version.value, drawn], [images[0].name, '5.11.3', 1]);
+    select.value = images[1].name;
+    version.value = '5.16.1.0007';
+    h.context.renderUpgradeImages();
+    assert.equal(drawn, 2);
+    assert.deepEqual([select.value, version.value], [images[1].name, '5.16.1.0007']);
+    // Somebody deleted it: the first of the list is an older release that nobody chose
+    h.run('upgradeImages.pop()');
+    const drawnList = [];
+    Object.defineProperty(select, 'innerHTML', { set(html) { drawnList.push(html); this.value = (html.match(/value="([^"]*)"/) || [])[1] || ''; } });
+    for (const again of [1, 2]) {
+        h.context.renderUpgradeImages();
+        assert.deepEqual([select.value, version.value], ['', ''], again);
+        assert.match(drawnList.at(-1), /^<option value="">cumulus-linux-5\.16\.1-mlx-amd64\.bin is no longer on the server</);
+    }
+    select.value = images[0].name;
+    h.context.renderUpgradeImages();
+    assert.equal(select.value, images[0].name);
+    assert.doesNotMatch(drawnList.at(-1), /no longer/);
+});
+
 test('Discover offers a separate DHCP restart only when Export changes reservations', async () => {
     for (const changed of [false, true]) {
         const h = harness(), actions = [];

@@ -1580,10 +1580,15 @@ def canonicalize_inventory_target(device, bindings=None):
 
 # ======================== BINDINGS ========================
 
-def parse_dhcp_hosts(filepath, *, strict=True):
+FOREIGN_DHCP_HEADING = '# Not from Inventory, left as they are'
+DHCP_HOST_PATTERN = re.compile(r'(?:^|(?<=[{};]))\s*host\s+([^\s{]+)\s*\{([^{}]*)\}', re.M | re.I)
+
+def parse_dhcp_hosts(filepath, *, strict=True, names=None):
     """Parse ISC dhcpd.hosts file into a list of bindings.
     Format: host HOSTNAME {hardware ethernet MAC; fixed-address IP; ...}
     Also handles commented-out lines (starting with #).
+    *names*, in lower case, are the only ones that have to be of that shape. One that
+    somebody wrote without an address, or with "deny booting", is kept as it is.
     """
     bindings = []
     if not os.path.exists(filepath):
@@ -1597,21 +1602,22 @@ def parse_dhcp_hosts(filepath, *, strict=True):
     scan, _ = _mask_dhcp_comments(content)
     if strict and re.search(r'(?:^|[;{}])\s*include\b', scan, re.M | re.I):
         raise ValueError('Cannot regenerate dhcpd.hosts with additional reservation includes')
-    pattern = re.compile(r'(?:^|(?<=[{};]))\s*host\s+([^\s{]+)\s*\{([^{}]*)\}', re.M)
+    pattern = DHCP_HOST_PATTERN
     def append_host(match, commented):
         hostname, body = match.groups()
-        macs = re.findall(r'(?:^|(?<=;))\s*hardware\s+ethernet\s+([\w:]+)\s*;', body)
-        ips = re.findall(r'(?:^|(?<=;))\s*fixed-address\s+([\d.]+)\s*;', body)
+        macs = re.findall(r'(?:^|(?<=;))\s*hardware\s+ethernet\s+([\w:]+)\s*;', body, re.I)
+        ips = re.findall(r'(?:^|(?<=;))\s*fixed-address\s+([\d.]+)\s*;', body, re.I)
         if len(macs) != 1 or len(ips) != 1:
-            if strict and not commented:
+            if strict and not commented and (names is None or hostname.lower() in names):
                 raise ValueError(f'Cannot safely read DHCP reservation for {hostname}')
             return
         bindings.append({'hostname': hostname, 'mac': macs[0].lower(),
                          'ip': ips[0], 'commented': commented})
 
-    for match in pattern.finditer(scan):
+    matches = list(pattern.finditer(scan))
+    for match in matches:
         append_host(match, False)
-    if strict and len(bindings) != len(re.findall(r'(?:^|(?<=[{};]))\s*host\s+', scan, re.M)):
+    if strict and len(matches) != len(re.findall(r'(?:^|(?<=[{};]))\s*host\s+', scan, re.M | re.I)):
         raise ValueError('Cannot safely read all DHCP host declarations')
     for line in content.splitlines():
         if line.lstrip().startswith('#'):
@@ -1620,6 +1626,13 @@ def parse_dhcp_hosts(filepath, *, strict=True):
                 append_host(match, True)
 
     return bindings
+
+def has_dhcp_reservation(row):
+    """Whether NFA writes a reservation for this row: with name, address and a real MAC."""
+    mac, ip = str(row.get('mac') or '').strip(), str(row.get('ip') or '').strip()
+    return bool(not row.get('commented') and str(row.get('hostname') or '').strip() and ip and ':' not in ip
+                and mac and mac != '-' and 'x' not in mac.lower() and row.get('dhcp', True))
+
 
 def generate_dhcp_hosts(bindings):
     """Generate a flat ISC dhcpd.hosts from the inventory bindings.
@@ -1637,22 +1650,10 @@ def generate_dhcp_hosts(bindings):
 
     skipped = 0
     for b in bindings:
-        mac = b.get('mac', '').strip()
-        hostname = b.get('hostname', '').strip()
-        ip = b.get('ip', '').strip()
-
-        # Skip entries without complete info (no placeholder MACs, no commented entries)
-        if b.get('commented') or not hostname or not ip:
+        if not has_dhcp_reservation(b):
             skipped += 1
             continue
-        if not mac or mac == '-' or 'x' in mac.lower():
-            skipped += 1
-            continue
-        # Skip entries where DHCP is disabled (static IP devices)
-        if not b.get('dhcp', True) or ':' in ip:
-            skipped += 1
-            continue
-
+        mac, hostname, ip = b['mac'].strip(), b['hostname'].strip(), b['ip'].strip()
         lines.append(
             f'host {hostname} '
             f'{{hardware ethernet {mac}; '
@@ -1662,6 +1663,79 @@ def generate_dhcp_hosts(bindings):
         )
 
     return '\n'.join(lines) + '\n', skipped
+
+
+def _option_of_another_server(body, server):
+    """The first option in *body* that the start guard of a container would refuse, or ''."""
+    for name, value in re.findall(r'\boption\s+(www-server|default-url|cumulus-provision-url)\s+("[^"]*"|\'[^\']*\'|[^\s;]+)\s*;',
+                                  body, re.I):
+        value = value.strip('"\'')
+        host = value if name.lower() == 'www-server' else urlparse(value).hostname or ''
+        try:
+            targets = {str(ipaddress.IPv4Address(host))}
+        except ValueError:
+            try:
+                targets = {item[4][0] for item in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)}
+            except OSError:
+                targets = set()
+        if server not in targets:
+            return name
+    return ''
+
+
+def foreign_dhcp_hosts(live, bindings, previous=()):
+    """What stands in *live* beside the reservations that NFA writes for Inventory.
+
+    A console server or a power strip is no switch: somebody reserved its address
+    here by hand, and the next change of any switch deleted it. Returns the text to
+    keep, the names that gave way to a reservation of NFA, and *live* without
+    comments and without what is kept.
+    """
+    scan, _ = _mask_dhcp_comments(live)
+    written = [row for row in bindings if has_dhcp_reservation(row)]
+    earlier = [row for row in previous if has_dhcp_reservation(row)]
+    before, now = ({row['hostname'].lower() for row in rows} for rows in (earlier, written))
+    macs = {row['mac'].strip().lower() for row in written}
+    old_addresses = {row['ip'] for row in earlier}
+    addresses = {row['ip']: row['hostname'] for row in written if row['ip'] not in old_addresses}
+    groups = [block for block in _iter_dhcp_blocks(scan, 0, len(scan))
+              if _dhcp_block_keyword(block[1]).lower() == 'group']
+    kept, replaced, rest = [], [], list(scan)
+    for match in DHCP_HOST_PATTERN.finditer(scan):
+        name, body = match.groups()
+        if name.lower() in before:
+            continue
+        mac = re.search(r'hardware\s+ethernet\s+([\w:]+)', body, re.I)
+        if name.lower() in now or (mac and mac[1].lower() in macs):
+            replaced.append(name)
+            continue
+        address = re.search(r'fixed-address\s+([\d.]+)', body, re.I)
+        if address and address[1] in addresses:
+            raise ValueError(f'{address[1]} is reserved for {name} in dhcpd.hosts. Give '
+                             f'{addresses[address[1]]} another address, or remove that reservation first.')
+        start = match.end() - len(match[0].lstrip())
+        if os.environ.get('NFA_DHCP_MODE', '').strip().lower() == 'host':
+            option = _option_of_another_server(live[start:match.end()], os.environ.get('PROVISION_SERVER_IP', '').strip())
+            if option:
+                raise ValueError(f'{name} in dhcpd.hosts has its own {option}. DHCP in this container '
+                                 'does not start with an address of another server. Remove the option first.')
+        for _, _, body_start, body_end in groups:
+            if body_start <= start < body_end:
+                own = re.sub(r'(?<=[{};])[^{};]*\{[^{}]*\}', '', '{' + scan[body_start:body_end])[1:]
+                if any(line.strip() and not re.match(
+                        r'\s*option\s+(?:domain-name|domain-name-servers|routers|www-server|default-url|cumulus-provision-url)\s',
+                        line, re.I) for line in own.split(';')):
+                    raise ValueError(f'{name} stands in a group with options of its own in dhcpd.hosts. '
+                                     'Write them into its reservation and take it out of the group first.')
+        # With the remarks right above it, and one behind it on the same line.
+        line_start = live.rfind('\n', 0, start) + 1
+        above = re.search(r'(?:^[ \t]*#[^\n]*\n)+\Z', live[:line_start], re.M) if not live[line_start:start].strip() else None
+        above = ''.join(line + '\n' for line in (above[0].splitlines() if above else ()) if line.strip() != FOREIGN_DHCP_HEADING)
+        behind = re.match(r'[ \t]*#[^\n]*', live[match.end():])
+        kept.append(above + live[start:match.end()] + (behind[0].rstrip() if behind else ''))
+        rest[start:match.end()] = ' ' * (match.end() - start)
+    text = f'\n{FOREIGN_DHCP_HEADING}\n' + '\n'.join(kept) + '\n' if kept else ''
+    return text, replaced, ''.join(rest)
 
 
 def dhcp_hosts_bindings_unlocked(*, with_source=False):
@@ -2043,6 +2117,14 @@ def _action_save_bindings_locked():
                 live_hosts = current_hosts.read()
         except FileNotFoundError:
             live_hosts = ''
+        except (OSError, ValueError) as exc:
+            error_json(f'Could not read {filepath}. Nothing was saved. {exc}')
+        try:
+            others, replaced, own_scan = foreign_dhcp_hosts(live_hosts, bindings, previous_bindings)
+        except ValueError as exc:
+            error_json(f'Inventory was not saved. {exc}')
+        content += others
+        change_dhcp = change_dhcp or bool(replaced)
         written = len(bindings) - skipped
         # An unchanged inventory does not prove that its projection survived
         # on disk. Compare the live reservations as well. Leave comments and
@@ -2050,15 +2132,12 @@ def _action_save_bindings_locked():
         if (not change_dhcp and written and live_hosts != content
                 and os.path.exists(os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf'))):
             try:
-                reservations = parse_dhcp_hosts(filepath)
-                expected_names = {row['hostname'] for row in bindings}
-                if any(not row['commented'] and row['hostname'] not in expected_names
-                       for row in reservations):
-                    raise ValueError('Unmanaged DHCP reservations in the hosts file. '
-                                     'Reconcile them with Inventory first.')
-                actual, _ = generate_dhcp_hosts(reservations)
-                live_scan, _ = _mask_dhcp_comments(live_hosts)
-                grouped = re.search(r'(?:^|[;{}])\s*group\s*\{', live_scan, re.M | re.I)
+                expected_names = {row['hostname'] for row in bindings if has_dhcp_reservation(row)}
+                actual, _ = generate_dhcp_hosts([row for row in parse_dhcp_hosts(
+                    filepath, names={name.lower() for name in expected_names})
+                    if row['hostname'] in expected_names])
+                actual += others
+                grouped = re.search(r'(?:^|[;{}])\s*group\s*\{', own_scan, re.M | re.I)
                 change_dhcp = bool(grouped) or sorted(actual.splitlines()) != sorted(content.splitlines())
                 if not change_dhcp:
                     # A legacy per-host URL overrides even a deliberately
@@ -2069,7 +2148,7 @@ def _action_save_bindings_locked():
                         r'cumulus-provision-url|onie\.(?:installer_url|updater_url))\s+[^;{}]*;)',
                         re.I)
                     pieces, offset = [], 0
-                    for match in overrides.finditer(live_scan):
+                    for match in overrides.finditer(own_scan):
                         pieces.append(live_hosts[offset:match.start(1)])
                         offset = match.end(1)
                     if pieces:
@@ -2172,7 +2251,7 @@ def _action_save_bindings_locked():
             try:
                 if dhcp_changed and inventory_source == 'inventory':
                     # The JSON projection cannot represent nested includes.
-                    parse_dhcp_hosts(filepath)
+                    parse_dhcp_hosts(filepath, names=set())
                 validate_dhcp_hosts_candidate(content, filepath)
             except Exception as exc:
                 result_json({'success': False, 'error': str(exc),
@@ -2228,9 +2307,12 @@ def _action_save_bindings_locked():
     result_json({
         "success": True,
         "message": (f"Inventory saved ({active} active, {planned} planned). "
-                    f"{written} DHCP reservation{'s' if written != 1 else ''}. {devices_msg}").strip(),
+                    f"{written} DHCP reservation{'s' if written != 1 else ''}. "
+                    + (f"Replaced in dhcpd.hosts: {', '.join(replaced)}. " if replaced else '')
+                    + devices_msg).strip(),
         "dhcp_restart": restart_ok,
         "dhcp_changed": dhcp_changed,
+        "replaced": replaced,
         "dhcp_message": restart_msg,
         "written": written,
         "skipped": skipped,
@@ -5499,7 +5581,8 @@ def validate_pool_protected_addresses(pools, hosts_content):
     """
     servers = dhcp_server_addresses(pools)
     reservations = []
-    for address in re.findall(r'\bfixed-address\s+([0-9.]+)\s*;', hosts_content):
+    active, _ = _mask_dhcp_comments(hosts_content)
+    for address in re.findall(r'\bfixed-address\s+([0-9.]+)\s*;', active, re.I):
         try:
             reservations.append(ipaddress.IPv4Address(address))
         except ipaddress.AddressValueError:
@@ -5823,9 +5906,26 @@ def _action_save_dhcp_config_locked():
             # legacy `group { }` header converges on the flat shape whichever save
             # path runs first.
             bindings, source = dhcp_hosts_bindings_unlocked(with_source=True)
-            if source == 'inventory':
-                parse_dhcp_hosts(hosts_path)
             hosts_content, _ = generate_dhcp_hosts(bindings)
+            replaced = []
+            try:
+                with open(hosts_path, 'r') as current_hosts:
+                    live_hosts = current_hosts.read()
+            except FileNotFoundError:
+                live_hosts = None
+            if live_hosts is not None and (source == 'inventory' or not bindings):
+                others, replaced, own_scan = foreign_dhcp_hosts(live_hosts, bindings, bindings)
+                names = {row['hostname'] for row in bindings if has_dhcp_reservation(row)}
+                actual, _ = generate_dhcp_hosts([row for row in parse_dhcp_hosts(
+                    hosts_path, names={name.lower() for name in names}) if row['hostname'] in names])
+                if (sorted(actual.splitlines()) == sorted(hosts_content.splitlines()) and not replaced
+                        and not re.search(r'\bgroup\s*\{|\boption\s+(?:www-server|default-url|'
+                                          r'cumulus-provision-url|onie\.)', own_scan, re.I)):
+                    # The same reservations: leave the file alone. A new list in the
+                    # open Inventory could not be saved any more ("changed on the server").
+                    hosts_content = live_hosts
+                else:
+                    hosts_content += others
 
             removal_errors = validate_removed_pools(live_pools, pools, bindings)
             if removal_errors:
@@ -5932,7 +6032,8 @@ def _action_save_dhcp_config_locked():
         })
     result_json({
         "success": True,
-        "message": f"{len(pools)} pool(s) saved. DHCP: {msg}",
+        "message": (f"{len(pools)} pool(s) saved. " + (f"Replaced in dhcpd.hosts: {', '.join(replaced)}. " if replaced else '')
+                    + f"DHCP: {msg}"),
         "revision": dhcp_config_revision(conf, iface, isc_content),
         "automatic_discovery_range": default_discovery_range(conf),
         "dhcp_restart": bool(was_running),

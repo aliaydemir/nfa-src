@@ -4258,6 +4258,7 @@ async function exportDiscoveredToDevicesYaml() {
         const active = Number.isInteger(saveData.active) ? saveData.active : candidateBindings.filter(b => b.hostname && b.ip && (!b.dhcp || (b.mac && b.mac !== '-' && !b.mac.includes('x')))).length;
         const planned = Number.isInteger(saveData.planned) ? saveData.planned : candidateBindings.length - active;
         showToast(`Exported: ${active} active, ${planned} planned. ${added} new devices added.` +
+            (saveData.replaced?.length ? ` Replaced in dhcpd.hosts: ${saveData.replaced.join(', ')}.` : '') +
             (bindingsModified ? ' Later changes are still unsaved.' : ''), 'success');
 
         // Refresh bindings if on inventory tab

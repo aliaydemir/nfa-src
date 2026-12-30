@@ -1753,12 +1753,13 @@ test('Discover offers a separate DHCP restart only when Export changes reservati
         h.context.apiCall = async (action, payload) => {
             assert.equal(action, 'save-bindings');
             assert.equal(payload.restart_dhcp, false);
-            return {success:true,dhcp_changed:changed};
+            return {success:true,dhcp_changed:changed,replaced:changed ? ['old-leaf'] : []};
         };
         h.context._dhcpServiceAction = action => actions.push(action);
         await h.context.exportDiscoveredToDevicesYaml();
         await h.confirmations.shift().callback();
         assert.deepEqual(actions, []);
+        assert.equal(/Replaced in dhcpd\.hosts: old-leaf\./.test(h.events.at(-1).message), changed);
         assert.equal(h.confirmations.length, changed ? 1 : 0);
         if (changed) {
             assert.equal(h.confirmations[0].title, 'Restart DHCP?');

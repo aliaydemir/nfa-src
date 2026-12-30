@@ -213,7 +213,8 @@ API_NAMES = (
     'MAX_DHCP_POOLS', 'DHCP_POOL_NAME_MAX_LENGTH', 'DHCP_POOL_NAME_MARKER',
     'DHCP_POOL_NAME_MARKER_PATTERN', 'DHCP_POOL_NAME_CHARSET',
     'DEFAULT_DHCP_LEASE_TIME', 'DHCP_CONF_PREAMBLE',
-    'ip_range_to_list', 'get_dhcp_hosts_path', 'parse_dhcp_hosts',
+    'ip_range_to_list', 'get_dhcp_hosts_path', 'FOREIGN_DHCP_HEADING', 'DHCP_HOST_PATTERN', 'parse_dhcp_hosts',
+    'has_dhcp_reservation', '_option_of_another_server', 'foreign_dhcp_hosts',
     'generate_dhcp_hosts', 'dhcp_hosts_bindings_unlocked',
     'is_valid_provision_hostname', 'normalize_identity_serial', 'normalize_inventory_bindings',
     'inventory_revision',
@@ -1513,6 +1514,166 @@ class InventorySaveBindingTests(ApiFixture):
                         ["success"])
         self.assertEqual(self.hosts.read_text(encoding="utf-8"),
                          from_inventory_save)
+
+    LEAF = {"hostname": "leaf01", "mac": "aa:bb:cc:dd:ee:01", "ip": "192.168.100.11", "dhcp": True}
+    SPINE = {"hostname": "spine01", "mac": "aa:bb:cc:dd:ee:02", "ip": "192.168.100.12", "dhcp": True}
+    CONSOLE = 'host console-1 {\n  hardware ethernet 02:00:00:00:00:99;\n  fixed-address 192.168.100.200;  # rack 7\n}'
+
+    def reserved(self):
+        return {row["hostname"] for row in self.api["parse_dhcp_hosts"](str(self.hosts)) if not row["commented"]}
+
+    def test_a_reservation_that_is_not_from_inventory_stays(self):
+        """A console server is no switch. Its address was gone after the next change of a switch."""
+        leaf, spine, own = self.LEAF, self.SPINE, self.CONSOLE
+        pools = [self.primary(), self.relayed()]
+        self.assertTrue(self.save_bindings([leaf])["success"])
+        generated = self.hosts.read_text()
+        self.hosts.write_text(f"{generated}{own}\n#host leaf09 {{hardware ethernet 02:00:00:00:00:09; fixed-address 192.168.100.19;}}\n"
+                              "HOST pdu-1 {Hardware Ethernet 02:00:00:00:00:98; Fixed-Address 192.168.100.201;} # row 3\n")
+        written = self.hosts.read_text()
+        for save in (lambda: self.save_config(pools), lambda: self.save_config([{**pools[0], "lease_time": "3600"}, pools[1]]),
+                     lambda: self.save_bindings([{**leaf, "role": "leaf"}]), lambda: self.save_bindings([leaf])):
+            saved = save()
+            self.assertTrue(saved["success"], saved)
+            self.assertEqual(self.hosts.read_text(), written)       # nothing to change: not a byte
+        # Every change of a switch leaves them, once, with the remark behind them.
+        for rows in ([leaf, spine], [leaf], [{**leaf, "hostname": "leaf02"}], [leaf, spine], []):
+            saved = self.save_bindings(rows)
+            self.assertEqual((saved["success"], saved["written"], saved["dhcp_changed"]), (True, len(rows), True), saved)
+            text = self.hosts.read_text()
+            self.assertEqual(self.reserved(), {row["hostname"] for row in rows} | {"console-1", "pdu-1"})
+            self.assertEqual([text.count(part) for part in (own, "fixed-address 192.168.100.201;} # row 3".replace("fixed-address", "Fixed-Address"), "# Not from Inventory")], [1, 1, 1], text)
+            self.assertNotIn("Replaced", saved["message"])
+            self.assertFalse(self.save_bindings(rows)["dhcp_changed"])
+            self.assertEqual(self.hosts.read_text(), text)
+
+    def test_a_switch_takes_over_its_own_reservation_but_nobody_elses_address(self):
+        leaf, spine = self.LEAF, self.SPINE
+        by_hand = 'host spare {hardware ethernet AA:BB:CC:DD:EE:02; fixed-address 192.168.100.77;}\n'
+        text = self.api["generate_dhcp_hosts"]([leaf])[0] + by_hand + self.CONSOLE + "\n"
+        for row, names in ((spine, {"leaf01", "spine01", "console-1"}),                                         # the same MAC
+                           ({**spine, "hostname": "Spare", "mac": "aa:bb:cc:dd:ee:07"}, {"leaf01", "Spare", "console-1"})):   # the same name
+            with self.subTest(row=row):
+                self.write_inventory([leaf])
+                self.hosts.write_text(text)
+                saved = self.save_bindings([leaf, row])
+                self.assertTrue(saved["success"], saved)
+                self.assertIn("Replaced in dhcpd.hosts: spare.", saved["message"])
+                self.assertEqual((self.reserved(), saved["dhcp_changed"], saved["replaced"]), (names, True, ["spare"]))
+        # NFA writes no reservation for a device that it only monitors, or that is planned: the one by hand serves it on.
+        for row in ({**spine, "dhcp": False}, {"hostname": "spare", "mac": "-", "ip": "192.168.100.77", "dhcp": True},
+                    {**spine, "hostname": "oob-1", "mac": "-", "ip": "192.168.100.200", "dhcp": False}):
+            with self.subTest(row=row):
+                self.write_inventory([leaf])
+                self.hosts.write_text(text)
+                saved = self.save_bindings([leaf, row])
+                self.assertTrue(saved["success"], saved)
+                self.assertEqual((self.reserved(), saved["replaced"]), ({"leaf01", "spare", "console-1"}, []))
+        # An address that is reserved for another device is refused, also when a planned switch gets its MAC later.
+        planned = {**spine, "ip": "192.168.100.200"}
+        for earlier in ([leaf], [leaf, {**planned, "mac": "-"}]):
+            self.write_inventory(earlier)
+            self.hosts.write_text(text)
+            before = self.hosts.read_text(), self.inventory.read_text()
+            saved = self.save_bindings([leaf, planned])
+            self.assertFalse(saved["success"], saved)
+            self.assertIn("192.168.100.200 is reserved for console-1 in dhcpd.hosts. Give spine01 another address", saved["error"])
+            self.assertEqual((self.hosts.read_text(), self.inventory.read_text()), before)
+        # A switch whose name stands there in capitals has one reservation afterwards, not two with one address.
+        self.write_inventory([leaf])
+        self.hosts.write_text(self.api["generate_dhcp_hosts"]([leaf])[0].replace("host leaf01", "host LEAF01"))
+        self.assertTrue(self.save_bindings([{**leaf, "mac": "aa:bb:cc:dd:ee:09"}])["success"])
+        self.assertEqual(self.reserved(), {"leaf01"})
+
+    def test_reservations_of_any_shape_stay_with_their_remarks(self):
+        """One host without an address refused every save of Inventory, even of a serial number."""
+        leaf, spine = self.LEAF, self.SPINE
+        shapes = ("# rack 5, ask before a change\n#   and not on a Friday\nhost pdu {hardware ethernet 02:00:00:00:00:41;}\n"
+                  "host twice {hardware ethernet 02:00:00:00:00:42; fixed-address 192.168.100.202, 192.168.100.203;}\n"
+                  "host byname {hardware ethernet 02:00:00:00:00:43; fixed-address printer.example.com;}\n"
+                  "host never {hardware ethernet 02:00:00:00:00:44; deny booting;}\n")
+        self.write_inventory([leaf])
+        self.hosts.write_text(self.api["generate_dhcp_hosts"]([leaf])[0] + "\n# unrelated\n\n" + shapes)
+        for rows in ([{**leaf, "serial": "SN1"}], [leaf, spine], [leaf]):
+            saved = self.save_bindings(rows)
+            self.assertTrue(saved["success"], saved)
+            self.assertTrue(self.save_config([self.primary(), self.relayed()])["success"])
+            text = self.hosts.read_text()
+            for line in shapes.splitlines():
+                self.assertEqual(text.count(line), 1, line)
+            self.assertIn(shapes.split("host twice")[0], text)
+            self.assertLessEqual(text.count("# Not from Inventory"), 1)
+        # What NFA cannot take apart at all is refused, not lost.
+        self.hosts.write_text(self.hosts.read_text() + "host odd {if exists agent.circuit-id {deny booting;}}\n")
+        self.assertIn("Cannot safely read all", self.save_bindings([leaf, spine])["error"])
+
+    def test_the_dhcp_page_names_a_reservation_that_gives_way(self):
+        self.write_inventory([self.LEAF])
+        self.hosts.write_text(self.api["generate_dhcp_hosts"]([self.LEAF])[0] + "host old {hardware ethernet AA:BB:CC:DD:EE:01; fixed-address 192.168.100.77;}\n")
+        self.assertIn("Replaced in dhcpd.hosts: old.", self.save_config([self.primary(), self.relayed()])["message"])
+        self.assertEqual(self.reserved(), {"leaf01"})
+
+    def test_own_options_of_a_reservation_by_hand(self):
+        leaf = self.LEAF
+        vendor = 'host other-1 {hardware ethernet 02:00:00:00:00:97; fixed-address 192.168.100.202; option default-url "http://192.0.2.9/install";}'
+        legacy = 'option cumulus-provision-url "http://192.168.100.200/cumulus-ztp.sh";'
+        self.write_inventory([leaf])
+        self.hosts.write_text(self.api["generate_dhcp_hosts"]([leaf])[0].replace('"leaf01";}', '"leaf01"; ' + legacy + "}") + vendor + "\n")
+        # The URL of an older NFA goes from the switch, and nothing from the other device.
+        self.assertTrue(self.save_bindings([{**leaf, "role": "leaf"}])["success"])
+        self.assertNotIn(legacy, self.hosts.read_text())
+        self.assertIn(vendor, self.hosts.read_text())
+        written = self.hosts.read_text()
+        self.assertTrue(self.save_config([self.primary(), self.relayed()])["success"])
+        self.assertEqual(self.hosts.read_text(), written)
+        # DHCP in a container refuses to start with it: said before the server is stopped.
+        with mock.patch.dict(os.environ, {"NFA_DHCP_MODE": "host", "DHCP_INTERFACE": "ifa", "PROVISION_SERVER_IP": "192.168.100.200"}):
+            for saved in (self.save_bindings([leaf, self.SPINE]), self.save_config([self.primary(), self.relayed()])):
+                self.assertFalse(saved["success"], saved)
+                self.assertIn("other-1 in dhcpd.hosts has its own default-url", saved["error"])
+            self.assertEqual(self.hosts.read_text(), written)
+            # As the start guard judges it: each option, the whole address, and a name by its address.
+            self.api["socket"] = mock.MagicMock(wraps=socket, getaddrinfo=lambda host, *more: [(2, 1, 6, "", ("192.168.100.200" if host == "nfa.example.com" else "192.0.2.9", 0))])
+            own = vendor.replace("192.0.2.9/install", "192.168.100.200/other")
+            for line, good in ((own, True), (own.replace("192.168.100.200", "192.168.100.20"), False), (own.replace("192.168.100.200", "nfa.example.com"), True),
+                               (own.replace("192.168.100.200", "other.example.com"), False),
+                               (own.replace("}", 'option cumulus-provision-url "http://192.0.2.9/ztp";}'), False), (own.replace("}", "option www-server 192.0.2.9;}"), False)):
+                self.write_inventory([leaf])
+                self.hosts.write_text(written.replace(vendor, line))
+                self.assertEqual(self.save_bindings([leaf, self.SPINE])["success"], good, line)
+
+    def test_a_group_is_flattened_only_when_its_options_are_those_of_the_subnet(self):
+        leaf, own = self.LEAF, self.CONSOLE
+        self.write_inventory([leaf])
+        self.hosts.write_text(LEGACY_GROUPED_HOSTS.replace("\nhost leaf01", f"\n{own}\nhost leaf01"))
+        self.assertTrue(self.save_config([self.primary(), self.relayed()])["success"])
+        self.assertIn(own, self.hosts.read_text())
+        self.assertNotIn("group", self.hosts.read_text())
+        # It still counts in the range of a pool. A reservation that is only a remark does not.
+        self.hosts.write_text(self.hosts.read_text().replace("192.168.100.200", "192.168.100.215"))
+        self.assertIn("192.168.100.215 (fixed reservation)", self.save_config([self.primary(), self.relayed()])["error"])
+        self.hosts.write_text(self.api["generate_dhcp_hosts"]([leaf])[0] + "#host old {hardware ethernet 02:00:00:00:00:96; fixed-address 192.168.100.216;}\n")
+        self.assertTrue(self.save_config([self.primary(), self.relayed()])["success"])
+        # next-server of a group would be lost with it.
+        text = f'group {{\n  next-server 192.0.2.9;\n{own}\n}}\n' + self.api["generate_dhcp_hosts"]([leaf])[0]
+        self.hosts.write_text(text)
+        for saved in (self.save_bindings([leaf, self.SPINE]), self.save_config([self.primary(), self.relayed()])):
+            self.assertIn("console-1 stands in a group with options of its own", saved["error"])
+        self.assertEqual(self.hosts.read_text(), text)
+
+    def test_a_first_pool_leaves_the_open_inventory_valid(self):
+        """The save of the DHCP page wrote two lines of comment into an empty file, and the list
+        that waited in Inventory for that pool could not be saved: "changed on the server"."""
+        self.conf.unlink()
+        self.hosts.write_text("")
+        before = self.api["inventory_revision"]()
+        saved = self.save_config([self.primary()])
+        self.assertTrue(saved["success"], saved)
+        self.assertEqual(self.api["inventory_revision"](), before)
+        self.hosts.unlink()
+        saved = self.save_config([self.primary()])
+        self.assertTrue(saved["success"], saved)
+        self.assertTrue(self.hosts.exists())       # dhcpd.conf includes it
 
     def test_an_installation_without_pools_yet_can_still_save_inventory(self):
         self.conf.unlink()

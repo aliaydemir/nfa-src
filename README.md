@@ -4409,7 +4409,12 @@ enclosing `group { }` block and no per-host provisioning option. Every
 reservation inherits its options from the `subnet` block that contains its
 `fixed-address`, so a reservation in a non-provisioning pool correctly gets no
 ZTP options. Both save paths (Inventory Save and DHCP Config Save) regenerate
-the file, so an older grouped file migrates to the flat shape on the first save.
+the file when a reservation changes, so an older grouped file migrates to the flat
+shape on the first save. A reservation that is not from Inventory, such as that of
+a console server, stays as it was written. When NFA writes a reservation for a switch
+with the same name or MAC, that one takes its place, and the page says which one it was;
+a reservation for its address under another name is refused. A device that NFA only
+monitors changes nothing in the file.
 
 Saving is refused when pools overlap; when pool 1 does not contain a
 listen-interface address; when a pool's dynamic range covers its gateway, the

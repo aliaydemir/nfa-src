@@ -436,6 +436,12 @@ main() {
             return
         fi
     fi
+    if [[ $# -gt 0 ]]; then
+        # A mistyped address pinged every device instead.
+        echo -e "\e[91mError: not an IP address or a range of one /24: $*\e[0m" >&2
+        echo -e "\e[91mUse: \e[32mpping -h\e[0m for help" >&2
+        exit 1
+    fi
     
     # Load from devices.yaml (with optional -f override)
     # Plain-text custom files (hostname ip_address lines) fall back to load_ip_list

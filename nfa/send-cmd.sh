@@ -74,9 +74,15 @@ while getopts "hlec:r:f:" opt; do
             ${EDITOR:-nano} "$SCRIPT_DIR/commands"
             exit 0
             ;;
-        *) show_help ;;
+        *) echo "Use send-cmd -h for help." >&2; exit 1 ;;
     esac
 done
+shift $((OPTIND - 1))
+if (( $# )); then
+    # "send-cmd uptime" ran whatever stands in the commands file, on every switch.
+    printf 'ERROR: Unexpected argument. A command goes behind -c: send-cmd -c "%s"\n' "$*" >&2
+    exit 1
+fi
 
 # Parse devices.yaml without evaluating YAML-derived shell code.
 source "$SCRIPT_DIR/load_devices.sh"

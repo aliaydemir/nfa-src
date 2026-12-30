@@ -55,6 +55,18 @@ class SendCmdTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 
+    def test_a_command_without_the_option_runs_nothing(self):
+        """"send-cmd uptime" ran what stands in the commands file, on every switch."""
+        self.calls.write_text("")
+        (self.root / "devices.yaml").write_text("devices:\n  192.0.2.1: leaf-01 @leaf\n")
+        for arguments, said in ((["uptime"], 'send-cmd -c "uptime"'), (["-c", "true", "nv", "show", "system"], 'send-cmd -c "nv show system"'),
+                                (["-c"], "requires an argument"), (["-x"], "send-cmd -h")):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(["bash", str(SCRIPT), "-f", str(self.root / "devices.yaml"), *arguments], capture_output=True, text=True, timeout=30,
+                                        stdin=subprocess.DEVNULL, env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "CALLS": str(self.calls)})
+                self.assertEqual((result.returncode, self.calls.read_text()), (1, ""), result.stdout)
+                self.assertIn(said, result.stderr)
+
     def test_a_command_that_fails_shows_its_error_and_its_exit_status(self):
         said = self.send([1], r"ls /nonexistent; printf 'A\\tB\n'; exit 3")
         self.assertIn("No such file or directory", said)

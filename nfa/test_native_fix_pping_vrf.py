@@ -144,6 +144,14 @@ class PpingVrfTests(unittest.TestCase):
     def test_pping_stays_valid_shell(self):
         subprocess.run([BASH, "-n", str(PPING)], check=True)
 
+    def test_a_mistyped_address_does_not_ping_every_device(self):
+        for arguments in (("300.1.1.1",), ("leaf-01",), (HOST, "10.0.0"), (HOST, "10.0.0.2", "10.0.0.3")):
+            with self.subTest(arguments=arguments):
+                host = self.host(vrf_command=True)
+                result = host.pping(*arguments)
+                self.assertEqual((result.returncode, host.calls(), result.stdout), (1, [], ""))
+                self.assertIn("not an IP address or a range", plain(result.stderr))
+
     # ---------- Cumulus: unchanged ----------
     def test_the_cumulus_vrf_command_is_used_where_it_exists(self):
         host = self.host(vrf_command=True)

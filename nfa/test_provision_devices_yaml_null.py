@@ -345,7 +345,7 @@ _CONFIG_HELPER = _load_config_helper()
 # In dependency order.
 CONF_NAMES = (
     '_read_text_with_privileged_fallback', 'update_nfa_conf_values',
-    'read_nfa_conf_values', 'read_nfa_conf_key',
+    'discovery_settings_revision', 'read_nfa_conf_values', 'read_nfa_conf_key',
 )
 
 
@@ -399,6 +399,12 @@ class NfaConfDuplicateHealTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             self.api['update_nfa_conf_values'](settings, expected_revision=token)
         self.assertEqual(self.parse(), {'AUTO_BASE_CONFIG': 'false'})
+        # Another setting of the file, saved meanwhile on the Setup page, is none of these.
+        _settings, token = self.api['read_nfa_conf_values'](with_revision=True)
+        self.conf.write_text('MONITOR_MAX_PARALLEL=30\nAUTO_BASE_CONFIG=false\n')
+        token = self.api['update_nfa_conf_values']({'SCAN_INTERVAL': '600'}, expected_revision=token)
+        self.assertEqual(token, self.api['read_nfa_conf_values'](with_revision=True)[1])
+        self.assertEqual(self.parse(), {'MONITOR_MAX_PARALLEL': '30', 'AUTO_BASE_CONFIG': 'false', 'SCAN_INTERVAL': '600'})
 
     def test_save_heals_duplicates_and_the_runtime_parser_sees_the_value(self):
         self.conf.write_text(

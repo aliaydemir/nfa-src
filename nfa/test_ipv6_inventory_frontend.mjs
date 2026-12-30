@@ -617,6 +617,22 @@ test('a failed manual scan invalidates the old export and ignores a delayed cach
     assert.match(h.confirmations.pop().message, /192\.168\.100\.70/);
 });
 
+test('a scan that is refused because another one runs keeps the last result and follows the other', async () => {
+    const h = harness(), row = {hostname: 'leaf-01', ip: '192.168.100.70', device_type: 'provisioned', has_binding: true};
+    h.setDiscovered([row]);
+    h.context.loadGeneratedConfigs = () => {};
+    h.context.trackDiscoveryJob = (id, own) => h.events.push({followed: id, own});
+    h.context.apiCall = async action => ({
+        'discovery-start': {success: false, error_code: 'discovery_busy', error: 'A scan with different automatic actions is running.'},
+        'discovery-cache': {success: true, entries: [row], discovery_range: '192.168.100.70'},
+        'discovery-active': {success: true, job: {id: 'j1', complete: false}}})[action];
+    h.run("discoverySettingsRevision='s';rememberDiscovery(discoveryForm(),'192.168.100.70')");
+    await h.context.runSubnetScan();
+    await new Promise(setImmediate);
+    assert.equal(h.element('statAll').textContent, 1);
+    assert.deepEqual(h.events.at(-1), {followed: 'j1', own: false});
+});
+
 test('a completed scan supersedes pending cache responses and open export confirmations', async () => {
     const h = harness();
     const old = [{hostname:'old', ip:'192.0.2.1', device_type:'provisioned'}];

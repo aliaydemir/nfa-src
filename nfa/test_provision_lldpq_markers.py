@@ -50,7 +50,7 @@ class LldpqMarkerTests(ApiFixture):
             '_deploy_to_device': mock.Mock(return_value={'success': True}),
             'forget_host_key': mock.Mock(),
         })
-        for name in ('read_nfa_conf_values', 'normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
+        for name in ('discovery_settings_revision', 'read_nfa_conf_values', 'normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
 
     def marker_output(self, probe):

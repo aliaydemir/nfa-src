@@ -4350,6 +4350,8 @@ async function runSubnetScan() {
     }
     resetDiscoveryButton();
     _scanInProgress = false;
+    // The scheduled scan is running: the last result still stands, and its own comes next.
+    if (data.error_code === 'discovery_busy') loadDiscoveryCache();
 }
 
 function renderPostProvisionBadge(device) {

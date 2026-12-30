@@ -298,9 +298,16 @@ def _read_text_with_privileged_fallback(path, missing_ok=False):
         return result.stdout
 
 
+def discovery_settings_revision(content):
+    """Of these settings only: a change of any other in nfa.conf refused Save and Scan here."""
+    import hashlib
+    lines = re.findall(r'(?m)^(?:DISCOVERY_RANGE|SCAN_INTERVAL|AUTO_BASE_CONFIG|AUTO_ZTP_DISABLE|'
+                       r'AUTO_SET_HOSTNAME)=.*$', content)
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+
 def update_nfa_conf_values(updates, *, expected_revision=None):
     """Atomically update a set of allowlisted-style key/value settings."""
-    import hashlib
     if not updates:
         return
     normalized = {}
@@ -319,7 +326,7 @@ def update_nfa_conf_values(updates, *, expected_revision=None):
         )
         if expected_revision is not None and (
                 not expected_revision
-                or expected_revision != hashlib.sha256(original.encode()).hexdigest()):
+                or expected_revision != discovery_settings_revision(original)):
             raise ValueError('Discovery settings changed. Reload and review before saving.')
         lines = []
         found = set()
@@ -351,7 +358,7 @@ def update_nfa_conf_values(updates, *, expected_revision=None):
         atomic_write_text(NFA_CONF_FILE, content, mode)
         if _read_text_with_privileged_fallback(NFA_CONF_FILE) != content:
             raise OSError('nfa.conf readback mismatch')
-        return hashlib.sha256(content.encode()).hexdigest()
+        return discovery_settings_revision(content)
 
 
 def update_nfa_conf(key, value):
@@ -359,7 +366,6 @@ def update_nfa_conf(key, value):
 
 def read_nfa_conf_values(*, with_revision=False):
     """Read a single generation of the discovery settings, including shell quoting."""
-    import hashlib
     import shlex
     with open(NFA_CONF_FILE, 'r', encoding='utf-8') as f:
         content = f.read()
@@ -376,7 +382,7 @@ def read_nfa_conf_values(*, with_revision=False):
             raise OSError(f'Invalid quoting for {key}') from exc
         values[key] = tokens[0] if len(tokens) == 1 else raw.strip()
     if with_revision:
-        return values, hashlib.sha256(content.encode()).hexdigest()
+        return values, discovery_settings_revision(content)
     return values
 
 

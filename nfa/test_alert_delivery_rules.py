@@ -791,7 +791,7 @@ class SecretAndStateTests(unittest.TestCase):
 class SlackLinkTests(AlertSite):
     """What the Slack message links to; nothing leaves the test."""
 
-    def payload(self, device, action=0):
+    def payload(self, device, action=0, server_url="https://nfa.example/"):
         from unittest import mock
         posted = []
 
@@ -800,12 +800,20 @@ class SlackLinkTests(AlertSite):
             return mock.Mock(status_code=200)
 
         instance = check_alerts.NFAAlerts(self.root)
-        instance.config.setdefault("notifications", {})["server_url"] = "https://nfa.example/"
+        instance.config.setdefault("notifications", {})["server_url"] = server_url
         with mock.patch.object(check_alerts.requests, "post", post):
             self.assertTrue(instance.send_slack_message(
                 "title", "text", "#FF0000", device, "2026-01-01 00:00:00",
                 {"webhook": "https://hooks.invalid/x"}))
-        return posted[0]["attachments"][0]["actions"][action]
+        return posted[0]["attachments"][0]["actions"][action] if server_url else posted[0]
+
+    def test_without_an_address_there_is_no_link(self):
+        for server_url in ("", None):
+            for device in ("leaf-01", "Network Summary"):
+                message = self.payload(device, server_url=server_url)
+                self.assertEqual(message["attachments"][0]["actions"], [])
+                self.assertNotIn("|View", json.dumps(message))
+        self.assertIn("            if server_url:\n                message += ", Path(check_alerts.__file__).read_text(encoding="utf-8"))
 
     def test_a_device_alert_links_to_its_device_page(self):
         action = self.payload("leaf-01(a)")
@@ -990,7 +998,10 @@ class HandWrittenSettingsTests(AlertSite):
 
     def test_an_address_without_http_is_an_address(self):
         for written, address in (("nfa.example.com", "http://nfa.example.com"), ("192.0.2.5:8090", "http://192.0.2.5:8090"),
-                                 ("https://nfa.example.com/", "https://nfa.example.com/"), ('""', ""), ("", None)):
+                                 ("https://nfa.example.com/", "https://nfa.example.com/"), ('""', ""), ("", None),
+                                 # Saved by Setup when it was opened through an SSH tunnel: no address for anybody else
+                                 ("http://localhost:8080", ""), ("http://127.0.0.1", ""), ('"http://[::1]:8080/"', ""), ("localhost:8080", ""),
+                                 ("http://localhost.example.com", "http://localhost.example.com")):
             with self.subTest(written):
                 text = CONFIG.replace("  slack:", f"  server_url: {written}\n  slack:")
                 (self.root / "notifications.yaml").write_text(text)

@@ -616,6 +616,7 @@
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="nf-t-topology" style="width:15px;height:15px;accent-color:#76b900;"> Topology</label>
                             <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="nf-t-log" style="width:15px;height:15px;accent-color:#76b900;"> Logs</label>
                         </div>
+                        <label class="key-lbl" style="margin:8px 0 0;">With <strong>summary</strong> and <strong>change only</strong> the summary covers all of them. Hardware, Network and System then decide on the critical alerts that are sent at once.</label>
                     </div>
 
                     <div class="sched-card">
@@ -627,7 +628,7 @@
                             <label style="display:flex;flex-direction:column;gap:4px;color:#aaa;font-size:12px;">Optical margin (dB)<input type="number" id="thr-optical" class="sched-sel" min="0" max="30" step="any" title="Minimum optical link margin in dB, 0 to 30" style="width:100%;"></label>
                             <label style="display:flex;flex-direction:column;gap:4px;color:#aaa;font-size:12px;">CPU temp crit (&deg;C)<input type="number" id="thr-cpu" class="sched-sel" style="width:100%;"></label>
                             <label style="display:flex;flex-direction:column;gap:4px;color:#aaa;font-size:12px;">ASIC temp crit (&deg;C)<input type="number" id="thr-asic" class="sched-sel" style="width:100%;"></label>
-                            <label style="display:flex;flex-direction:column;gap:4px;color:#aaa;font-size:12px;">Disk usage crit (%)<input type="number" id="thr-disk" class="sched-sel" style="width:100%;"></label>
+                            <label style="display:flex;flex-direction:column;gap:4px;color:#aaa;font-size:12px;" title="The bar about the disk of this server. A switch warns at 90% and is critical at 95%.">NFA server disk crit (%)<input type="number" id="thr-disk" class="sched-sel" style="width:100%;"></label>
                         </div>
                     </div>
 
@@ -3289,16 +3290,22 @@ async function loadNotifications(force){
         if(!d.success){ setStatus('nf-status', d.error||'Failed to load notifications.yaml','err'); return; }
         const n=d.notifications||{};
         suppressNotifDirty=true;
-        // The file comes with an address that leads nowhere, and it was saved with the rest.
-        nfSet('nf-enabled', n.enabled); nfPut('nf-server', !n.server_url||n.server_url==='http://100.64.1.1' ? location.origin : n.server_url);
+        // The file comes with an address that leads nowhere, and it was saved with the rest. Through an
+        // SSH tunnel this page has another one that is right for nobody else.
+        const nowhere=/^(https?:\/\/(localhost|127\.[\d.]+|\[::1\]|100\.64\.1\.1)(:\d+)?\/?)?$/i;
+        nfSet('nf-enabled', n.enabled);
+        const server=!nowhere.test(n.server_url||'') ? n.server_url : nowhere.test(location.origin) ? '' : location.origin;
+        nfPut('nf-server', server);
         nfSet('nf-slack', n.slack_enabled); nfPut('nf-webhook', n.webhook); nfPut('nf-channel', n.channel);
         var m=document.getElementById('nf-mode'); if(m&&n.mode) m.value=n.mode;
         nfPut('nf-interval', n.min_interval);
         nfSet('nf-t-hardware', n.t_hardware); nfSet('nf-t-network', n.t_network); nfSet('nf-t-system', n.t_system); nfSet('nf-t-topology', n.t_topology); nfSet('nf-t-log', n.t_log);
         var th=n.thresholds||{};
         nfPut('thr-bgp',th.bgp); nfPut('thr-flapw',th.flap_warn); nfPut('thr-flapc',th.flap_crit); nfPut('thr-optical',th.optical); nfPut('thr-cpu',th.cpu); nfPut('thr-asic',th.asic); nfPut('thr-disk',th.disk);
-        suppressNotifDirty=false; notifDirty=false; notificationsReady=true; notifRevision=d.revision||null;
-        setStatus('nf-status', d.exists===false ? 'notifications.yaml not found \u2014 saving will create it.' : 'Loaded notifications.yaml','info');
+        suppressNotifDirty=false; notificationsReady=true; notifRevision=d.revision||null;
+        notifDirty=!!(n.enabled&&n.slack_enabled&&server&&server!==n.server_url);
+        setStatus('nf-status', d.exists===false ? 'notifications.yaml not found \u2014 saving will create it.'
+            : 'Loaded notifications.yaml'+(notifDirty ? '. The alerts link to this Server URL once it is saved.' : ''),'info');
     }catch(e){ if(op!==notifOpSeq) return; suppressNotifDirty=false; setStatus('nf-status','Load failed: '+e.message,'err'); }
 }
 
@@ -3330,6 +3337,9 @@ async function saveNotifications(){
             if(notifEditVersion===startedVersion){
                 notifDirty=false;
                 if(nfChk('nf-slack')&&!nfVal('nf-webhook').trim()) setStatus('nf-status','Saved, but no alert can be sent: Slack is on, but has no webhook.','err');
+                else if(nfChk('nf-slack')&&!nfChk('nf-enabled')) setStatus('nf-status','Saved. No alert is sent as long as Notifications (master) is off.','info');
+                else if(nfChk('nf-enabled')&&!nfChk('nf-slack')&&nfVal('nf-webhook').trim()) setStatus('nf-status','Saved. No alert is sent as long as Slack is not enabled.','info');
+                else if(nfChk('nf-slack')&&!nfVal('nf-server').trim()) setStatus('nf-status','Saved. Without a Server URL the alerts have no link to NFA.','info');
                 else setStatus('nf-status','Saved notifications.yaml \u2713','ok');
             }
             else setStatus('nf-status','Saved the submitted notification settings, but newer form changes remain unsaved.','info');

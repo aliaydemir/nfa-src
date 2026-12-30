@@ -238,7 +238,10 @@ class NFAAlerts:
             # An address without http:// is no link in Slack.
             address = str(config["notifications"].get("server_url") or "").strip()
             if address and "://" not in address:
-                config["notifications"]["server_url"] = "http://" + address
+                address = config["notifications"]["server_url"] = "http://" + address
+            # Setup saved this one when it was opened through an SSH tunnel.
+            if re.match(r"https?://(localhost|127\.[0-9.]+|\[::1\])([:/]|$)", address, re.IGNORECASE):
+                config["notifications"]["server_url"] = ""
 
             if not config.get('notifications', {}).get('enabled', False):
                 print("Notifications disabled in config")
@@ -802,9 +805,12 @@ class NFAAlerts:
             print(f"Slack alert left for the next run: {title}")
             return False
         try:
-            server_url = self.config.get('notifications', {}).get('server_url', 'http://localhost')
-            base_url = str(server_url).rstrip('/')
-            if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.()-]*', str(device)):
+            # Without an address there is no link: one to "localhost" leads each reader to their own computer.
+            server_url = str(self.config.get('notifications', {}).get('server_url') or '')
+            base_url = server_url.rstrip('/')
+            if not base_url:
+                actions = []
+            elif re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.()-]*', str(device)):
                 name = urllib.parse.quote(str(device), safe='')
                 # The device page is for admins, the map for every account.
                 actions = [
@@ -3218,7 +3224,7 @@ class NFAAlerts:
                 include_schedule=include_schedule,
                 force_metric_change=bool(metric_changes),
                 severity_rank=summary_rank):
-            server_url = self.config.get('notifications', {}).get('server_url', 'http://localhost')
+            server_url = str(self.config.get('notifications', {}).get('server_url') or '')
             if optical_skipped:
                 optical_section = "Optical Diagnostics Analysis:\n\nSkipped by configuration"
             else:
@@ -3349,7 +3355,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     message += f"\n... and {len(metric_changes) - 10} more changes"
                     
             # Slack link syntax; "[text](url)" is printed there as typed.
-            message += f"\n\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──\n\n<{server_url}|View Full Dashboard>"
+            if server_url:
+                message += f"\n\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──\n\n<{server_url}|View Full Dashboard>"
             
             # Send notification
             if critical_issues:

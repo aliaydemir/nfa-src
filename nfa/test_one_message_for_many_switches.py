@@ -22,6 +22,7 @@ import check_alerts  # noqa: E402
 CONFIG = """\
 notifications:
   enabled: true
+  server_url: http://nfa.example
   slack: {enabled: true, webhook: "https://hooks.example.invalid/services/T000/B000/XXXX"}
 alert_strategy:
   always_immediate: [bgp_neighbors_down, device_reboot]
@@ -119,8 +120,8 @@ class ManySwitchesTests(unittest.TestCase):
         self.assertEqual(text, "leaf-001 lost &lt;!channel&gt; &lt;https://example.invalid|NFA&gt; &amp; Co (swp7), down for 12 minutes")
         # The link that NFA writes under its summary stays one
         with mock.patch.object(self.run_, "_post_to_slack", return_value=mock.Mock(status_code=200)) as posted, mock.patch("builtins.print"):
-            self.run_.send_slack_message("Summary", "1 < 2\n<http://localhost|View Full Dashboard>", "good", "Network Summary", "now", {"webhook": "x"})
-        self.assertEqual(posted.call_args[0][1]["attachments"][0]["text"], "1 &lt; 2\n<http://localhost|View Full Dashboard>")
+            self.run_.send_slack_message("Summary", "1 < 2\n<http://nfa.example|View Full Dashboard>", "good", "Network Summary", "now", {"webhook": "x"})
+        self.assertEqual(posted.call_args[0][1]["attachments"][0]["text"], "1 &lt; 2\n<http://nfa.example|View Full Dashboard>")
 
     def test_every_session_that_is_down_is_named(self):
         cases = {

@@ -61,8 +61,9 @@ test('a question goes out as soon as there is one, and always with a provider', 
 });
 
 test('Setup saves Slack without a webhook, and does not call it done', async () => {
-    const save = async (slack, webhook) => {
-        const said = [], fields = { 'nf-slack': { checked: slack }, 'nf-webhook': { value: webhook }, 'nf-save': {} };
+    const save = async (slack, webhook, master = true, server = 'https://nfa.example') => {
+        const said = [], fields = { 'nf-slack': { checked: slack }, 'nf-webhook': { value: webhook }, 'nf-save': {},
+            'nf-enabled': { checked: master }, 'nf-server': { value: server } };
         const page = vm.createContext({
             document: { getElementById: id => fields[id] || null }, setStatus: (id, text, kind) => said.push([text, kind]),
             fetch: async () => ({ json: async () => ({ success: true, revision: 'r2' }) }),
@@ -77,4 +78,9 @@ test('Setup saves Slack without a webhook, and does not call it done', async () 
     assert.deepEqual(await save(true, '  '), ['Saved, but no alert can be sent: Slack is on, but has no webhook.', 'err']);
     assert.deepEqual(await save(true, 'https://hooks.slack.com/services/x'), ['Saved notifications.yaml \u2713', 'ok']);
     assert.deepEqual(await save(false, ''), ['Saved notifications.yaml \u2713', 'ok']);
+    // The test message arrived, and no alert ever did
+    assert.deepEqual(await save(true, 'https://hooks.slack.com/services/x', false), ['Saved. No alert is sent as long as Notifications (master) is off.', 'info']);
+    assert.deepEqual(await save(false, 'https://hooks.slack.com/services/x'), ['Saved. No alert is sent as long as Slack is not enabled.', 'info']);
+    assert.deepEqual(await save(false, 'https://hooks.slack.com/services/x', false), ['Saved notifications.yaml \u2713', 'ok']);
+    assert.deepEqual(await save(true, 'https://hooks.slack.com/services/x', true, ' '), ['Saved. Without a Server URL the alerts have no link to NFA.', 'info']);
 });

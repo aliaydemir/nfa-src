@@ -245,10 +245,10 @@ const NFAAuth = {
     createUserMenu() {
         const menuHtml = `
             <div class="user-menu" id="user-menu">
-                <div class="user-menu-trigger" onclick="NFAAuth.toggleMenu()">
+                <button type="button" class="user-menu-trigger" aria-haspopup="true" onclick="NFAAuth.toggleMenu()">
                     <span class="user-icon">&#9679;</span>
                     <span class="user-name">${this.user}</span>
-                </div>
+                </button>
                 <div class="user-dropdown" id="user-dropdown">
                     ${this.isAdmin() ? '<a href="#" onclick="NFAAuth.showUserManagementModal(); return false;">User Management</a>' : ''}
                     <a href="#" onclick="NFAAuth.showPasswordModal(); return false;">${this.isAdmin() ? 'Change Passwords' : 'Change my password'}</a>
@@ -272,7 +272,9 @@ const NFAAuth = {
         const modal = document.getElementById('password-modal');
         if (modal) {
             modal.style.display = 'flex';
+            document.getElementById(this.isAdmin() ? 'pw-target-user' : 'pw-current-password').focus();
         }
+        if (this.isAdmin()) this.loadUserList();
         this.toggleMenu(); // Close dropdown
     },
     
@@ -281,6 +283,14 @@ const NFAAuth = {
         const modal = document.getElementById('password-modal');
         if (modal) {
             modal.style.display = 'none';
+        }
+        for (const id of ['pw-current-password', 'pw-new-password', 'pw-confirm-password']) {
+            const field = document.getElementById(id);
+            if (field) field.value = '';
+        }
+        for (const id of ['pw-error', 'pw-success']) {
+            const note = document.getElementById(id);
+            if (note) note.style.display = 'none';
         }
     },
     
@@ -330,7 +340,7 @@ const NFAAuth = {
                         </div>
                         <div class="form-group">
                             <label>Confirm Password</label>
-                            <input type="password" id="pw-confirm-password" placeholder="Confirm new password">
+                            <input type="password" id="pw-confirm-password" placeholder="Confirm new password" onkeydown="if (event.key === 'Enter' && !event.repeat) NFAAuth.handlePasswordChange()">
                         </div>
                         <div id="pw-error" class="error-text" style="display: none;"></div>
                         <div id="pw-success" class="success-text" style="display: none;"></div>
@@ -347,6 +357,8 @@ const NFAAuth = {
     
     // Handle password change form submission
     async handlePasswordChange() {
+        // Enter pressed twice: the second one said that the old password is wrong by now.
+        if (this.changingPassword) return;
         const targetUser = this.isAdmin() ? document.getElementById('pw-target-user').value : '';
         const current = document.getElementById('pw-current-password');
         const newPassword = document.getElementById('pw-new-password').value;
@@ -369,7 +381,9 @@ const NFAAuth = {
             return;
         }
         
+        this.changingPassword = true;
         const result = await this.changePassword(targetUser, newPassword, current ? current.value : '');
+        setTimeout(() => { this.changingPassword = false; }, 500);
         
         if (result.success) {
             successDiv.textContent = 'Password changed successfully';
@@ -379,7 +393,8 @@ const NFAAuth = {
             if (current) current.value = '';
             
             setTimeout(() => {
-                this.hidePasswordModal();
+                // Not while the next password is typed.
+                if (!document.getElementById('pw-new-password').value) this.hidePasswordModal();
                 successDiv.style.display = 'none';
             }, 2000);
         } else {
@@ -393,6 +408,7 @@ const NFAAuth = {
         const modal = document.getElementById('user-management-modal');
         if (modal) {
             modal.style.display = 'flex';
+            document.getElementById('um-new-username').focus();
             await this.loadUserList();
         }
         this.toggleMenu(); // Close dropdown
@@ -441,14 +457,18 @@ const NFAAuth = {
     updatePasswordUserSelect(users) {
         const select = document.getElementById('pw-target-user');
         if (select && users) {
+            const chosen = select.value;
             select.innerHTML = users.map(user => 
                 `<option value="${user.username}">${user.username} (${user.role})</option>`
             ).join('');
+            if (users.some(user => user.username === chosen)) select.value = chosen;
         }
     },
     
     // Create new user
     async createUser() {
+        // The second half of a double click: "created" stood beside "already exists".
+        if (this.creatingUser) return;
         const username = document.getElementById('um-new-username').value.trim();
         const password = document.getElementById('um-new-password').value;
         const errorDiv = document.getElementById('um-error');
@@ -469,6 +489,7 @@ const NFAAuth = {
             return;
         }
         
+        this.creatingUser = true;
         try {
             const response = await fetch('/auth-api?action=create-user', {
                 method: 'POST',
@@ -493,6 +514,8 @@ const NFAAuth = {
         } catch (e) {
             errorDiv.textContent = 'Connection error';
             errorDiv.style.display = 'block';
+        } finally {
+            setTimeout(() => { this.creatingUser = false; }, 500);
         }
     },
     
@@ -560,7 +583,7 @@ const NFAAuth = {
                             </div>
                             <div class="form-group">
                                 <label>Password</label>
-                                <input type="password" id="um-new-password" placeholder="Enter password (min 6 chars)">
+                                <input type="password" id="um-new-password" placeholder="Enter password (min 6 chars)" onkeydown="if (event.key === 'Enter' && !event.repeat) NFAAuth.createUser()">
                             </div>
                             <button class="btn-create-user" onclick="NFAAuth.createUser()">Create User</button>
                         </div>
@@ -587,6 +610,9 @@ const NFAAuth = {
             }
             
             .user-menu-trigger {
+                box-sizing: border-box;
+                width: 100%;
+                font-family: inherit;
                 display: flex;
                 align-items: center;
                 gap: 10px;
@@ -920,6 +946,16 @@ const NFAAuth = {
 // evaluated to false -- including the admin-only gates on Console, Ask-AI and
 // Commands. Publish it explicitly so that idiom means what it reads as.
 window.NFAAuth = NFAAuth;
+
+// Escape closes the menu and the dialogs, but not under a question that is open on top
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape' || document.querySelector('.nfa-modal.visible')) return;
+    document.getElementById('user-dropdown')?.classList.remove('show');
+    for (const [id, close] of [['password-modal', 'hidePasswordModal'], ['user-management-modal', 'hideUserManagementModal']]) {
+        const modal = document.getElementById(id);
+        if (modal && modal.style.display !== 'none') NFAAuth[close]();
+    }
+});
 
 // Close dropdown when clicking outside
 document.addEventListener('click', function(e) {

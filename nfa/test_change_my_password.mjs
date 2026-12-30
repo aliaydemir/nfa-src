@@ -10,20 +10,22 @@ import vm from 'node:vm';
 const read = name => readFileSync(new URL('../html/' + name, import.meta.url), 'utf8');
 
 function signedIn(role, answer = { success: true }) {
-    const fields = {}, sent = [];
+    const fields = {}, sent = [], later = [], keys = [], page = { question: null };
     const context = vm.createContext({
-        URLSearchParams, setTimeout() {}, console,
+        URLSearchParams, setTimeout: run => later.push(run), console,
         window: { location: { pathname: '/' }, addEventListener() {} },
-        document: { getElementById: id => fields[id] || null, addEventListener() {} },
-        fetch: async (address, options) => { sent.push([address, options.body]); return { json: async () => answer }; },
+        document: { getElementById: id => fields[id] || null, addEventListener: (type, run) => { if (type === 'keydown') keys.push(run); }, querySelector: () => page.question },
+        fetch: async (address, options) => { sent.push([address, options?.body]); return { json: async () => answer }; },
     });
     context.window.top = context.window.parent = context.window;
     vm.runInContext(read('css/auth.js') + '\nglobalThis.auth = NFAAuth;', context);
     const auth = context.auth;
     Object.assign(auth, { user: role === 'admin' ? 'admin' : 'noc', role });
-    const dialog = auth.createPasswordModal();
-    for (const [, id] of dialog.matchAll(/id="([\w-]+)"/g)) fields[id] = { value: '', textContent: '', style: {} };
-    return { auth, fields, sent, dialog, menu: auth.createUserMenu() };
+    const dialog = auth.createPasswordModal(), menu = auth.createUserMenu();
+    for (const [, id] of (dialog + menu + auth.createUserManagementModal()).matchAll(/id="([\w-]+)"/g)) {
+        fields[id] = { value: '', textContent: '', style: { display: /modal$/.test(id) ? 'none' : '' }, focus() { page.focus = id; }, classList: { shown: false, toggle() { this.shown = !this.shown; }, remove() { this.shown = false; } } };
+    }
+    return { auth, fields, sent, dialog, menu, page, later: () => later.splice(0).forEach(run => run()), press: key => keys.forEach(run => run({ key })) };
 }
 
 test('an operator changes the own password with the current one', async () => {
@@ -56,6 +58,81 @@ test('an admin still changes that of any user', async () => {
     fields['pw-new-password'].value = fields['pw-confirm-password'].value = 'longenough';
     await auth.handlePasswordChange();
     assert.deepEqual(sent, [['/auth-api?action=change-password', 'target_user=noc&new_password=longenough']]);
+});
+
+test('the list of accounts is that of now, and the chosen one stays', async () => {
+    const { auth, fields, sent, page } = signedIn('admin', { success: true, users: [{ username: 'admin', role: 'admin' }, { username: 'ali', role: 'operator' }] });
+    const select = fields['pw-target-user'];
+    // As a browser does: a new list begins with its first entry
+    Object.defineProperty(select, 'innerHTML', { set(html) { this.html = html; this.value = 'admin'; } });
+    auth.showPasswordModal();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([sent[0][0], page.focus], ['/auth-api?action=list-users', 'pw-target-user']);
+    assert.match(select.html, /<option value="ali">ali \(operator\)</);
+    select.value = 'ali';
+    await auth.loadUserList();
+    assert.equal(select.value, 'ali');
+});
+
+test('the dialog does not close under the next password, and forgets what was typed', async () => {
+    const { auth, fields, later } = signedIn('admin');
+    fields['password-modal'].style.display = 'flex';
+    for (const next of ['next pass', '']) {
+        fields['pw-new-password'].value = fields['pw-confirm-password'].value = 'longenough';
+        await auth.handlePasswordChange();
+        fields['pw-new-password'].value = next;
+        later();
+        assert.equal(fields['password-modal'].style.display, next ? 'flex' : 'none');
+    }
+    fields['pw-new-password'].value = fields['pw-confirm-password'].value = 'half-typed';
+    auth.hidePasswordModal();
+    assert.deepEqual([fields['pw-new-password'].value, fields['pw-confirm-password'].value], ['', '']);
+});
+
+test('the keyboard reaches the menu, and Escape leaves it', () => {
+    const { auth, fields, menu, dialog, page, press } = signedIn('admin');
+    assert.match(menu, /<button type="button" class="user-menu-trigger"/);
+    assert.match(dialog, /id="pw-confirm-password"[^>]*event\.key === 'Enter'/);
+    auth.toggleMenu();
+    press('a');
+    assert.equal(fields['user-dropdown'].classList.shown, true);
+    auth.toggleMenu();
+    auth.showPasswordModal();
+    page.question = {};                 // "Delete user?" is open on top: Escape is an answer to it
+    press('Escape');
+    assert.equal(fields['password-modal'].style.display, 'flex');
+    page.question = null;
+    press('Escape');
+    assert.deepEqual([fields['password-modal'].style.display, fields['user-dropdown'].classList.shown], ['none', false]);
+});
+
+test('Enter pressed twice changes the password once, and no old message waits in the dialog', async () => {
+    const { auth, fields, sent, dialog, later } = signedIn('operator');
+    assert.match(dialog, /event\.key === 'Enter' && !event\.repeat/);
+    fields['pw-new-password'].value = fields['pw-confirm-password'].value = 'longenough';
+    await Promise.all([auth.handlePasswordChange(), auth.handlePasswordChange()]);
+    await auth.handlePasswordChange();
+    assert.equal(sent.length, 1);
+    assert.deepEqual([fields['pw-error'].style.display, fields['pw-success'].style.display], ['none', 'block']);
+    later();
+    await auth.handlePasswordChange();
+    assert.equal(fields['pw-error'].textContent, 'Password must be at least 6 characters');
+    auth.hidePasswordModal();
+    assert.deepEqual([fields['pw-error'].style.display, fields['pw-success'].style.display], ['none', 'none']);
+});
+
+test('a double click creates an account once', async () => {
+    const { auth, fields, sent, later } = signedIn('admin', { success: true, message: 'created', users: [] });
+    assert.match(auth.createUserManagementModal(), /id="um-new-password"[^>]*event\.key === 'Enter' && !event\.repeat/);
+    fields['um-new-username'].value = 'ali';
+    fields['um-new-password'].value = 'secret-1';
+    await Promise.all([auth.createUser(), auth.createUser()]);
+    await auth.createUser();
+    assert.deepEqual(sent.map(([address]) => address), ['/auth-api?action=create-user', '/auth-api?action=list-users']);
+    assert.equal(fields['um-error'].style.display, 'none');
+    later();
+    await auth.createUser();
+    assert.equal(fields['um-error'].textContent, 'Username is required');
 });
 
 test('the shell gives every account the dialog, and only an admin the list of users', () => {

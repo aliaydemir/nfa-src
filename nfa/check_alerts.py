@@ -1381,12 +1381,13 @@ class NFAAlerts:
             )
         elif processed_bgp_status in {"warning", "critical"}:
             current_state = processed_bgp_status.upper()
-            if self.should_send_alert(device, "bgp_neighbors", current_state):
+            due, named = self._bgp_message_due(device, current_state)
+            if due:
                 self.send_stateful_notification(
                     ("BGP Neighbors Down" if current_state == "CRITICAL"
                      else "BGP Neighbor Warning"),
                     self._bgp_neighbors_text(device, current_state),
-                    current_state, device, "bgp_neighbors", current_state
+                    current_state, device, "bgp_neighbors", current_state, after=named
                 )
         elif processed_bgp_status == "established":
             current_state = "OK"
@@ -2679,14 +2680,14 @@ class NFAAlerts:
                         bgp_status = self.get_device_bgp_status(device)
                         if bgp_status == "retired":
                             self.record_state_without_delivery(device, "bgp_neighbors", "OK")
-                        elif bgp_status == "critical" and self.should_send_alert(
-                            device, "bgp_neighbors", "CRITICAL"
-                        ):
-                            self.send_stateful_notification(
-                                "BGP Neighbors Down",
-                                self._bgp_neighbors_text(device, "CRITICAL"),
-                                "CRITICAL", device, "bgp_neighbors", "CRITICAL",
-                            )
+                        elif bgp_status == "critical":
+                            due, named = self._bgp_message_due(device, "CRITICAL")
+                            if due:
+                                self.send_stateful_notification(
+                                    "BGP Neighbors Down",
+                                    self._bgp_neighbors_text(device, "CRITICAL"),
+                                    "CRITICAL", device, "bgp_neighbors", "CRITICAL", after=named,
+                                )
                         elif bgp_status in ("established", "warning"):
                             # A neighbor an operator shut stays a warning for as
                             # long as it is shut; it is no reason to keep the
@@ -4205,8 +4206,39 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self.had_error = True
             return "unknown"
 
+    def _bgp_message_due(self, device, state):
+        """(due, after): on a new state, and when a neighbor is lost that no message of this outage named.
+
+        Which were named stands beside the state, each with when it was last seen
+        down: one that was back for an hour is news again, one that flaps is not.
+        ``after`` keeps the names once the message is out.
+        """
+        marker = self._alert_marker_file(device, "bgp_neighbors", "named")
+        lost = {"%s/%s" % key: since if isinstance(since, (int, float)) else None
+                for key, (_name, _where, since) in self._lost_neighbors(device).items()}
+        now, down = time.time(), dict.fromkeys(lost, int(time.time()))
+        changed = self.should_send_alert(device, "bgp_neighbors", state)
+        named = lambda sent: sent and self._atomic_write_state(marker, json.dumps(down))
+        if changed or state != "CRITICAL" or self.get_alert_state(device, "bgp_neighbors") != "CRITICAL":
+            return changed, named
+        try:
+            # One that is up now is kept a while: when it is lost, the time of that decides
+            told = {peer: at for peer, at in json.loads(marker.read_text()).items()
+                    if ((lost[peer] or 0) if peer in lost else now - 3600) - at < 3600}
+        except (OSError, ValueError, TypeError, AttributeError):
+            told = dict(down)       # an outage that a version before this one reported
+        told.update((peer, down[peer]) for peer in told if peer in down)
+        self._atomic_write_state(marker, json.dumps(told))
+        try:
+            grace = 60 * float(self.config["thresholds"]["network"]["bgp_down_minutes"])
+        except (KeyError, TypeError, ValueError):
+            grace = 300
+        fresh = [peer for peer, since in lost.items() if peer not in told and (since is None or now - since >= grace)]
+        down.update((peer, at) for peer, at in told.items() if peer not in down)
+        return bool(fresh) and self._delivery_due(device, "bgp_neighbors", state, state), named
+
     def _lost_neighbors(self, device):
-        """[(peer, where, down since)] of the sessions that are down and not shut."""
+        """{(VRF, port or address): (peer, where, down since)} of the sessions that are down and not shut."""
         lost = {}
         device_bgp = (self._bgp_current_stats or {}).get(device) or {}
         for peer in device_bgp.get("neighbors") or []:
@@ -4224,12 +4256,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 name or where,
                 ", ".join(([where] if name else []) + ([f"VRF {vrf}"] if vrf != "default" else [])),
                 peer.get("down_since")))
-        return list(lost.values())
+        return lost
 
     def _bgp_neighbors_text(self, device, state):
         """Like "leaf-007 lost spine-03 (swp33s0), down for 12 minutes"."""
         lost = []
-        for name, where, since in self._lost_neighbors(device):
+        for name, where, since in self._lost_neighbors(device).values():
             text = f"{name} ({where})" if where else name
             try:
                 minutes = int(max(0, time.time() - float(since)) // 60)
@@ -4251,7 +4283,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _lost_by(self, devices):
         """Like "All of them lost spine-03. ", or how many lost which neighbor."""
         counts = Counter(name for device in devices
-                         for name in {name for name, _where, _since in self._lost_neighbors(device)})
+                         for name in {name for name, _where, _since in self._lost_neighbors(device).values()})
         shared = [(name, count) for name, count in
                   sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3] if count > 1]
         everyone = [name for name, count in shared if count == len(devices)]

@@ -78,10 +78,12 @@ class ManySwitchesTests(unittest.TestCase):
         self.run_ = run
         return sent
 
-    def an_hour_later(self):
+    def an_hour_later(self, named=0):
         for marker in ("timestamp", "attempt"):
             for path in (self.root / "alert-states").glob(f"*.{marker}"):
                 path.write_text(str(time.time() - 3600))
+        for path in (self.root / "alert-states").glob("*.named") if named else ():
+            path.write_text(json.dumps({peer: at - 3600 * named for peer, at in json.loads(path.read_text()).items()}))
 
     def states(self, alert="bgp_neighbors"):
         return {path.read_text() for path in (self.root / "alert-states").glob(f"leaf-*_{alert}.state")}
@@ -113,6 +115,54 @@ class ManySwitchesTests(unittest.TestCase):
         self.assertEqual(sent[0][2:], ("leaf-001", ["View Details", "Show on Map"]))
         self.an_hour_later()
         self.assertEqual([title for title, *_ in self.scan(up)], ["BGP Neighbors Recovered"] * 5)
+
+    def test_a_neighbor_that_is_lost_later_is_told_with_the_others(self):
+        """The last spine of a leaf went ten minutes after the first, and nothing was sent."""
+        def leaf(*minutes, name="leaf-001"):
+            return {name: [row for number, down in enumerate(minutes, 1) for row in session(f"spine-{number}", f"swp{number}", down)]}
+
+        def lost(sent):
+            return [text for _title, text, *_ in sent]
+        self.assertEqual(lost(self.scan(leaf(12, None, None))), ["leaf-001 lost spine-1 (swp1), down for 12 minutes"])
+        self.assertEqual(self.scan(leaf(22, 7, None)), [])          # half an hour lies between two messages
+        self.an_hour_later()
+        self.assertEqual(self.scan(leaf(22, 7, None), answer=500), [("BGP Neighbors Down", *lost_two[1:]) for lost_two in [
+            ("", "leaf-001 lost spine-1 (swp1), down for 22 minutes; spine-2 (swp2), down for 7 minutes", "leaf-001", ["View Details", "Show on Map"])]])
+        self.an_hour_later()                                        # Slack did not take it
+        self.assertEqual(lost(self.scan(leaf(22, 7, None))), ["leaf-001 lost spine-1 (swp1), down for 22 minutes; spine-2 (swp2), down for 7 minutes"])
+        self.an_hour_later()
+        # The same ones again, one that is back, one that flaps, one down for a moment: nothing new
+        for sessions in (leaf(32, 17, None), leaf(42, None, None), leaf(52, 6, None), leaf(62, 16, 2)):
+            self.assertEqual(self.scan(sessions), [])
+        # Back for an hour, and lost again
+        self.assertEqual(self.scan(leaf(72, None, None)), [])
+        self.an_hour_later(named=3)
+        self.assertEqual(lost(self.scan(leaf(250, 6, None))), ["leaf-001 lost spine-1 (swp1), down for 4 hours; spine-2 (swp2), down for 6 minutes"])
+        # Scans that are hours apart
+        self.an_hour_later(named=5)
+        self.assertEqual(self.scan(leaf(550, 306, None)), [])
+        # Another outage begins with its own names
+        self.an_hour_later()
+        self.assertEqual(len(self.scan(leaf(None, None, None))), 1)
+        self.assertEqual(lost(self.scan(leaf(None, None, 9))), ["leaf-001 lost spine-3 (swp3), down for 9 minutes"])
+        self.an_hour_later()
+        self.assertEqual(lost(self.scan(leaf(6, None, 49))), ["leaf-001 lost spine-1 (swp1), down for 6 minutes; spine-3 (swp3), down for 49 minutes"])
+
+    def test_an_outage_that_an_older_version_reported_names_nobody_twice(self):
+        both, more = ({"leaf-001": session("spine-1", "swp1", 90) + session("spine-2", "swp2", down)} for down in (None, 8))
+        self.assertEqual(len(self.scan(both)), 1)
+        (self.root / "alert-states/leaf-001_bgp_neighbors.named").unlink()
+        self.an_hour_later()
+        self.assertEqual([len(self.scan(switches)) for switches in (both, both, more, more)], [0, 0, 1, 0])
+
+    def test_a_second_spine_is_one_more_message_for_all_of_its_leaves(self):
+        first, second = ({leaf: session("spine-03", minutes=50) + session("spine-04", "swp34s0", down) for leaf in leaves(9)} for down in (None, 9))
+        self.scan(first)
+        self.an_hour_later()
+        self.assertEqual([(title, text) for title, text, *_ in self.scan(second)], [
+            ("🔥 BGP down on 9 switches", "All of them lost spine-03 and spine-04. leaf-001, leaf-002, leaf-003 ... and 6 more")])
+        self.an_hour_later()
+        self.assertEqual(self.scan(second), [])
 
     def test_the_name_that_a_neighbor_gives_itself_is_text(self):
         self.scan({"leaf-001": session("server-7", "swp7")})

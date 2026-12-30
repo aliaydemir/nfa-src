@@ -59,6 +59,12 @@ class AlertSite(unittest.TestCase):
         marker = self.root / "alert-states" / f"{device}_{alert_type}.timestamp"
         marker.write_text(str(time.time() - seconds))
 
+    def age_known(self, device, alert_type, minutes):
+        """What was told by name was seen so much earlier, and looked at the last time."""
+        marker = self.root / "alert-states" / f"{device}_{alert_type}.known"
+        last, known = json.loads(marker.read_text())
+        marker.write_text(json.dumps([last - 60 * minutes, {name: [grade, seen - 60 * minutes] for name, (grade, seen) in known.items()}]))
+
     def bgp_history(self, neighbors, **stats):
         payload = {"current_bgp_stats": {HOST: {
             "data_status": "current", "neighbors": neighbors,
@@ -455,11 +461,11 @@ class BgpNeighborStateTests(AlertSite):
             self.age_delivery(HOST, "bgp_neighbors", 3600)
             self.bgp_history([neighbor("idle")], warning_neighbors=1, down_neighbors=1)
             self.bgp_bypass()
-        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2)
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])      # one that is down all the time, whatever its grade
         self.bgp_history([neighbor()])
         self.bgp_bypass()
         self.bgp_bypass()
-        self.assertEqual(self.sent[2:], [("RECOVERED", "BGP Neighbors Recovered", HOST)])
+        self.assertEqual(self.sent[1:], [("RECOVERED", "BGP Neighbors Recovered", HOST)])
 
     def test_recovery_needs_a_complete_current_set_of_established_peers(self):
         for peers, stats in (

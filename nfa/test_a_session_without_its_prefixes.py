@@ -41,17 +41,18 @@ class PrefixTests(rules.AlertSite):
             (self.results / folder).mkdir()
         self.clock = 1_750_000_000
 
-    def scan(self, *families, minutes=10, unread=False, again=False):
-        """families: {neighbor: prefixes, or a state} for IPv4 and, if given, for EVPN. Returns who is told, with the number before."""
+    def scan(self, *families, minutes=10, unread=False, again=False, up="01:00:00", number=65211):
+        """families: {neighbor: prefixes, or a state} for IPv4 and, if given, for EVPN. Returns who is told, with the number before.
+        The spines are switches of the inventory; the other neighbors have the AS *number*."""
         self.clock += 60 * minutes
         path = self.results / f"bgp-data/{LEAF}_bgp.txt"
         if not again:
             path.write_text("".join(SUMMARY.format(family=family, count=len(peers), rows="".join(
-                f"{name}(swp{number}) 4 65000 100 100 0 0 0 01:00:00 {prefixes} 5 up\n" for number, (name, prefixes) in enumerate(peers.items(), 1)))
+                f"{name}(swp{port}) 4 {65000 if 'spine' in name else number} 100 100 0 0 0 {up} {prefixes} 5 up\n" for port, (name, prefixes) in enumerate(peers.items(), 1)))
                 for family, peers in zip(("IPv4 Unicast", "L2VPN EVPN"), families)))
             os.utime(path, (self.clock, self.clock))
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("time.time", lambda: self.clock), \
-                mock.patch.object(process_bgp_data, "read_asset_snapshot", return_value=({LEAF: "FAILED" if unread else "OK"}, 1.0, True)), \
+                mock.patch.object(process_bgp_data, "read_asset_snapshot", return_value=({LEAF: "FAILED" if unread else "OK", "spine-01.dc1": "OK", "Spine-02": "OK"}, 1.0, True)), \
                 mock.patch.object(process_bgp_data, "asset_snapshot_is_valid", return_value=True), \
                 mock.patch.object(process_bgp_data, "asset_snapshot_is_authoritative", return_value=True), \
                 mock.patch.object(process_bgp_data, "is_current_collection", return_value=True), \
@@ -106,19 +107,64 @@ class PrefixTests(rules.AlertSite):
         self.scan({**GOOD, "spine-02": "Active"})
         self.assertEqual([detail for _ts, _severity, detail in self.events()], ["no prefixes any more from spine-02(swp2) (103 before)"])
 
-    def test_a_switch_that_was_not_read_in_between(self):
+    def test_two_scans_in_a_row(self):
+        """The owner's words: not one before and one after a scan that did not read the switch, however long ago."""
         self.scan(GOOD)
         self.scan(LOST)
         self.scan(LOST, unread=True)
+        self.assertEqual([self.scan(LOST), self.scan(LOST)], [{}, {"spine-02": 103}])
+        # What was told stays told while nobody knows better
+        self.scan(LOST, unread=True)
         self.assertEqual(self.scan(LOST), {"spine-02": 103})
+
+    def test_two_looks_at_one_moment_are_one(self):
+        """"Run Analysis" a minute after the scan that fell into the change of a configuration."""
+        self.scan(GOOD)
+        self.assertEqual([self.scan(LOST), self.scan(LOST, minutes=1), self.scan(LOST, minutes=9)], [{}, {}, {"spine-02": 103}])
+
+    def test_a_session_that_came_up_a_moment_ago_waits_for_its_routes(self):
+        """A leaf that starts twice in an upgrade, and both scans see it before its EVPN routes are there."""
+        self.scan(GOOD)
+        self.assertEqual([self.scan(LOST, up="00:01:30"), self.scan(LOST, up="00:02:10"), self.scan(LOST), self.scan(LOST)], [{}, {}, {}, {"spine-02": 103}])
+        # One that was told is told all the same after a reset between two scans
+        self.assertEqual(self.scan(LOST, up="00:00:40"), {"spine-02": 103})
+
+    def test_another_neighbor_on_the_port(self):
+        """The key of an unnumbered session is its port: a firewall that never brought any had the 6 of leaf-12."""
+        self.scan({"spine-01": 103, "leaf-12": 6})
+        self.assertEqual([self.scan({"spine-01": 103, "fw1": 0}) for _ in range(3)], [{}] * 3)
+        self.scan({"spine-01": 103, "fw1": 9})
+        self.scan({"spine-01": 103, "fw1": "Idle"})
+        self.assertEqual([self.scan({"spine-01": 103, "fw1": 0}) for _ in range(2)], [{}, {"fw1": 9}])
+
+    def test_of_servers_and_firewalls_one_announces(self):
+        """Pods that move to other nodes, and the second one of a pair: 11 open warnings in a cluster of 20 nodes where nothing was wrong."""
+        nodes = lambda **more: {"spine-01": 103, "node-1": 1, "node-2": 0, "node-3": 0, **{name.replace("_", "-"): count for name, count in more.items()}}
+        self.scan(nodes())
+        self.assertEqual([self.scan(nodes(node_1=0, node_3=1)) for _ in range(3)], [{}] * 3)
+        self.assertIn('"prefixes_note": ", another neighbor of AS 65211 brings some"', self.page)
+        # Nobody of the cluster is left: the service is gone, or a filter takes all of it
+        self.assertEqual([self.scan(nodes(node_1=0)) for _ in range(3)], [{}, {"node-1": 1, "node-3": 1}, {"node-1": 1, "node-3": 1}])
+        self.assertEqual(self.scan(nodes(node_1=0, node_2=1)), {})
+
+    def test_a_spine_counts_though_the_others_bring_theirs(self):
+        self.scan({**GOOD, "spine-03": 0})
+        self.assertEqual([self.scan(LOST), self.scan(LOST)], [{}, {"spine-02": 103}])
 
     def test_two_address_families_are_one_event(self):
         self.scan(GOOD, GOOD)
         self.scan(LOST, LOST)
         self.assertEqual(self.scan(LOST, LOST), {"spine-02 IPv4": 103, "spine-02 L2VPN": 103})
         self.assertEqual(self.scan(GOOD, LOST), {"spine-02 L2VPN": 103})
+        self.assertEqual(self.scan(GOOD, GOOD), {})
         self.assertEqual([detail for _ts, _severity, detail in self.events()],
-                         ["no prefixes any more from spine-02(swp2) (103 before)", "prefixes again from spine-02(swp2) (103)"])
+                         ["no prefixes any more from spine-02(swp2) (103 before)", "prefixes again from spine-02(swp2) IPv4 Unicast (103)", "prefixes again from spine-02(swp2) (103)"])
+
+    def test_one_address_family_is_named(self):
+        self.scan(GOOD, {**GOOD, "spine-02": 2400})
+        self.scan(GOOD, LOST)
+        self.scan(GOOD, LOST)
+        self.assertEqual([detail for _ts, _severity, detail in self.events()], ["no prefixes any more from spine-02(swp2) L2VPN EVPN (2400 before)"])
 
     def test_after_a_week_that_is_how_it_is(self):
         """A cluster took its last service off, and the session with its node stays."""
@@ -126,9 +172,19 @@ class PrefixTests(rules.AlertSite):
         self.scan(LOST)
         self.assertEqual(self.scan(LOST, minutes=6 * 1440), {"spine-02": 103})
         self.assertEqual([self.scan(LOST, minutes=1441), self.scan(LOST)], [{}, {}])
-        self.assertIn('"prefixes_before": 103', self.page)      # the panel of the row has it all the same
+        self.assertRegex(self.page, '"prefixes_before": 103, .*"prefixes_note": ", no longer counted after a week"')      # the panel of the row has it all the same
+        # Its server starts anew once a month, and that is no new week
+        self.scan({**GOOD, "spine-02": "Active"}, minutes=30 * 1440)
+        self.assertEqual([self.scan(LOST) for _ in range(3)], [{}] * 3)
         self.scan(GOOD)
         self.assertEqual([self.scan(LOST), self.scan(LOST)], [{}, {"spine-02": 103}])
+        self.assertEqual([severity for _ts, severity, _detail in self.events()], ["info", "warning"])       # over, and begun again; the first one is a month old
+
+    def test_one_that_drops_every_few_days_has_its_week_too(self):
+        self.scan(GOOD)
+        for _ in range(3):
+            self.assertEqual([self.scan(LOST), self.scan(LOST), self.scan({**GOOD, "spine-02": "Idle"}, minutes=3 * 1440)][:2], [{}, {"spine-02": 103}])
+        self.assertEqual([self.scan(LOST) for _ in range(3)], [{}] * 3)
 
     # ── the messages ────────────────────────────────────────────────────────
     def message(self, peers, **more):
@@ -149,8 +205,24 @@ class PrefixTests(rules.AlertSite):
         self.assertEqual(self.message(GOOD), [("RECOVERED", "BGP Neighbors Recovered", "All BGP neighbors established")])
         self.message(LOST)
         self.assertEqual(self.message(LOST), [warning])
-        self.assertEqual(self.message(LOST, minutes=8 * 1440), [("RECOVERED", "BGP Neighbors Recovered", "All BGP neighbors established. "
+        self.assertEqual(self.message(LOST, minutes=7 * 1440), [("RECOVERED", "BGP Neighbors Recovered", "All BGP neighbors established. "
                          "After a week no longer counted: no prefixes from spine-02 (swp2), 103 before")])
+        # A month later nobody wants to hear of it
+        self.message({**LOST, "spine-01": "Active"}, minutes=30 * 1440)
+        self.assertEqual(self.message(LOST), [("RECOVERED", "BGP Neighbors Recovered", "All BGP neighbors established")])
+
+    def test_a_warning_that_stands_hides_no_other(self):
+        """A leaf with a silent server, and then its two spines."""
+        good, server = {**GOOD, "server-7": 1}, {"server-7": 0}
+        for _ in range(2):
+            self.message(good)
+        self.assertEqual([len(self.message({**good, **server})) for _ in range(3)], [0, 1, 0])
+        self.message({**LOST, **server})
+        [(_severity, _title, text)] = self.message({**LOST, **server})
+        self.assertRegex(text, r"^leaf-08 gets no prefixes any more from spine-02 \(swp2\), 103 before; server-7 \(swp4\), 1 before\.")
+        self.message({**LOST, **server, "spine-01": 0})
+        [(_severity, _title, text)] = self.message({**LOST, **server, "spine-01": 0})
+        self.assertRegex(text, r"^leaf-08 gets no prefixes any more from spine-01 \(swp1\), \d+ before; spine-02 \(swp2\)")
 
     def test_beside_a_neighbor_that_is_down(self):
         self.message({**GOOD, "spine-03": 9})
@@ -160,6 +232,19 @@ class PrefixTests(rules.AlertSite):
 
 
 class SummaryTests(faults.Site):
+    def test_a_warning_that_stands_hides_no_other(self):
+        """Only "none or some" counted: one neighbor that an operator shut, and nothing was said of twenty leaves."""
+        def scan(minute, *silent):
+            (self.root / "monitor-results/bgp_history.json").write_text(json.dumps({"current_bgp_stats": {leaf: {"neighbors": [
+                {"neighbor_name": f"{name}(swp2)", "state": "established", "address_family": "IPv4 Unicast", "prefixes_received": 0, "prefixes_before": 103,
+                 "no_prefixes_since": since, "no_prefixes": True}]} for leaf, name, since in silent}}))
+            return [line for _minute, _severity, lines in self.scan(minute, stats={"bgp": {"warnings": 1 + len(silent)}}) for line in lines if "BGP" in line]
+        self.assertEqual(scan(0), ["[WARNING] BGP: 1 warning-state neighbors"])
+        two = [("leaf-02", "server-7", 5), ("leaf-08", "spine-02", 9)]
+        self.assertEqual(scan(60, *two[:1]), ["[WARNING] BGP: 2 warning-state neighbors (no prefixes any more: leaf-02 from server-7)"])
+        self.assertEqual(scan(120, *two), ["[WARNING] BGP: 3 warning-state neighbors (no prefixes any more: leaf-08 from spine-02, leaf-02 from server-7)"])
+        self.assertEqual(scan(180, *two), [])
+
     def test_the_summary_names_them(self):
         history = lambda count: json.dumps({"current_bgp_stats": {LEAF: {"neighbors": [
             {"neighbor_name": f"spine-0{number}(swp{number})", "state": "established", "address_family": family, "prefixes_received": 0,

@@ -522,12 +522,20 @@ class NFAAlerts:
                 return False
         timestamp_saved = self._write_marker_time(device, alert_type, "timestamp")
         attempt_cleared = self._clear_alert_attempt(device, alert_type)
+        if not self._state_severity_rank(current_state):
+            # Its end was told: what is there again within the hour is news, and comes and goes (_news)
+            known = self._alert_marker_file(device, alert_type, "known")
+            try:
+                last, told = json.loads(known.read_text())
+                self._atomic_write_state(known, json.dumps([last, {name: (0, seen) for name, (_grade, seen) in told.items()}]))
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
         return timestamp_saved and attempt_cleared
 
     def _clear_alert_attempt(self, device, alert_type):
         """A committed transition supersedes both retries and deferred recovery."""
         try:
-            for marker in ("attempt", "rearmed", "again"):
+            for marker in ("attempt", "rearmed"):
                 self._alert_marker_file(device, alert_type, marker).unlink(missing_ok=True)
             return True
         except OSError as exc:
@@ -601,12 +609,87 @@ class NFAAlerts:
         self._write_marker_time(device, alert_type, "again")
         return True
 
-    def _end_waits(self, device, alert_type):
-        return self._within(self._read_marker_time(device, alert_type, "again"),
-                            self.get_frequency_seconds('min_interval_minutes', 30))
+    def _news(self, device, alert_type, items, told_before=None, unread=()):
+        """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
 
-    def should_send_alert(self, device, alert_type, current_state):
-        """Check if we should send an alert based on state changes and frequency limits"""
+        What was told is known for as long as it is there and for an hour after that. When its end
+        was told it is news again. One that was gone in between makes the message about its end
+        wait (_end_waits). *told_before*: what the state of the alert names. An older version kept
+        nothing else, and an MLAG pair that was first seen from one side has another name now.
+        One of *unread* is what it was at the last look, there or gone, and no news.
+        """
+        now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
+        try:
+            last, kept = json.loads(path.read_text())
+            known = {name: (grade, seen) for name, (grade, seen) in kept.items()
+                     if seen >= last or self._within(seen, self.SAME_FAULT_SECONDS)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            last, kept, known = now, {}, {}
+        known.update({name: (grade, last) for name, grade in (told_before or {}).items() if name not in kept})
+        seen = {name for name in items if name in known and (name not in unread or known[name][1] >= last)}
+        if any(known[name][1] < last for name in seen):
+            self._write_marker_time(device, alert_type, "again")
+            self._alert_marker_file(device, alert_type, "rearmed").unlink(missing_ok=True)
+        news = {name for name, grade in items.items() if grade > known.get(name, (0, 0))[0] and name not in unread}
+        known.update({name: (known[name][0], now) for name in seen})
+        if known:
+            self._atomic_write_state(path, json.dumps([now, known]))
+
+        def told_now(sent, named=items):
+            """For *after* of the message, which can leave some out."""
+            if sent and named:
+                known.update({name: (max(grade, known.get(name, (0, 0))[0]), now) for name, grade in named.items()})
+                return self._atomic_write_state(path, json.dumps([now, known]))
+            return sent
+        return news, told_now
+
+    def _summary_due(self, items):
+        """(whether the summary has something to tell, what notes that it was told) of *items*, {name: grade or count}.
+
+        What the last one did not say, and no other of the last hour, is told at once. What is over, or
+        less, waits for an hour when it came back in the last one: what comes and goes is told once.
+        """
+        now, path = time.time(), self._alert_marker_file("network_summary", "last_summary", "known")
+        known = {}
+        try:
+            last, said, before = json.loads(path.read_text())
+            for name, level, told, seen, back in before:
+                if items.get(name, 0) >= level:
+                    seen, back = now, now if seen < last else back
+                if self._within(seen, self.SAME_FAULT_SECONDS):
+                    known[name, level] = [told, seen, back]
+            self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
+        except (OSError, ValueError, TypeError, AttributeError):
+            said, known = {}, {}        # the first one, or a version before kept no names
+        height = dict(said)
+        for (name, level), (told, _seen, _back) in known.items():
+            if told:
+                height[name] = max(level, height.get(name, 0))
+        moving = {name for (name, _level), (_told, _seen, back) in known.items() if self._within(back, self._end_wait_seconds())}
+        due = (any(grade > height.get(name, 0) for name, grade in items.items())
+               or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - moving))
+
+        def told_now():
+            # What this one leaves out is over for its reader: its return is news, unless it is known to come and go
+            rows = {(name, level): [items.get(name, 0) >= level or told and name in moving, seen, back]
+                    for (name, level), (told, seen, back) in known.items()}
+            rows.update({(name, grade): [True, now, known.get((name, grade), (0, 0, 0))[2]] for name, grade in items.items()})
+            return self._atomic_write_state(path, json.dumps([now, items, [[*key, *row] for key, row in rows.items()]]))
+        return due, told_now
+
+    def _end_waits(self, device, alert_type):
+        """What came back has to stay away for an hour before its end is told."""
+        return self._within(self._read_marker_time(device, alert_type, "again"), self._end_wait_seconds())
+
+    def _end_wait_seconds(self):
+        """None of it for somebody who wants every message."""
+        return self.SAME_FAULT_SECONDS if self.get_frequency_seconds('min_interval_minutes', 30) else 0
+
+    def should_send_alert(self, device, alert_type, current_state, news=False):
+        """Check if we should send an alert based on state changes and frequency limits
+
+        *news*: something in this state was not told yet (_news), whatever the state was before.
+        """
         if not self.config:
             return False
 
@@ -624,12 +707,14 @@ class NFAAlerts:
                 if self._end_waits(device, alert_type):
                     return False
             elif self._state_severity_rank(current_state) and rearmed.is_file():
-                if (current_state == last_state and alert_type in self._NAMED_ALERTS
+                if (not news and current_state == last_state and alert_type in self._NAMED_ALERTS
                         and self._is_back(device, alert_type)):
                     return False
                 return self._delivery_due(device, alert_type, current_state, "OK")
 
         # Only alert on state changes
+        if current_state == last_state and news:
+            return self._delivery_due(device, alert_type, current_state, last_state)
         if current_state == last_state:
             if alert_type == "link_flaps" and current_state != "OK":
                 previous = self._flap_incident_ports(device)
@@ -1424,11 +1509,12 @@ class NFAAlerts:
                 )
         elif processed_bgp_status == "established":
             current_state = "OK"
+            self._news(device, "bgp_neighbors", {})
             send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
             if not send_recovery:
                 self.record_state_without_delivery(device, "bgp_neighbors", current_state)
             elif self.should_send_alert(device, "bgp_neighbors", current_state):
-                silent = self._silent_text(device, counted=False)
+                silent = self._silent_text(device, over=True)
                 self.send_stateful_notification(
                     "BGP Neighbors Recovered",
                     "All BGP neighbors established" + (f". After a week no longer counted: no prefixes from {silent}" if silent else ""),
@@ -2724,7 +2810,7 @@ class NFAAlerts:
                         if bgp_status == "retired":
                             self.record_state_without_delivery(device, "bgp_neighbors", "OK")
                         elif bgp_status == "critical":
-                            due, named = self._bgp_message_due(device, "CRITICAL")
+                            due, named = self._bgp_message_due(device, "CRITICAL", silent=False)
                             if due:
                                 self.send_stateful_notification(
                                     "BGP Neighbors Down",
@@ -2732,25 +2818,25 @@ class NFAAlerts:
                                     "CRITICAL", device, "bgp_neighbors", "CRITICAL", after=named,
                                 )
                         elif bgp_status in ("established", "warning"):
-                            # A neighbor an operator shut stays a warning for as
-                            # long as it is shut; it is no reason to keep the
-                            # outage of the other neighbors open.
-                            shut = (self._only_shut_neighbors(device)
-                                    if bgp_status == "warning" else 0)
-                            recovered = bgp_status == "established" or shut
-                            if self._critical_bypass_transition(
-                                device, "bgp_neighbors", "OK" if recovered else "WARNING"
-                            ):
+                            # What stays a warning for long is no reason to
+                            # keep the outage of the other neighbors open.
+                            shut = 0 if bgp_status == "established" else self._sessions_up(device)
+                            recovered = shut is not None
+                            ended = self._critical_bypass_transition(
+                                device, "bgp_neighbors", "OK" if recovered else "WARNING")
+                            self._news(device, "bgp_neighbors", {} if recovered else self._bgp_items(device, "WARNING", silent=False))
+                            if ended:
                                 if not send_recovery:
                                     self.record_state_without_delivery(
                                         device, "bgp_neighbors", "OK"
                                     )
                                 elif self.should_send_alert(device, "bgp_neighbors", "OK"):
+                                    silent = self._silent_text(device)
                                     self.send_stateful_notification(
                                         "BGP Neighbors Recovered",
-                                        "All BGP neighbors established" if not shut else
-                                        "All BGP neighbors established, except "
-                                        f"{shut} administratively shut down",
+                                        "All BGP neighbors established"
+                                        + (f", except {shut} administratively shut down" if shut else "")
+                                        + (f". No prefixes come from {silent}" if silent else ""),
                                         "RECOVERED", device, "bgp_neighbors", "OK",
                                     )
                     if "bgp_session_flaps" in enabled:
@@ -3079,10 +3165,12 @@ class NFAAlerts:
             critical_issues.append(
                 f"BGP: {bgp_stats['critical']} critical neighbors"
             )
+        silent, silences = [], []
         if bgp_stats.get('warnings', 0) > 0:
             self._load_bgp_current_stats()
-            silent = [f"{device} from {name}" for device in sorted(devices)
-                      for name in sorted({name for name, _where, _before in self._silent_neighbors(device).values()})]
+            silences = sorted(((device, *row) for device in devices for row in self._silent_neighbors(device)),
+                              key=lambda row: (-row[-1], row[:5]))
+            silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors"
                 + (f" (no prefixes any more: {self._names_text(silent)})" if silent else "")
@@ -3281,21 +3369,35 @@ class NFAAlerts:
             lldp_stats['warnings'], lldp_stats['no_info'],
             duplicate_signature,
         )))
+        # The same with a name for each, for what comes and goes (_summary_due)
+        items = {name: value for name, value in (
+            (f"number {place}", int(part)) if part.isdecimal() else (part, 1)
+            for place, part in enumerate(re.split("[_:]", summary_signature))) if value}
         if bgp_stats.get("unresolved", 0):
+            items["unresolved"] = bgp_stats["unresolved"]
             summary_signature += f"_bgp_unresolved_{bgp_stats['unresolved']}"
         if lldp_empty:
+            items["lldp empty"] = 1
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
+            items.update(dict.fromkeys(lldp_stats.get("issue_names") or [], 1))
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
-        # Which VRFs, segments, links and services, not only how many
+        # Which VRFs, segments, links, services and sessions, not only how many
+        links = sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in self.LINK_FAULTS})
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
-                             ("routes", route_stats.get("open_losses")),
-                             ("links", sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in self.LINK_FAULTS}))):
+                             ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
+        for state in (mlag_state, segment_state, vni_state, loop_state):
+            items.update(self._graded(state))
+        items.update((json.dumps(link), 2) for link in links)
+        items.update((" ".join(row[:4]), 1) for row in silences)
+        items.update((f"{what} on {device}", 2 if severity == "CRITICAL" else 1) for (severity, what), names in stopped.items() for device in names)
+        items.update((f"{device} unreachable", 2) for device in unreachable_names)
+        items.update(self._lost_routes(route_stats))
         if unreachable_names:
             # A recovered host and a newly unreachable host can cancel
             # numerically. Track all names, including those beyond the preview.
@@ -3321,11 +3423,12 @@ class NFAAlerts:
             and not metric_changes
         )
 
+        due, told_now = self._summary_due(items)
         if self.should_send_summary_alert(
                 summary_signature,
                 include_schedule=include_schedule,
                 force_metric_change=bool(metric_changes),
-                severity_rank=summary_rank):
+                severity_rank=summary_rank, due=due):
             server_url = str(self.config.get('notifications', {}).get('server_url') or '')
             if optical_skipped:
                 optical_section = "Optical Diagnostics Analysis:\n\nSkipped by configuration"
@@ -3485,6 +3588,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 persisted = self.record_alert_delivery(
                     "network_summary", "last_summary", summary_signature
                 )
+                persisted = told_now() and persisted
                 persisted = self.set_alert_state(
                     "network_summary", "last_summary_rank", str(summary_rank)
                 ) and persisted
@@ -3614,7 +3718,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             unread = set(name.split("/")) & inventory - read
             if name not in open_pairs and unread:
                 open_pairs[name] = {"switches": sorted(name.split("/")), "severity": severity,
-                                    "cause": "not read completely in this scan", "unread": True}
+                                    "cause": "not read completely in this scan", "unread": [name]}
         names = sorted(open_pairs, key=lambda name: (
             reported.get(name) == open_pairs[name]["severity"], open_pairs[name]["severity"], name))
         state = "OK"
@@ -3648,12 +3752,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         found = {}
         for loop in stats.get("open_loops") or []:
             switches = loop["switches"]
-            # Fewer of its switches, or one more, in this scan: still the loop that was told
-            name = next((name for name in told if name not in found and set(name.split(" and ")) & set(switches)), " and ".join(switches))
+            # Fewer of its switches or VLANs, or one more, in this scan: still the loop that was told
+            within = lambda name: name.partition(" in ")[2].split(" + ")
+            name = next((name for name in told if name not in found and set(name.partition(" in ")[0].split(" and ")) & set(switches)
+                         and (set(within(name)) & set(loop["vlans"]) or len(loop["vlans"]) > 8)),
+                        " and ".join(switches) + " in " + " + ".join(loop["vlans"][:8]))
             between = " and ".join(switches[:4]) + (f" (+{len(switches) - 4} more)" if len(switches) > 4 else "")
             found[name] = {"switches": switches, "text": f"{self._names_text(loop['vlans'])}: {loop['macs']} MACs " + (
                 f"that moved between {between} are frozen as duplicates" if loop.get("frozen", 0) >= loop["macs"] else f"move between {between}")}
-        return self._open_by_name("loop", found, stats.get("loops_read"), "the VLANs of {name}")
+        return self._open_by_name("loop", found, stats.get("loops_read"), "{name}")
 
     def _open_vnis(self):
         """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""
@@ -3668,7 +3775,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         switches = {}
         for item in opened:
             switches.setdefault(item["switches"][0], []).append(item)
-        return [{"switches": [name], "unread": all(item.get("unread") for item in items), "text": self._vnis_text(name, items)}
+        return [{"switches": [name], "unread": [vni for item in items for vni in item.get("unread") or []], "text": self._vnis_text(name, items)}
                 for name, items in switches.items()], state, closed, told
 
     def _vnis_text(self, name, items):
@@ -3692,7 +3799,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 found[name] = {**found[name], "switches": sorted(switches.union(found[name]["switches"]))}
                 reported[name] = "/".join(found[name]["switches"])
             elif name in (partial or []) or switches & unread:
-                found[name] = {"switches": sorted(switches), "unread": True, "text": words.format(
+                found[name] = {"switches": sorted(switches), "unread": [name], "text": words.format(
                     name=name, switches=" / ".join(sorted(switches))) + ": not read completely in this scan"}
         listed = {name: "/".join(item["switches"]) for name, item in found.items()}
         state, told = ("CRITICAL:" + ",".join(f"{name}={names[name]}" for name in sorted(names)) if names else "OK"
@@ -3705,24 +3812,29 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if not self.config.get('alert_types', {}).get('network_alerts', True):
             return True
         pairs, state, closed, told = opened
-        severity = state.partition(":")[0]
-        # Whole in between, which could not be told yet: broken again is news
-        again = (self._alert_marker_file("_fabric", key, "rearmed").is_file()
-                 and any(not pair.get("unread") for pair in pairs))
-        items = lambda text: set(text.partition(":")[2].split(","))
-        if not again and (state == told or pairs and severity == told.partition(":")[0] and items(state) < items(told)):
+        severity, items = state.partition(":")[0], self._graded(state)
+        news, told_now = self._news("_fabric", key, items, self._graded(told), {name for pair in pairs for name in pair.get("unread") or []})
+        if not news and (pairs or state == told):
             # The same, or one of those that were told is whole again: the end is told with the last one
             return self.set_alert_state("_fabric", key, state)
         if not pairs and not (closed and self.config.get('frequency', {}).get('send_recovery', True)):
             # Its switches left the inventory, or no recovery is wanted
+            if not closed:
+                self._alert_marker_file("_fabric", key, "known").unlink(missing_ok=True)
             return self.record_state_without_delivery("_fabric", key, state)
-        if not self.should_send_alert("_fabric", key, state):
+        if not self.should_send_alert("_fabric", key, state, news=bool(news)):
             return True
         title, message = titles[severity]
         return self.send_stateful_notification(
             title, (message if not pairs else message + self._pairs_text(pairs)) + f". See the {page} page.",
-            "RECOVERED" if severity == "OK" else severity, "_fabric", key, state,
+            "RECOVERED" if severity == "OK" else severity, "_fabric", key, state, after=told_now,
         )
+
+    @staticmethod
+    def _graded(state):
+        """{name: grade} of "CRITICAL:border-01/border-02=warning,...", for _news."""
+        return {name: 1 if value == "warning" else 2 for name, _, value in (
+            item.partition("=") for item in state.partition(":")[2].split(",")) if name}
 
     def check_mlag_alerts(self):
         return self._tell_pairs("mlag", self._open_mlag_pairs(), {
@@ -3888,6 +4000,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 parts.append(f"{len(names)} {more if len(names) > 1 else one} ({self._names_text(names)})")
         return "; ".join(parts)
 
+    @staticmethod
+    def _lost_routes(stats):
+        """{"leaf-04 infra": 2} of the VRFs with a loss that is not over, 1 for a table that only shrank."""
+        losses = sorted((loss.get("kind") != "route-drop", f"{loss.get('device')} {loss.get('vrf')}") for loss in stats.get("open_losses") or [])
+        return {name: 1 + gone for gone, name in losses}
+
     def check_routes_alerts(self):
         """Fabric-wide stateful alert for lost routes / disappeared VRFs, until they are back."""
         stats = self._load_domain_summary("routes-summary.json")
@@ -3909,6 +4027,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             # Only the devices that lost routes can keep the alarm open.
             print(f"    ⚠️ Preserving route alert state: awaiting {', '.join(waiting[:5])}")
             return True
+        # Each loss is an event of its own; of a VRF that was just told it is the same fault
+        lost = self._lost_routes(stats)
+        news, told_now = self._news("_fabric", "routes", lost)
         if drops or vrf_losses:
             severity = "CRITICAL"
             title = "Route Table Anomalies"
@@ -3965,16 +4086,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
-        # Each loss is an event of its own; of a VRF that was just told it is the same fault
-        lost = sorted({f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("open_losses") or []})
-        if lost and previous[0] == severity:
-            try:
-                known = set(json.loads(self._alert_marker_file("_fabric", "routes", "named").read_text()))
-            except (OSError, ValueError, TypeError):
-                known = set()
-            if known.issuperset(lost) and self._is_back("_fabric", "routes"):
-                return True
-        if not self.should_send_alert("_fabric", "routes", state):
+        if lost and previous[0] == severity and not news:
+            return True
+        if not self.should_send_alert("_fabric", "routes", state, news=bool(news)):
             return True
         given_up = ", ".join(f"{len(names)} {what} ({self._names_text(names)})" for what, names in (
             (what, [f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("given_up") or [] if loss.get("kind") == kind])
@@ -3996,8 +4110,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             notification_severity = severity
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric", "routes", state,
-            after=lambda sent: sent and self._atomic_write_state(
-                self._alert_marker_file("_fabric", "routes", "named"), json.dumps(lost)) and counted and self._atomic_write_state(marker, json.dumps({
+            after=lambda sent: told_now(sent) and counted and self._atomic_write_state(marker, json.dumps({
                 # An open loss counts for a week
                 **{loss: at for loss, at in (told or {}).items()
                    if severity == previous[0] and time.time() - at <= 8 * 86400}, **counted})),
@@ -4057,11 +4170,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _link_text(ends):
         return " ↔ ".join(f"{host}/{port}" for host, port in ends)
 
+    def _links_of(self, stats, kind):
+        """The open links of a kind, like "leaf-01/swp1 ↔ spine-01/swp3" or "leaf-02/swp21 VLAN 102"."""
+        lacking = stats.get("vlans_lacking") or {}
+        vlans = lambda ends: lacking.get(" ".join(ends[0]), "") if kind == "vlan-missing" else ""
+        return [self._link_text(ends) + (f" VLAN{'' if vlans(ends).isdigit() else 's'} {vlans(ends)}" if vlans(ends) else "")
+                for found, ends in self._open_links(stats) if found == kind]
+
     def _open_links_text(self, stats):
         """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
         parts = []
         for kind, one, more in self.LINK_FAULTS:
-            links = [self._link_text(ends) for found, ends in self._open_links(stats) if found == kind]
+            links = self._links_of(stats, kind)
             if links:
                 parts.append(f"{len(links)} {more if len(links) > 1 else one} ({self._names_text(links)})")
         return "; ".join(parts)
@@ -4099,8 +4219,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                   f"{len(checks)} link check(s) await a reading")
             return True
         pending = int(stats.get("unverified_checks") or 0)
-        vlans = [ends for kind, ends in self._open_links(stats) if kind == "vlan-missing"]
-        critical_open = any(kind in {kind for kind, *_words in self.LINK_FAULTS} for kind, _ends in checks)
+        vlans = self._links_of(stats, "vlan-missing")
+        critical_kinds = {kind for kind, *_words in self.LINK_FAULTS}
+        critical_open = any(kind in critical_kinds for kind, _ends in checks)
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
             title = "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port"
@@ -4115,13 +4236,22 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if checks:
             state += ":" + json.dumps(checks, separators=(",", ":"))
         previous_state = self.get_alert_state("_fabric", "fabric_check")
+        graded = lambda found: {json.dumps(check): 2 if check[0] in critical_kinds else 1 for check in found}
+        try:
+            before = graded(json.loads(previous_state.split(":", 6)[6]))
+        except (IndexError, ValueError):
+            before = {}
+        news, told_now = self._news("_fabric", "fabric_check", graded(checks), before)
         if severity == "OK" and (previous_state == "UNKNOWN" or stats.get("checks_retired")):
             # A device or configured MTU rule left scope. No measurement
             # verified a repair of the old cable.
             return self.record_state_without_delivery(
                 "_fabric", "fabric_check", state
             )
-        if not self.should_send_alert("_fabric", "fabric_check", state):
+        if checks and not news and self._state_severity_rank(previous_state):
+            # The same, or some of those that were told are well again: the end is told with the last one
+            return self.set_alert_state("_fabric", "fabric_check", state)
+        if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
             return True
         message = (
             f"MTU mismatches: {mtu}; speed mismatches: {speed}; FEC "
@@ -4130,7 +4260,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             + (f"; ports without a VLAN of their configuration: {len(vlans)}" if vlans else "")
             + ". See the Fabric-Check analysis page."
         )
-        if checks:
+        if vlans and len(vlans) == len(checks):
+            message = (f"{self._names_text(vlans)}: configured, and not on the port{'s'[:len(vlans) > 1]}. " + (
+                "The hosts behind them do not reach those VLANs" if len(vlans) > 1 else "The host behind it does not reach that VLAN")
+                + ". See the Fabric-Check analysis page.")
+        elif checks:
             if pending:
                 message += f" {pending} previous mismatch(es) still await recheck."
             message += " Open checks: " + "; ".join(
@@ -4149,14 +4283,17 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             notification_severity = severity
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
-            "fabric_check", state,
+            "fabric_check", state, after=told_now,
         )
 
     def should_send_summary_alert(self, current_signature, *,
                                   include_schedule=True,
                                   force_metric_change=False,
-                                  severity_rank=None):
-        """Check if summary should be sent based on changes, metric deltas, or schedule"""
+                                  severity_rank=None, due=True):
+        """Check if summary should be sent based on changes, metric deltas, or schedule
+
+        *due*: the change is no thing that comes and goes and was told (_summary_due).
+        """
         retry_interval = self.get_frequency_seconds('retry_interval_minutes', 5)
         last_attempt = self._read_marker_time(
             "network_summary", "last_summary", "attempt"
@@ -4165,14 +4302,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return False
 
         last_signature = self.get_alert_state("network_summary", "last_summary")
-        # What was told, was gone and is there again: the summary that says it is over waits
-        if current_signature == last_signature:
-            self._is_back("network_summary", "last_summary")
-        elif not self._alert_marker_file("network_summary", "last_summary", "rearmed").is_file():
-            self._write_marker_time("network_summary", "last_summary", "rearmed")
         
         # Send if summary state changed or a change_threshold metric delta tripped
-        if current_signature != last_signature or force_metric_change:
+        if current_signature != last_signature and due or force_metric_change:
             # A changed summary waits out the same throttle as every other
             # alert unless the overall state got worse. The change is not
             # lost: the stored signature stays the delivered one.
@@ -4183,11 +4315,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 last_rank = None
             escalated = (severity_rank is None or last_rank is None
                          or severity_rank > last_rank)
-            if not escalated and (self._within(
+            if not escalated and self._within(
                     self._read_marker_time(
                         "network_summary", "last_summary", "timestamp"),
-                    self.get_frequency_seconds('min_interval_minutes', 30))
-                    or self._end_waits("network_summary", "last_summary")):
+                    self.get_frequency_seconds('min_interval_minutes', 30)):
                 return False
             return True
             
@@ -4390,72 +4521,97 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self.had_error = True
             return "unknown"
 
-    def _bgp_message_due(self, device, state):
-        """(due, after): on a new state, and when a neighbor is lost that no message of this outage named.
-
-        Which were named stands beside the state, each with when it was last seen
-        down: one that was back for an hour is news again, one that flaps is not.
-        ``after`` keeps the names once the message is out.
-        """
-        marker = self._alert_marker_file(device, "bgp_neighbors", "named")
-        lost = {"%s/%s" % key: since if isinstance(since, (int, float)) else None
-                for key, (_name, _where, since) in self._lost_neighbors(device).items()}
-        now, down = time.time(), dict.fromkeys(lost, int(time.time()))
-        changed = self.should_send_alert(device, "bgp_neighbors", state)
-        named = lambda sent: sent and self._atomic_write_state(marker, json.dumps(down))
-        if changed or state != "CRITICAL" or self.get_alert_state(device, "bgp_neighbors") != "CRITICAL":
-            return changed, named
+    def _bgp_items(self, device, state, silent=True):
+        """{name: grade} of what is wrong with the sessions, for _news: 2 for one that is down for the grace period."""
         try:
-            # One that is up now is kept a while: when it is lost, the time of that decides
-            told = {peer: at for peer, at in json.loads(marker.read_text()).items()
-                    if ((lost[peer] or 0) if peer in lost else now - 3600) - at < 3600}
-        except (OSError, ValueError, TypeError, AttributeError):
-            told = dict(down)       # an outage that a version before this one reported
-        told.update((peer, down[peer]) for peer in told if peer in down)
-        self._atomic_write_state(marker, json.dumps(told))
-        try:
-            grace = 60 * float(self.config["thresholds"]["network"]["bgp_down_minutes"])
+            grace = float(self.config["thresholds"]["network"]["bgp_down_minutes"])
         except (KeyError, TypeError, ValueError):
-            grace = 300
-        fresh = [peer for peer, since in lost.items() if peer not in told and (since is None or now - since >= grace)]
-        down.update((peer, at) for peer, at in told.items() if peer not in down)
-        return bool(fresh) and self._delivery_due(device, "bgp_neighbors", state, state), named
+            grace = 5
+        items = {}
+        for (vrf, where), neighbor in self._lost_neighbors(device).items():
+            minutes = self._minutes_down(neighbor)
+            items[f"{vrf}/{where}"] = 1 if minutes is not None and minutes < grace else 2
+        if silent:
+            items.update({f"{vrf}/{where} {family}": 1 for vrf, where, family, *_ in self._silent_neighbors(device)})
+        if state == "CRITICAL" and 2 not in items.values():
+            return dict.fromkeys(items or [""], 2)
+        return items or {"": 1}
+
+    def _bgp_message_due(self, device, state, silent=True):
+        """(due, after): when something is wrong that no message of this outage named.
+
+        One that comes and goes is told once, and one that was a warning is told once more when
+        it is critical. ``after`` keeps the names when the message is out.
+        """
+        items = self._bgp_items(device, state, silent)
+        # An outage that a version before this one reported
+        told = (items if self._state_severity_rank(self.get_alert_state(device, "bgp_neighbors"))
+                and not self._alert_marker_file(device, "bgp_neighbors", "known").is_file() else None)
+        news, told_now = self._news(device, "bgp_neighbors", items, told)
+        # What went down a moment ago is told when it lasts
+        brief = {name for name, grade in items.items() if grade == 1 and " " not in name and name} if state == "CRITICAL" else set()
+        if not news - brief:
+            return False, None
+        return self.should_send_alert(device, "bgp_neighbors", state, news=True), lambda sent: told_now(
+            sent, {name: grade for name, grade in items.items() if name not in brief})
 
     def _lost_neighbors(self, device):
         """{(VRF, port or address): (peer, where, down since)} of the sessions that are down and not shut."""
-        return self._named_neighbors(device, "down_since", lambda peer: not (
-            peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
-            in ("established", "unknown")))
+        lost = {}
+        for peer in self._sessions(device):
+            if not (peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
+                    in ("established", "unknown")):
+                vrf, where, name, place = self._session_names(peer)
+                # One row per address family
+                lost.setdefault((vrf, where), (name, place, peer.get("down_since")))
+        return lost
 
-    def _silent_neighbors(self, device, counted=True):
-        """The established sessions that bring no prefixes any more, with what they brought before;
-        without *counted* those of more than a week."""
-        return self._named_neighbors(device, "prefixes_before", lambda peer: peer.get("no_prefixes_since")
-                                     and time.time() - peer["no_prefixes_since"] > 7 * 86400 if not counted else peer.get("no_prefixes"))
+    def _sessions(self, device):
+        device_bgp = (self._bgp_current_stats or {}).get(device)
+        return [peer for peer in (device_bgp.get("neighbors") if isinstance(device_bgp, dict) else None) or [] if isinstance(peer, dict)]
 
-    def _silent_text(self, device, counted=True):
-        """Like "spine-03 (swp33s0), 103 before"."""
-        silent = [f"{name} ({where}), {before} before" if where else f"{name}, {before} before"
-                  for name, where, before in sorted(self._silent_neighbors(device, counted).values())]
+    @staticmethod
+    def _session_names(peer):
+        """(VRF, port or address, the name of the neighbor, where it is: "swp1, VRF red")"""
+        # "spine-03(swp1)" names the host, "swp1" and "192.0.2.1" do not
+        named, host, _ = str(peer.get("neighbor_name") or "").partition("(")
+        where = str(peer.get("interface") or named)
+        name = str(peer.get("peer_hostname") or (named if host else ""))
+        vrf = peer.get("vrf") or "default"
+        return vrf, where, name or where, ", ".join(([where] if name else []) + ([f"VRF {vrf}"] if vrf != "default" else []))
+
+    def _silent_neighbors(self, device, over=False):
+        """[(VRF, port or address, family, peer, where, prefixes before, since)] of the established sessions that bring
+        no prefixes any more, the newest first. With *over* those that stopped counting today, after a week."""
+        now, rows, found = time.time(), self._sessions(device), []
+        for peer in rows:
+            since = peer.get("no_prefixes_since") or 0
+            if not (7 * 86400 < now - since <= 8 * 86400 if over else peer.get("no_prefixes")):
+                continue
+            vrf, where, name, place = self._session_names(peer)
+            # Its other address families may bring theirs as before, or lost another number
+            others = any(other.get("prefixes_received") or other.get("no_prefixes") for other in rows
+                         if other is not peer and self._session_names(other)[:2] == (vrf, where))
+            family = str(peer.get("address_family") or "")
+            found.append((vrf, where, family, name, ", ".join(filter(None, (place, family if others else ""))), peer.get("prefixes_before"), since))
+        return sorted(found, key=lambda item: (-item[-1], item[:4]))
+
+    def _silent_text(self, device, over=False):
+        """Like "spine-02 (swp33s0), 103 before"."""
+        silent = list(dict.fromkeys(f"{name} ({place}), {before} before" if place else f"{name}, {before} before"
+                                    for _vrf, _where, _family, name, place, before, _since in self._silent_neighbors(device, over)))
         return "; ".join(silent[:5]) + (f"; and {len(silent) - 5} more" if len(silent) > 5 else "")
 
-    def _named_neighbors(self, device, value, wanted):
-        lost = {}
-        device_bgp = (self._bgp_current_stats or {}).get(device) or {}
-        for peer in device_bgp.get("neighbors") or []:
-            if not isinstance(peer, dict) or not wanted(peer):
-                continue
-            # "spine-03(swp1)" names the host, "swp1" and "192.0.2.1" do not
-            named, host, _ = str(peer.get("neighbor_name") or "").partition("(")
-            where = str(peer.get("interface") or named)
-            name = str(peer.get("peer_hostname") or (named if host else ""))
-            vrf = peer.get("vrf") or "default"
-            # One row per address family
-            lost.setdefault((vrf, where), (
-                name or where,
-                ", ".join(([where] if name else []) + ([f"VRF {vrf}"] if vrf != "default" else [])),
-                peer.get(value)))
-        return lost
+    def _sessions_up(self, device):
+        """How many neighbors an operator shut when all others are established, None when one is not.
+
+        What else is a warning (a queue, no prefixes) is no reason to keep an outage open.
+        """
+        rows = self._sessions(device)
+        down = [peer for peer in rows if not str(peer.get("state", "")).lower().endswith("established")]
+        if not rows or any(not peer.get("admin_down") for peer in down):
+            return None
+        return len({self._session_names(peer)[:2] for peer in down})
 
     @staticmethod
     def _minutes_down(neighbor):
@@ -4507,28 +4663,6 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if len(shared) > 3:
             parts[-1] += f" (+{len(shared) - 3} more)"
         return ", ".join(parts) + ". " if parts else ""
-
-    def _only_shut_neighbors(self, device):
-        """How many neighbors an operator shut, when nothing else is wrong.
-
-        0 as well when another neighbor has a problem, or when an older
-        snapshot cannot tell the reasons apart.
-        """
-        device_bgp = (self._load_bgp_current_stats()[0] or {}).get(device)
-        peers = device_bgp.get("neighbors") if isinstance(device_bgp, dict) else None
-        if not isinstance(peers, list) or "flap_only_warnings" not in device_bgp:
-            return 0
-        # One row per address family; the counters below count rows too.
-        shut = [(peer.get("vrf"), peer.get("interface") or peer.get("neighbor_name"))
-                for peer in peers if isinstance(peer, dict) and peer.get("admin_down")
-                and not str(peer.get("state", "")).lower().endswith("established")]
-        try:
-            down = int(device_bgp.get("down_neighbors", 0) or 0)
-            warnings = (int(device_bgp.get("warning_neighbors", 0) or 0)
-                        - int(device_bgp["flap_only_warnings"]))
-        except (TypeError, ValueError):
-            return 0
-        return len(set(shut)) if len(shut) == down == warnings else 0
 
     def _sessions_not_up(self, device, sessions):
         """The given sessions that are not established now, for a message."""
@@ -5436,6 +5570,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if issues:
                 stats["issue_signature"] = hashlib.sha256(
                     json.dumps(issues).encode()).hexdigest()
+                stats["issue_names"] = [hashlib.sha256(json.dumps(issue).encode()).hexdigest()[:16] for issue in issues]
                 stats["issue_ports"] = ", ".join(
                     f"{host}/{port}" for host, port, *_ in issues[:3])
                 if len(issues) > 3:

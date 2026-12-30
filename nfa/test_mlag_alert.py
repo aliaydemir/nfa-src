@@ -83,9 +83,11 @@ class ImmediateModeTests(MlagSite):
         for between in ((HEALTHY,), (HEALTHY, {}), (HEALTHY, {"border-02": HEALTHY["border-02"]}, HEALTHY)):
             for minutes, told in ((10, []), (61, [BROKEN])):     # within an hour it is the same fault
                 self.assertEqual([self.scan(switches, **pause) for switches in between], [[]] * len(between))
-                (self.root / "alert-states/_fabric_mlag.rearmed").write_text(str(time.time() - 60 * minutes))
+                self.age_known("_fabric", "mlag", minutes)
                 self.assertEqual(self.scan(SPLIT, **pause), told)
             self.assertEqual([self.scan(SPLIT, **pause), self.scan({}, **pause)], [[], []])
+        self.assertEqual(self.scan(HEALTHY), [])        # it was back a moment ago: its end is told in an hour
+        (self.root / "alert-states/_fabric_mlag.again").write_text(str(time.time() - 3600))
         self.assertEqual(self.scan(HEALTHY), [RECOVERED])
 
     def test_a_warning_and_then_worse(self):

@@ -64,9 +64,10 @@ class ManySwitchesTests(unittest.TestCase):
         for switch, rows in switches.items():
             down = sum(row["state"] != "established" for row in rows)
             shut = sum(row["admin_down"] for row in rows)
+            silent = sum(row.get("no_prefixes", False) for row in rows)
             stats[switch] = {"data_status": "current", "neighbors": rows, "total_neighbors": len(rows),
                              "established_neighbors": len(rows) - down, "down_neighbors": down,
-                             "critical_neighbors": down - shut, "warning_neighbors": shut, "flap_only_warnings": 0}
+                             "critical_neighbors": down - shut, "warning_neighbors": shut + silent, "flap_only_warnings": 0}
         results = self.root / "monitor-results"
         (results / "bgp_history.json").write_text(json.dumps({"current_bgp_stats": stats}))
         if watchdog is not None:
@@ -79,11 +80,21 @@ class ManySwitchesTests(unittest.TestCase):
         return sent
 
     def an_hour_later(self, named=0):
-        for marker in ("timestamp", "attempt"):
+        for marker in ("timestamp", "attempt", "again"):
             for path in (self.root / "alert-states").glob(f"*.{marker}"):
                 path.write_text(str(time.time() - 3600))
-        for path in (self.root / "alert-states").glob("*.named") if named else ():
-            path.write_text(json.dumps({peer: at - 3600 * named for peer, at in json.loads(path.read_text()).items()}))
+        for path in (self.root / "alert-states").glob("*.known") if named else ():
+            last, known = json.loads(path.read_text())
+            path.write_text(json.dumps([last - 3600 * named, {peer: [grade, at - 3600 * named] for peer, (grade, at) in known.items()}]))
+
+    def later(self, minutes):
+        """All that is kept of the messages is older by so much."""
+        for path in (self.root / "alert-states").iterdir():
+            if path.suffix in (".timestamp", ".attempt", ".again", ".rearmed"):
+                path.write_text(str(float(path.read_text()) - 60 * minutes))
+            elif path.suffix == ".known":
+                last, known = json.loads(path.read_text())
+                path.write_text(json.dumps([last - 60 * minutes, {peer: [grade, at - 60 * minutes] for peer, (grade, at) in known.items()}]))
 
     def states(self, alert="bgp_neighbors"):
         return {path.read_text() for path in (self.root / "alert-states").glob(f"leaf-*_{alert}.state")}
@@ -148,10 +159,30 @@ class ManySwitchesTests(unittest.TestCase):
         self.an_hour_later()
         self.assertEqual(lost(self.scan(leaf(6, None, 49))), ["leaf-001 lost spine-1 (swp1), down for 6 minutes; spine-3 (swp3), down for 49 minutes"])
 
+    def test_a_neighbor_that_comes_and_goes_is_told_once(self):
+        """Down for two minutes at one scan, for eight at the next, and up in between."""
+        def scan(minutes):
+            sent = self.scan({"leaf-001": session("spine-1", "swp1", minutes) + session("spine-2", "swp2")})
+            self.later(10)
+            return [title for title, *_ in sent]
+        self.assertEqual([scan(minutes) for minutes in (None, 8, None, 2, None, 12, 1, None, 7)], [[], ["BGP Neighbors Down"], *[[]] * 7])
+        # Its end is told when it has stayed away for an hour
+        self.assertEqual([scan(None) for _ in range(7)], [[]] * 5 + [["BGP Neighbors Recovered"], []])
+
+    def test_a_session_without_prefixes_keeps_no_outage_open(self):
+        """"BGP Neighbors Recovered" came when the week of the server's session was over."""
+        server = session("server-7", "swp7", no_prefixes=True, no_prefixes_since=time.time() - 7200, prefixes_received=0, prefixes_before=1)[:1]
+        self.assertEqual(self.scan({"leaf-001": server + session("spine-1", "swp1")}), [])
+        [(_title, text, *_more)] = self.scan({"leaf-001": server + session("spine-1", "swp1", 12)})
+        self.assertEqual(text, "leaf-001 lost spine-1 (swp1), down for 12 minutes. It gets no prefixes any more from server-7 (swp7), 1 before")
+        self.an_hour_later()
+        self.assertEqual([sent[:2] for sent in self.scan({"leaf-001": server + session("spine-1", "swp1")})], [
+            ("BGP Neighbors Recovered", "All BGP neighbors established. No prefixes come from server-7 (swp7), 1 before")])
+
     def test_an_outage_that_an_older_version_reported_names_nobody_twice(self):
         both, more = ({"leaf-001": session("spine-1", "swp1", 90) + session("spine-2", "swp2", down)} for down in (None, 8))
         self.assertEqual(len(self.scan(both)), 1)
-        (self.root / "alert-states/leaf-001_bgp_neighbors.named").unlink()
+        (self.root / "alert-states/leaf-001_bgp_neighbors.known").unlink()
         self.an_hour_later()
         self.assertEqual([len(self.scan(switches)) for switches in (both, both, more, more)], [0, 0, 1, 0])
 

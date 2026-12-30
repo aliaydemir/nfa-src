@@ -147,7 +147,14 @@ class LoopTests(Site):
         other = {"switches": ["leaf-07", "leaf-08", "leaf-09"], "vlans": [f"VLAN {number}" for number in range(101, 151)], "macs": 1500}
         ((_severity, _title, text),) = self.scan(other, read=("leaf-07", "leaf-08", "leaf-09"), inventory=(*PAIR, "leaf-07", "leaf-08", "leaf-09"))
         self.assertEqual(text, "Possible loop in VLAN 101, VLAN 102, VLAN 103 (+47 more): 1500 MACs move between leaf-07 and leaf-08 and leaf-09; "
-                               "the VLANs of leaf-05 and leaf-06: not read completely in this scan. See the Duplicates page.")
+                               "leaf-05 and leaf-06 in VLAN 100: not read completely in this scan. See the Duplicates page.")
+
+    def test_another_loop_of_one_of_its_switches(self):
+        """The cable was moved to another switch, and now it turns there in another VLAN."""
+        three = ["leaf-05", "leaf-06", "leaf-07"]
+        self.scan(self.LOOP, read=three, inventory=three)
+        ((_severity, _title, text),) = self.scan({**self.LOOP, "switches": three[1:], "vlans": ["VLAN 900"]}, read=three, inventory=three)
+        self.assertEqual(text, "Possible loop in VLAN 900: 30 MACs move between leaf-06 and leaf-07. See the Duplicates page.")
 
     def test_fewer_of_its_switches_in_a_scan_are_the_same_loop(self):
         four = ["leaf-05", "leaf-06", "leaf-07", "leaf-08"]

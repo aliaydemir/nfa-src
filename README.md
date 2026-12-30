@@ -189,9 +189,11 @@ is now in the group `www-data`, and a shell that was open before is not.
 
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
 - **sessions without prefixes**: an established session that brings no prefix any more, though
-  it did before, is a warning once a second scan sees it. A route filter that takes everything
+  it did before, is a warning once two scans in a row see it. A route filter that takes everything
   looks like that: the session stays up and the way is gone. It ends when prefixes come
-  again; after a week that is how it is. A session that never brought any is none
+  again; after a week that is how it is. A session that never brought any is none. Neither is
+  one with a server or a firewall while another one of the same AS brings prefixes: of the
+  nodes of a cluster those announce a service that run it, of two firewalls the active one
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **isolated VNIs**: an L2 VNI for which a switch has no remote VTEP, though other
   switches carry it, is critical when it is still so after five minutes, as a rule in
@@ -328,8 +330,11 @@ is now in the group `www-data`, and a shell that was open before is not.
   configuration gives it is critical: the link is up, and the host behind it
   reaches nobody. Both sides come from the switch in the same second,
   `/etc/network/interfaces` and `bridge vlan show`, for bridge ports, bonds and
-  VXLAN interfaces that are up and have no 802.1X; it counts when a second scan
-  sees it. Drivers that do not disclose their active FEC
+  VXLAN interfaces that are up and have no 802.1X; it counts when two scans in a
+  row see it. In a file that somebody writes by hand, a port counts that has an
+  `iface` stanza of its own: what a range or a glob makes of the others is not
+  judged, and of a file with a template (`%for`) nothing. Drivers that do not
+  disclose their active FEC
   ("Not-reported") are skipped instead of fabricating mismatches. A check
   that compared no link shows N/A on its card instead of a clean zero. An
   informational fabric-wide MTU distribution table makes outliers obvious.
@@ -2415,13 +2420,14 @@ complete runtime or bare-metal backup.
 - **Not included:** monitoring/config history, the Inventory of **Provision** (MAC addresses, serial numbers, DHCP on or off), DHCP leases and full DHCP configuration, the ZTP script and serial mapping, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Before it restores**, the page says what the backup would replace and asks: the
   files, the number of devices in the backup and on this server, an SSH key, the
-  settings that get another value, and an API key of Ask-AI that would go. The
+  settings that get another value, an API key of Ask-AI that would go, and a design of
+  the Inventory that would be put in use because this server has none of its kind. The
   configuration as it was stays on the server as `nfa-before-restore-DATE.tar.gz`, with
   the SSH key and readable for the NFA account only: in its home directory, in a container
   in `/home/nfa/nfa/config`, which is on the volume. The last three stay. To go back,
   fetch the file (`scp`, `docker cp`) and restore it. A file that was damaged is in it as
-  `unreadable/NAME` and is not restored, and a file or a design that was not there before
-  stays; the page names them. When no copy can be written, nothing is changed until you
+  `unreadable/NAME` and is not restored, and a file, a design or an SSH key that was not
+  there before stays; the page names them. When no copy can be written, nothing is changed until you
   say that it may go without one.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron. The page names the settings that have another value now, first of all Cable Check, which opens pages without a password.
 - **AI keys on restore:** a bundle carries the Ask-AI provider and endpoint but never a key. When the restored provider or endpoint is not the one this server's key was saved for, the key is cleared instead of being sent to the restored endpoint, and the page says so; enter the key for that endpoint in the AI settings.
@@ -4104,7 +4110,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)
-- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, the MACs of a VLAN begin to move between two switches (a possible loop) or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics and BER only none or some counts, because on a large fabric a few ports are always near a limit: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out at once. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
+- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, a BGP session brings no prefixes any more, the MACs of a VLAN begin to move between two switches (a possible loop), a port lacks a VLAN of its configuration or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics and BER only none or some counts, because on a large fabric a few ports are always near a limit: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out at once. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
 - **open issues in the summary**: up to 15 lines, the critical ones first. Of these, what the last summary did not say stands above the rest.
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **a few symbol errors**: a port with new PHY symbol errors has a warning on the Link Error page for that scan. When that is all, it sends no message in any mode and is no issue in the summary, which counts it in the BER block (`Warnings: 3 (2 for symbol errors alone)`). From 1,000 in ten minutes on they are critical and are told.
@@ -4115,7 +4121,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **state tracking**: prevents duplicate alerts, tracks recovery
 - **many switches at once**: the same alert on more than five switches in one scan is one message, and so is its end: `🔥 BGP down on 128 switches`, `All of them lost spine-03. leaf-001, leaf-002, leaf-003 ... and 125 more`. Up to five switches get a message each. A message about BGP neighbors names them: `leaf-007 lost spine-03 (swp33s0), down for 12 minutes`.
 - **one more BGP neighbor**: a neighbor that is lost while its switch already has the alert sends another message, with all that are lost now, the newest first, at most one per minimum repeat interval. One that was back for an hour is told again.
-- **what comes and goes**: a BGP neighbor, a link of Fabric Check, a VNI, a segment, an MLAG pair, the routes of a VRF, a part of the hardware, a service or a switch that is wrong again within an hour, before its end was told, is the same fault. It sends no second message, and its end is told when it has lasted for the minimum repeat interval (30 minutes). The summary does the same. Of several VNIs, segments, pairs or VRFs that were told, those that are well again are no message; the last one is.
+- **what comes and goes**: a BGP neighbor, a link of Fabric Check, a VNI, a segment, an MLAG pair, the routes of a VRF, a part of the hardware, a service or a switch that is wrong again within an hour is the same fault. It sends no second message, and from then on its end is told when it has stayed away for an hour. When its end was told before it came back, its return is told once more. The summary does the same. What nobody was told of is told at once, whatever else is open or comes and goes. Of several VNIs, segments, pairs, links or VRFs that were told, those that are well again are no message of the immediate mode; the last one is.
 - **when Slack does not take the messages**: Slack takes about one message per second. NFA waits when Slack asks for a pause, but a scan loses at most about a minute on Slack, also when Slack cannot be reached. Messages that are left go out with the next scans. In the default summary mode the summary goes out first.
 - **links**: a message about a device has two buttons, **View Details** (its device page, for admins) and **Show on Map**; every other message has **View Dashboard**. They lead to `server_url` in `notifications.yaml`, in Setup the **Server URL**. Without one, or with an address such as `localhost` that leads each reader to their own computer, the messages have no buttons
 - **a value at its limit**: a warning or critical temperature, memory usage, disk or PSU efficiency ends 3 °C or 3 % inside its limit, a CPU load a tenth of the limit inside it, on the Hardware page and in the alerts. Such a value passes its limit both ways all day; each time would be a message. Until it ends, the dot beside the value says `still near its limit`. When you change a limit, the next scan goes by the new one alone.
@@ -4544,8 +4550,9 @@ Inventory never writes `dhcpd.conf`. A second DNS server, an option or a rule th
 you added there by hand stops a save in the **DHCP Server** tab, not here. Here it
 is a subnet or a range that cannot be read, or a file that `dhcpd.conf` includes and
 the web server may not read. Every range and every `host` of these files counts as
-taken. A switch that has a `host` there already is not saved: dhcpd would go by that
-one, so remove it from `dhcpd.conf` first.
+taken. A switch that has a `host` there already, above the line that includes
+`dhcpd.hosts`, is not saved: dhcpd goes by the first one, so remove it from
+`dhcpd.conf` first.
 
 The case of a serial number does not matter, neither in the ZTP mapping nor when
 Base Config, Upgrade or a deployment checks that a switch is the one in Inventory.

@@ -6,10 +6,14 @@ day, and never said that it was over. The summary, which is what NFA is installe
 five issues: on a network with five old ones it went out because a VRF had lost its routes, or a
 switch had gone dark, and did not say so. "Hardware: 1 devices with critical issues" was a switch
 whose FRR had stopped.
+
+What was told is known by name, for as long as it is there and an hour more. What is not known is
+news, whatever else is open or comes and goes.
 """
 
 import contextlib
 import io
+import itertools
 import json
 import sys
 import tempfile
@@ -56,12 +60,12 @@ class Site(unittest.TestCase):
             (self.root / f"monitor-results/hardware-data/{name}_hardware.txt").write_text(services.sample(**(stopped or {}).get(name, {})))
         checker = check_alerts.NFAAlerts(self.root)
         checker.run_manifest, checker.get_inventory_devices = None, lambda: list(LEAVES)
-        before = len(self.sent)
+        before, clock = len(self.sent), itertools.count()       # it does not stand still during a scan
         checker.send_notification = lambda title, message, severity, device, alert_type="": (self.sent.append(
             (minute, severity, message.partition("Open Issues:\n")[2].splitlines() if "Total Devices" in message else message)) or True)
-        with mock.patch("time.time", lambda: now), contextlib.redirect_stdout(io.StringIO()):
-            if mode == "immediate":
-                self.assertTrue(checker.check_vni_alerts())
+        with mock.patch("time.time", lambda: now + next(clock) / 1000), contextlib.redirect_stdout(io.StringIO()):
+            if mode in ("immediate", "fabric"):
+                self.assertTrue(checker.check_vni_alerts() if mode == "immediate" else checker.check_fabric_check_alerts())
             else:
                 checker.run_manifest = {"pipeline_complete": True, "skipped": ["optical"], "analyses": ["routes", "fabric-check"]}
                 zero = lambda name: defaultdict(int, total=2, **(stats or {}).get(name, {}))
@@ -84,21 +88,24 @@ class ComesAndGoesTests(Site):
                 self.scan(0, mode=mode)
                 for scan in range(1, 145):
                     self.scan(10 * scan, isolated("leaf-03") if scan % 2 else None, mode)
-                for minute in (1450, 1460, 1470):
+                for minute in range(1450, 1510, 10):
                     self.scan(minute, mode=mode)
                 told = [(minute, severity) for minute, severity, _text in self.sent if minute]
-                # Last seen in the scan of 1430: its end is told when it has lasted half an hour
-                self.assertEqual(told, [(10, first), (1460, last)])
+                # Last seen in the scan of 1430: its end is told when it has stayed away for an hour
+                self.assertEqual(told, [(10, first), (1490, last)])
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
     def test_what_comes_back_after_an_hour_is_told_again(self):
         self.scan(0, mode="immediate")
         self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in (
-            (10, ["leaf-03"]), (20, []), (30, ["leaf-03"]), (50, []), (70, []), (80, ["leaf-03"]))], [1, 0, 0, 0, 1, 1])
+            (10, ["leaf-03"]), (20, []), (30, ["leaf-03"]), (50, []), (80, []), (90, []))], [1, 0, 0, 0, 0, 1])
+        # Its end was told, so its return is news. It may come and go: that is the last word until it stays away
+        self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in (
+            (100, ["leaf-03"]), (110, []), (140, ["leaf-03"]), (150, []), (180, ["leaf-03"]), (190, []))], [1, 0, 0, 0, 0, 0])
         # Another switch is another fault, at once
         self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in (
-            (90, []), (100, ["leaf-05"]))], [0, 1])
+            (200, ["leaf-05"]), (230, []), (240, []))], [1, 0, 1])
 
     def test_a_fault_of_an_hour_ends_at_once(self):
         for mode, last in (("immediate", "RECOVERED"), ("summary", "INFO")):
@@ -108,6 +115,67 @@ class ComesAndGoesTests(Site):
                 self.assertEqual([severity for _minute, severity, _text in self.scan(70, mode=mode)], [last])
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
+
+    def test_what_comes_and_goes_beside_an_old_issue_is_told(self):
+        """The summary that said it was over waited for the next time, and so did the one that would have named it."""
+        old, lost = SummarySaysWhatIsNewTests.LINK, SummarySaysWhatIsNewTests.LOST
+        for every, begin, more, line in ((2, 10, {"reports": {**old, **lost}}, "[CRITICAL] Routes: 1 VRF without its BGP routes (leaf-04 infra)"),
+                                         (3, 20, {"unreachable": ["leaf-07"]}, "[CRITICAL] Assets: 1 devices unreachable (leaf-07)"),
+                                         (3, 10, {"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_names": ["leaf-02 swp7"]}}},
+                                          "[CRITICAL] 🔗 LLDP Topology: 1 failed connections")):
+            with self.subTest(line):
+                self.sent.clear()
+                self.scan(0, old)
+                for minute in range(10, 1450, 10):
+                    self.scan(minute, **{"reports": old, **(more if minute >= begin and not (minute - begin) % (10 * every) else {})})
+                self.assertEqual([lines[0] for _minute, _severity, lines in self.sent[1:]], [line])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_one_that_stays_and_one_that_comes_and_goes(self):
+        for mode in ("immediate", "summary"):
+            with self.subTest(mode):
+                self.sent.clear()
+                self.scan(0, mode=mode)
+                for scan in range(1, 145):
+                    self.scan(10 * scan, isolated(*["leaf-03", "leaf-05"][:2 - scan % 2]), mode)
+                self.assertEqual([severity for minute, severity, _text in self.sent if minute], ["CRITICAL"] * 2)
+                # The one that comes and goes stays away. The summary says so after an hour, the other one is still there
+                self.sent.clear()
+                for minute in range(1450, 1530, 10):
+                    self.scan(minute, isolated("leaf-03"), mode)
+                self.assertEqual([minute for minute, *_ in self.sent], [1500] * (mode == "summary"))
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_two_that_come_and_go_by_turns(self):
+        turns = (["leaf-03", "leaf-05"], [], ["leaf-03"], [], ["leaf-05"], [])
+        for mode, most in (("immediate", 2), ("summary", 6)):       # 48 and 71
+            self.sent.clear()
+            for scan in range(145):
+                self.scan(10 * scan, isolated(*turns[scan % 6]), mode)
+            self.assertLessEqual(len(self.sent), most, mode)
+            for path in (self.root / "alert-states").iterdir():
+                path.unlink()
+
+    def test_what_was_there_for_long_and_comes_back_is_told(self):
+        """Hours between two looks are no hour in which it was away."""
+        for mode in ("immediate", "summary"):
+            with self.subTest(mode):
+                self.scan(0, mode=mode)
+                self.assertEqual([len(self.scan(minute, isolated(*names), mode)) for minute, names in (
+                    (10, ["leaf-03", "leaf-05"]), (500, ["leaf-03", "leaf-05"]), (1000, ["leaf-05"]), (1070, ["leaf-03", "leaf-05"]))],
+                    [1, 0, int(mode == "summary"), 1])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_scheduled_summary_does_not_wait_for_it(self):
+        self.scan(0, isolated("leaf-03"))
+        checker = check_alerts.NFAAlerts(self.root)
+        checker.due_summary_slot, checker.due_weekly_slot = lambda: "2026-12-31 09:00", lambda: None
+        with mock.patch("time.time", lambda: self.start + 3600):
+            self.assertEqual([checker.should_send_summary_alert("other", due=due, include_schedule=schedule) for due in (True, False) for schedule in (True, False)],
+                             [True, True, True, False])
 
     def test_one_of_two_that_is_well_again_is_no_alarm(self):
         self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in (

@@ -19,6 +19,8 @@ import check_alerts
 def _checker(tmp):
     checker = object.__new__(check_alerts.NFAAlerts)
     checker.monitor_results = Path(tmp)
+    checker.state_dir = Path(tmp) / "alert-states"
+    checker.state_dir.mkdir(exist_ok=True)
     checker.had_error = False
     checker.config = {"frequency": {"send_recovery": True}}
     return checker

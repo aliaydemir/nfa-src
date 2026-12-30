@@ -1137,6 +1137,7 @@
         let currentVxlanIntMapping = {};  // VRF -> VXLAN interface VLAN mapping
         let currentVxlanIntUnsure = [];  // VRFs whose VLAN depends on which group-level vxlan_int mapping applies to the device
         let currentGroupVrrIp = false;  // Whether a group file sets vrr_ip, for this device or others
+        let currentInherited = {};  // VLANs, ports and bonds that the device has from its groups: {variable: {names, text, file, sure}}
         let ansibleDir = '';
         let vlanProfiles = {};  // Global VLAN profiles
         let vlanProfilesRevision = null;  // sha256 of vlan_profiles.yaml as get-device read it
@@ -1411,9 +1412,12 @@
             
             // Load device config and leaked subnets in parallel
             try {
-                const [deviceResponse, leakResponse] = await Promise.all([
+                const [deviceResponse, leakResponse, inherited] = await Promise.all([
                     fetch(`/fabric-api.sh?action=get-device&hostname=${encodeURIComponent(hostname)}`),
-                    fetch('/fabric-api.sh?action=get-all-leaked-subnets')
+                    fetch('/fabric-api.sh?action=get-all-leaked-subnets'),
+                    // Only shown: the page opens without it as well
+                    fetch(`/fabric-api.sh?action=get-inherited&hostname=${encodeURIComponent(hostname)}`)
+                        .then(response => response.json()).then(answer => answer.inherited || {}).catch(() => ({}))
                 ]);
                 
                 const data = await deviceResponse.json();
@@ -1437,6 +1441,7 @@
                     currentVxlanIntMapping = data.vxlan_int_mapping || {};  // Save for DHCP relay
                     currentVxlanIntUnsure = Array.isArray(data.vxlan_int_unsure) ? data.vxlan_int_unsure : [];
                     currentGroupVrrIp = !!data.group_vrr_ip;
+                    currentInherited = inherited;
                     renderDeviceDashboard(data);
                     return true;
                 } else {
@@ -1527,6 +1532,29 @@
             return { ip: null, error: `no ${suffix ? 'IPv6 ' : ''}address matches this host - check mlag / evpn_mh / vrr_ip against ip${suffix} / even_ip${suffix} / odd_ip${suffix}` };
         }
 
+        // A variable that the device has from its groups and not from its own file
+        function inheritedNames(key) {
+            if (!currentInherited[key]) return '';
+            const { names, text, file, sure } = currentInherited[key];
+            const shown = names.slice(0, 80).map(name => `<span class="badge badge-gray">${escapeHtml(name)}</span>`).join('') +
+                (names.length > 80 ? `<span>and ${names.length - 80} more</span>` : '');
+            return `
+                    <div class="section-content">
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px;">${shown || `<code>${escapeHtml(text)}</code>`}</div>
+                        <div style="color: #888; font-size: 13px; padding-top: 10px;">${sure ? 'From' : 'Perhaps from'} <code>${escapeHtml(file)}</code>, like the other devices of that group. Change it there, in the Fabric Editor.</div>
+                    </div>
+                `;
+        }
+
+        function inheritedSections(...keys) {
+            const titles = { vlan_templates: 'VLAN Profiles', interfaces: 'Interfaces', bonds: 'Bonds / LAG' };
+            return keys.filter(key => currentInherited[key]).map(key => `
+                <div class="dashboard-section">
+                    <div class="section-header">${titles[key]} (${currentInherited[key].names.length || '?'})</div>
+                    ${inheritedNames(key)}
+                </div>`).join('');
+        }
+
         // Render device dashboard
         function renderDeviceDashboard(data) {
             const config = data.config;
@@ -1554,7 +1582,7 @@
                         <p>This device (${escapeHtml(selectedDevice)}) does not have a host_vars configuration file.</p>
                         <p style="font-size: 12px; color: #666;">Group: ${escapeHtml(deviceInfo.group || 'Unknown')} | IP: ${escapeHtml(deviceInfo.ip || 'N/A')}</p>
                     </div>
-                `;
+                ` + inheritedSections('vlan_templates', 'interfaces', 'bonds');
                 return;
             }
             
@@ -1797,7 +1825,7 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/>
                             </svg>
-                            VLAN Profiles (${config.vlan_templates?.length || 0})
+                            VLAN Profiles (${config.vlan_templates?.length || currentInherited.vlan_templates?.names.length || 0})
                         </div>
                         <div style="display: flex; gap: 6px;">
                             <button class="btn-add-small btn-assign" onclick="openAssignVlanModal()">
@@ -1835,7 +1863,7 @@
                     </div>
                 `;
             } else {
-                html += `
+                html += inheritedNames('vlan_templates') || `
                     <div class="section-content">
                         <div style="color: #888; padding: 10px 0;">No VLANs assigned to this device</div>
                     </div>
@@ -2333,6 +2361,8 @@
                 }
             }
             
+            html += inheritedSections('interfaces', 'bonds');
+
             // Bonds Section (after interfaces)
             if (config.bonds && Object.keys(config.bonds).length > 0) {
                 const bonds = Object.entries(config.bonds);
@@ -3438,7 +3468,7 @@
             const listContainer = document.getElementById('edit-vlan-list');
             
             // Only show VLANs assigned to current device
-            const deviceVlans = currentDeviceConfig?.vlan_templates || [];
+            const deviceVlans = currentDeviceConfig?.vlan_templates || currentInherited.vlan_templates?.names || [];
             
             if (deviceVlans.length === 0) {
                 listContainer.innerHTML = `

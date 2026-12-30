@@ -2974,6 +2974,40 @@ except Exception as e:
 PYTHON
 }
 
+# What a device has from its groups and not in its own file: VLANs, ports and
+# bonds. Without it the page called such a device one without VLANs.
+get_inherited() {
+    export DEVICE_HOSTNAME="$1"
+    python3 << PYTHON
+$NFA_JSON_EXCEPTHOOK_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
+$NFA_VLAN_CHECK_DEF
+import json
+import os
+import re
+
+inventory = os.path.join(os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible')), 'inventory')
+hostname = os.environ.get('DEVICE_HOSTNAME', '')
+if not re.match(r'^[A-Za-z0-9_.-]+$', hostname):
+    print(json.dumps({'success': False, 'error': 'Invalid hostname'}))
+    raise SystemExit(0)
+own = set()
+for path in _ansible_entity_files(os.path.join(inventory, 'host_vars'), hostname):
+    try:
+        own.update(_load_inventory_yaml(path) or ())
+    except Exception:
+        pass  # get-device names a file that does not parse
+found = {}
+for key, (value, path, sure) in _inherited_vars(inventory, hostname).items():
+    if key in ('vlan_templates', 'interfaces', 'bonds') and key not in own and value:
+        # A list, a mapping, or an expression that Ansible computes
+        names = [str(name) for name in value] if hasattr(value, '__iter__') and not isinstance(value, str) else []
+        found[key] = {'names': names, 'text': '' if names else str(value), 'file': path, 'sure': sure}
+print(json.dumps({'success': True, 'inherited': found}))
+PYTHON
+}
+
 # Get VLAN profiles
 get_vlan_profiles() {
     local vlan_file="$ANSIBLE_DIR/inventory/group_vars/all/vlan_profiles.yaml"
@@ -8429,6 +8463,9 @@ case "$ACTION" in
         ;;
     "get-device")
         get_device "$HOSTNAME"
+        ;;
+    "get-inherited")
+        get_inherited "$HOSTNAME"
         ;;
     "get-vlan-profiles")
         get_vlan_profiles

@@ -362,3 +362,36 @@ test('deleting a VLAN profile escapes its name and the port profile name', async
     assert.doesNotMatch(output(p), /<img/);
     assert.deepEqual(p.posts()[0].body, { profile_name: NAME });
 });
+
+// ---- What a device has from its groups -----------------------------------------
+
+const FROM = (names, file, overrides = {}) => ({ names, text: '', file: 'group_vars/' + file, sure: true, ...overrides });
+const section = (html, title) => text(html.split('<div class="dashboard-section">').find(part => part.includes(title)) || '');
+
+test('VLANs, ports and bonds of a group are shown with their file', async () => {
+    const inherited = { vlan_templates: FROM(['VLAN_A', NAME], 'dc1/vlans.yaml'), interfaces: FROM(['swp1', 'swp2'], 'dc1/ports.yaml'),
+        bonds: FROM(['bond1'], 'leafs.yml', { sure: false }) };
+    const p = await open(reply({ vrr_ip: 'even' }), { 'get-inherited': { success: true, inherited } });
+    assert.doesNotMatch(content(p), /No VLANs assigned to this device|<img/);
+    assert.match(section(content(p), 'VLAN Profiles ('), /VLAN Profiles \(2\).*VLAN_A.*From group_vars\/dc1\/vlans\.yaml, like the other devices of that group\. Change it there, in the Fabric Editor\./);
+    assert.match(section(content(p), 'Interfaces ('), /^Interfaces \(2\) swp1swp2 From group_vars\/dc1\/ports\.yaml/);
+    assert.match(section(content(p), 'Bonds / LAG ('), /^Bonds \/ LAG \(1\) bond1 Perhaps from group_vars\/leafs\.yml/);
+    // Edit lists them too: a change of a profile reaches the devices of the group
+    p.context.openEditVlanModal();
+    assert.match(p.element('edit-vlan-list').innerHTML, /data-vlan="VLAN_A" onclick="editVlan/);
+    // Without a file of its own the device has nothing else to show
+    const bare = await open(reply({}), { 'get-inherited': { success: true, inherited } });
+    assert.match(text(content(bare)), /does not have a host_vars configuration file.*VLAN Profiles \(2\).*Interfaces \(2\).*Bonds \/ LAG \(1\)/);
+});
+
+test('a long list, an expression and no answer', async () => {
+    const many = Array.from({ length: 100 }, (_, i) => 'V' + i);
+    let p = await open(reply({ vrr_ip: 'even' }), { 'get-inherited': { success: true, inherited: { vlan_templates: FROM(many, 'all/vlans.yaml'),
+        bonds: FROM([], 'all/bonds.yaml', { text: '{{ <b> }}' }) } } });
+    assert.match(section(content(p), 'VLAN Profiles ('), /\(100\).*V79and 20 more/);
+    assert.match(content(p), /Bonds \/ LAG \(\?\)[\s\S]*<code>\{\{ &lt;b&gt; \}\}<\/code>/);
+    for (const answer of [{ success: false, error: 'x' }, null]) {
+        p = await open(reply({ vrr_ip: 'even' }), { 'get-inherited': answer });
+        assert.match(content(p), /VLAN Profiles \(0\)[\s\S]*No VLANs assigned to this device/);
+    }
+});

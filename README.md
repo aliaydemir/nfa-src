@@ -4945,7 +4945,9 @@ VLANs, VRFs and ports in `group_vars` count for every device of the group. NFA r
 groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of Ansible: a
 child group over its parent, then `ansible_group_priority`, then the last by name. Without
 such an INI file it does not know which devices a group has. An edit that they may not be
-able to use is saved then, and the answer says it.
+able to use is saved then, and the answer says it. The page of a device in Fabric Config
+names the file that its VLANs, ports and bonds come from when that is one of a group; they
+are changed in that file, in Fabric Editor.
 
 Comments, anchors and merge keys (`<<`) stay in the files. A port that is written as
 another one (`*server`) is written out when it is edited alone.

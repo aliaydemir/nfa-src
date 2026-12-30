@@ -9,10 +9,12 @@ inventory, whatever group it is in.
 """
 
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -49,6 +51,7 @@ PORTS = "sw_port_profiles:\n  ACCESS_WEB: {sw_port_mode: access, access_vlan: 10
 _body, _case = functions._heredoc_body, cases._heredoc_body
 CREATE_VRF, CREATE_VRFS, ASSIGN_VRFS = _body("create_vrf() {"), _body("create_vrf_bulk() {"), _body("assign_vrfs() {")
 ASSIGN_VLANS, UNASSIGN_VLAN, UPDATE_VLAN = _body("assign_vlans() {"), _body("unassign_vlan() {"), _body("update_vlan() {")
+INHERITED = _body("get_inherited() {")
 UPDATE_PORT, CREATE_BOND, SAVE_RELAY = cases.UPDATE_INTERFACE_BODY, _case("    create-bond)"), _case('    "save-dhcp-relay")')
 
 
@@ -166,6 +169,33 @@ class GroupsTest(unittest.TestCase):
         refused = self.ask(UNASSIGN_VLAN, device="dc1-leaf01", vlan="WEB")
         self.assertIn("VLAN 101 would no longer exist on this device but is still used by 1 access port(s): swp1", refused["error"])
         self.assertIs(self.ask(UNASSIGN_VLAN, device="dc1-leaf01", vlan="SPARE")["success"], True)
+
+    def test_the_page_of_a_device_names_what_a_group_gives_it(self):
+        """It said "No VLANs assigned to this device" for a leaf with the VLANs of its group."""
+        def shown(device):
+            with mock.patch.dict(os.environ, DEVICE_HOSTNAME=device):
+                answer = self.ask(INHERITED)
+            self.assertIs(answer["success"], True, answer)
+            return answer["inherited"]
+        vlans = {"names": ["WEB", "SPARE"], "text": "", "file": "group_vars/dc1/vlans.yaml", "sure": True}
+        ports = {"names": ["swp1", "swp2"], "text": "", "file": "group_vars/dc1/ports.yaml", "sure": True}
+        self.assertEqual(shown("dc1-leaf01"), {"vlan_templates": vlans, "interfaces": ports, "bonds": dict(ports, names=["bond1"])})
+        self.assertEqual(shown("dc2-leaf01"), {})
+        # Its own list goes before that of the group, an empty one as well, in whatever file it is
+        self.put("host_vars/dc1-leaf01.yaml", "vlan_templates: [BACKUP]\nbonds: {}\n")
+        self.assertEqual(shown("dc1-leaf01"), {"interfaces": ports})
+        self.put("host_vars/dc1-leaf02.yaml", "vrr_ip: [\n")
+        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "interfaces", "bonds"})
+        (self.inventory / "host_vars/dc1-leaf02.yaml").unlink()
+        self.put("host_vars/dc1-leaf02/ports.yml", "interfaces: {swp9: {}}\n")
+        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "bonds"})
+        self.put("group_vars/dc1/vlans.yaml", "vlan_templates: \"{{ dc1_vlans }}\"\n")
+        self.assertEqual(shown("dc1-leaf02")["vlan_templates"], dict(vlans, names=[], text="{{ dc1_vlans }}"))
+        # Without an INI inventory nobody knows the groups of a device
+        (self.inventory / "inventory.ini").unlink()
+        self.assertEqual({entry["sure"] for entry in shown("dc2-leaf01").values()}, {False})
+        with mock.patch.dict(os.environ, DEVICE_HOSTNAME="../x"):
+            self.assertIs(self.ask(INHERITED)["success"], False)
 
     def test_which_group_wins(self):
         """As Ansible: a child over its parent, a higher ansible_group_priority over the last by name, the device over all."""

@@ -3530,9 +3530,15 @@
             document.getElementById('edit-vlan-profile-name').value = profileName;
             document.getElementById('edit-vlan-original-name').value = profileName;
             showVlanDevices(profileName);
+            // The form edits one VLAN. A profile that holds several has no single
+            // VLAN ID, and update-vlan only renames such a profile: nothing of
+            // its first VLAN is offered for editing, as on the VLAN Report page.
+            const nameOnly = !/^\d+$/.test(String(vp.vlan_id));
             document.getElementById('edit-vlan-id').value = vp.vlan_id || '';
-            document.getElementById('edit-vlan-description').value = vp.description || '';
-            document.getElementById('edit-vlan-l2vni').value = vp.l2vni || '';
+            document.getElementById('edit-vlan-description').value = (!nameOnly && vp.description) || '';
+            document.getElementById('edit-vlan-l2vni').value = (!nameOnly && vp.l2vni) || '';
+            document.getElementById('edit-vlan-description').disabled = nameOnly;
+            document.getElementById('edit-vlan-l2vni').disabled = nameOnly;
             
             // get-device flattens the profile; the keys it leaves out (vrr_vmac,
             // the IPv6 SVI keys) are read from the raw VLAN entry it ships alongside
@@ -3544,7 +3550,7 @@
             // VLAN that has none, so whether there is an SVI is read from the raw
             // VLAN entry, as on the VLAN Report page
             const firstRawVlan = (rawVlanIds.length > 0 && vp.vlans[rawVlanIds[0]]) || {};
-            const hasSvi = !!(firstRawVlan.vrf || vp.vrr_vip || vp.even_ip || vp.odd_ip || vp.ip || hiddenV6Keys.length > 0);
+            const hasSvi = !nameOnly && !!(firstRawVlan.vrf || vp.vrr_vip || vp.even_ip || vp.odd_ip || vp.ip || hiddenV6Keys.length > 0);
             document.getElementById('edit-vlan-svi-enabled').checked = hasSvi;
 
             // Every open starts from an empty SVI form: a field this VLAN has no
@@ -3595,9 +3601,11 @@
             // The form has no IPv6 fields: such an SVI is shown as present but not editable
             const sviLocked = hiddenV6Keys.length > 0;
             const sviLockedHint = document.getElementById('edit-svi-locked-hint');
-            document.getElementById('edit-vlan-svi-enabled').disabled = sviLocked;
-            sviLockedHint.style.display = sviLocked ? 'block' : 'none';
-            sviLockedHint.textContent = sviLocked
+            document.getElementById('edit-vlan-svi-enabled').disabled = sviLocked || nameOnly;
+            sviLockedHint.style.display = (sviLocked || nameOnly) ? 'block' : 'none';
+            sviLockedHint.textContent = nameOnly
+                ? `This profile holds ${rawVlanIds.length} VLANs (${vp.vlan_id}). Only the profile name can be changed here; edit its VLANs in inventory/group_vars/all/vlan_profiles.yaml.`
+                : sviLocked
                 ? `This VLAN has IPv6 SVI settings (${hiddenV6Keys.join(', ')}) that this form cannot edit. Its SVI, VRF and VRR settings are kept as they are; only the profile name, description and L2VNI can be changed here.`
                 : '';
             if (sviLocked) {
@@ -3607,7 +3615,7 @@
             // Check if subnet is already leaked and pre-populate
             // The target list of the VLAN opened before is not this VLAN's list
             editVlanLeakTargetsVrf = null;
-            const subnetForLeak = ipToNetwork(vp.vrr_vip || vp.ip);
+            const subnetForLeak = nameOnly ? null : ipToNetwork(vp.vrr_vip || vp.ip);
             if (subnetForLeak && leakedSubnets[subnetForLeak]) {
                 const leakInfo = leakedSubnets[subnetForLeak];
                 // Remember the initial leak so saveVlanEdit can remove it when
@@ -3899,8 +3907,8 @@
                 .map(l => `Subnet ${l.subnet} is still in prefix-list ${l.route_map} (leaked to ${l.targets.join(', ')}).`).join(' ');
             const leakNote = document.getElementById('delete-vlan-leak-note');
             leakNote.style.display = leaks.length ? 'block' : 'none';
-            // Edit shows the first VLAN of a profile only: the entries of a
-            // profile with several VLANs cannot all be removed there
+            // Edit only renames a profile with several VLANs: their entries
+            // cannot be removed there
             const severalVlans = Object.keys((vlanProfiles[profileName] || {}).vlans || {}).length > 1;
             leakNote.textContent = leaks.length
                 ? leaks.map(l => `Subnet ${l.subnet} of this VLAN is leaked to ${l.targets.join(', ')} (prefix-list ${l.route_map}).`).join(' ') +

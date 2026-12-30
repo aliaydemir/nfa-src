@@ -215,16 +215,38 @@ test('edit: an IPv6-only SVI without a vrf key stays shown as present and locked
     assert.equal(p.posts('update-vlan')[0].svi_enabled, true);
 });
 
-test('edit: an L2 profile of several VLANs opens with SVI off as well', async () => {
-    const range = { vlan_id: '700-701', vlan_count: 2, description: 'range', vrf: 'default', l2vni: 100701,
+test('edit: of a profile with several VLANs only the name can be changed, and a rename leaves its leaks alone', async () => {
+    const l2 = { vlan_id: '700-701', vlan_count: 2, description: 'range', vrf: 'default', l2vni: 100701,
         vrr_enabled: false, vrr_vip: null, even_ip: null, odd_ip: null, ip: null,
         vlans: { 700: { description: 'range', l2vni: 100700 }, 701: { description: 'range', l2vni: 100701 } } };
-    const p = editDialog({ RANGE: range });
-    await p.run('editVlan("RANGE")');
-    assert.equal(p.element('edit-vlan-svi-enabled').checked, false);
+    const l3 = { vlan_id: '710-711', vlan_count: 2, description: 'first', vrf: 'blue', l2vni: 100711,
+        vrr_enabled: false, vrr_vip: null, even_ip: null, odd_ip: null, ip: '198.51.100.1/24',
+        vlans: { 710: { description: 'first', l2vni: 100710, vrf: 'blue', ip: '198.51.100.1/24' }, 711: { description: 'second', l2vni: 100711 } } };
+    const p = editDialog({ L2: l2, L3: l3, ONE: flat(612, GW_VLAN, false) });
+    p.seed({ leakedSubnets: { '198.51.100.0/24': { route_map: 'RM_BLUE', target_vrfs: ['default'] } } });
+    const fields = ['edit-vlan-description', 'edit-vlan-l2vni', 'edit-vlan-svi-enabled'];
+    for (const [name, ids] of [['L2', '700-701'], ['L3', '710-711']]) {
+        await p.run(`editVlan("${name}")`);
+        for (const id of fields) assert.equal(p.element(id).disabled, true, id);
+        assert.equal(p.element('edit-vlan-description').value, '');
+        assert.equal(p.element('edit-vlan-l2vni').value, '');
+        assert.equal(p.element('edit-vlan-svi-enabled').checked, false);
+        assert.equal(p.element('edit-svi-fields').classList.contains('visible'), false);
+        assert.equal(p.element('edit-svi-locked-hint').style.display, 'block');
+        assert.match(p.element('edit-svi-locked-hint').textContent, new RegExp(`holds 2 VLANs \\(${ids}\\)\\. Only the profile name`));
+    }
+    p.element('edit-vlan-profile-name').value = 'RENAMED';
     await p.run('saveVlanEdit()');
-    assert.equal(p.posts('update-vlan')[0].svi_enabled, false);
-    assert.equal('vrf' in p.posts('update-vlan')[0], false);
+    const [posted] = p.posts('update-vlan');
+    assert.equal(posted.profile_name, 'RENAMED');
+    assert.ok(Number.isNaN(posted.vlan_id) || posted.vlan_id === null);
+    assert.equal(posted.svi_enabled, false);
+    assert.equal('vrf' in posted, false);
+    assert.deepEqual(p.posts('remove-subnet-leak'), []);
+    // The next VLAN opens with all of its fields again
+    await p.run('editVlan("ONE")');
+    for (const id of fields) assert.equal(p.element(id).disabled, false, id);
+    assert.equal(p.element('edit-svi-locked-hint').style.display, 'none');
 });
 
 // ---- Edit VLAN: nothing of the VLAN opened before ---------------------------

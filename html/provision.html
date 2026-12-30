@@ -5388,6 +5388,7 @@ async function loadZTPScript() {
 // True unless the server said there is no collector key at all.
 let sshKeyMayExist = true;
 const SSH_KEY_REPLACE_WARNING = 'This REPLACES the current collector key: NFA loses access to every device that trusts it until the new key is distributed.';
+const keptKeyNote = reply => reply.kept?.length ? ` The key that was there stays in ~/.ssh as ${reply.kept.join(' and ')}.` : '';
 
 async function loadSSHKey() {
     showSSHKeyState(await apiCall('get-ssh-key'));
@@ -5424,8 +5425,9 @@ function generateSSHKey() {
         showToast('Generating SSH key...', 'info');
         const data = await apiCall('generate-ssh-key', { replace: sshKeyMayExist });
         if (data.success) {
+            sshKeyMayExist = true;
             document.getElementById('ztpSSHKey').value = data.public_key || '';
-            document.getElementById('sshKeyStatus').innerHTML = `<span style="color:#4caf50;">New key generated!</span> ${data.key_type || ''} (${data.key_file || ''})`;
+            document.getElementById('sshKeyStatus').innerHTML = `<span style="color:#4caf50;">New key generated!</span> ${data.key_type || ''} (${data.key_file || ''}).${escHtml(keptKeyNote(data))}`;
             noteZtpKey();
             showToast('SSH key generated. Apply to ZTP script with "Apply to Script".', 'success');
         } else {
@@ -5477,7 +5479,7 @@ async function importSSHKey() {
             document.getElementById('importKeyText').value = '';
             toggleImportKey();
             loadSSHKey();
-            showToast('SSH key imported successfully', 'success');
+            showToast('SSH key imported successfully.' + keptKeyNote(data), 'success');
         } else {
             if (data.code === 'key_exists') sshKeyMayExist = true;
             document.getElementById('importKeyMsg').innerHTML = `<span style="color:#f44336;">${escHtml(data.error || 'Failed')}</span>`;

@@ -118,10 +118,22 @@ class RestoreKeepsSshKeysTests(unittest.TestCase):
                 answer = self.restore()
                 self.assertTrue(answer["success"])
                 # The account of NFA is often that of a person: the other key may open other doors.
-                aside = ["id_rsa.before-restore", "id_rsa.before-restore.pub"] if kind == "rsa" else []
+                aside = [f"{name}.before-restore", f"{name}.before-restore.pub"]
                 self.assertEqual(answer["set_aside"], aside)
                 self.assert_new_key_is_in(*aside)
-                self.assertEqual([(self.ssh / copy).read_bytes() for copy in aside], list(old) if aside else [])
+                self.assertEqual([(self.ssh / copy).read_bytes() for copy in aside], list(old))
+                # The key of the backup is there now: nothing is lost when it is restored once more.
+                self.assertEqual(self.restore()["set_aside"], [])
+                for copy in aside:
+                    (self.ssh / copy).unlink()
+
+    def test_keys_of_both_types_are_kept(self):
+        self.ssh.mkdir(mode=0o700)
+        old = {name: make_key(self.ssh, name, kind) for name, kind in (("id_ed25519", "ed25519"), ("id_rsa", "rsa"))}
+        aside = [f"{name}.before-restore{half}" for name in old for half in ("", ".pub")]
+        self.assertEqual(self.restore()["set_aside"], aside)
+        self.assert_new_key_is_in(*aside)
+        self.assertEqual([(self.ssh / copy).read_bytes() for copy in aside], [half for pair in old.values() for half in pair])
 
     def test_a_pair_set_aside_is_never_replaced(self):
         self.ssh.mkdir(mode=0o700)

@@ -2263,7 +2263,9 @@ it does not regenerate the key. Already-trusting devices skip key copying.
 NFA out of every device that trusts the current one until the new key is
 distributed. They ask first whenever a key exists, also when it could not be
 read (the badge then says `unknown` or `unreadable`, not `none`), and the
-server refuses an unconfirmed replacement.
+server refuses an unconfirmed replacement. The keys that were in `~/.ssh` of the
+NFA account, `id_ed25519` and `id_rsa`, stay there as `id_ed25519.before-new-key`
+and `id_rsa.before-new-key`; SSH does not use them under these names.
 **Retry failed devices** targets only failures from the last distribution.
 Save inventory edits first and refresh the device list when the inventory changes.
 The **Assets → SSH Setup** window also offers device selection before sending
@@ -2321,7 +2323,7 @@ complete runtime or bare-metal backup.
   a device elsewhere than the P2P cabling in use is stored and not put in use, and the
   restore names the device. A backup of designs only is restored as well. A restore on a
   release before 0.1.4 skips these entries.
-- **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. A restore with a key replaces the key pair in `~/.ssh` of the NFA account; a pair of the other type there (`id_rsa` or `id_ed25519`) is set aside as `id_rsa.before-restore` or `id_ed25519.before-restore`, so that SSH uses the restored one. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
+- **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. A restore with a key replaces the key pair in `~/.ssh` of the NFA account; another pair there, of either type, is set aside as `id_ed25519.before-restore` or `id_rsa.before-restore`, so that SSH uses the restored one. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Not included:** monitoring/config history, DHCP leases and full DHCP configuration, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron.
 - **AI keys on restore:** a bundle carries the Ask-AI provider and endpoint but never a key. When the restored provider or endpoint is not the one this server's key was saved for, the key is cleared instead of being sent to the restored endpoint, and the page says so; enter the key for that endpoint in the AI settings.

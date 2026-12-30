@@ -14,7 +14,7 @@ function harness(keyReplies) {
         if (!elements.has(id)) elements.set(id, { value: '', textContent: '', className: '', style: {}, focus() {} });
         return elements.get(id);
     };
-    const posts = [], statuses = new Map(), replies = [];
+    const posts = [], statuses = new Map(), replies = [], clock = { now: 1e12, step: 1000 };
     const context = {
         document: { getElementById: element },
         setStatus: (id, message, kind) => statuses.set(id, { message, kind }),
@@ -22,6 +22,8 @@ function harness(keyReplies) {
         window: { confirm: () => true },
         keyExists: false,
         genArmed: false,
+        genArmedAt: 0,
+        Date: { now: () => clock.now += clock.step },
         fetch: async (url, options = {}) => {
             if (url.includes('get-ssh-key')) {
                 const next = keyReplies.shift();
@@ -38,7 +40,7 @@ function harness(keyReplies) {
     vm.createContext(context);
     vm.runInContext(page.slice(start, end), context);
     return {
-        context, posts, element,
+        context, posts, element, clock,
         queue: data => replies.push(data),
         badge: () => element('key-state').textContent,
         button: () => element('gen-btn').textContent,
@@ -58,6 +60,20 @@ test('a key read that failed is shown as unknown and Generate asks before replac
 
     await h.context.generateKey();
     assert.deepEqual(h.posts.map(post => post.body), [{ replace: true }]);
+});
+
+test('the second half of a double click replaces no key', async () => {
+    const h = harness([{ success: true, public_key: 'ssh-ed25519 AAAA old' }, { success: true, public_key: 'ssh-ed25519 AAAA new' }]);
+    await h.context.loadSSHKeyInfo();
+    h.clock.step = 120;
+    await h.context.generateKey();
+    await h.context.generateKey();
+    assert.deepEqual([h.posts.length, h.button()], [0, 'Confirm replace']);
+    h.clock.step = 1000;
+    h.queue({ success: true, kept: ['id_ed25519.before-new-key', 'id_rsa.before-new-key'] });
+    await h.context.generateKey();
+    assert.equal(h.posts.length, 1);
+    assert.match(h.message(), /stays in ~\/\.ssh as id_ed25519\.before-new-key and id_rsa\.before-new-key\.$/);
 });
 
 test('an answer without success is unknown, not "none"', async () => {
@@ -105,4 +121,22 @@ test('importing over an existing key says so to the server', async () => {
     await h.context.importKey();
     assert.equal(h.posts.length, 1);
     assert.equal(h.posts[0].body.replace, true);
+    // Beside the buttons: the panel with the text field closes
+    assert.match(h.message(), /^Key imported/);
+});
+
+test('Provision asks before it replaces the key that it has just made', async () => {
+    const provision = fs.readFileSync(new URL('../html/provision.html', import.meta.url), 'utf8');
+    const start = provision.indexOf('function generateSSHKey()'), asked = [], sent = [], fields = {};
+    const context = vm.createContext({
+        sshKeyMayExist: false, SSH_KEY_REPLACE_WARNING: 'locks NFA out', showToast() {}, noteZtpKey() {}, keptKeyNote: () => '', escHtml: text => text,
+        document: { getElementById: id => fields[id] ||= {} },
+        showConfirmModal: (title, question, run) => { asked.push(question); return run(); },
+        apiCall: async (action, body) => { sent.push(body); return { success: true, public_key: 'ssh-ed25519 AAAA' }; },
+    });
+    vm.runInContext(provision.slice(start, provision.indexOf('function copySSHKey()', start)), context);
+    for (let i = 0; i < 2; i++) { context.generateSSHKey(); await new Promise(resolve => setImmediate(resolve)); }
+    // The second one was refused: "Confirm the replacement to continue", and nothing to confirm
+    assert.deepEqual(sent.map(body => body.replace), [false, true]);
+    assert.match(asked[1], /locks NFA out/);
 });

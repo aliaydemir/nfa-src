@@ -2788,37 +2788,38 @@ def _append_opposite_key_retirements(
         )
 
 
-def _set_retired_keys_aside(entries, *, ssh_dir, user):
-    """Keep the pair that this restore retires as id_rsa.before-restore.
+def _set_lost_keys_aside(entries, *, ssh_dir, user):
+    """Keep each pair that this restore replaces or retires, as id_rsa.before-restore.
 
     On a native server the account of NFA is often that of a person, whose key
     may open other doors. SSH does not try it under that name. Nothing is
     replaced: a pair set aside earlier stays, and the next one gets a number.
     """
-    retired = {
-        entry["name"].endswith(".pub"): entry for entry in entries
-        if entry["kind"] == "key-remove" and entry["snapshot"]["present"]
-    }
-    if not retired:
-        return []
-    base = os.path.join(ssh_dir, next(iter(retired.values()))["name"].removesuffix(".pub"))
-    for number in range(1, 100):
-        kept = f"{base}.before-restore" + (f"-{number}" if number > 1 else "")
-        there = {public: _snapshot_file(kept + ".pub" * public, reader=user) for public in (False, True)}
-        if not any(copy["present"] for copy in there.values()):
-            break
-        if all(there[public].get("content") == entry["snapshot"]["content"] for public, entry in retired.items()):
-            return []       # this very pair, set aside by an earlier restore
-    else:
-        raise BackupImportError(f"Too many key pairs beside {base}")
     made = []
     try:
-        for public, entry in retired.items():
-            path = kept + ".pub" * public
-            made.append(path)
-            _install_bytes_as_collector(
-                entry["snapshot"]["content"], path,
-                *_canonical_service_metadata(entry["kind"], entry["name"], user), user=user)
+        for name in ("id_ed25519", "id_rsa"):
+            pair = {entry["name"].endswith(".pub"): entry for entry in entries if entry["name"] in (name, name + ".pub")}
+            there = {public: entry["snapshot"]["content"] for public, entry in pair.items() if entry["snapshot"]["present"]}
+            lost = {public for public in there if pair[public]["kind"] == "key-remove" or pair[public]["content"] != there[public]}
+            # A backup with only the public half leaves the key alone, and so does one that has the same key.
+            if False not in pair or not lost or False in there and False not in lost:
+                continue
+            for number in range(1, 100):
+                kept = os.path.join(ssh_dir, f"{name}.before-restore" + (f"-{number}" if number > 1 else ""))
+                beside = {public: _snapshot_file(kept + ".pub" * public, reader=user) for public in (False, True)}
+                if not any(copy["present"] for copy in beside.values()):
+                    break
+                if all(beside[public].get("content") == content for public, content in there.items()):
+                    there = {}      # this very pair, set aside by an earlier restore
+                    break
+            else:
+                raise BackupImportError(f"Too many key pairs beside {name}")
+            for public, content in there.items():
+                path = kept + ".pub" * public
+                made.append(path)
+                _install_bytes_as_collector(
+                    content, path,
+                    *_canonical_service_metadata("key-public" if public else "key-private", name, user), user=user)
     except Exception:
         _drop_copies(made, user)
         raise
@@ -3023,7 +3024,7 @@ def restore_bundle(
     try:
         if has_keys:
             _as_collector(nfa_user, ["mkdir", "-p", ssh_dir])
-            set_aside = _set_retired_keys_aside(entries, ssh_dir=ssh_dir, user=nfa_user)
+            set_aside = _set_lost_keys_aside(entries, ssh_dir=ssh_dir, user=nfa_user)
         for entry in entries:
             if entry["kind"] == "key-remove":
                 continue

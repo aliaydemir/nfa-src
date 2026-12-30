@@ -9645,8 +9645,55 @@ def _cleanup_collector_key_paths(paths):
         pass
 
 
+def _keep_replaced_key_pairs(pairs):
+    """Keep replaced pairs as id_rsa.before-new-key. Returns the names of the private files.
+
+    On a native server the account of NFA is often that of a person, whose key may
+    open other doors, and the old key is the way back into every switch. SSH does not
+    try it under that name. Nothing is replaced: the next pair gets a number, and one
+    that is there already is not kept twice.
+    """
+    script = r'''
+set -u
+umask 077
+while [ "$#" -ge 2 ]; do
+    backup=$1 path=$2
+    shift 2
+    [ -e "$backup" ] || [ -e "$backup.pub" ] || { rm -f -- "$backup" "$backup.pub"; continue; }
+    number=1 kept="$path.before-new-key"
+    while [ -e "$kept" ] || [ -L "$kept" ] || [ -e "$kept.pub" ] || [ -L "$kept.pub" ]; do
+        if cmp -s -- "$backup" "$kept"; then
+            rm -f -- "$backup" "$backup.pub"
+            continue 2
+        fi
+        number=$((number + 1))
+        kept="$path.before-new-key-$number"
+    done
+    if cmp -s -- "$backup" "$path"; then
+        rm -f -- "$backup" "$backup.pub"
+        continue
+    fi
+    for end in "" .pub; do
+        [ ! -e "$backup$end" ] || mv -- "$backup$end" "$kept$end" || exit 1
+    done
+    printf '%s\n' "${kept##*/}"
+done
+'''
+    arguments = [item for pair in pairs for item in pair]
+    try:
+        return _as_collector(['/bin/bash', '-c', script, 'nfa-key-keep', *arguments],
+                             timeout=20).stdout.split()
+    except RuntimeError as exc:
+        # The new key works. The old one is still there, under a hidden name.
+        print(f'Could not rename the replaced SSH key: {exc}', file=sys.stderr)
+        return []
+
+
 def _install_collector_key_pair(private_key, public_key, key_name, ssh_dir=None):
-    """Activate one collector pair, retiring the other algorithm with rollback."""
+    """Activate one collector pair, retiring the other algorithm with rollback.
+
+    Returns the public key and the names under which the replaced keys are kept.
+    """
     if key_name not in ('id_ed25519', 'id_rsa'):
         raise RuntimeError('Unsupported collector key target')
     if _public_key_identity(public_key) != _public_key_identity(
@@ -9804,11 +9851,8 @@ exit "$rollback_failed"
                     or _public_key_identity(installed_public) != _public_key_identity(public_key)):
                 raise RuntimeError('Installed SSH key pair failed verification')
 
-            _cleanup_collector_key_paths((
-                backup_private, backup_public,
-                backup_other_private, backup_other_public,
-            ))
-            return installed_public
+            return installed_public, _keep_replaced_key_pairs((
+                (backup_private, private_path), (backup_other_private, other_private_path)))
         except Exception:
             if activated:
                 try:
@@ -9920,14 +9964,14 @@ def action_generate_ssh_key():
         if _public_key_identity(generated_public) != _public_key_identity(derived):
             raise RuntimeError('Generated SSH key pair failed validation')
         public_key = derived + f' {NFA_USER}@provision\n'
-        installed_public = _install_collector_key_pair(
+        installed_public, kept = _install_collector_key_pair(
             private_key, public_key, key_name,
         )
         pub_path = os.path.join(
             os.path.expanduser(f'~{NFA_USER}'), '.ssh', key_name + '.pub'
         )
         result_json({"success": True, "public_key": installed_public,
-                     "key_type": key_type, "key_file": pub_path})
+                     "key_type": key_type, "key_file": pub_path, "kept": kept})
     except Exception as e:
         error_json(str(e))
 
@@ -9945,6 +9989,8 @@ def action_import_ssh_key():
     private_key = data.get('private_key', '')
     if not isinstance(private_key, str):
         error_json("Invalid private key")
+    # ssh-keygen refuses a key file with the line ends of Windows.
+    private_key = private_key.replace('\r\n', '\n')
     if not private_key.endswith('\n'):
         private_key += '\n'
 
@@ -9956,14 +10002,14 @@ def action_import_ssh_key():
 
     try:
         public_key = derived + f' {NFA_USER}@imported\n'
-        installed_public = _install_collector_key_pair(
+        installed_public, kept = _install_collector_key_pair(
             private_key, public_key, key_name,
         )
         pub_path = os.path.join(
             os.path.expanduser(f'~{NFA_USER}'), '.ssh', key_name + '.pub'
         )
         result_json({"success": True, "public_key": installed_public,
-                     "key_type": key_type, "key_file": pub_path})
+                     "key_type": key_type, "key_file": pub_path, "kept": kept})
     except Exception as e:
         error_json(str(e))
 

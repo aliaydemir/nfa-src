@@ -264,3 +264,30 @@ test('duplicated or incomplete verify results cannot claim all selected devices 
     assert.match(h.message, /Some selected devices still need/);
     assert.deepEqual(h.done.at(-1), ['keys', false]);
 });
+
+test('every visit of the step reads the list, and the results of a distribution stay with the same one', async () => {
+    assert.ok(page.includes("    if (key === 'keys') recheckKeyDevices();\n"));
+    const h = harness(); await h.context.recheckKeyDevices(); await new Promise(done => setImmediate(done));
+    assert.equal(h.visible().length, 3);
+    h.select(inventory[0].ip); h.password('temporary');
+    h.queue(distributionReply([inventory[0].ip], [inventory[0].ip])); await h.distribute();
+    h.password('temporary');
+    for (const answer of [undefined, reply({ success: false, error: 'busy' }, 503)]) {
+        if (answer) h.queue(answer);
+        await h.context.recheckKeyDevices();
+        assert.equal(h.requests.at(-1).payload.action, 'list-key-devices');
+        assert.deepEqual([h.element('key-retry-btn').style.display, h.element('key-pw').value, h.selected()], ['inline-flex', 'temporary', [inventory[0].ip]]);
+    }
+    // A switch added in another tab: "Select all" left it out
+    const more = { success: true, devices: [...inventory, { ip: '192.0.2.14', hostname: 'leaf-04', username: 'cumulus' }] };
+    h.queue(reply(more)); h.queue(reply(more));
+    await h.context.recheckKeyDevices(); await new Promise(done => setImmediate(done));
+    h.all();
+    assert.equal(h.selected().length, 4);
+    // Not in the middle of a distribution: its results would go
+    let answer; h.queue(new Promise(resolve => { answer = resolve; })); h.password('temporary');
+    const running = h.distribute(), before = h.requests.length;
+    await h.context.recheckKeyDevices();
+    answer(distributionReply(h.selected())); await running;
+    assert.equal(h.requests.length, before);
+});

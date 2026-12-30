@@ -819,6 +819,7 @@ let purgeCountdownTimer = null;
 let keyInfoLoaded = false;   // SSH key panel loaded once
 let keyExists = false;       // a collector key currently exists
 let genArmed = false;        // two-click guard before replacing an existing key
+let genArmedAt = 0;
 let keyRetryIps = [];        // IPs that failed the last distribution (drives "Retry failed devices")
 let keyDevices = [];
 let keySelectedIps = new Set();
@@ -1008,8 +1009,8 @@ function goStep(i) {
     // Lazy-load file editors the first time their step is shown.
     if (FILES[key] && !FILES[key].loaded) loadFile(key, false);
     if (key === 'aliases' && !aliasesLoaded) loadAliases(false);
+    if (key === 'keys') recheckKeyDevices();
     if (key === 'keys' && !keyInfoLoaded) { keyInfoLoaded = true; loadSSHKeyInfo(); }
-    if (key === 'keys') loadKeyDevices();
     if (key === 'ansible' && !ansibleLoaded) { ansibleLoaded = true; loadAnsible(); }
     // Re-attach to the current/most-recent run whenever the step is re-entered
     // and nothing is actively polling (mirrors the Update step), so a replaced
@@ -1713,6 +1714,29 @@ function clearKeyResults() {
     document.getElementById('key-results-body').replaceChildren();
 }
 
+async function readKeyDevices() {
+    const response = await fetch('/setup-api.sh', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'list-key-devices' })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.success || !Array.isArray(data.devices)) throw new Error(data.error || 'Could not load devices.yaml.');
+    if (data.devices.some(device => !device || typeof device.ip !== 'string' || !device.ip)) throw new Error('The inventory response contains an invalid device.');
+    return Array.from(new Map(data.devices.map(device => [device.ip, device])).values())
+        .sort((a, b) => String(a.hostname || a.ip).localeCompare(String(b.hostname || b.ip)));
+}
+
+// At every visit of the step. With another list the results of a distribution and
+// "Retry failed devices" go; with the same one they stay.
+async function recheckKeyDevices() {
+    if (keyRequestBusy || keyDevicesLoading) return;
+    if (keyDevices.length) {
+        const same = await readKeyDevices().then(devices => JSON.stringify(devices) === JSON.stringify(keyDevices), () => true);
+        if (same || keyRequestBusy || keyDevicesLoading) return;
+    }
+    loadKeyDevices();
+}
+
 async function loadKeyDevices() {
     if (keyRequestBusy || keyDevicesLoading) { keyDevicesRefreshPending = true; return; }
     keyDevicesRefreshPending = false;
@@ -1725,15 +1749,7 @@ async function loadKeyDevices() {
     markDone('keys', false);
     renderKeyDevices();
     try {
-        const response = await fetch('/setup-api.sh', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'list-key-devices' })
-        });
-        const data = await response.json();
-        if (!response.ok || !data.success || !Array.isArray(data.devices)) throw new Error(data.error || 'Could not load devices.yaml.');
-        if (data.devices.some(device => !device || typeof device.ip !== 'string' || !device.ip)) throw new Error('The inventory response contains an invalid device.');
-        keyDevices = Array.from(new Map(data.devices.map(device => [device.ip, device])).values());
-        keyDevices.sort((a, b) => String(a.hostname || a.ip).localeCompare(String(b.hostname || b.ip)));
+        keyDevices = await readKeyDevices();
         setStatus('key-device-status', keyDevices.length ? 'Select devices to verify or distribute the collector key.' : 'No active devices found in saved devices.yaml.', 'info');
     } catch (error) {
         setStatus('key-device-status', 'Inventory load failed: ' + error.message, 'err');
@@ -1799,22 +1815,28 @@ function fallbackCopyKey(text) {
     ta.remove();
 }
 
+function keptKeyNote(reply) {
+    return reply.kept?.length ? ' The key that was there stays in ~/.ssh as ' + reply.kept.join(' and ') + '.' : '';
+}
+
 async function generateKey() {
     const btn = document.getElementById('gen-btn');
     if (keyExists && !genArmed) {
-        genArmed = true;
+        genArmed = true; genArmedAt = Date.now();
         btn.textContent = 'Confirm replace';
         setStatus('key-progress', 'A key already exists or could not be checked. Generating a new one REPLACES it \u2014 devices trusting the old key must be re-distributed. Click "Confirm replace" to proceed.', 'err');
         setTimeout(() => { genArmed = false; btn.textContent = 'Generate'; }, 5000);
         return;
     }
+    // The second half of a double click confirms nothing.
+    if (genArmed && Date.now() - genArmedAt < 500) return;
     const replace = keyExists;
     genArmed = false; btn.textContent = 'Generate';
     setStatus('key-progress', 'Generating key\u2026', 'info');
     try {
         const r = await fetch('/provision-api.sh?action=generate-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replace }) });
         const d = await r.json().catch(() => ({}));
-        if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'New key generated \u2014 distribute it to the devices below.', 'ok'); }
+        if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'New key generated \u2014 distribute it to the devices below.' + keptKeyNote(d), 'ok'); }
         else {
             // The server found a key this page did not know about.
             if (d.code === 'key_exists') keyExists = true;
@@ -1836,7 +1858,11 @@ async function importKey() {
     try {
         const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key, replace: keyExists }) });
         const d = await r.json().catch(() => ({}));
-        if (d.success) { setStatus('key-import-msg', 'Key imported \u2713', 'ok'); document.getElementById('key-import-text').value = ''; toggleImport(); loadSSHKeyInfo(); }
+        if (d.success) {
+            // Not in the panel, which closes now.
+            setStatus('key-import-msg', '', 'info'); setStatus('key-progress', 'Key imported \u2713' + keptKeyNote(d), 'ok');
+            document.getElementById('key-import-text').value = ''; toggleImport(); loadSSHKeyInfo();
+        }
         else {
             if (d.code === 'key_exists') keyExists = true;
             setStatus('key-import-msg', d.error || 'Import failed', 'err');
@@ -1856,7 +1882,7 @@ function uploadKey(input) {
         try {
             const r = await fetch('/provision-api.sh?action=import-ssh-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ private_key: key, replace: keyExists }) });
             const d = await r.json().catch(() => ({}));
-            if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'Key uploaded & installed \u2713 \u2014 now Verify (or Distribute for new devices).', 'ok'); }
+            if (d.success) { await loadSSHKeyInfo(); setStatus('key-progress', 'Key uploaded & installed \u2713 \u2014 now Verify (or Distribute for new devices).' + keptKeyNote(d), 'ok'); }
             else {
                 if (d.code === 'key_exists') keyExists = true;
                 setStatus('key-progress', d.error || 'Import failed', 'err');

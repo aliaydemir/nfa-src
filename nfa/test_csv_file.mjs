@@ -17,7 +17,11 @@ function file(language, csv) {
 
 test('commas stay where numbers have a decimal point', () => {
     const csv = 'Device,Rx (dBm)\r\n"leaf, 01",1.5\r\n';
-    for (const language of ['en-US', 'en-GB', 'ja-JP', 'ar-EG', undefined]) assert.equal(file(language, csv), csv);
+    for (const language of ['en-US', 'en-GB', 'ja-JP', 'ar-EG', undefined]) {
+        assert.equal(file(language, csv), csv);
+        // Rack units are a day in June for every Excel; a port, a date and a range of three digits are none
+        assert.equal(file(language, 'R1,6-7,"1-8",swp1-2,2026-12-29,100-200,5.11.3\n'), 'R1,6-7\u00a0,1-8\u00a0,swp1-2,2026-12-29,100-200,5.11.3\n');
+    }
 });
 
 test('a language with a decimal comma gets semicolons and its own numbers', () => {

@@ -5,7 +5,7 @@
  * line in column A. There it also reads 3.30 as a date, 1.234 as a thousand,
  * and the release 5.11.3 as a day in 2003. So a browser whose language writes
  * 1,1 gets semicolons and decimal commas. The mark at the start tells Excel
- * that the text is UTF-8.
+ * that the text is UTF-8. Rack units, 6-7, are a day in June in every language.
  *
  * A name that a switch or a server chose can begin like a formula. It gets the
  * apostrophe with which Excel keeps a text a text; a number with a sign does not.
@@ -20,10 +20,13 @@
         var value = /^"[^]*"$/.test(text) ? text.slice(1, -1).replace(/""/g, '"') : text;
         if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(value)) return value.replace(/,/g, '').replace('.', ',');
         if (/^-?\d+\.\d+(e[-+]?\d+)?%?$/i.test(value)) return value.replace('.', ',');
-        // A no-break space keeps a release (5.11.3) or rack units (6-7) a text
-        if (/^\d{1,2}(\.\d{1,2}\.\d{1,4}|-\d{1,2})$/.test(value)) return value + '\u00a0';
-        return text === value && /;/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+        // A no-break space keeps a release (5.11.3) a text
+        if (/^\d{1,2}\.\d{1,2}\.\d{1,4}$/.test(value)) return value + '\u00a0';
+        return text === value && /;/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : units(text);
     }
+
+    // and rack units (6-7)
+    function units(text) { return text.replace(/^"?(\d{1,2}-\d{1,2})"?$/, '$1\u00a0'); }
 
     function noFormula(text) {
         // Harmless: "-40 °C", "-2.20 (L4)", "+3/−1 lines — + interface swp1", dashes
@@ -39,7 +42,7 @@
 
     root.nfaCSV = function (csv) {
         var comma = (1.1).toLocaleString(root.navigator.language).indexOf(',') > 0;
-        csv = comma ? cells(csv, ';', field) : cells(csv, ',', String);
+        csv = comma ? cells(csv, ';', field) : cells(csv, ',', units);
         return new root.Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
     };
 })(window);

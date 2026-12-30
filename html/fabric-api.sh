@@ -11950,6 +11950,19 @@ except Exception as e:
     print(json.dumps({'success': False, 'error': str(e), 'trace': traceback.format_exc()}))
 PYTHON
         ;;
+    get-device-reports)
+        # What the reports of the last scan say about one switch, for the Findings of the Details page
+        if [[ -x /usr/local/bin/nfa-config ]]; then
+            eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
+        fi
+        _device=$(python3 -c 'import os, urllib.parse as u; print(u.parse_qs(os.environ.get("QUERY_STRING", "")[:4096]).get("device", [""])[0])')
+        if [[ ! "$_device" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$ ]]; then
+            echo '{"success": false, "error": "Invalid device name format"}'
+        else
+            python3 "$NFA_DIR/device_reports.py" "${WEB_ROOT:-/var/www/html}" "$NFA_DIR" "$_device" ||
+                echo '{"success": false, "error": "The reports could not be read"}'
+        fi
+        ;;
     get-device-data)
         # Get all monitoring data for a specific device
         # Parse the query inside the quoted Python block.  Interpolating a

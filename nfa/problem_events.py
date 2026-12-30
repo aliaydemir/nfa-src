@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Faults that a page shows and the Timeline did not: when each began and when it ended.
+
+A broken MLAG pair, a cable in the wrong port, a port that the switch itself has shut,
+optics at their limits and packets that a port discards. Each stood on its own page as it is
+now; since when, no page could say. This runs when the analyses of a scan are done and
+reads what they have written. What is open is kept by open_problems, one file for each kind.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import analysis_events
+import lldp_report
+import open_problems
+from collection_freshness import read_asset_snapshot
+
+
+def _load(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        return document if isinstance(document, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _by_switch(rows, kind, judge):
+    """The samples of open_problems from rows with a device and a port; ``judge`` gives
+    (severity, text) for a fault, True for a good port and None for one without a reading."""
+    samples = {}
+    for device, port, row in rows:
+        found, good, _complete, unread = samples.setdefault(device, ({}, set(), {kind}, set()))
+        verdict, part = judge(port, row), f"{kind} {port}"
+        if verdict is True:
+            good.add(part)
+        elif verdict:
+            found[part] = verdict
+        else:
+            unread.add(part)
+    return samples
+
+
+def mlag_pairs(results, _lldp):
+    summary = _load(results / "summary/evpn-mh-summary.json")
+    samples = {}
+    for host in summary.get("mlag_read") or ():
+        pair = next((pair for pair in summary.get("mlag_open") or () if host in pair["switches"]), None)
+        samples[host] = ({"mlag pair": (pair["severity"], f"{' / '.join(pair['switches'])}: {pair['cause']}")} if pair else {},
+                         {"mlag pair"}, set(), set())
+    return samples, summary.get("generated_at")
+
+
+def cables(_results, lldp):
+    try:
+        report = lldp_report.load_lldp_report(lldp / "lldp_results.ini")
+    except (OSError, ValueError):
+        return {}, None
+
+    def judge(port, row):
+        if row.status == "Pass":
+            return True
+        if row.status != "Fail" or row.port_status == "DOWN" or row.ambiguity:
+            return None     # no neighbor heard, a link that is down, or two of them
+        place = lambda device, port: "nothing" if device in ("", "None", "N/A") else f"{device} {port}"
+        return "warning", f"{port} goes to {place(row.actual_device, row.actual_port)}, the design says {place(row.expected_device, row.expected_port)}"
+
+    return _by_switch(((row.local_device, row.local_port, row) for row in report.rows), "cable", judge), report.created_at.timestamp()
+
+
+def shut_ports(_results, lldp):
+    report = _load(lldp / "lldp_neighbors.json")
+    judge = lambda port, row: ("critical", f"{port} was shut by the switch: {row['shut_by']}") if row.get("shut_by") else True
+    try:
+        at = os.path.getmtime(lldp / "lldp_neighbors.json")
+    except OSError:
+        at = None
+    return _by_switch(((device, port, row) for device, ports in (report.get("ports") or {}).items() for port, row in ports.items()),
+                      "port", judge), at
+
+
+def _export(results, name):
+    report = _load(results / f"export/{name}.json")
+    return [(row.get("device"), row.get("interface"), row) for row in report.get("rows") or ()], report.get("generated_at")
+
+
+def optics(results, _lldp):
+    def judge(port, row):
+        health = str(row.get("health")).lower()
+        if health in ("excellent", "good"):
+            return True
+        return (health, f"{port}: {row.get('anomalies') or 'at its limits'}") if health in ("warning", "critical") else None
+
+    rows, at = _export(results, "optical")
+    return _by_switch(rows, "optic", judge), at
+
+
+def discards(results, _lldp):
+    def judge(port, row):
+        lost = row.get("loss_delta")
+        if not isinstance(lost, int):
+            return None
+        return ("critical", f"{port} discarded {lost:,} packet{'s'[:lost != 1]}") if lost > 0 else True
+
+    rows, at = _export(results, "pfc-ecn")
+    return _by_switch(rows, "discards", judge), at
+
+
+# domain of the Timeline, who reads it, (kind of event when it begins, when it ends), what is said of a part that is well again
+KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"),
+         ("cables", cables, ("cable-wrong", "cable-right"), "{port}"),
+         ("cables", shut_ports, ("port-shut", "port-open"), "{port}"),
+         ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
+         ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
+
+
+def run(results, lldp, expected):
+    results, lldp = Path(results), Path(lldp)
+    for domain, read, (began, ended), name in KINDS:
+        samples, at = read(results, lldp)
+        if at is None:
+            continue    # there is no such report
+        events = []
+        for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json").items():
+            for part, severity, text in changed:
+                port = part.partition(" ")[2]
+                events.append({"ts": int(at), "severity": severity or "info", "device": device, "object": port,
+                               "kind": began if severity else ended,
+                               "detail": text if severity else f"{name.format(port=port)} {text}"})
+        analysis_events.publish_events(results, domain, events)
+
+
+if __name__ == "__main__":
+    here = Path(__file__).resolve().parent
+    statuses, _mtime, _available = read_asset_snapshot(os.environ.get("NFA_ASSETS_FILE") or str(here / "assets.ini"))
+    run(here / "monitor-results", here / "lldp-results", statuses)
+    sys.exit(0)

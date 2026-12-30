@@ -126,7 +126,17 @@
 
         rowsOf(src.hardware).forEach((row) => {
             const device = mark(row.device, 'hardware');
-            if (device) device.hardware = { health: upper(row.health), memory: row.memory_pct, cpu: row.cpu_temp_c };
+            if (device) {
+                device.hardware = { health: upper(row.health), memory: row.memory_pct, cpu: row.cpu_temp_c,
+                                    stopped: /not running/.test(text(row.services)) ? text(row.services) : '' };
+            }
+        });
+
+        // VNIs without a remote VTEP, though other switches have them
+        const evpn = src.bgp && src.bgp.extra && src.bgp.extra.evpn;
+        ((evpn && evpn.isolated_vnis) || []).forEach((row) => {
+            const device = mark(row.device, 'bgp');
+            if (device) (device.isolated || (device.isolated = [])).push(row.vni);
         });
 
         const perPort = (rows, domain, field) => rows.forEach((row) => {
@@ -269,8 +279,13 @@
                 add('info', 'bgp', 'BGP: state not known for ' + unread + ' of ' + count(found.bgp.sessions.size, 'session'));
             }
         }
+        if (found && found.isolated) {
+            const many = found.isolated.length > 1;
+            add('crit', 'bgp', (many ? found.isolated.length + ' VNIs reach' : 'VNI ' + found.isolated[0] + ' reaches') + ' no other switch');
+        }
         if (found && found.hardware && levelOf(found.hardware.health)) {
-            add(levelOf(found.hardware.health), 'hardware', 'Hardware health ' + found.hardware.health.toLowerCase());
+            add(levelOf(found.hardware.health), 'hardware', 'Hardware health ' + found.hardware.health.toLowerCase()
+                + (found.hardware.stopped ? ': ' + found.hardware.stopped : ''));
         } else if (found && found.hardware && !judged(found.hardware.health)) {
             open.push('hardware');
             add('info', 'hardware', 'Hardware health not known: a sensor reading is missing');

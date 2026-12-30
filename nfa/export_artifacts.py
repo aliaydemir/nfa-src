@@ -102,7 +102,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
         "psu_status", "psu_status_complete", "psu_status_detail", "psus",
         "psu_redundancy", "power_leds",
         "fan_status", "fan_status_complete", "fan_status_detail", "fan_states",
-        "sensor_alarms", "disk_pct", "clock",
+        "sensor_alarms", "disk_pct", "clock", "services",
     ),
     "log": (
         "device", "severity", "age", "timestamp", "section",

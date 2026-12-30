@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Since when? A night watch that knew nothing found 18 of 18 faults, and had no answer for five kinds.
+
+A broken MLAG pair, two cables that were swapped and a port that the switch had shut stood on
+their pages and not on the Timeline, and neither did an optic that got worse or discards.
+"""
+
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import problem_events  # noqa: E402
+
+LEAVES = ("leaf-01", "leaf-02")
+CABLES = {("leaf-01", "swp1"): ("spine-01", "swp1"), ("leaf-01", "swp2"): ("spine-02", "swp1"), ("leaf-02", "swp1"): ("spine-01", "swp2")}
+
+
+class TimelineTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.results, self.lldp = self.root / "monitor-results", self.root / "lldp-results"
+        for folder in (self.results / "summary", self.results / "export", self.lldp):
+            folder.mkdir(parents=True)
+        self.start = int(time.time()) - 86400
+        self.minute = 0
+
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, inventory=LEAVES):
+        """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
+        self.minute += 10
+        now = self.start + self.minute * 60
+        write = lambda path, document: path.write_text(json.dumps({"generated_at": now, **document}))
+        write(self.results / "summary/evpn-mh-summary.json", {"mlag_read": list(read), "mlag_open": [
+            {"switches": [name for name in LEAVES if name in read], "severity": pair[0], "cause": pair[1]}] if pair else []})
+        lines = [f"Created on {time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now))}+00:00"]
+        for leaf in LEAVES:
+            lines += [f"======= {leaf} =======", "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status"]
+            for (device, port), wanted in CABLES.items():
+                if device == leaf:
+                    status, seen, state = (cables or {}).get((device, port), ("Pass", wanted, "UP"))
+                    lines.append(" ".join((port, status, *wanted, *seen, state)))
+        (self.lldp / "lldp_results.ini").write_text("\n".join(lines) + "\n")
+        (self.lldp / "lldp_neighbors.json").write_text(json.dumps({"ports": {leaf: {
+            f"swp{port}": {"oper": "UP", **({"shut_by": shut[leaf, f"swp{port}"]} if (leaf, f"swp{port}") in (shut or {}) else {})}
+            for port in (1, 2, 9)} for leaf in read}}))
+        os.utime(self.lldp / "lldp_neighbors.json", (now, now))
+        write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
+              for leaf in read for health, why in [(optics or {}).get(leaf, ("excellent", ""))]]})
+        write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0)} for leaf in read]})
+        before = self.events()
+        problem_events.run(self.results, self.lldp, inventory)
+        after = self.events()
+        return [(event["ts"] - self.start, event["severity"], event["device"], event["object"], event["kind"], event["detail"])
+                for event in after if event not in before]
+
+    def events(self):
+        return [event for path in sorted((self.results / "events").glob("*.json")) for event in json.loads(path.read_text())["events"]]
+
+    def test_each_begins_once_and_ends_once(self):
+        swapped = {("leaf-01", "swp1"): ("Fail", ("spine-02", "swp1"), "UP"), ("leaf-01", "swp2"): ("Fail", ("spine-01", "swp1"), "UP")}
+        for fault, began, ended in (
+                ({"pair": ("critical", "peer is not alive")},
+                 [("critical", leaf, "pair", "mlag-broken", "leaf-01 / leaf-02: peer is not alive") for leaf in LEAVES],
+                 [("info", leaf, "pair", "mlag-recovered", "the MLAG pair is all right again") for leaf in LEAVES]),
+                ({"cables": swapped},
+                 [("warning", "leaf-01", "swp1", "cable-wrong", "swp1 goes to spine-02 swp1, the design says spine-01 swp1"),
+                  ("warning", "leaf-01", "swp2", "cable-wrong", "swp2 goes to spine-01 swp1, the design says spine-02 swp1")],
+                 [("info", "leaf-01", port, "cable-right", f"{port} is all right again") for port in ("swp1", "swp2")]),
+                ({"shut": {("leaf-02", "swp9"): "bpduguard"}},
+                 [("critical", "leaf-02", "swp9", "port-shut", "swp9 was shut by the switch: bpduguard")],
+                 [("info", "leaf-02", "swp9", "port-open", "swp9 is all right again")]),
+                ({"optics": {"leaf-01": ("warning", "Rx power low")}},
+                 [("warning", "leaf-01", "swp1", "optics-degraded", "swp1: Rx power low")],
+                 [("info", "leaf-01", "swp1", "optics-recovered", "swp1 is all right again")]),
+                ({"lost": {"leaf-02": 1200}},
+                 [("critical", "leaf-02", "swp1", "discards", "swp1 discarded 1,200 packets")],
+                 [("info", "leaf-02", "swp1", "discards-ended", "swp1: no more discards, it is all right again")])):
+            with self.subTest(began[0][3]):
+                self.assertEqual(self.scan(), [])
+                at = (self.minute + 10) * 60
+                self.assertCountEqual(self.scan(**fault), [(at, *event) for event in began])
+                self.assertEqual(self.scan(**fault), [])
+                at = (self.minute + 10) * 60
+                self.assertCountEqual(self.scan(), [(at, *event) for event in ended])
+
+    def test_what_was_wrong_before_the_first_scan_began_at_an_unknown_time(self):
+        self.assertEqual(self.scan(shut={("leaf-01", "swp1"): "linkflap"}), [])
+        self.assertEqual([event[4] for event in self.scan()], ["port-open"])
+
+    def test_a_switch_or_a_port_without_a_reading_ends_nothing(self):
+        self.scan()
+        wrong = {("leaf-02", "swp1"): ("Fail", ("spine-09", "swp1"), "UP")}
+        self.assertEqual(len(self.scan(pair=("critical", "peer is not alive"), cables=wrong, optics={"leaf-02": ("critical", "x")}, lost={"leaf-02": 5})), 5)
+        silent = {("leaf-02", "swp1"): ("No-Info", ("None", "None"), "N/A")}
+        for _scan in range(4):
+            self.assertEqual(self.scan(pair=("critical", "peer is not alive"), read=("leaf-01",), cables=silent), [])
+        down = {("leaf-02", "swp1"): ("Fail", ("None", "None"), "DOWN")}
+        self.assertEqual({event[4] for event in self.scan(cables=down, optics={"leaf-02": ("down", "")}, lost={"leaf-02": None})}, {"mlag-recovered"})
+        self.assertEqual({event[4] for event in self.scan()}, {"cable-right", "optics-recovered", "discards-ended"})
+
+    def test_a_cable_where_the_design_has_none(self):
+        self.scan()
+        self.assertEqual(self.scan(cables={("leaf-02", "swp1"): ("Fail", ("None", "None"), "UP")})[0][5], "swp1 goes to nothing, the design says spine-01 swp2")
+
+    def test_without_the_report_of_a_kind(self):
+        """Optics are switched off, and there is no MLAG: the page says "no data" for one and 0 for the other."""
+        self.scan()
+        for name in ("export/optical.json", "events/optical.json"):
+            (self.results / name).unlink()
+        (self.results / "summary/evpn-mh-summary.json").write_text(json.dumps({"generated_at": self.start, "mlag_read": [], "mlag_open": []}))
+        problem_events.run(self.results, self.lldp, LEAVES)
+        self.assertEqual({path.name for path in (self.results / "events").iterdir()}, {"cables.json", "mlag.json", "pfc-ecn.json"})
+
+    def test_the_page_knows_every_kind_and_the_scan_runs_it(self):
+        page = (SCRIPT_DIR.parent / "html/timeline.html").read_text(encoding="utf-8")
+        for domain, _read, kinds, _name in problem_events.KINDS:
+            self.assertRegex(page, rf"domain: '{domain}',")
+            self.assertIn(f".card-{domain} {{", page)
+            for kind in (*kinds, "vni-isolated", "vni-recovered"):
+                self.assertRegex(page, rf"'{kind}': '")
+        script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        self.assertLess(script.index("\n    if ! write_current_manifest; then"), script.index('python3 "$SCRIPT_DIR/problem_events.py"'))
+        self.assertLess(script.index('python3 "$SCRIPT_DIR/problem_events.py"'), script.index("\npublication_start=$(date +%s)"))
+        self.assertEqual(len(re.findall(r"problem_events\.py\"; then", script)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

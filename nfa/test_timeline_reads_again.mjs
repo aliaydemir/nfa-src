@@ -36,6 +36,7 @@ async function open(answer) {
 }
 
 const now = Math.floor(Date.now() / 1000);
+const EVENTS = 2 * page.match(/^  \{ domain: /gm).length;   // two of each kind
 const events = url => ({ ok: true, status: 200, json: async () => (url.includes('/events/')
     ? { events: [{ ts: now - 60, device: 'leaf-01', kind: 'link-flap' }, { ts: now - 90, device: 'leaf-02', kind: 'link-flap' }] }
     : { completed_at: new Date().toISOString() }) });
@@ -43,15 +44,15 @@ const refused = status => () => ({ ok: false, status, json: async () => { throw 
 
 test('events that were read stay when the server gives no answer', async () => {
     const timeline = await open(events);
-    assert.equal(timeline.events(), 14);
+    assert.equal(timeline.events(), EVENTS);
     assert.equal(timeline.banner(), '');
     for (const nothing of [refused(502), () => { throw new TypeError('Failed to fetch'); }]) {
         await timeline.again(nothing);
-        assert.equal(timeline.events(), 14);
+        assert.equal(timeline.events(), EVENTS);
         assert.match(timeline.banner(), /could not be read \((HTTP 502|Failed to fetch)\), what is shown here was read before/);
     }
     await timeline.again(events);
-    assert.equal(timeline.events(), 14);
+    assert.equal(timeline.events(), EVENTS);
     assert.equal(timeline.banner(), '');
     assert.equal(timeline.checks, 0);
 });
@@ -60,7 +61,7 @@ test('an ended session leads to the login page', async () => {
     const timeline = await open(events);
     await timeline.again(refused(401));
     assert.equal(timeline.checks, 1);
-    assert.equal(timeline.events(), 14);
+    assert.equal(timeline.events(), EVENTS);
 });
 
 test('only an answer that there is none says so', async () => {

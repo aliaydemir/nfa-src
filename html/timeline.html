@@ -28,6 +28,10 @@ body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e
 .card-bgp { border-left-color:#f44336; }
 .card-log { border-left-color:#9ccc65; }
 .card-ber { border-left-color:#ffd54f; }
+.card-cables { border-left-color:#4dd0e1; }
+.card-optical { border-left-color:#fff176; }
+.card-pfc-ecn { border-left-color:#ffab91; }
+.card-mlag { border-left-color:#ce93d8; }
 .metric { font-size:22px; font-weight:bold; color:#d4d4d4; }
 .metric-label { font-size:12px; color:#888; margin-top:4px; }
 table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
@@ -143,7 +147,11 @@ var EVENT_SOURCES = [
   { domain: 'config-drift', label: 'Config Drift', badge: 'badge-purple', card: 'card-config-drift' },
   { domain: 'flap',         label: 'Link Flap',    badge: 'badge-orange', card: 'card-flap' },
   { domain: 'ber',          label: 'Link Errors',  badge: 'badge-yellow', card: 'card-ber' },
-  { domain: 'bgp',          label: 'BGP',          badge: 'badge-red',    card: 'card-bgp' },
+  { domain: 'cables',       label: 'Cables',       badge: 'badge-blue',   card: 'card-cables' },
+  { domain: 'optical',      label: 'Optics',       badge: 'badge-yellow', card: 'card-optical' },
+  { domain: 'pfc-ecn',      label: 'PFC/ECN',      badge: 'badge-orange', card: 'card-pfc-ecn' },
+  { domain: 'mlag',         label: 'MLAG',         badge: 'badge-purple', card: 'card-mlag' },
+  { domain: 'bgp',          label: 'BGP/EVPN',     badge: 'badge-red',    card: 'card-bgp' },
   { domain: 'system',       label: 'System',       badge: 'badge-gray',   card: 'card-system' },
   { domain: 'log',          label: 'Logs',         badge: 'badge-green',  card: 'card-log' }
 ];
@@ -157,7 +165,13 @@ var KIND_LABELS = {
   'hardware-problem': 'Hardware problem', 'hardware-recovered': 'Hardware recovered',
   'link-errors': 'Link errors', 'link-errors-ended': 'Link errors ended',
   'config-deploy': 'Config deployed', 'config-deploy-failed': 'Config deploy failed',
-  'log-critical': 'Log critical', 'log-error': 'Log error'
+  'log-critical': 'Log critical', 'log-error': 'Log error',
+  'vni-isolated': 'VNI isolated', 'vni-recovered': 'VNI recovered',
+  'mlag-broken': 'MLAG pair broken', 'mlag-recovered': 'MLAG pair recovered',
+  'cable-wrong': 'Wrong cable', 'cable-right': 'Cable as designed',
+  'port-shut': 'Port shut by the switch', 'port-open': 'Port no longer shut',
+  'optics-degraded': 'Optics degraded', 'optics-recovered': 'Optics recovered',
+  'discards': 'Packets discarded', 'discards-ended': 'Discards ended'
 };
 var allEvents = [];
 var TABLE_ROW_LIMIT = 2000;

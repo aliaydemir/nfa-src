@@ -260,8 +260,11 @@ is now in the group `www-data`, and a shell that was open before is not.
   of route drops / disappeared VRFs, config drift, link flaps, BGP down-count
   transitions, ISO-stamped critical/error log lines, and when a problem began
   and ended: a switch that does not answer, a fan, a supply, a temperature, a
-  port with errored frames; with an activity
-  histogram, range/domain/device filters and CSV export. A BGP drop stands at
+  service that is not running, a port with errored frames, a broken MLAG pair, a
+  VNI that reaches no other switch, a cable that is not where the design has it, a
+  port that the switch itself has shut, optics at their limits, and discards; with an
+  activity histogram, range/domain/device filters and CSV export. What was wrong
+  before the first scan began at an unknown time and is not there. A BGP drop stands at
   the time FRR gives for it, beside its log lines; most other events have the
   time of the scan that saw them. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
@@ -429,6 +432,9 @@ access via web UI: `http://<server>/search.html`
 ## [02c] device details & command runner
 
 access via web UI: `http://<server>/device.html`
+
+Above the tabs stand the **findings** of the switch, as on the topology maps: what the
+reports of the last scan say about it, each with a link to its report.
 
 ### tabs
 | Tab | Description |
@@ -1219,7 +1225,7 @@ The complete version-1 registry is:
   `psu_in_w`, `psu_out_w`, `fans`, `psu_status`, `psu_status_complete`,
   `psu_status_detail`, `psus`, `psu_redundancy`, `power_leds`, `fan_status`,
   `fan_status_complete`, `fan_status_detail`, `fan_states`, `sensor_alarms`,
-  `disk_pct`, `clock`
+  `disk_pct`, `clock`, `services` (`All services run`, or the names of those that do not)
 - **Log:** `device`, `severity`, `age`, `timestamp`, `section`,
   `message`, `repeats`. Each retained row represents one occurrence plus
   `repeats` additional occurrences omitted from the sample. Overlapping

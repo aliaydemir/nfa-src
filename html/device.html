@@ -8,6 +8,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
+    <script src="/topology/v2-details.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         
@@ -559,6 +560,27 @@
             white-space: pre-wrap;
         }
         
+        /* What the reports of the last scan say about the device */
+        .device-findings {
+            margin-bottom: 20px;
+            padding: 12px 20px;
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            border-left: 4px solid #808080;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+        .device-findings.ok { border-left-color: #76b900; }
+        .device-findings.warn { border-left-color: #ff9800; }
+        .device-findings.crit { border-left-color: #f44336; }
+        .device-findings ul { list-style: none; margin: 6px 0 0; padding: 0; }
+        .device-findings li { padding: 4px 0; }
+        .device-findings li::before { content: '●'; margin-right: 8px; color: #4fc3f7; }
+        .device-findings li.warn::before { color: #ff9800; }
+        .device-findings li.crit::before { color: #f44336; }
+        .device-findings a { color: #d4d4d4; }
+        .device-findings small { margin-left: 8px; color: #9e9e9e; }
+
         /* Summary cards */
         .summary-cards {
             display: grid;
@@ -857,6 +879,7 @@
                             <button class="btn-refresh" id="btnRefreshAll" onclick="refreshAllData()">Refresh</button>
                         </div>
                     </div>
+                    <div class="device-findings" id="deviceFindings" aria-live="polite" hidden></div>
     
     <div class="tab-nav" role="tablist" aria-label="Device details">
         <button class="tab-btn active" id="tab-button-overview" role="tab" aria-selected="true" aria-controls="tab-overview" tabindex="0" data-tab="overview">Overview</button>
@@ -2448,8 +2471,46 @@
             });
         });
         
+        // The findings of the maps (topology/v2-details.js), from the reports of the last scan
+        async function loadFindings(requestContext) {
+            const box = document.getElementById('deviceFindings'), D = window.TopologyV2Details;
+            const isCurrent = () => isCurrentDeviceRequest(requestContext.device, requestContext.generation);
+            const line = (parent, tag, text, properties = {}) => parent.appendChild(Object.assign(document.createElement(tag), { textContent: text }, properties));
+            const show = (level, title) => {
+                box.className = 'device-findings ' + level;
+                box.replaceChildren();
+                box.hidden = false;
+                line(box, 'div', title);
+            };
+            if (box.dataset.device !== requestContext.device) box.hidden = true;    // those of the device before
+            try {
+                const response = await fetch(`/fabric-api.sh?action=get-device-reports&device=${encodeURIComponent(requestContext.device)}`, { cache: 'no-store' });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+                if (!data.success) throw new Error(data.error || 'no answer');
+                if (!isCurrent()) return;
+                const index = D.index(data.reports), status = deviceStatuses.get(requestContext.device);
+                const detail = D.device(index, requestContext.device, { ...data.wiring, unreachable: Boolean(status) && !['OK', 'UNKNOWN'].includes(status) });
+                const age = at => (at ? D.ago(Date.now() / 1000 - at) : '');
+                const count = detail.findings.length;
+                show(detail.level, count ? (count === 1 ? '1 finding' : `${count} findings`) + (index.analysed ? `, analysed ${age(index.analysed)}` : '')
+                    : detail.level === 'unknown' ? 'No report covers this device yet.' : `Nothing found. Analysed ${age(index.analysed)}.`);
+                const list = count ? line(box, 'ul', '') : null;
+                detail.findings.forEach(({ level, text, href, domain }) => {
+                    const item = line(list, 'li', '', { className: level });
+                    line(item, href ? 'a' : 'span', text, href ? { href } : {});
+                    // Not "2 min ago" beside each: that reads as if the fault were two minutes old.
+                    if (index.analysed - index.generated[domain] > 900) line(item, 'small', `report of ${age(index.generated[domain])}`);
+                });
+                box.dataset.device = requestContext.device;
+            } catch (error) {
+                if (isCurrent()) show('unknown', `The findings could not be read (${error.message}).`);
+            }
+        }
+
         async function loadDeviceData(requestContext = getDeviceRequestContext()) {
             if (!requestContext.device) return false;
+            void loadFindings(requestContext);
             if (deviceDataAbortController) deviceDataAbortController.abort();
             const controller = new AbortController();
             deviceDataAbortController = controller;

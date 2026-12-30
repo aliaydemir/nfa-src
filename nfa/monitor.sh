@@ -5969,6 +5969,12 @@ fi
 manifest_end=$(date +%s)
 manifest_duration=$((manifest_end - manifest_start))
 
+# When broken pairs, wrong cables, shut ports, weak optics and discards began and
+# ended, for the Timeline: from the reports of this scan, which are good by now
+if ! python3 "$SCRIPT_DIR/problem_events.py"; then
+    echo "Warning: problem_events.py failed (non-fatal; the Timeline lacks some events of this scan)" >&2
+fi
+
 # ============================================================================
 # COPY RESULTS
 # ============================================================================

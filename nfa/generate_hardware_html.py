@@ -2770,6 +2770,7 @@ def generate_hardware_html(collection_unavailable=False):
                 "sensor_alarms": details["sensor_alarms"],
                 "disk_pct": details["disk_used"],
                 "clock": details["clock"],
+                "services": details["services"],
                 "fans": " ".join(
                     f"{fan['name']}={fan['grade'] or 'N/A'}"
                     for fan in details["fans"]

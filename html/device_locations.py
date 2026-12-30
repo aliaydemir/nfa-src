@@ -47,7 +47,7 @@ def normalize_unit(value):
     if re.fullmatch(r'[0-9]+\.0+', raw):
         raw = raw.split('.')[0]
     raw = raw.replace('\u2013', '-').replace('\u2014', '-')
-    match = re.fullmatch(r'([0-9]+)(?:\s*-\s*([0-9]+))?', raw)
+    match = re.fullmatch(r'(?:r?u[ -]?)?([0-9]+)(?:\s*-\s*(?:r?u ?)?([0-9]+))?', raw, re.IGNORECASE)
     if not match:
         raise ValueError('U-Pos must be a positive unit or ascending range, such as 6 or 6-7 (not a date)')
     first, last = int(match[1]), int(match[2] or match[1])
@@ -137,30 +137,13 @@ def _table_records(rows, name, warnings):
     return records
 
 
-def _date_styles(zf):
-    """Find Excel date styles before numeric serials can be mistaken for RU."""
-    try:
-        root = ET.fromstring(zf.read('xl/styles.xml'))
-    except KeyError:
-        return set()
-    ns = ai_p2p._M
-    date_ids = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
-    for fmt in root.findall(ns + 'numFmts/' + ns + 'numFmt'):
-        code = fmt.get('formatCode', '')
-        code = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', code).lower()
-        if re.search(r'[ymdhs]', code):
-            date_ids.add(int(fmt.get('numFmtId', '0')))
-    return {i for i, xf in enumerate(root.findall(ns + 'cellXfs/' + ns + 'xf'))
-            if int(xf.get('numFmtId', '0')) in date_ids}
-
-
 def _xlsx_records(content, warnings):
     records = []
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
         if sum(info.file_size for info in zf.infolist()) > MAX_WORKBOOK_BYTES:
             raise ValueError('Expanded workbook exceeds 128 MiB')
         shared = ai_p2p._load_shared_strings(zf)
-        dates = _date_styles(zf)
+        dates = ai_p2p._date_styles(zf)
         ns = ai_p2p._M
 
         def sheet_rows(target):
@@ -175,8 +158,7 @@ def _xlsx_records(content, warnings):
                         if col > 16383:
                             raise ValueError('Invalid Excel column reference')
                         value = ai_p2p._cell_value(cell, shared)
-                        if value and (cell.get('t') == 'd' or
-                                      (cell.get('t', 'n') == 'n' and int(cell.get('s', '0')) in dates)):
+                        if value and ai_p2p._is_date_cell(cell, dates):
                             value = _DATE_CELL
                         cells[col] = value
                     yield rownum, [cells.get(i, '') for i in range(max(cells, default=-1) + 1)]
@@ -216,12 +198,17 @@ def resolve_locations(p2p_design, location_design):
     P2P is the source when both sources agree. Missing/incomplete P2P entries
     do not prevent fallback to a simple mapping. Inputs are never modified.
     """
-    candidates = {}
+    candidates, unread = {}, {}
 
     def add(hostname, rack, unit, source):
         try:
             record = _record(hostname, rack, unit)
         except (ValueError, TypeError):
+            try:
+                normalize_unit(unit)
+            except ValueError:
+                if _text(unit).lower() not in _EMPTY and _text(rack).lower() not in _EMPTY:
+                    unread.setdefault(hostname_key(hostname), '%s "%s"' % (_text(hostname), _text(unit)))
             return
         key = hostname_key(record['hostname'])
         record['source'] = source
@@ -256,4 +243,5 @@ def resolve_locations(p2p_design, location_design):
             conflicts.append({'hostname': hostname, 'message': 'Conflicting Rack / Unit locations for %s: %s' % (
                 hostname, '; '.join('%s / U%s (%s)' % (r['rack'], r['unit'], r['source']) for r in entries)),
                 'locations': entries})
-    return {'locations': locations, 'conflicts': conflicts}
+    unread = [text for key, text in unread.items() if key not in candidates]
+    return {'locations': locations, 'conflicts': conflicts, **({'unread': unread} if unread else {})}

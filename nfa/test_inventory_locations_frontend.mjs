@@ -11,7 +11,7 @@ function page(handler) {
     function element(id) {
         if (!elements.has(id)) {
             const classes = new Set();
-            elements.set(id, { innerHTML: '', textContent: '', className: '', disabled: false,
+            elements.set(id, { innerHTML: '', textContent: '', className: '', disabled: false, style: {},
                 classList: { add: value => classes.add(value), remove: value => classes.delete(value), contains: value => classes.has(value) } });
         }
         return elements.get(id);
@@ -154,4 +154,59 @@ test('P2P location warnings are visible without changing its activation workflow
     assert.match(p.element('st-p2p').textContent, /Active design set/);
     assert.match(p.element('st-p2p').textContent, /Ambiguous locations were omitted/);
     assert.match(p.element('st-p2p').textContent, /C1 conflicts with C2/);
+});
+
+// ---- What the server says about a plan stands in its card --------------------
+
+const PLAN = { version: 'v2', filename: 'plan.xlsx', summary: { total_connections: 0 } };
+function plans(answers = {}, versions = [PLAN]) {
+    const p = page(call => call.action === 'list' ? { success: true, versions: { p2p: versions } } : { success: true, ...answers[call.action] });
+    p.element('val-kind').value = 'p2p';
+    p.asked = [];
+    p.context.window.confirm = text => { p.asked.push(text); return p.agree !== false; };
+    return p;
+}
+const file = Object.assign(new Blob(['x']), { name: 'plan.xlsx' });
+
+test('the warnings of an upload are readable before the plan is used', async () => {
+    const notes = ["sheet 'Old' is hidden in the workbook", ...Array.from({ length: 8 }, (_, n) => 'note ' + n)];
+    const p = plans({ upload: { filename: 'plan.xlsx', warnings: notes } });
+    await p.context.uploadDesign('p2p', { files: [file], value: 'x' });
+    const card = p.element('st-p2p');
+    assert.equal(card.className, 'status info');
+    assert.match(card.textContent, /^Uploaded plan\.xlsx\. Click "Use as Design" to activate\.\n• sheet 'Old' is hidden in the workbook\n• note 0\n/);
+    assert.match(card.textContent, /\n• and 3 more; Validate shows them$/);
+    const quiet = plans({ upload: { filename: 'plan.xlsx' } });
+    await quiet.context.uploadDesign('p2p', { files: [file], value: 'x' });
+    assert.equal(quiet.element('st-p2p').className, 'status ok');
+});
+
+test('a plan without a cable replaces the active one only after a question', async () => {
+    const p = plans({}, [PLAN, { version: 'v1', filename: 'good.xlsx', summary: { total_connections: 439 } }]);
+    await p.context.loadVersions();
+    const [empty, good] = [...p.element('list-p2p').innerHTML.matchAll(/onclick="(activate\([^"]*)"/g)].map(match => match[1].replaceAll('&quot;', '"'));
+    p.agree = false;
+    await vm.runInContext(empty, p.context);
+    assert.match(p.asked[0], /^NFA has read no cable in this file\./);
+    assert.deepEqual(p.calls.map(call => call.action), ['list']);
+    await vm.runInContext(good, p.context);
+    assert.equal(p.asked.length, 1);
+    assert.equal(p.calls[1].action, 'activate');
+});
+
+test('another plan takes the report of the one before away, and an empty one is not called valid', async () => {
+    const report = counts => ({ report: { issues: [], counts, warnings: ['no cabling sheet was recognised'] } });
+    const p = plans({ validate: report({ total_records: 0 }), activate: { warnings: ['the unit is no unit'], conflicts: [{ message: 'two places for leaf-01' }] } });
+    await p.context.runValidate();
+    assert.match(p.element('val-report').innerHTML, /NFA has read no record in this design/);
+    assert.doesNotMatch(p.element('val-report').innerHTML, /No structural issues found/);
+    assert.deepEqual([p.element('st-val').className, p.element('st-val').textContent], ['status err', '0 issue(s), 1 parser warning(s)']);
+    p.element('val-kind').value = 'ipam';
+    await p.context.activate('p2p', 'v1');
+    assert.notEqual(p.element('val-report').innerHTML, '');        // the report of the other design
+    p.element('val-kind').value = 'p2p';
+    await p.context.activate('p2p', 'v1');
+    assert.equal(p.element('val-report').innerHTML, '');
+    // Every note once
+    assert.equal(p.element('st-p2p').textContent, 'Active design set.\n• the unit is no unit\n• two places for leaf-01');
 });

@@ -697,6 +697,18 @@ def _parse_sheet(sheet_name, rows):
     return out, stats.warnings()
 
 
+def _unread_addresses(rows):
+    """The row above the first IP addresses of a sheet that is not read, [] without an address."""
+    above = []
+    for values in rows:
+        texts = [_clean_value(value) for value in values]
+        if any(_parse_ip(text)[2] == "ok" for text in texts):
+            return [text for text in above or texts if text]
+        if any(texts):
+            above = texts
+    return []
+
+
 def parse_workbook(path):
     """Parse an IP-allocation workbook into the canonical IPAM dict."""
     path = Path(path)
@@ -717,6 +729,17 @@ def parse_workbook(path):
         parsed, warnings = _parse_sheet(sheet_name, rows)
         if parsed is None:
             result["skipped_sheets"].append(sheet_name)
+            header = [] if rows.hidden else _unread_addresses(rows)
+            if header:
+                result["warnings"].append(
+                    "sheet '%s': has IP addresses, but no table that NFA knows (%s); skipped"
+                    % (sheet_name, ", ".join(header[:12]) + (", ..." if len(header) > 12 else "")))
+            continue
+        if rows.hidden and any(parsed.values()):
+            # Old addresses, as a rule, and an error in one names a sheet that nobody sees.
+            result["skipped_sheets"].append(sheet_name)
+            result["warnings"].append(
+                "sheet '%s' is hidden in the workbook and is left out. Unhide it in Excel if it belongs to the plan" % sheet_name)
             continue
         recognised = True
         total = 0

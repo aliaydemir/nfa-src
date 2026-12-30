@@ -2023,9 +2023,14 @@ bootstrap workspace; it is different from the operational device table under
   P2P JSON. A cabling sheet names a device and a port for each end of a cable:
   as Source/Dest columns, under a Source/Dest row, or as the same column names
   twice, also mirrored and with the numbers a spreadsheet table gives repeated
-  names (`Port2`, `Name3`). A master or summary sheet whose cables are all on
-  other sheets is not counted twice, and a workbook or sheet that is not
-  recognised is named in the upload's warnings. When two tabs with the same
+  names (`Port2`, `Name3`). Other usual words are read as well: `Source Device`
+  and `Dest Device`, `A-End Port`, `Device B`, `From` and `To`, `Switch Port` and
+  `NIC`. A name, rack or unit in a merged cell counts for all of its rows. A
+  master or summary sheet whose cables are all on other sheets is not counted
+  twice. What is not read is named in the card of the upload: a sheet with device
+  and port columns, a hidden sheet with cables, a second table to the right of the
+  first, and rows where Excel has made a date of a port or a unit (`1/1`, `1-8`:
+  format such columns as Text). When two tabs with the same
   cable suggest different networks, a tab named after an InfiniBand or compute
   network (IB, NDR, XDR, DGX, Rail ...) decides; Leaf, Spine or SU alone fits
   any network and does not. A cable that only such a tab has counts as
@@ -2060,7 +2065,10 @@ bootstrap workspace; it is different from the operational device table under
   `leaf-01.example.com`) only where one switch of the design has it. The
   inventory is read as INI: a file without a `[group]` gives no role, and
   the preview says so. **Roles: IPAM design** leaves the inventory out
-- choose switch-to-switch, full-fabric, or Ethernet-only topology scope
+- choose switch-to-switch, full-fabric, or Ethernet-only topology scope. The
+  preview says which links the scope leaves out because their tab counts as
+  InfiniBand, which ones have a name that `topology.dot` cannot hold (a blank, as
+  in `HCA 1`), and which switches of the plan are not in `devices.yaml`
 
 Generated files are never applied silently: every candidate is previewed
 (including a diff where applicable) and requires confirmation. The active
@@ -3167,6 +3175,12 @@ A save is refused in more cases than before, see
 already stays as it is.
 
 A switch that gets another name in **Provision → Inventory** keeps its BMC mappings.
+
+A cabling plan can have more cables, or fewer, after it is uploaded once more: more
+words for its columns are read, merged cells count for all of their rows, hidden
+sheets are left out, and what is not read is named. The plan in use stays as it is.
+In `/lldp_results/export_json` and `export_csv` a wrong cable (`WARNING`) stands
+above a port without information (`NO INFO`), as on the page.
 
 ## [06] dependency management
 

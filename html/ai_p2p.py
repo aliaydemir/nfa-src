@@ -96,6 +96,50 @@ def _load_shared_strings(zf):
     return strings
 
 
+class DateCell(str):
+    """The number of a cell that Excel shows as a date.
+
+    A port 1/1 or a unit 1-8 typed into a cell that is not formatted as Text
+    becomes one, and what was typed cannot be told from the number.
+    """
+
+
+class SheetRows(list):
+    """The rows of one sheet, positional lists.
+
+    ``above`` leads from a cell that a merged cell covers, (row, column) from
+    0, to the row that holds its value. ``hidden``: Excel does not show the
+    sheet.
+    """
+
+    def __init__(self, rows=()):
+        super().__init__(rows)
+        self.above = {}
+        self.hidden = False
+
+
+def _date_styles(zf):
+    """The cell styles that show a number as a date or a time."""
+    try:
+        root = ET.fromstring(zf.read("xl/styles.xml"))
+    except KeyError:
+        return set()
+    date_ids = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
+    for fmt in root.findall(_M + "numFmts/" + _M + "numFmt"):
+        code = fmt.get("formatCode", "")
+        code = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', "", code).lower()
+        if re.search(r"[ymdhs]", code):
+            date_ids.add(int(fmt.get("numFmtId", "0")))
+    return {i for i, xf in enumerate(root.findall(_M + "cellXfs/" + _M + "xf"))
+            if int(xf.get("numFmtId", "0")) in date_ids}
+
+
+def _hidden_sheets(zf):
+    sheets = ET.fromstring(zf.read("xl/workbook.xml")).find(_M + "sheets")
+    return {sheet.get("name") or "" for sheet in (sheets if sheets is not None else ())
+            if (sheet.get("state") or "visible") != "visible"}
+
+
 def _sheet_targets(zf):
     """Ordered [(sheet_name, zip_member_path)] for worksheet tabs."""
     wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -142,11 +186,21 @@ def _cell_value(cell, shared):
     return v.text
 
 
-def _stream_sheet_rows(zf, target, shared):
-    """Yield (excel_row_number, list_of_values) for one sheet, streaming."""
+def _is_date_cell(cell, dates):
+    ctype, style = cell.get("t") or "n", cell.get("s") or "0"
+    return ctype == "d" or (ctype == "n" and style.isdigit() and int(style) in dates)
+
+
+def _stream_sheet_rows(zf, target, shared, dates=(), merges=None):
+    """Yield (excel_row_number, list_of_values) for one sheet, streaming.
+
+    ``merges``, a list to fill, gets the merged ranges, which stand behind the rows.
+    """
     with zf.open(target) as fh:
         seq = 0
         for _event, elem in ET.iterparse(fh, events=("end",)):
+            if elem.tag == _M + "mergeCell" and merges is not None:
+                merges.append(elem.get("ref") or "")
             if elem.tag != _M + "row":
                 continue
             seq += 1
@@ -162,14 +216,30 @@ def _stream_sheet_rows(zf, target, shared):
                 col = _col_ref_to_index(ref) if ref else len(cells)
                 if col < 0:
                     col = len(cells)
-                cells[col] = _cell_value(cell, shared)
+                value = _cell_value(cell, shared)
+                cells[col] = DateCell(value) if value and _is_date_cell(cell, dates) else value
             width = max(cells) + 1 if cells else 0
             yield row_num, [cells.get(i) for i in range(width)]
             elem.clear()
 
 
+def _covered_cells(merges, height):
+    """(row, column) of the cells that a merge covers downwards -> the row of its value, from 0."""
+    above = {}
+    for ref in merges:
+        match = re.fullmatch(r"([A-Z]{1,3})([1-9]\d*):[A-Z]{1,3}([1-9]\d*)", ref)
+        if not match:
+            continue
+        first, last = int(match[2]) - 1, min(int(match[3]), height) - 1
+        if last <= first or len(above) > 4 * MAX_SHEET_ROWS:
+            continue
+        column = _col_ref_to_index(match[1])
+        above.update(((row, column), first) for row in range(first + 1, last + 1))
+    return above
+
+
 def iter_workbook_sheets(path):
-    """Yield (sheet_name, rows) one sheet at a time; rows are positional lists.
+    """Yield (sheet_name, SheetRows) one sheet at a time; rows are positional lists.
 
     Row index in the returned list matches Excel row number - 1 (gaps from
     sparse workbooks are padded with empty lists). Rows beyond MAX_SHEET_ROWS
@@ -177,10 +247,11 @@ def iter_workbook_sheets(path):
     down is stray formatting noise that would only materialize padding.
     """
     with zipfile.ZipFile(str(path)) as zf:
-        shared = _load_shared_strings(zf)
+        shared, dates, hidden = _load_shared_strings(zf), _date_styles(zf), _hidden_sheets(zf)
         for name, target in _sheet_targets(zf):
-            rows = []
-            for row_num, values in _stream_sheet_rows(zf, target, shared):
+            rows, merges = SheetRows(), []
+            rows.hidden = name in hidden
+            for row_num, values in _stream_sheet_rows(zf, target, shared, dates, merges):
                 if row_num > MAX_SHEET_ROWS:
                     break
                 while len(rows) < row_num - 1:
@@ -189,6 +260,7 @@ def iter_workbook_sheets(path):
                     rows.append(values)
                 else:  # out-of-order/duplicate row refs: keep last
                     rows[row_num - 1] = values
+            rows.above = _covered_cells(merges, len(rows))
             yield name, rows
 
 
@@ -326,6 +398,67 @@ def _section_bounds(prev_values, width):
             dest_end = idx
             break
     return src_start, dest_start, dest_end
+
+
+# A plan names its columns in many ways: "Source Device", "A-End Port", "Device B",
+# "From | Port | To | Port", "Switch | Switch Port | Server | NIC". Asked only when the
+# narrower patterns above find no table in a row.
+_SIDES = (
+    ("source_", ("source", "src", "from", "local", "near end", "a end", "a side", "end a", "side a", "a")),
+    ("dest_", ("destination", "dest", "dst", "to", "target", "remote", "far end", "peer", "neighbor", "neighbour",
+               "z end", "z side", "end z", "side z", "b end", "b side", "end b", "side b", "z", "b")),
+)
+_DEVICE_WORDS = _NAME_TOKENS | {
+    "device", "host", "switch", "switch name", "server", "server name", "node", "node name", "system", "leaf", "spine"}
+_INTERFACE_WORDS = {"interface", "interface name", "intf", "port name", "nic", "nic port"}
+_ADDRESS_WORDS = {"ip", "ips", "ipv4", "ipv6", "subnet", "prefix", "cidr", "netmask", "gateway"}
+
+
+def _worded_column(raw):
+    """(side prefix or '', what the column holds or '') of a header cell in such words."""
+    text = _norm_header(raw)
+    side = ""
+    for prefix, words in _SIDES:
+        for word in words:
+            if text == word or text.startswith(word + " ") or text.endswith(" " + word):
+                side = prefix
+                text = text[len(word):].strip() if text.startswith(word) else text[:-len(word)].strip()
+                break
+        if side:
+            break
+    if text in _DEVICE_WORDS or (side and not text):
+        return side, "name"
+    if text in _INTERFACE_WORDS or _is_port_header(text):
+        return side, "port"
+    if text in _RACK_TOKENS:
+        return side, "rack"
+    if text in _RU_TOKENS:
+        return side, "ru"
+    return side, "transceiver" if text and _is_transceiver_header(text) else ""
+
+
+def _map_worded_header(values):
+    """Map a header in other words. A column without a side is the source's, the next of its kind the destination's."""
+    if any(_ADDRESS_WORDS & set(_norm_header(raw).split()) for raw in values):
+        return {}       # an address plan names both ends as well
+    columns = [(idx,) + _worded_column(raw) for idx, raw in enumerate(values) if str(raw or "").strip()]
+    col_map = {}
+    for idx, side, kind in columns:
+        if side and kind:
+            col_map.setdefault(side + kind, idx)
+    for idx, side, kind in columns:
+        if kind and not side:
+            free = next((prefix for prefix, _ in _SIDES if prefix + kind not in col_map), None)
+            if free:
+                col_map[free + kind] = idx
+    if _is_complete(col_map):
+        for idx, raw in enumerate(values):
+            norm = _norm_header(raw)
+            for key, words in (("seq", ("seq", "seq#", "sequence")), ("bundle_id", ("bundle id", "bundleid", "bundle")),
+                               ("cable_length", ("cable length", "length")), ("cable_type", ("cable type",))):
+                if norm in words:
+                    col_map.setdefault(key, idx)
+    return col_map
 
 
 def _map_section(values, start, end, prefix):
@@ -471,6 +604,7 @@ def _map_header_row(values, prev_values):
         _map_flat_header(values),
         _map_split_header(values, prev_values),
         _map_paired_header(values),
+        _map_worded_header(values),
     ):
         if _is_complete(col_map):
             # Multiple columns for one role cannot identify a unique group.
@@ -487,9 +621,16 @@ def _map_header_row(values, prev_values):
 def _half_a_cabling_header(values):
     """True for a row that names a device column and a port column, but not both ends."""
     norms = [_norm_header(raw) for raw in values]
-    names = sum(1 for norm in norms if norm in _NAME_TOKENS or norm.endswith(" name"))
-    ports = sum(1 for norm in norms if norm and _is_port_header(norm))
-    return names >= 1 and ports >= 1
+    kinds = [_worded_column(raw)[1] for raw in values]
+    names = sum(1 for norm, kind in zip(norms, kinds) if kind == "name" or norm.endswith(" name"))
+    ports = sum(1 for norm, kind in zip(norms, kinds) if kind == "port" or norm and _is_port_header(norm))
+    return names >= 1 and ports >= 1 and not any(_ADDRESS_WORDS & set(norm.split()) for norm in norms)
+
+
+def _second_table(values, col_map):
+    """True when a header row names both ends of a cable once more, right of the table that is read."""
+    end = max(col_map[side + kind] for side in ("source_", "dest_") for kind in ("name", "port")) + 1
+    return bool(_map_header_row([None] * end + list(values[end:]), []))
 
 
 def sniff_header(rows):
@@ -647,13 +788,31 @@ def _parse_sheet(sheet_name, rows, section):
     records = []
     warnings = []
     unresolved_count = 0
+    dated = []          # rows where a date stands for a port, a name, a rack or a unit
     last_bundle = ("", -10)  # (bundle_id, row_number) for merged-cell forward fill
+    above = getattr(rows, "above", {})
+    if _second_table(rows[header_idx], col_map):
+        warnings.append("sheet '%s': a second cabling table stands to the right of the first one and is not read; "
+                        "put it below, or on a sheet of its own" % sheet_name)
+
+    def cell(row_idx, key):
+        values, column = rows[row_idx], col_map.get(key, -1)
+        value = values[column] if 0 <= column < len(values) else None
+        if isinstance(value, DateCell):
+            return value
+        # A device that is written once beside all of its cables
+        if not _clean_value(value) and key.endswith(("_name", "_rack", "_ru")) and (row_idx, column) in above:
+            top = rows[above[row_idx, column]]
+            value = top[column] if column < len(top) else None
+        return _clean_value(value)
 
     for row_idx in range(header_idx + 1, len(rows)):
         values = rows[row_idx]
         if not values:
             continue
-        record = {key: _cell(values, col_map, key) for key in BASE_FIELDS}
+        record = {key: cell(row_idx, key) for key in BASE_FIELDS}
+        has_date = [key for key, value in record.items() if isinstance(value, DateCell)]
+        record.update((key, "") for key in has_date)
         src_name, dst_name = record["source_name"], record["dest_name"]
         # Repeated header rows inside the sheet (e.g. a second sub-table with
         # its own Source/Dest header). Uses the broader _REHEADER_TOKENS set so
@@ -663,8 +822,9 @@ def _parse_sheet(sheet_name, rows, section):
         old_columns = _norm_header(src_name) in _REHEADER_TOKENS or _norm_header(dst_name) in _REHEADER_TOKENS
         # A second table can shift both name columns. Only a complete
         # header elsewhere in the row can replace the current column map.
-        if old_columns or any(_norm_header(value) in _NAME_TOKENS
-                              or _squash_header(value).endswith(("name", "nme")) for value in values):
+        if (old_columns or _worded_column(src_name)[1] == "name" or _worded_column(dst_name)[1] == "name"
+                or any(_norm_header(value) in _NAME_TOKENS
+                       or _squash_header(value).endswith(("name", "nme")) for value in values)):
             new_map = _map_header_row(values, rows[row_idx - 1] if row_idx > 0 else [])
             if new_map:
                 col_map = new_map
@@ -698,13 +858,22 @@ def _parse_sheet(sheet_name, rows, section):
                 last_bundle = (last_bundle[0], row_number)
         if src_ph or dst_ph or _is_placeholder_name(record["source_port"]) or _is_placeholder_name(record["dest_port"]):
             record["unresolved"] = True
-            unresolved_count += 1
+            if not has_date:
+                unresolved_count += 1
+        if has_date:
+            dated.append(row_number)
         records.append(record)
 
     if unresolved_count:
         warnings.append(
             "sheet '%s': %d row(s) with unresolved peer (tbd/customer-provided/blank); "
             "kept but excluded from link-truth outputs" % (sheet_name, unresolved_count)
+        )
+    if dated:
+        warnings.append(
+            "sheet '%s': Excel has made a date of a port, a rack or a unit, such as 1/1 or 1-8, in %d row(s) (%s%s); "
+            "they are read as blank. Format the column as Text and type them again"
+            % (sheet_name, len(dated), ", ".join(str(row) for row in dated[:8]), ", ..." if len(dated) > 8 else "")
         )
     return records, warnings
 
@@ -879,10 +1048,16 @@ def parse_workbook(path):
     sheets = []
     skipped = []
     unread = []
+    hidden = []
     section = None
     compute_sheets = set()
     for sheet_name, rows in iter_workbook_sheets(path):
         records, sheet_warnings = _parse_sheet(sheet_name, rows, section)
+        if records and rows.hidden:
+            # Old cables, as a rule, and an error in one names a sheet that nobody sees.
+            skipped.append(sheet_name)
+            hidden.append((sheet_name, len(records)))
+            continue
         if records is None:
             skipped.append(sheet_name)
             divider = _section_for_sheet(sheet_name)
@@ -918,6 +1093,9 @@ def parse_workbook(path):
             warnings.append("sheet '%s': data header found but no connection rows" % sheet_name)
         connections.extend(records)
         warnings.extend(sheet_warnings)
+    for sheet_name, count in hidden:
+        warnings.append("sheet '%s' is hidden in the workbook: its %d cable(s) are left out. "
+                        "Unhide it in Excel if they belong to the plan" % (sheet_name, count))
     for sheet_name, header in unread:
         shown = ", ".join(header[:12]) + (", ..." if len(header) > 12 else "")
         warnings.append(

@@ -251,7 +251,8 @@ class LocationApiTests(unittest.TestCase):
         self.seed_version('p2p', p2p_version, {'connections': [cable()]})
         activated = self.post('activate', {'kind': 'p2p', 'version': p2p_version})
         self.assertTrue(activated['success'], activated)
-        self.assertEqual(len(activated['warnings']), 1)
+        # Said once: the page prints both lists
+        self.assertEqual((activated['warnings'], len(activated['conflicts'])), ([], 1))
         self.assertNotIn('leaf01', self.run_api('device-locations')['locations'])
 
     def test_unrelated_p2p_conflict_warns_without_blocking_mapping(self):

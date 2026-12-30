@@ -132,6 +132,42 @@ class InventoryApiTests(unittest.TestCase):
             json.dumps({"active": name, "ts": 1}), encoding="utf-8"
         )
 
+    def test_a_plan_with_switches_that_nfa_does_not_know(self):
+        """The plan called leaf-08 "leaf-88": its cables were on no page, and nothing said so."""
+        def cable(source, port, dest, dest_port, **more):
+            return dict({"source_name": source, "source_port": port, "dest_name": dest, "dest_port": dest_port, "network_type": "eth",
+                         "connection_type": "general", "sheet_name": "GPU Rails"}, **more)
+
+        name = "1700000001-aaaaaaaa.json"
+        self.seed_version("p2p", name, {"connections": [
+            cable("spine-01", "1", "leaf-01.example.com", "49"), cable("spine-01", "2", "leaf-88", "49"), cable("leaf-88", "1", "gpu-01", "HCA 1"),
+            cable("leaf-01.example.com", "1", "gpu-02", "eth0", network_type="ib")]})
+        self.set_active("p2p", name)
+        kinds = lambda: [issue["kind"] for issue in self.run_api("validate", KIND="p2p")["report"]["issues"]]
+        self.assertEqual(kinds(), ["unusable-name"])        # no inventory yet: that step comes next
+        inventory = self.root / "devices.yaml"
+        inventory.write_text("devices:\n  192.0.2.1: SPINE-01\n  192.0.2.2: leaf-01\n", encoding="utf-8")
+        self.assertEqual(kinds(), ["unusable-name", "switch-not-monitored"])
+        unknown = "1 of the 3 switches in the plan are not in devices.yaml: leaf-88."
+        for scope, first in (("full", '1 link(s) are left out of topology.dot, because'), ("eth-only", '1 link(s) are left out of topology.dot, because')):
+            preview = self.run_api("generate-topology", QS_SCOPE=scope, QS_MODE="preview")
+            self.assertTrue(preview["success"], preview)
+            self.assertIn(first, preview["warnings"][0])
+            self.assertIn('gpu-01 "HCA 1"', preview["warnings"][0])
+            self.assertIn(unknown, preview["warnings"][-1])
+            self.assertEqual(any("1 links are left out because their tab counts as InfiniBand: 'GPU Rails'" in text for text in preview["warnings"]), scope == "eth-only")
+        inventory.write_text("devices:\n  192.0.2.9: oob-01\n", encoding="utf-8")
+        self.assertIn("No switch of the plan is in devices.yaml: leaf-01.example.com, leaf-88, spine-01. NFA does not read them",
+                      self.run_api("generate-topology", QS_SCOPE="full", QS_MODE="preview")["warnings"][-1])
+
+    def test_a_file_that_is_no_workbook_says_what_to_do(self):
+        body = self.root / "body.json"
+        for content, advice in ((b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600, "protected with a password, or is an old .xls: save it in Excel as .xlsx without a password"),
+                                (b"PK\x03\x04 half of a file", "the file is damaged or no Excel workbook: save or download it once more")):
+            for kind in ("p2p", "ipam", "locations"):
+                body.write_text(json.dumps({"kind": kind, "filename": "plan.xlsx", "content_b64": base64.b64encode(content).decode()}))
+                self.assertIn(advice, self.run_api("upload", POST_DATA_FILE=body)["error"])
+
     def test_first_report_publication_rebuilds_active_web_designs(self):
         stage = self.web_root / "stage"
         stage.mkdir()

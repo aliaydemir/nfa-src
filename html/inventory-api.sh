@@ -110,6 +110,7 @@ import base64
 from contextlib import contextmanager
 import hashlib
 import fcntl
+import io
 import ipaddress
 import json
 import os
@@ -118,6 +119,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 sys.dont_write_bytecode = True
 
@@ -527,9 +529,13 @@ def warn_on_fabric_owned_addresses(design):
 
 
 def parse_design(kind, filename, filebytes):
+    suffix = os.path.splitext(filename)[1].lower()
+    if suffix in ('.xlsx', '.xlsm', '.xltx', '.xltm') and not zipfile.is_zipfile(io.BytesIO(filebytes)):
+        raise ValueError('the workbook is protected with a password, or is an old .xls: save it in Excel as .xlsx without a password'
+                         if filebytes.startswith(b'\xd0\xcf\x11\xe0') else
+                         'the file is damaged or no Excel workbook: save or download it once more')
     if kind == 'locations':
         return device_locations.parse_upload(filebytes, filename)
-    suffix = os.path.splitext(filename)[1].lower()
     if suffix in ('.xlsx', '.xlsm', '.xltx', '.xltm'):
         tmp = None
         try:
@@ -905,11 +911,16 @@ def activate_version(kind, version, payload):
         # Keep P2P recoverable even when both active pointers are broken.
         # The location endpoint stays unavailable until the mapping is fixed.
         locations, _ = optional_active('locations', activation_warnings)
+        result = device_locations.resolve_locations(public_design(kind, wrapper), locations)
         if locations:
-            result = device_locations.resolve_locations(public_design(kind, wrapper), locations)
             # Cabling activation keeps its existing behavior. Conflicted
             # rack metadata is reported and omitted by the location join.
             activation_conflicts = result['conflicts']
+        unread = result.get('unread')
+        if unread:
+            activation_warnings.append(
+                'The rack unit of %d device(s) is not a unit or a range, such as 6 or 6-7, so they have no place: %s%s.' % (
+                    len(unread), ', '.join(unread[:4]), ' and %d more' % (len(unread) - 4) if len(unread) > 4 else ''))
     pointer = active_pointer_path(kind)
     prior = load_json(pointer)
     if prior is not None:
@@ -932,7 +943,7 @@ def activate_version(kind, version, payload):
         fail('%s activation cancelled. %s Repair publication permissions and retry.' % (kind.upper(), exc))
     ok(kind=kind, version=version, published=published,
        publish_error=perr, summary=wrapper.get('summary', {}), conflicts=activation_conflicts,
-       warnings=activation_warnings + [c['message'] for c in activation_conflicts])
+       warnings=activation_warnings)
 
 
 def action_delete():
@@ -990,6 +1001,13 @@ def action_validate():
         for message in port_warnings:
             report['issues'].append({'severity': 'warning', 'kind': 'lldp-scan-mismatch',
                                      'message': message})
+        try:
+            unknown = unknown_switches(ai_generate.p2p_to_topology_dot(
+                data, device_aliases=device_aliases, port_aliases=port_aliases, live_ports=live_ports))
+        except ValueError:
+            unknown = ''    # the report above names the cables that contradict each other
+        if unknown:
+            report['issues'].append({'severity': 'warning', 'kind': 'switch-not-monitored', 'message': unknown})
     else:
         report = validate_ipam(data)
     ok(kind=kind, version=version, report=report)
@@ -1191,6 +1209,27 @@ def finish_generation(target, content, revision, save_args, **preview_fields):
        message=f'{name} saved (previous version backed up to .bak)' + (f'. {warning}' if warning else ''))
 
 
+def unknown_switches(content):
+    """What to say about the switches of a topology.dot that devices.yaml does not have, '' for none."""
+    text, _ = read_devices_text()
+    try:
+        _, managed = ai_generate._parse_existing_devices(text)
+    except ValueError:
+        return ''
+    known = {name for row in managed for name in (row['hostname'].casefold(), row['hostname'].casefold().split('.', 1)[0])}
+    plan = {}
+    for name in re.findall(r'"([^"]+)":"swp\d+(?:s\d+)?"', content):
+        plan.setdefault(name.casefold(), name)
+    missing = [name for key, name in plan.items() if key not in known and key.split('.', 1)[0] not in known]
+    if not missing or not managed:      # a server without an inventory: that step comes next
+        return ''
+    missing.sort(key=ai_generate._natural_key)
+    return ('%s in devices.yaml: %s%s. NFA does not read them, and checks a cable of theirs only from its other end. '
+            'If they have other names there, enter the names of the plan as display aliases.' % (
+                'No switch of the plan is' if len(missing) == len(plan) else '%d of the %d switches in the plan are not' % (len(missing), len(plan)),
+                ', '.join(missing[:6]), ' and %d more' % (len(missing) - 6) if len(missing) > 6 else ''))
+
+
 def action_generate_topology():
     # Default mirrors the UI default: the expected topology NFA validates is
     # the Ethernet switch fabric; hosts/IB come in via an explicit scope.
@@ -1219,25 +1258,29 @@ def action_generate_topology():
             raise
         except Exception:
             switch_names = set()
-    left_out = {}
+    left_out, unnamed = {}, []
     try:
         content = ai_generate.p2p_to_topology_dot(
             data, device_aliases=device_aliases, port_aliases=port_aliases,
             scope=scope, include_mgmt=include_mgmt,
-            switch_names=switch_names or None, live_ports=live_ports, left_out=left_out)
+            switch_names=switch_names or None, live_ports=live_ports, left_out=left_out, unnamed=unnamed)
     except ValueError as exc:
         fail(str(exc))
+    if unnamed:
+        port_warnings.append(ai_generate.unnamed_links(unnamed) + '.')
     if left_out:
         # A tab called only Leaf, Spine or SU counts as InfiniBand as well.
         sheets = sorted(left_out, key=left_out.get, reverse=True)
         port_warnings.append(
-            '%d links between switches are left out because their tab counts as InfiniBand: %s%s. '
+            '%d links%s are left out because their tab counts as InfiniBand: %s%s. '
             'Choose Full fabric to include them.' % (
-                sum(left_out.values()), ', '.join("'%s'" % sheet for sheet in sheets[:3]),
+                sum(left_out.values()), ' between switches' if scope == 'sw-to-sw' else '',
+                ', '.join("'%s'" % sheet for sheet in sheets[:3]),
                 ' and %d more' % (len(sheets) - 3) if len(sheets) > 3 else ''))
     if ' -- ' not in content:
         fail(' '.join(['No links resolved for this topology scope.']
-                      + (port_warnings[-1:] if left_out else ['Check the P2P design and scope before applying.'])))
+                      + (port_warnings[-1:] if left_out or unnamed else ['Check the P2P design and scope before applying.'])))
+    port_warnings += [unknown for unknown in [unknown_switches(content)] if unknown]
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,

@@ -44,6 +44,9 @@ import ai_ipam  # noqa: E402
 
 _WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 _SWP_CAGE = re.compile(r"swp(\d+)(s\d+)?")
+# Names that LLDP never reports: 33.1 of any device, Ethernet33/1 of a Cumulus switch
+_ODD_PORT = re.compile(r"\d+[.:]\d+")
+_ODD_SWITCH_PORT = re.compile(r"(?:ethernet|eth|et|port|p|e)\d+(?:[/.:]\d+)+", re.IGNORECASE)
 
 
 def _clean(value):
@@ -84,6 +87,8 @@ def _os_port(port):
         return "swp%ss%d" % (match.group(1), (y - 1) * max(1, z) + (z - 1))
     if re.match(r"^\d+$", low):  # bare number -> swpN
         return "swp" + low
+    if _SWP_CAGE.fullmatch(low):  # SWP33S0: a switch writes it in small letters
+        return low
     return raw
 
 
@@ -91,6 +96,14 @@ def _bad_token(text):
     """True when a device/port cannot appear in topology.dot (empty /
     whitespace / double quote, which would corrupt the quoted DOT tokens)."""
     return not text or bool(_WS_RE.search(text)) or '"' in text
+
+
+def unnamed_links(endpoints):
+    """What to say about links that topology.dot cannot hold; endpoints as p2p_to_topology_dot gives them."""
+    names = list(dict.fromkeys('%s "%s"' % (dev, port) for dev, port in endpoints))
+    return ("%d link(s) are left out of topology.dot, because a device or a port name in them has a blank or a quotation "
+            "mark: %s%s. Correct the plan, or enter the plan's name as the display alias of the real one"
+            % (len(endpoints), ", ".join(names[:4]), " and %d more" % (len(names) - 4) if len(names) > 4 else ""))
 
 
 def _design_live_ports(live_ports, device_aliases=None):
@@ -216,7 +229,7 @@ def _link_in_scope(ctype, ntype, a_dev, a_port, b_dev, b_port, scope,
 
 def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                         port_aliases=None, scope="full", include_mgmt=False,
-                        switch_names=None, live_ports=None, left_out=None):
+                        switch_names=None, live_ports=None, left_out=None, unnamed=None):
     """Render resolved physical P2P links as a topology.dot GraphViz graph.
 
     Only resolved links are emitted (ai_p2p already drops tbd/blank/customer
@@ -246,8 +259,10 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
     sub-port names that exist and an unsplit X/1/1 stays swpX. Without it the
     device-wide width is used and validate_p2p flags the ports it cannot prove.
 
-    left_out, a dict to fill, counts by design sheet the links between switches
-    that sw-to-sw drops only because the design counts them as InfiniBand.
+    left_out, a dict to fill, counts by design sheet the links that sw-to-sw or
+    eth-only drops only because the design counts them as InfiniBand. unnamed,
+    a list to fill, gets the endpoints whose names topology.dot cannot hold,
+    one for each link that is dropped for it.
     """
     name = re.sub(r'["\\\x00-\x1f]', "", str(graph_name or "FABRIC")).strip() or "FABRIC"
     device_aliases = device_aliases or {}
@@ -299,7 +314,7 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         if not _link_in_scope(ctype, ntype, a_dev, a_port.lower(),
                               b_dev, b_port.lower(), scope, include_mgmt,
                               switch_names):
-            if left_out is not None and scope == "sw-to-sw" and ntype == "ib" and _link_in_scope(
+            if left_out is not None and scope != "full" and ntype == "ib" and _link_in_scope(
                     ctype, "eth", a_dev, a_port.lower(), b_dev, b_port.lower(),
                     scope, include_mgmt, switch_names):
                 sheet = meta.get("sheet_name") or "JSON"
@@ -308,6 +323,8 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         a_dev, b_dev = live_device(a_dev), live_device(b_dev)
         a_port, b_port = live_port(a_port), live_port(b_port)
         if _bad_token(a_dev) or _bad_token(a_port) or _bad_token(b_dev) or _bad_token(b_port):
+            if unnamed is not None:
+                unnamed.append((a_dev, a_port) if _bad_token(a_dev) or _bad_token(a_port) else (b_dev, b_port))
             continue
         left = (resolved.device_key(a_dev), a_port)
         right = (resolved.device_key(b_dev), b_port)
@@ -498,6 +515,8 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
     port_owner = {}       # (device_key, os_port) -> (record ordinal, sheet, row)
     base_usage = {}       # (device_key, base_port) -> {"whole": [...], "split": [...]}
     edge_seen = {}        # frozenset endpoint keys -> first row_number
+    unnamed = []          # one endpoint of each link that topology.dot cannot hold
+    used_ports = {}       # device_key -> {os_port: design name of the device}
     unresolved = 0
 
     def _loc(s, r):
@@ -533,7 +552,13 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
         if len(endpoints) != 2:
             continue
         (a_dev, a_raw, a_os), (b_dev, b_raw, b_os) = endpoints
+        for dev, os_port in ((a_dev, a_os), (b_dev, b_os)):
+            used_ports.setdefault(physical_device(dev), {}).setdefault(os_port, dev)
         if a_dev and b_dev and a_raw and b_raw:
+            bad = next(((dev, os_port) for dev, os_port in ((a_dev, a_os), (b_dev, b_os))
+                        if _bad_token((device_aliases or {}).get(dev.lower(), dev)) or _bad_token(os_port)), None)
+            if bad:
+                unnamed.append(bad)
             edge_key = frozenset((
                 (physical_device(a_dev), a_os),
                 (physical_device(b_dev), b_os),
@@ -609,6 +634,18 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
             "device": usage["whole"][0][0], "port": "swp%d" % base,
             "row": usage["whole"][0][3],
         })
+
+    if unnamed:
+        issues.append({"severity": "warning", "kind": "unusable-name", "message": unnamed_links(unnamed) + ".",
+                       "count": len(unnamed)})
+    switches = {key for key, ports in used_ports.items() if any(_SWP_CAGE.fullmatch(port) for port in ports)}
+    odd = ["%s %s" % (ports[port], port) for key, ports in used_ports.items() for port in ports
+           if _ODD_PORT.fullmatch(port) or key in switches and _ODD_SWITCH_PORT.fullmatch(port)]
+    if odd:
+        issues.append({"severity": "warning", "kind": "port-not-read", "count": len(odd),
+                       "message": "%d port(s) are written in a way that no switch reports and go to topology.dot as "
+                       "they are: %s%s. Write 33, 33/1 or swp33s0."
+                       % (len(odd), ", ".join(odd[:4]), " and %d more" % (len(odd) - 4) if len(odd) > 4 else "")})
 
     row_of = {}           # (device_key, design port text) -> first row_number
     for record in records:

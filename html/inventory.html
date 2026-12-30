@@ -46,7 +46,7 @@
         .btn.sm { padding:5px 10px; font-size:12px; }
         .btn:disabled { opacity:.5; cursor:not-allowed; }
 
-        .status { font-size:12.5px; margin-top:10px; min-height:18px; }
+        .status { font-size:12.5px; margin-top:10px; min-height:18px; white-space:pre-line; }
         .status.ok { color:#76b900; }
         .status.err { color:#f44336; }
         .status.info { color:#9a9a9a; }
@@ -358,9 +358,9 @@ async function uploadDesign(kind, input) {
         const r = await fetch(API + '?action=upload&kind=' + encodeURIComponent(kind), { method: 'POST', body: fd });
         const data = await r.json();
         if (data.success) {
-            const w = (data.warnings && data.warnings.length) ? ' (' + data.warnings.length + ' warning(s))' : '';
+            const warnings = data.warnings || [];
             const next = kind === 'locations' ? ' Preview the mapping before applying it.' : ' Click "Use as Design" to activate.';
-            setStatus('st-' + kind, 'Uploaded ' + (data.filename || file.name) + w + '.' + next, 'ok');
+            setStatus('st-' + kind, 'Uploaded ' + (data.filename || file.name) + '.' + next + noteList(warnings), warnings.length ? 'info' : 'ok');
             await loadVersions();
             if (kind === 'locations' && data.version) await previewLocations(data.version);
         } else {
@@ -371,6 +371,11 @@ async function uploadDesign(kind, input) {
     } finally {
         setBusy(['btn-up-' + kind], false);
     }
+}
+
+// What the parser or the server has to say, a line each: it stands in the card before the design is used.
+function noteList(notes) {
+    return notes.slice(0, 6).map(note => '\n\u2022 ' + note).join('') + (notes.length > 6 ? '\n\u2022 and ' + (notes.length - 6) + ' more; Validate shows them' : '');
 }
 
 function summaryChips(kind, sum) {
@@ -404,7 +409,9 @@ function renderVersions(kind, versions) {
     box.innerHTML = versions.map(v => {
         const active = !!v.active;
         const name = v.filename || v.version;
-        const activateCall = 'activate(' + JSON.stringify(kind) + ',' + JSON.stringify(v.version) + ')';
+        const sum = v.summary || {};
+        const empty = kind !== 'locations' && !Number(kind === 'p2p' ? sum.total_connections : sum.total_records);
+        const activateCall = 'activate(' + JSON.stringify(kind) + ',' + JSON.stringify(v.version) + (empty ? ',true' : '') + ')';
         const deleteCall = 'deleteVersion(' + JSON.stringify(kind) + ',' + JSON.stringify(v.version) + ',' + JSON.stringify(name) + ')';
         let action = active
             ? '<span class="badge green">Active</span>'
@@ -436,9 +443,12 @@ async function loadVersions() {
     } catch (e) { /* offline / no backend: leave placeholders */ }
 }
 
-async function activate(kind, version) {
+async function activate(kind, version, empty) {
     if (kind === 'locations') return previewLocations(version);
+    if (empty && !window.confirm('NFA has read ' + (kind === 'p2p' ? 'no cable' : 'no address') + ' in this file.\n\nUse it in place of the active design?')) return;
     if (kind === 'p2p') clearLocationPreview();
+    // The report below is about the design that was active until now.
+    if (document.getElementById('val-kind').value === kind) clearValidate();
     setStatus('st-' + kind, 'Activating…', 'info');
     setListBusy(kind, true);
     try {
@@ -446,11 +456,8 @@ async function activate(kind, version) {
         if (data.success) {
             let msg = 'Active design set.';
             if (data.publish_error) msg += ' (publish warning: ' + data.publish_error + ')';
-            const warnings = (data.warnings || []).map(w => typeof w === 'string' ? w : w.message || '').filter(Boolean);
-            if (warnings.length) msg += ' ' + warnings.join(' ');
-            const conflicts = (data.conflicts || []).map(c => c.message || c.hostname || '').filter(Boolean);
-            if (conflicts.length) msg += ' ' + conflicts.join('; ');
-            setStatus('st-' + kind, msg, warnings.length || conflicts.length || data.publish_error ? 'info' : 'ok');
+            const notes = (data.warnings || []).concat(data.conflicts || []).map(w => typeof w === 'string' ? w : w.message || w.hostname || '').filter(Boolean);
+            setStatus('st-' + kind, msg + noteList(notes), notes.length || data.publish_error ? 'info' : 'ok');
             loadVersions();
         } else {
             const conflicts = (data.conflicts || []).map(c => c.message || c.hostname || '').filter(Boolean);
@@ -602,7 +609,10 @@ async function runValidate() {
     const chips = Object.keys(counts).map(k =>
         '<span class="badge gray">' + escHtml(k.replace(/_/g, ' ')) + ': ' + escHtml(counts[k]) + '</span>').join('');
     let html = '<div class="rep-counts">' + chips + '</div>';
-    if (!issues.length) {
+    const nothing = Number(counts.total_records) === 0;
+    if (nothing) {
+        html += '<div class="status err">There is nothing to check: NFA has read no record in this design.</div>';
+    } else if (!issues.length) {
         html += '<div class="status ok">No structural issues found.</div>';
     } else {
         html += '<table class="rep-table"><thead><tr><th style="width:90px">Severity</th><th style="width:140px">Kind</th><th>Message</th></tr></thead><tbody>';
@@ -616,7 +626,8 @@ async function runValidate() {
     }
     document.getElementById('val-report').innerHTML = html;
     const errs = issues.filter(i => i.severity === 'error').length;
-    setStatus('st-val', errs ? (errs + ' error(s) found') : (issues.length + ' issue(s)'), errs ? 'err' : 'ok');
+    setStatus('st-val', (errs ? errs + ' error(s) found' : issues.length + ' issue(s)') + (warns.length ? ', ' + warns.length + ' parser warning(s)' : ''),
+        errs || nothing ? 'err' : warns.length ? 'info' : 'ok');
     document.getElementById('btn-clear-val').style.display = '';
 }
 function clearValidate() {
@@ -731,7 +742,7 @@ async function preview(artifact) {
     document.getElementById(ui.stat).textContent = stat;
     document.getElementById(ui.pw).classList.add('show');
     if (artifact === 'topology' && data.warnings?.length) {
-        setStatus(ui.st, data.warnings.join(' '), 'info');
+        setStatus(ui.st, 'Preview ready. Review, then confirm to write ' + ui.file + '.' + noteList(data.warnings), 'info');
     } else {
         setStatus(ui.st, 'Preview ready. Review, then confirm to write ' + ui.file + '.', 'ok');
     }

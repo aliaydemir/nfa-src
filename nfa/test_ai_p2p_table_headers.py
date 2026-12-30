@@ -216,7 +216,7 @@ class RepeatedSheetTests(unittest.TestCase):
         result = parse([("Converged", sheet(POD1[0])), ("Leaf to Spine", sheet(*POD1[1:], host)),
                         ("Rail 1", sheet(cable("leaf08", "1-1", "spine08", "1-1")))])
         for scope, wanted in (("sw-to-sw", {"Leaf to Spine": len(POD1) - 1, "Rail 1": 1}),
-                              ("full", {}), ("eth-only", {}), ("ib-only", {})):
+                              ("full", {}), ("eth-only", {"Leaf to Spine": len(POD1), "Rail 1": 1}), ("ib-only", {})):
             with self.subTest(scope=scope):
                 left_out = {}
                 ai_generate.p2p_to_topology_dot(result, scope=scope, left_out=left_out)

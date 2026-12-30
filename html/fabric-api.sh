@@ -1817,13 +1817,41 @@ def _vlans_only_from_group_lists(_cfg, _vlan_profiles, _template, _group_lists):
                 _out.setdefault(_vid, []).append(_gf)
     return _out
 
+def _port_profile_vlan(_port_profiles, _name):
+    # The VLAN a port needs with this port profile, and whether it is the
+    # untagged one of a trunk: (id or None, True or False)
+    _pd = _port_profiles.get(_name) if hasattr(_port_profiles, "get") else None
+    if not hasattr(_pd, "get"):
+        _id = str(_name)[12:] if str(_name).startswith("ACCESS_VLAN_") else ""
+        return (int(_id) if _id.isdigit() else None), False
+    _trunk = _pd.get("sw_port_mode") == "trunk"
+    _id = _pd.get("trunk_untagged") if _trunk else _pd.get("access_vlan") if _pd.get("sw_port_mode") == "access" else None
+    try:
+        return int(_id), _trunk
+    except (TypeError, ValueError):
+        return None, _trunk
+
+def _port_users(_ports):
+    # The ports of _host_vlan_users as text, and what to do about them first
+    _trunks = [_p for _p in _ports if _p.get("untagged")]
+    _text = "{} {}: ".format(len(_ports), "port(s)" if _trunks else "access port(s)") + _ref_summary(
+        [_p["port"] + (" (untagged VLAN of its trunk)" if _p.get("untagged") else "") + (" in " + _p["file"] if "file" in _p else "")
+         for _p in _ports], 8, ", ")
+    _advice = []
+    if len(_trunks) < len(_ports):
+        _advice.append("move the ports to another port profile")
+    if _trunks:
+        _advice.append("choose another native VLAN in port profile " + ", ".join(sorted(set(_p["profile"] for _p in _trunks))))
+    return _text, _advice
+
 def _host_vlan_users(_cfg, _port_profiles, _vids):
     # Where ONE host still uses the VLAN ids _vids, as (ports, services).
     # ports: interfaces/bonds whose sw_port_profile is an access profile on
     # one of the ids (by the ACCESS_VLAN_<id> name when the profile cannot be
-    # looked up). Trunk profiles are not counted: their allowed lists are
-    # routinely supersets of what one device defines. services: DHCP
-    # relay/server entries that list the vlan<id> SVI.
+    # looked up), or a trunk whose untagged VLAN is one of them ("untagged").
+    # The allowed list of a trunk is not counted: it is routinely a superset
+    # of what one device defines. services: DHCP relay/server entries that
+    # list the vlan<id> SVI.
     _vids = set(int(_v) for _v in _vids)
     _ports = []
     _services = []
@@ -1837,18 +1865,11 @@ def _host_vlan_users(_cfg, _port_profiles, _vids):
             _pp = _pc.get("sw_port_profile") if hasattr(_pc, "get") else None
             if not isinstance(_pp, (str, int)):
                 continue
-            _pd = _port_profiles.get(_pp) if hasattr(_port_profiles, "get") else None
-            _av = None
-            if hasattr(_pd, "get"):
-                if _pd.get("sw_port_mode") == "access":
-                    try:
-                        _av = int(_pd.get("access_vlan"))
-                    except (TypeError, ValueError):
-                        _av = None
-            elif str(_pp).startswith("ACCESS_VLAN_") and str(_pp)[12:].isdigit():
-                _av = int(str(_pp)[12:])
+            _av, _untagged = _port_profile_vlan(_port_profiles, _pp)
             if _av in _vids:
                 _ports.append({"vlan": _av, "port": str(_pn), "profile": str(_pp)})
+                if _untagged:
+                    _ports[-1]["untagged"] = True
     _svis = set("vlan" + str(_v) for _v in _vids)
     def _names(_val):
         # a name, a list of names or {interface: name} mappings, or a mapping
@@ -6466,19 +6487,18 @@ for _hv in _host_files:
 if _still_used:
     _still_used.sort(key=lambda _u: _u['device'])
     _labels = []
+    _advice = []
     for _u in _still_used:
         _parts = []
         if 'group_files' in _u:
             _parts.append('via ' + ', '.join(_u['group_files']))
         if _u['ports']:
-            _parts.append(f"{len(_u['ports'])} access port(s): " + _ref_summary(
-                [_p['port'] + (' in ' + _p['file'] if 'file' in _p else '') for _p in _u['ports']], 8, ', '))
+            _text, _first = _port_users(_u['ports'])
+            _parts.append(_text)
+            _advice += [_a for _a in _first if _a not in _advice]
         if _u['services']:
             _parts.append(_ref_summary(_u['services']))
         _labels.append(_u['device'] + ' (' + '; '.join(_parts) + ')')
-    _advice = []
-    if any(_u['ports'] for _u in _still_used):
-        _advice.append('move the ports to another port profile')
     if any(_u['services'] for _u in _still_used):
         _advice.append('take the SVI out of the DHCP entries')
     _advice = ' and '.join(_advice) + ' first.'
@@ -6866,8 +6886,8 @@ if _ports or _services:
     _users = []
     _advice = []
     if _ports:
-        _users.append(f'{len(_ports)} access port(s): ' + _ref_summary([_p['port'] for _p in _ports], 8, ', '))
-        _advice.append('move the ports to another port profile')
+        _text, _advice = _port_users(_ports)
+        _users.append(_text)
     if _services:
         _users.append(_ref_summary(_services))
         _advice.append('take the SVI out of the DHCP entries')

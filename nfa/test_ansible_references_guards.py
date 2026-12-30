@@ -442,6 +442,20 @@ class UnassignVlanTest(GuardTestBase):
         })
         self.assertEqual(leaf.read_bytes(), before)
 
+    def test_the_untagged_vlan_of_a_trunk_blocks(self):
+        """The native VLAN of the hypervisors was deleted; the dialog named one of the four leaves."""
+        with (self.group_all / "sw_port_profiles.yaml").open("a") as profiles:
+            profiles.write("  HYPERVISOR:\n    sw_port_mode: trunk\n    trunk_untagged: 20\n    trunk_allowed_vlan_list: [10, 20]\n")
+        text = "vlan_templates:\n  - VLAN_20\nbonds:\n  bond4:\n    sw_port_profile: HYPERVISOR\n"
+        leaf, before, result = self.unassign(text)
+        self.assertEqual(result["error"], "Cannot remove VLAN profile VLAN_20 from leaf1: VLAN 20 would no longer exist on this device but is still used by "
+                                          "1 port(s): bond4 (untagged VLAN of its trunk). Choose another native VLAN in port profile HYPERVISOR first.")
+        self.assertEqual(result["references"]["ports"], [{"vlan": 20, "port": "bond4", "profile": "HYPERVISOR", "untagged": True}])
+        self.assertEqual(leaf.read_bytes(), before)
+        _, _, result = self.unassign(text + "interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n")
+        self.assertIn("2 port(s): swp1, bond4 (untagged VLAN of its trunk). Move the ports to another port profile and choose another native VLAN in port profile HYPERVISOR first.",
+                      result["error"])
+
     def test_long_port_list_is_shortened_in_the_message(self):
         ports = "".join("  swp%d:\n    sw_port_profile: SERVERS\n" % n for n in range(1, 12))
         _, _, result = self.unassign("vlan_templates:\n  - VLAN_20\ninterfaces:\n" + ports)

@@ -2202,7 +2202,7 @@ html += `
                 if (result.success) {
                     closeEditBgpProfileModal();
                     loadData();
-                    alert('BGP profile updated successfully!');
+                    alert('BGP profile updated successfully!' + (result.warning ? `\n\nNote: ${result.warning}` : ''));
                 } else if (result.conflict) {
                     // The form stays open and keeps the revision it was filled
                     // from, so it is refused again until it is reopened

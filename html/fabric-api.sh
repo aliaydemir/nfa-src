@@ -897,8 +897,7 @@ def _scan_bgp_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     _refs = []
     for _p in _iter_inventory_var_files(_inventory_base):
         try:
-            with open(_p, "r") as _rf:
-                _cfg = _yaml.load(_rf) or {}
+            _cfg = _read_inventory_yaml(_yaml, _p, _profile)
         except Exception:
             continue
         if not hasattr(_cfg, "get"):
@@ -927,8 +926,7 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
     _refs = []
     for _p in sorted(_iter_inventory_var_files(_inventory_base)):
         try:
-            with open(_p, "r") as _rf:
-                _cfg = _yaml.load(_rf) or {}
+            _cfg = _read_inventory_yaml(_yaml, _p, _profile, *_want)
         except Exception:
             continue
         _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
@@ -950,6 +948,57 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
                 if _pg is not None and str(_pg) in _want:
                     _refs.append({"device": _dev, "vrf": str(_vn), "peer": str(_pr), "peer_group": str(_pg)})
     return _refs
+
+def _refuse_unwritable(_inventory_base, _files, _name):
+    # Before an action that rewrites every file with _name. Ansible reads a file
+    # with a key that is there twice, with a warning, and takes the last one. The
+    # loader that writes the file refuses it: the old name stayed there, and the
+    # answer said "updated successfully".
+    import json as _rjson
+    import os as _ros
+    import sys as _rsys
+    import yaml as _ryaml
+    _bad = []
+    for _p in sorted(set(_ros.path.join(_inventory_base, _f) for _f in _files)):
+        with open(_p, "r") as _rf:
+            _todo, _done, _twice = [_ryaml.compose(_rf, Loader=getattr(_ryaml, "CSafeLoader", _ryaml.SafeLoader))], set(), []
+        while _todo:
+            _node, _keys = _todo.pop(), set()
+            if not isinstance(_node, _ryaml.CollectionNode) or id(_node) in _done:
+                continue
+            _done.add(id(_node))
+            for _entry in _node.value:
+                if isinstance(_entry, tuple):
+                    _key, _entry = _entry
+                    if (_key.tag, str(_key.value)) in _keys and _key.value != "<<":
+                        _twice.append((_key.start_mark.line + 1, str(_key.value)))
+                    _keys.add((_key.tag, str(_key.value)))
+                _todo.append(_entry)
+        if _twice:
+            _bad.append("{} has {} twice (line {})".format(_ros.path.relpath(_p, _inventory_base), *reversed(min(_twice))))
+    if _bad:
+        print(_rjson.dumps({"success": False, "error": "Nothing was saved. {} stands in {} that NFA cannot write: {}{}. Ansible takes the last one. Remove the other one in Fabric Editor first.".format(
+            _name, "a file" if len(_bad) == 1 else str(len(_bad)) + " files", "; ".join(_bad[:5]), " and " + str(len(_bad) - 5) + " more" if len(_bad) > 5 else "")}))
+        _rsys.exit(0)
+
+def _vlan_template_files(_inventory_base, _yaml, _name):
+    # The files whose vlan_templates name the VLAN profile
+    _files = []
+    for _p in _iter_inventory_var_files(_inventory_base):
+        try:
+            _cfg = _read_inventory_yaml(_yaml, _p, _name)
+        except Exception:
+            continue
+        _list = _cfg.get("vlan_templates") if hasattr(_cfg, "get") else None
+        if isinstance(_list, list) and _name in _list:
+            _files.append(_p)
+    return _files
+
+def _not_written_note(_errors, _name):
+    # For the answer of an action that could not write some of the files
+    _texts = [_f + " (" + _why + ")" for _f, _why in sorted(_errors.items())]
+    return "{} still stands in {}{}, which NFA could not write. Change it there before you deploy.".format(
+        _name, ", ".join(_texts[:5]), " and " + str(len(_texts) - 5) + " more" if len(_texts) > 5 else "")
 
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Ports/bonds whose sw_port_profile still points at _profile (dangling
@@ -5511,6 +5560,10 @@ try:
             print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change their peer_group in host_vars, first. Nothing was changed.'}))
             sys.exit(0)
 
+    if original_name != profile_name:
+        _base = os.path.join(ansible_dir, 'inventory')
+        _refuse_unwritable(_base, [_ref['file'] for _ref in _scan_bgp_profile_refs(_base, yaml, original_name, True)], original_name)
+
     # MERGE onto the existing entry so route-leaking (ipv4_unicast_af.route_import
     # from_vrf/route_map) and dict-form per-peer attributes are preserved.
     profile_entry = config['bgp_profiles'].get(original_name)
@@ -5831,9 +5884,10 @@ try:
                             bgp['bgp_profile'] = profile_name
                             changed = True
             if changed:
-                _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-                _nfa_mode_floor(_hfd, hv)
+                _hpath = ''
                 try:
+                    _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
+                    _nfa_mode_floor(_hfd, hv)
                     with os.fdopen(_hfd, 'w') as _hf:
                         yaml.dump(hv_cfg, _hf)
                     shutil.move(_hpath, hv)
@@ -5851,7 +5905,7 @@ try:
         'updated_hosts': updated_hosts
     }
     if update_errors:
-        _resp['update_errors'] = update_errors
+        _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, original_name))
     print(json.dumps(_resp))
 
 except Exception as e:
@@ -6180,6 +6234,10 @@ if original_name != profile_name and profile_name in config['sw_port_profiles']:
     print(json.dumps({'success': False, 'error': f'Profile {profile_name} already exists'}))
     sys.exit(0)
 
+if original_name != profile_name:
+    _base = f"{ansible_dir}/inventory"
+    _refuse_unwritable(_base, [_ref['file'] for _ref in _scan_port_profile_refs(_base, yaml, original_name, _with_file=True)], original_name)
+
 # Merge on top of the existing entry so keys not covered by the modal
 # (e.g. stp_* on trunk profiles) survive the edit.
 existing_entry = config['sw_port_profiles'].get(original_name)
@@ -6371,9 +6429,10 @@ if original_name != profile_name:
                     pcfg['sw_port_profile'] = profile_name
                     changed = True
         if changed:
-            _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-            _nfa_mode_floor(_hfd, hv)
+            _hpath = ''
             try:
+                _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
+                _nfa_mode_floor(_hfd, hv)
                 with os.fdopen(_hfd, 'w') as _hf:
                     yaml.dump(hv_cfg, _hf)
                 shutil.move(_hpath, hv)
@@ -6394,7 +6453,7 @@ _resp = {'success': True, 'profile_name': profile_name, 'updated_hosts': updated
 if _group_files:
     _resp['group_files'] = _group_files
 if update_errors:
-    _resp['update_errors'] = update_errors
+    _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, original_name))
 print(json.dumps(_resp))
 PYTHON
 }
@@ -6906,6 +6965,8 @@ if _still_used:
     }))
     sys.exit(0)
 
+_refuse_unwritable(inventory_base, _vlan_template_files(inventory_base, yaml, profile_name), profile_name)
+
 # Delete from vlan_profiles. The comment lines that follow the profile
 # introduce the one after it and stay in the file.
 _yaml_drop(vlan_config, 'vlan_profiles', [profile_name])
@@ -7012,9 +7073,10 @@ for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file
     # _yaml_keep leaves the comment lines that follow the list in the file.
     _yaml_keep(hv_cfg, 'vlan_templates', templates,
                os.path.dirname(hv) == host_vars_dir and not _group_templates)
-    _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-    _nfa_mode_floor(_hfd, hv)
+    _hpath = ''
     try:
+        _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
+        _nfa_mode_floor(_hfd, hv)
         with os.fdopen(_hfd, 'w') as _hf:
             yaml.dump(hv_cfg, _hf)
         shutil.move(_hpath, hv)
@@ -7036,7 +7098,7 @@ _resp = {
 if _pp_kept:
     _resp['port_profiles_kept'] = _pp_kept
 if update_errors:
-    _resp['update_errors'] = update_errors
+    _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, profile_name))
 print(json.dumps(_resp))
 PYTHON
 }
@@ -7720,6 +7782,7 @@ try:
     # follow it introduce the profile after it, and the comment that ends
     # its key line stays on that line
     if is_rename:
+        _refuse_unwritable(inventory_base, _vlan_template_files(inventory_base, yaml, original_name), original_name)
         _profiles = vlan_config['vlan_profiles']
         try:
             _pos = _yaml_own_keys(_profiles).index(original_name)
@@ -7767,9 +7830,10 @@ try:
                     templates[i] = profile_name
                     changed = True
             if changed:
-                _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
-                _nfa_mode_floor(_hfd, hv)
+                _hpath = ''
                 try:
+                    _hfd, _hpath = tempfile.mkstemp(dir=os.path.dirname(hv), suffix='.tmp')
+                    _nfa_mode_floor(_hfd, hv)
                     with os.fdopen(_hfd, 'w') as _hf:
                         yaml.dump(hv_cfg, _hf)
                     shutil.move(_hpath, hv)
@@ -7803,6 +7867,8 @@ try:
         _resp['warning'] = (f'Only the profile name was changed. {profile_name} holds {len(existing_vlans)} VLANs; '
                             'their description, L2VNI and SVI settings cannot be edited in this form and were left unchanged. '
                             'Edit them in inventory/group_vars/all/vlan_profiles.yaml.')
+    if update_errors:
+        _resp['warning'] = ' '.join(filter(None, (_resp.get('warning'), _not_written_note(update_errors, original_name))))
     print(json.dumps(_resp))
 
 except Exception as e:

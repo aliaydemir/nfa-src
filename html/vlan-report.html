@@ -2673,7 +2673,8 @@
                             ? '\nNote: leaking was not removed. ' +
                                 leaks.map(l => `Subnet ${l.subnet} is still in prefix-list ${l.routeMap} (leaked to ${l.targets}).`).join(' ') +
                                 ' Remove such an entry from the device policies by hand, or it applies again when the subnet is reused.'
-                            : ''));
+                            : '') +
+                        (result.warning ? `\nNote: ${result.warning}` : ''));
                     await loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));
@@ -3167,7 +3168,8 @@
                 if (result.success) {
                     closeEditPortProfileModal();
                     const reached = (result.devices || []).concat((result.group_files || []).map(file => `the group of ${file}`));
-                    if (reached.length > 0) alert(`Port profile saved.\nRun Generate, then Deploy, to apply it on ${deviceNames(reached)}.`);
+                    if (reached.length > 0 || result.warning) alert('Port profile saved.' + (reached.length > 0 ? `\nRun Generate, then Deploy, to apply it on ${deviceNames(reached)}.` : '')
+                        + (result.warning ? `\nNote: ${result.warning}` : ''));
                     await loadData();
                 } else if (result.conflict) {
                     // As for the Edit VLAN form: stays open, refused until reopened

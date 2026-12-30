@@ -4140,6 +4140,7 @@
                                 `<p style="color: #888;">A port profile that is no longer needed can be deleted in VLAN Report under Port Profiles.</p>`
                             : '') +
                         (leakNote ? `<p style="color: #ffb74d;">Note: the leak was not removed. ${escapeHtml(leakNote)} Remove the entry from the device policies by hand, or it applies again when the subnet is reused.</p>` : '') +
+                        (result.warning ? `<p style="color: #ffb74d;">Note: ${escapeHtml(result.warning)}</p>` : '') +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
                         `</div>`,
                         'success', true);

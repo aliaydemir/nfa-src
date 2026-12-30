@@ -32,6 +32,8 @@ class El {
     get cells() { return this.elements.filter(child => ['td', 'th'].includes(child.tag)); }
     get colSpan() { return Number(this.attributes.colspan || 1); }
     get rows() { return this.tag === 'table' ? this.all.filter(e => e.tag === 'tr' && e.closest('table') === this) : this.elements.filter(e => e.tag === 'tr'); }
+    get tBodies() { return this.elements.filter(e => e.tag === 'tbody'); }
+    get innerText() { return this.textContent; }
     get tHead() { return this.elements.find(e => e.tag === 'thead') || null; }
     getAttribute(name) { return this.attributes[name] ?? null; }
     setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -123,6 +125,12 @@ with tempfile.TemporaryDirectory() as tmp:
     case = t.FabricCheckAnalyzerTests()
     case._run(tmp, case.SIDECAR, config_lines='nv set interface swp49-50 link mtu 9000\\n')
     pages['fabric-check'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
+with tempfile.TemporaryDirectory() as tmp:
+    fine = json.loads(json.dumps(case.SIDECAR))
+    for ports in fine['ports'].values():
+        for port in ports.values(): port.update(mtu=9216, speed=400000)
+    case._run(tmp, fine)
+    pages['no-finding'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
 import test_vni_that_reaches_no_other_switch as v
 case = v.VniTests('test_a_leaf_without_a_remote_vtep'); case.setUp()
 leaves = ['Leaf1', 'Leaf2', 'Leaf3', 'Leaf4']
@@ -154,7 +162,7 @@ async function report(name, scope, names) {
     const { api, sessionStorage } = tab(names, scope);
     const window = { NFAAnalysisScope: api };
     vm.runInNewContext(read('html/lifecycle-scope.js'), { window, document, console, sessionStorage, setTimeout, clearTimeout, CustomEvent: class {},
-        location: { pathname: `/monitor-results/${name}-analysis.html` }, MutationObserver: class { observe() {} disconnect() {} } });
+        location: { pathname: `/monitor-results/${name === 'no-finding' ? 'fabric-check' : name}-analysis.html` }, MutationObserver: class { observe() {} disconnect() {} } });
     await settle();
     const hiddenRow = row => row.classList.contains('nfa-lifecycle-hidden') || row.style.display === 'none' || !!row.closest('.nfa-lifecycle-global-only');
     return {
@@ -269,6 +277,21 @@ test('Fabric-Check shows a link when one end is in the scope, and no count it ca
     assert.equal(one.rows('fct').length, 1);
     assert.equal(one.rows('mtut').length, 0);
     assert.equal(one.exported('mtut'), 0);
+    // What the file holds: no title of a table that is not on the page
+    const script = pages['fabric-check'], files = [];
+    for (const page of [whole, one]) {
+        const link = { click() {}, remove() {} };
+        vm.runInNewContext(script.slice(script.indexOf('function csvEsc('), script.indexOf("document.addEventListener('DOMContentLoaded'")) + 'downloadCSV();',
+            { document: { getElementById: page.document.getElementById, createElement: () => link, body: { appendChild() {} } }, URL: { createObjectURL: () => '' }, nfaCSV: text => { files.push(text); } });
+    }
+    assert.match(files[0], /Findings[\s\S]*Fabric MTU Distribution/);
+    assert.match(files[1], /Findings/);
+    assert.doesNotMatch(files[1], /MTU Distribution|no rows/);
+    // Without a finding the row that says so is seen
+    const none = await report('no-finding', { name: 'spine1' }, all);
+    const [row] = none.document.querySelectorAll('#fct > tbody > tr');
+    assert.match(row.textContent, /No link consistency/);
+    assert.deepEqual([row.getAttribute('data-lifecycle-scoped-row'), none.hidden(row)], ['0', false]);
 });
 
 // ── Timeline and Problems ask for the scope themselves ──────────────────────

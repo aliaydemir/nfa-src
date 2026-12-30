@@ -145,7 +145,15 @@
             var column = deviceColumn(table);
             var explicit = table.querySelector('tbody tr[data-device], tbody tr[data-devices], ' +
                 'tbody tr[data-device-key], tbody tr[data-canonical-device], tbody tr[data-parent-device-key]');
-            if (column < 0 && !explicit) return;
+            if (column < 0 && !explicit) {
+                // The row that says there is no finding: without this mark it stays hidden.
+                table.querySelectorAll(':scope > tbody > tr').forEach(function (row) {
+                    if (row.querySelector('.empty') && !row.hasAttribute('data-lifecycle-scoped-row')) {
+                        row.setAttribute('data-lifecycle-scoped-row', '0');
+                    }
+                });
+                return;
+            }
             table.querySelectorAll(':scope > tbody > tr').forEach(function (row) {
                 var hosts = hostsForRow(row, table, column);
                 var identified = rowHasIdentity(row, column);

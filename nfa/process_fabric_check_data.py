@@ -1240,7 +1240,9 @@ function downloadCSV(){
   var out=[];
   [['Findings (link & port consistency)','fct'],
    ['Fabric MTU Distribution','mtut']].forEach(function(sec){
-    var body=tableCSV(sec[1]);
+    var body=tableCSV(sec[1]), table=document.getElementById(sec[1]);
+    // About the whole fabric, and hidden under an Analysis Scope
+    if(table && table.closest('.nfa-lifecycle-global-only')) return;
     out.push([sec[0]]);
     if(body.length<=1){ out.push(['(no rows)']); }
     else { body.forEach(function(r){ out.push(r); }); }

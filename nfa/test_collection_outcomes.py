@@ -448,6 +448,26 @@ class AssetSnapshotDstTests(unittest.TestCase):
                 ):
                     load_assets_payload(assets, devices, now=skewed + 60)
 
+    def test_no_device_was_seen_after_the_report(self):
+        """"Last seen" was an hour in the future until the clock went back."""
+        with tempfile.TemporaryDirectory() as temporary:
+            assets = self.write_assets(temporary)
+            report = assets.read_text()
+            devices = Path(temporary) / "devices.yaml"
+            devices.write_text('devices:\n  10.0.0.1: "switch01 @cumulus"\n')
+            for written, now, seen in (
+                    ("01:29", self.first_pass, self.first_pass - 60),
+                    ("01:29", self.second_pass, self.second_pass - 60),
+                    # Not since the hour before the clock went back
+                    ("01:45", self.second_pass, self.first_pass + 900),
+                    ("00:59", self.second_pass, self.first_pass - 1860)):
+                with self.subTest(written, now=now):
+                    assets.write_text(report.replace("01:29", written))
+                    os.utime(assets, (now, now))
+                    os.utime(devices, (now - 7200, now - 7200))
+                    row = load_assets_payload(assets, devices, now=now + 60)["rows"][0]
+                    self.assertEqual(row["last_seen_epoch"], seen)
+
 
 if __name__ == "__main__":
     unittest.main()

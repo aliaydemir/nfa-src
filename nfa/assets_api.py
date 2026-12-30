@@ -69,12 +69,16 @@ def _inventory_by_hostname(devices_path: Path) -> dict[str, dict[str, str]]:
     return inventory
 
 
-def _collector_epoch(wall_clock: datetime) -> int | None:
-    """Epoch of a time written on this host's clock; None if it cannot be told."""
+def _collector_epoch(wall_clock: datetime, report_epoch: float) -> int | None:
+    """Epoch of a time written on this host's clock; None if it cannot be told.
+
+    An hour comes twice when summer time ends: a device was not seen after the report.
+    """
     try:
-        return int(time.mktime(wall_clock.timetuple()))
-    except (OverflowError, ValueError):
+        first, second = (int(wall_clock.replace(fold=fold).timestamp()) for fold in (0, 1))
+    except (OSError, OverflowError, ValueError):
         return None
+    return second if second <= report_epoch + 60 else first
 
 
 def _asking_for_a_sudo_password(cache_path: str | os.PathLike[str] | None) -> set[str]:
@@ -201,7 +205,7 @@ def load_assets_payload(
                     f"invalid last seen value in Assets row for {device_name}"
                 )
             if last_seen_format != "%Y-%m-%d":  # a date alone names no instant
-                last_seen_epoch = _collector_epoch(parsed_last_seen)
+                last_seen_epoch = _collector_epoch(parsed_last_seen, created_epoch)
         rows.append(
             {
                 "device_name": device_name,

@@ -121,6 +121,15 @@ class SlipsOfAHandTests(unittest.TestCase):
         result = run_parser("defaults:\n  username: cumulus\nendpoint_hosts: [192.0.2.9]\ndevices:\n  192.0.2.1: leaf-01\n", "--format", "nul")
         self.assertEqual((result.returncode, result.stderr), (0, ""))
 
+    def test_a_file_in_another_encoding_is_named(self):
+        """Setup showed a Python traceback where it lists the switches for the SSH key."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "devices.yaml"
+            path.write_bytes("devices:\n  192.0.2.1: leaf-01  # A\u011fr\u0131\n".encode("iso-8859-9"))
+            result = subprocess.run([sys.executable, parse_devices.__file__, "--format", "json", "--file", str(path)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, f"ERROR: {path} is not saved as UTF-8. Save it as UTF-8, or correct it in Setup.\n")
+
     def test_a_name_that_yaml_takes_for_something_else(self):
         for written, said in (("101", "in quotation marks, YAML reads it as 101"), ("0012", "YAML reads it as 10"), ("yes", "YAML reads it as True"),
                               ("", "no hostname"), ("[leaf-01]", "expected a hostname")):

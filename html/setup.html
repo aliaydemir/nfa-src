@@ -1094,7 +1094,8 @@ function initDirtyGuards() {
         ta.addEventListener('keydown', function (e) {
             if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
             e.preventDefault();
-            ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end');
+            // Typed like a key, or Ctrl+Z would lose what was deleted before it.
+            if (!document.execCommand('insertText', false, '  ')) ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end');
             cfg.dirty = true; cfg.editVersion++;
             refreshDirtyMarkers();
         });
@@ -1257,7 +1258,8 @@ async function loadFile(key, force) {
             // A missing/empty managed file still returns a valid revision, so
             // Save works; replace the stale "Loading…" placeholder with a hint.
             if (!ta.value.trim()) ta.placeholder = cfg.file + ' is empty — type its contents here, then Save.';
-            setStatus(cfg.st, ta.value.trim() ? ('Loaded ' + cfg.file) : (cfg.file + ' is empty — fill it in below.'), 'info');
+            if (data.undecodable) setStatus(cfg.st, data.undecodable, 'err');
+            else setStatus(cfg.st, ta.value.trim() ? ('Loaded ' + cfg.file) : (cfg.file + ' is empty — fill it in below.'), 'info');
             markDone(key, !!ta.value.trim());
         }
     } catch (e) {
@@ -1305,7 +1307,7 @@ async function saveFile(key) {
             if (key === 'devices') loadKeyDevices();
         } else {
             const msg = data.conflict
-                ? ((data.error || (cfg.file + ' changed on disk.')) + ' Your editor was kept; reload to review before saving again.')
+                ? ((data.error || (cfg.file + ' changed on disk.')) + ' Your text was kept: Download it, then Reload to review the other version.')
                 : (data.error || 'Save failed');
             setStatus(cfg.st, msg, 'err');
         }
@@ -1333,17 +1335,20 @@ function uploadFile(key, input) {
     const cfg = FILES[key];
     const f = input.files && input.files[0];
     if (!cfg || !f) return;
+    input.value = '';   // allow re-selecting the same file
+    if (cfg.dirty && !window.confirm('Replace your unsaved edits of ' + cfg.file + ' with "' + f.name + '"?')) return;
     const reader = new FileReader();
     reader.onload = e => {
-        document.getElementById(cfg.ta).value = e.target.result || '';
+        const text = e.target.result || '';
+        document.getElementById(cfg.ta).value = text;
         cfg.loaded = true;
         cfg.dirty = true;
         cfg.editVersion++;
-        setStatus(cfg.st, 'Loaded "' + f.name + '" into the editor \u2014 review and click Save to apply.', 'info');
+        if (text.includes('\uFFFD')) setStatus(cfg.st, '"' + f.name + '" is not saved as UTF-8. Correct the characters that are shown as \uFFFD, then save.', 'err');
+        else setStatus(cfg.st, 'Loaded "' + f.name + '" into the editor \u2014 review and click Save to apply.', 'info');
     };
     reader.onerror = () => setStatus(cfg.st, 'Could not read the selected file.', 'err');
     reader.readAsText(f);
-    input.value = '';   // allow re-selecting the same file
 }
 
 /* ---- Step 5: Display aliases (P2P / field names) ---- */
@@ -1502,7 +1507,7 @@ async function saveAliases() {
         if (op !== aliasesOpSeq) return;
         if (!d.success) {
             const msg = d.conflict
-                ? ((d.error || 'Aliases changed on disk.') + ' Your editor was kept; reload to review before saving again.')
+                ? ((d.error || 'Aliases changed on disk.') + ' Your text was kept: Download it, then Reload to review the other version.')
                 : (d.error || 'Save failed');
             setStatus('aliases-status', msg, 'err');
             return;
@@ -1591,6 +1596,8 @@ function importAliasBulk(section) {
 function uploadAliases(input) {
     const file = input.files && input.files[0];
     if (!file) return;
+    input.value = '';
+    if (aliasesDirty && !window.confirm('Replace your unsaved aliases with "' + file.name + '"?')) return;
     const reader = new FileReader();
     reader.onload = function (e) {
         try {
@@ -1611,15 +1618,15 @@ function uploadAliases(input) {
             fillAliasRows('interfaces', parsed.interfaces || {});
             suppressAliasDirty = false;
             markAliasesDirty();
-            collectAliases();
-            setStatus('aliases-status', 'Loaded "' + file.name + '" into the editor — review and click Save to apply.', 'info');
+            try { collectAliases(); setStatus('aliases-status', 'Loaded "' + file.name + '" into the editor — review and click Save to apply.', 'info'); }
+            catch (err) { setStatus('aliases-status', 'Loaded "' + file.name + '" into the editor. Correct this before you save: ' + err.message, 'err'); }
         } catch (err) {
             suppressAliasDirty = false;
             setStatus('aliases-status', 'Could not import aliases: ' + err.message, 'err');
         }
     };
     reader.onerror = function () { setStatus('aliases-status', 'Could not read the selected file.', 'err'); };
-    reader.readAsText(file); input.value = '';
+    reader.readAsText(file);
 }
 
 function downloadAliases() {

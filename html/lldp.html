@@ -2321,7 +2321,7 @@
                         } else {
                             topologyEditorCM.setValue(data.content);
                         }
-                        document.getElementById('topologyEditorStatus').textContent = 'Loaded successfully. Edit and save.';
+                        document.getElementById('topologyEditorStatus').textContent = data.undecodable || 'Loaded successfully. Edit and save.';
                         resetReplacePanel();
                     } else {
                         document.getElementById('topologyEditorStatus').textContent = 'Error: ' + (data.error || 'Topology load failed');

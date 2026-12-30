@@ -2623,7 +2623,7 @@ function openConfigEditor() {
                 configEditorCM.setValue(data.content);
             }
             configEditorSaved = configEditorCM.getValue();
-            status.textContent = 'Loaded successfully. Edit and save.';
+            status.textContent = data.undecodable || 'Loaded successfully. Edit and save.';
         } else {
             status.textContent = 'Error: ' + (data.error || 'Unknown');
         }

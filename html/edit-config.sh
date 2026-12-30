@@ -316,7 +316,7 @@ if [ "$METHOD" = "GET" ]; then
         echo '{"success": false, "error": "Setup safety helper is missing; repair the installation"}'
         exit 0
     fi
-    ARGS=("$SETUP_SAFETY" read-text --target "$CONFIG_FILE" \
+    ARGS=("$SETUP_SAFETY" read-text --editor --target "$CONFIG_FILE" \
         --managed-root "$WEB_ROOT" --managed-root "$NFA_DIR" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
     RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \

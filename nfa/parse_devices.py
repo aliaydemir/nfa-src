@@ -94,6 +94,9 @@ def load_devices_yaml(yaml_file="devices.yaml"):
     except yaml.YAMLError as e:
         print(f"ERROR: Invalid YAML in {yaml_file}: {e}", file=sys.stderr)
         sys.exit(1)
+    except UnicodeDecodeError:
+        print(f"ERROR: {yaml_file} is not saved as UTF-8. Save it as UTF-8, or correct it in Setup.", file=sys.stderr)
+        sys.exit(1)
 
 def parse_inline_role(value):
     """Parse 'Hostname @role' format, returns (hostname, role)"""

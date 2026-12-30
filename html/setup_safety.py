@@ -1686,9 +1686,13 @@ def atomic_write_text(
 
 
 def read_managed_text(
-    logical_path: str, managed_roots=None, result_info: Optional[dict] = None
+    logical_path: str, managed_roots=None, result_info: Optional[dict] = None, editor=False
 ) -> tuple[str, str, bool]:
-    """Recover any retained direct-mount transaction, then read one stable file."""
+    """Recover any retained direct-mount transaction, then read one stable file.
+
+    An editor also gets a file in another encoding, or nobody could repair it on the
+    page: what cannot be read is shown as U+FFFD, and result_info says so.
+    """
     path = _resolved_regular_target(logical_path, managed_roots)
     lock_path = path + ".lock"
     lock_fd = _open_configuration_lock(lock_path)
@@ -1705,7 +1709,13 @@ def read_managed_text(
         try:
             content = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise SetupSafetyError("Configuration must be valid UTF-8") from exc
+            name = os.path.basename(logical_path)
+            if not editor:
+                raise SetupSafetyError(f"{name} is not saved as UTF-8. Save it as UTF-8 on the server.") from exc
+            content = raw.decode("utf-8", "replace")
+            if result_info is not None:
+                result_info["undecodable"] = (f"{name} is not saved as UTF-8. "
+                                              "Correct the characters that are shown as \ufffd, then save.")
         return content, revision_bytes(raw), True
     finally:
         os.close(lock_fd)
@@ -1738,6 +1748,7 @@ def _main() -> int:
     parser.add_argument("--inventory-lock")
     parser.add_argument("--direct-write-state-dir")
     parser.add_argument("--request-json", action="store_true")
+    parser.add_argument("--editor", action="store_true")
     args = parser.parse_args()
     if args.direct_write_state_dir:
         DIRECT_MOUNT_JOURNAL_ROOT = args.direct_write_state_dir
@@ -1761,6 +1772,10 @@ def _main() -> int:
         expected_revision = args.expected_revision
         if args.request_json:
             content, expected_revision = parse_editor_request(incoming)
+            before, unread, _ = content.partition("\ufffd")
+            if unread and args.command in ("save-devices", "save-topology", "save-topology-config"):
+                raise SetupSafetyError(f"{os.path.basename(args.target)} was not saved. Line {before.count(chr(10)) + 1} "
+                                       "has a \ufffd for a character that could not be read: write the right one there.")
         if args.command == "save-topology":
             # Reject an oversized decoded file before running either parser.
             _check_configuration_size(content.encode("utf-8"), config_limit)
@@ -1797,7 +1812,8 @@ def _main() -> int:
         if args.command in ("read-text", "read-devices"):
             read_info = {}
             content, revision, exists = read_managed_text(
-                args.target, managed_roots=args.managed_root, result_info=read_info
+                args.target, managed_roots=args.managed_root, result_info=read_info,
+                editor=args.editor
             )
             print(json.dumps({
                 "success": True,
@@ -1834,7 +1850,7 @@ def _main() -> int:
             plan = None
             if os.path.lexists(topology):
                 roots = [root] + ([args.web_root] if args.web_root else [])
-                plan, _, _ = read_managed_text(topology, managed_roots=roots)
+                plan, _, _ = read_managed_text(topology, managed_roots=roots, editor=True)
             plan_warning = _validate_devices_with_plan(
                 content, args.parser, plan, args.target)
         elif args.command == "save-topology":

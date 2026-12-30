@@ -1511,7 +1511,7 @@
                 devicesEditor.setValue(assetText(data.content));
             }
             devicesEditorRevision = data.revision;
-            document.getElementById('devicesEditorStatus').textContent = 'Loaded successfully. Edit and save.';
+            document.getElementById('devicesEditorStatus').textContent = assetText(data.undecodable, 'Loaded successfully. Edit and save.');
             setDevicesEditorActionsEnabled(true);
             return true;
         } catch (err) {

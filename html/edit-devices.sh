@@ -36,7 +36,7 @@ if [ "$METHOD" = "GET" ]; then
         echo '{"success": false, "error": "Setup safety helper is missing; repair the installation"}'
         exit 0
     fi
-    ARGS=("$SETUP_SAFETY" read-devices --target "$DEVICES_FILE" \
+    ARGS=("$SETUP_SAFETY" read-devices --editor --target "$DEVICES_FILE" \
         --managed-root "$NFA_HOME" --inventory-lock "$INVENTORY_LOCK" \
         --direct-write-state-dir "$DIRECT_WRITE_STATE_DIR")
     RESULT=$(sudo -n -H -u "$NFA_USER" /usr/bin/bash -c \

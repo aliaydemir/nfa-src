@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -1143,6 +1144,43 @@ sys.stdin.read()
             payload = json.loads(stdout.getvalue())
             self.assertFalse(payload["success"])
             self.assertIn("busy", payload["error"])
+
+    def test_a_file_in_another_encoding_can_be_repaired_on_the_page(self):
+        """The editor got no revision with the error, so not even a good file could be saved over it."""
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "topology_config.yaml"
+            target.write_bytes("# Ağrı\ntopology: full\n".encode("iso-8859-9"))
+
+            def run(command, *more, stdin=""):
+                argv = [str(HELPER_PATH), command, "--target", str(target), "--managed-root", directory, *more]
+                with mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(stdin.encode()))), \
+                        mock.patch.object(SAFETY, "acquire_global_configuration_lock", side_effect=lambda: os.open(os.devnull, os.O_RDONLY)), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    SAFETY._main()
+                return json.loads(stdout.getvalue())
+
+            # A form that writes into the text around its own fields must not get it with holes.
+            refused = run("read-text")
+            self.assertFalse(refused["success"])
+            self.assertIn("topology_config.yaml is not saved as UTF-8", refused["error"])
+            shown = run("read-text", "--editor")
+            self.assertEqual((shown["success"], shown["undecodable"], shown["content"]), (
+                True, "topology_config.yaml is not saved as UTF-8. Correct the characters that are shown as \ufffd, then save.",
+                "# A\ufffdr\ufffd\ntopology: full\n"))
+            # Every page with an editor sends it. Saved like that, the characters would be lost, and the .bak at the next save.
+            before = target.read_bytes()
+            holes = json.dumps({"content": "# a comment\n" + shown["content"], "expected_revision": shown["revision"]})
+            refused = run("save-topology-config", "--request-json", stdin=holes)
+            self.assertFalse(refused["success"])
+            self.assertIn("topology_config.yaml was not saved. Line 2 has a \ufffd", refused["error"])
+            self.assertEqual(target.read_bytes(), before)
+            saved = run("save-topology-config", "--expected-revision", shown["revision"], stdin="# Ağrı\ntopology: full\n")
+            self.assertTrue(saved["success"], saved)
+            self.assertEqual(target.read_text(encoding="utf-8"), "# Ağrı\ntopology: full\n")
+            self.assertNotIn("undecodable", run("read-text", "--editor"))
+        for name in ("devices", "topology", "config"):
+            self.assertIn(" --editor --target ", (ROOT / f"html/edit-{name}.sh").read_text())
 
     def test_an_alias_that_is_too_long_is_named(self):
         with self.assertRaisesRegex(SAFETY.SetupSafetyError, "32 for aliases: 'swp7', 'GPU server rack 12"):

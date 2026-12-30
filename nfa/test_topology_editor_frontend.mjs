@@ -191,6 +191,19 @@ test('successful loads still populate both editors and their revisions', async (
     await results.load();
     assert.equal(results.value, loaded.content);
     assert.equal(results.revision, loaded.revision);
+    assert.match(results.message, /Loaded successfully/);
+});
+
+test('every page with an editor says that a file is not saved as UTF-8', async () => {
+    const undecodable = 'topology.dot is not saved as UTF-8. Correct the characters that are shown as \uFFFD, then save.';
+    const loaded = { success: true, revision: 'loaded-revision', content: '# A\uFFFDr\uFFFD\ngraph topology {}', undecodable };
+    for (const h of [setupHarness(response(loaded)), resultsHarness(response(loaded))]) {
+        await h.load();
+        assert.equal(h.message, undecodable);
+    }
+    for (const [file, line] of [['assets.html', "assetText(data.undecodable, 'Loaded successfully. Edit and save.')"],
+        ['topology/cyto-app.js', "data.undecodable || 'Loaded successfully. Edit and save.'"]])
+        assert.ok(fs.readFileSync(new URL('../html/' + file, import.meta.url), 'utf8').includes(line), file);
 });
 
 test('Setup preserves edits made while successful save/load responses are pending', async () => {

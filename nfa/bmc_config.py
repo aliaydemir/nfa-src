@@ -116,13 +116,16 @@ def validate_document(value):
         if not isinstance(raw, dict):
             raise BMCValidationError(f"Mapping {index} must be an object")
         row = dict(raw)
-        row["switch"] = _name(raw.get("switch"), "switch")
-        row["hostname"] = _name(raw.get("hostname"), "BMC hostname")
+        row["switch"] = _name(raw.get("switch"), f"switch in mapping {index}")
+        row["hostname"] = _name(raw.get("hostname"), f"BMC hostname in mapping {index}")
         port = raw.get("port")
         if not isinstance(port, str) or not PORT_PATTERN.fullmatch(port.strip()):
             raise BMCValidationError(f"Mapping {index}: port must be a physical switch port (for example swp1 or swp1s0)")
         row["port"] = port.strip()
-        row["expected_mac"] = normalize_mac(raw.get("expected_mac"))
+        try:
+            row["expected_mac"] = normalize_mac(raw.get("expected_mac"))
+        except BMCValidationError as exc:
+            raise BMCValidationError(f"Mapping {index}: {exc}") from None
         vlan = raw.get("vlan")
         if vlan == "":
             vlan = None
@@ -298,6 +301,9 @@ def save_config(devices_path, bmc_path, mappings, expected_revision, *, file_gro
         document = validate_document({**existing, "mappings": mappings})
         known = {switch_key(switch["hostname"]): switch["hostname"] for switch in _switches(devices_raw)}
         previous = {(switch_key(row["switch"]), row["port"]): row for row in existing["mappings"]}
+        # The rows of a switch that has left the inventory, or has another name now, stay until
+        # somebody removes them. They kept every other row from being saved.
+        known = {**{switch_key(row["switch"]): row["switch"] for row in existing["mappings"]}, **known}
         for index, row in enumerate(document["mappings"]):
             canonical = known.get(switch_key(row["switch"]))
             if canonical is None:

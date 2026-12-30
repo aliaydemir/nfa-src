@@ -127,6 +127,26 @@ class BMCConfigTests(unittest.TestCase):
         self.assertEqual(len(self.get()["mappings"]), 1)
         self.assertEqual(self.save([])["mappings"], [])
 
+    def test_rows_of_a_renamed_switch_do_not_block_the_others(self):
+        """Nothing could be saved until the 48 rows of the old name were changed one by one."""
+        self.save([mapping(), mapping(switch="OOB-02", expected_mac="02:00:00:00:00:02")])
+        self.devices.write_text(DEVICES.replace("OOB-02", "OOB-02b"))
+        rows = self.get()["mappings"]
+        rows[0]["hostname"] = "new-server"
+        saved = self.save(rows)
+        self.assertEqual([(row["switch"], row["hostname"]) for row in saved["mappings"]], [("OOB-01", "new-server"), ("OOB-02", "server-01")])
+        self.assertEqual(saved["orphaned_switches"], ["OOB-02"])
+        with self.assertRaisesRegex(bmc_config.BMCValidationError, "Unknown switch hostname: OOB-09"):
+            self.save([*rows, mapping(switch="OOB-09", expected_mac="02:00:00:00:00:09")])
+        self.assertEqual(self.save(rows[:1])["orphaned_switches"], [])
+
+    def test_an_error_names_the_row(self):
+        rows = [mapping(port=f"swp{number}", expected_mac=f"02:00:00:00:00:{number:02x}") for number in range(1, 5)]
+        for change, problem in (({"switch": ""}, "switch in mapping 3"), ({"hostname": "srv 3"}, "BMC hostname in mapping 3: 'srv 3'"),
+                                ({"expected_mac": "02:00"}, "Mapping 3: Invalid MAC address: '02:00'"), ({"port": "Eth1/1"}, "Mapping 3: port")):
+            with self.subTest(change), self.assertRaisesRegex(bmc_config.BMCValidationError, problem):
+                self.save([*rows[:2], {**rows[2], **change}, rows[3]])
+
     def test_metadata_survives_editor_roundtrip_and_is_json_safe(self):
         self.bmc.write_text("version: 1\nsite: lab\nmappings:\n" + yaml.safe_dump([
             mapping(note="rack 42", installed_on=__import__("datetime").date(2026, 10, 20))]))

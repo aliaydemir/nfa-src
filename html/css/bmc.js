@@ -176,6 +176,7 @@
         const pagination = el('div','bmc-pagination'); const pageLabel = el('div','bmc-count'); pageLabel.setAttribute('aria-live','polite');
         const pageActions = el('div','bmc-toolbar');
         const empty = el('p', 'bmc-note', 'No mappings yet. Add a row or import a CSV file.');
+        const orphans = el('p', 'bmc-note'); orphans.hidden = true;
         const preview = el('div', 'bmc-preview'); preview.hidden = true;
         const footer = el('div', 'bmc-editor-footer'); const status = el('div', 'bmc-editor-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
         const gate = requestGate(); let rows = [], revision = null, switches = [], dirty = false, busy = false, focusReturn = null, editorPage = 0;
@@ -234,6 +235,11 @@
             updatePagination();
             if (selected) setTimeout(() => tbody.querySelector('.bmc-selected')?.scrollIntoView({ block:'nearest' }), 0);
         }
+        function showOrphans(gone) {
+            orphans.hidden = !gone.length;
+            orphans.replaceChildren('Not in devices.yaml, so nothing is checked: ' + gone.join(', ') + '. ',
+                button('Remove these rows', 'secondary small', () => { rows = rows.filter(row => !gone.includes(row.switch)); orphans.hidden = true; changed(); render(); }));
+        }
         async function load(selected) {
             const token = gate.next(); setBusy('load'); setStatus('Loading mappings…');
             try {
@@ -242,6 +248,7 @@
                 rows = (data.mappings || []).map(mapping); revision = data.revision; switches = data.switches || []; editorPage = 0;
                 switchOptions.replaceChildren();
                 [...new Set(switches.map(item => typeof item === 'string' ? item : item.hostname).filter(Boolean))].sort().forEach(name => switchOptions.append(new Option(name,name)));
+                showOrphans(data.orphaned_switches || []);
                 dirty = false; preview.hidden = true; render(selected); setStatus(rows.length + ' saved mapping(s).');
             } catch (error) { if (gate.current(token)) setStatus(error.message, 'error'); }
             finally { if (gate.current(token)) setBusy(false); }
@@ -289,7 +296,7 @@
             const token = gate.next(); setBusy('save'); setStatus('Saving mappings…');
             try {
                 const data = await apiRequest('save', {revision, mappings:rows.map(mapping)}); if (!gate.current(token)) return;
-                revision = data.revision; rows = (data.mappings || rows).map(mapping); dirty = false; render();
+                revision = data.revision; rows = (data.mappings || rows).map(mapping); dirty = false; render(); showOrphans(data.orphaned_switches || []);
                 setStatus('Mappings saved. Results use the latest collected switch data.', 'ok');
                 root.document.dispatchEvent(new CustomEvent('bmc-mappings-saved'));
             } catch (error) {
@@ -301,7 +308,7 @@
             button('CSV Template', 'secondary', () => download('bmc-mappings-template.csv', toCSV([]))), reload);
         const closeButton = button('Close', 'secondary', close); header.append(title, closeButton);
         const cancelButton = button('Cancel', 'secondary', close);
-        footer.append(status, cancelButton, save); body.append(note, toolbar, preview, empty, switchOptions, tableWrap, pagination);
+        footer.append(status, cancelButton, save); body.append(note, toolbar, orphans, preview, empty, switchOptions, tableWrap, pagination);
         dialog.append(header, body, footer); overlay.append(dialog); root.document.body.append(overlay);
         overlay.addEventListener('keydown', event => {
             if (event.key === 'Escape') { event.preventDefault(); close(); }

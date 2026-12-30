@@ -1412,6 +1412,8 @@ oob-01,swp1,02:aa:bb:cc:dd:01,server-01-bmc
 
 `switch`, `port`, `expected_mac` and `hostname` are required. The switch must
 exist in inventory; physical ports such as `swp1` and `swp1s0` are supported.
+The rows of a switch that has left the inventory, or has another name now, stay
+and are not checked. The editor names such switches and can remove their rows.
 These are the editor's four fields. New mappings are monitored automatically;
 no VLAN, IP address or enable switch is required. MAC addresses accept colon,
 dash, dotted or compact notation and are saved in normalized colon notation.

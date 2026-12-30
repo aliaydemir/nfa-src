@@ -293,6 +293,15 @@ class InventoryMoveTests(ApiFixture):
         self.assertEqual(self.devices_file.read_bytes(), before)
         self.assertFalse(self.calls['transactions'])
 
+    def test_a_spare_takes_the_name_of_a_deleted_switch_in_one_save(self):
+        """The deletion was looked up by the new owner of the name: "Duplicate hostname"."""
+        for address in ('10.0.0.2', '10.0.0.1'):
+            with self.subTest(address=address):
+                self.original(2)
+                spare = dict(self.binding(2, address), hostname='leaf1', renamed_from='leaf2', role='old-role')
+                devices = self.assert_saved([spare], remove_devices=['leaf1'])
+                self.assertEqual({ip: (row['hostname'], row['username']) for ip, row in devices.items()}, {address: ('leaf1', 'admin2')})
+
     def test_explicit_remove_allows_reusing_an_occupied_ip(self):
         self.original(2)
         devices = self.assert_saved([self.binding(1, '10.0.0.2')],

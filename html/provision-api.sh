@@ -2423,8 +2423,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
     def role_name(value):
         return f'role {value}' if value else 'no role'
 
-    def source_key(name, ip=None, role=None):
-        move = (moves or {}).get(name)
+    def source_key(name, ip=None, role=None, moved=True):
+        move = (moves or {}).get(name) if moved else None
         old = move or prior.get(host_key(name))
         existing = hostname_to_key.get(host_key(old['hostname'] if old else name))
         if previous is None and not move:
@@ -2490,7 +2490,8 @@ def sync_bindings_to_devices_yaml(bindings, remove_hostnames, write=True, *, mov
             ddata.pop('inactive_ssh_users', None)
     removed_keys = set()
     for h in remove_hostnames:
-        key = source_key(h)
+        # A spare may take over this very name in the same save.
+        key = source_key(h, moved=False)
         if key is not None and key in devices and key not in removed_keys:
             removed_keys.add(key)
             removed += 1

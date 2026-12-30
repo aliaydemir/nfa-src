@@ -449,6 +449,8 @@ class CreateVlanTest(VlanInventoryTest):
         pair = {"vrr_enabled": True, "vrr_vip": "203.0.113.1/28", "even_ip": "203.0.113.2/28", "odd_ip": "203.0.113.3/28"}
         for change, problem in (({"even_ip": "203.0.113.18/28"}, "The even IP 203.0.113.18/28 is not in the subnet of the VRR VIP 203.0.113.1/28"),
                                 ({"odd_ip": "203.0.113.1/28"}, "The VRR VIP and the odd IP are the same address, 203.0.113.1"),
+                                ({"odd_ip": ""}, "The odd IP is missing: each switch of a pair takes one of the two"),
+                                ({"even_ip": ""}, "The even IP is missing: each switch of a pair takes one of the two"),
                                 ({"vrr_enabled": False, "gateway_ip": "203.0.113.1"}, "The gateway IP 203.0.113.1 has no prefix length, such as /24")):
             with self.subTest(change):
                 self.assert_refused(problem + ". Nothing was created.", **dict(svi, **dict(pair, **change)))

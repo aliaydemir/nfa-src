@@ -6506,7 +6506,7 @@ try:
         print(json.dumps({'success': False, 'error': _clash + '. Nothing was created.'}))
         sys.exit(0)
     if svi_enabled:
-        _clash = _vc_address_problem(*(('', vrr_vip, even_ip, odd_ip) if vrr_enabled else (gateway_ip, '', '', '')))
+        _clash = _vc_address_problem('', vrr_vip, even_ip, odd_ip) or _vc_half_pair(even_ip, odd_ip) if vrr_enabled else _vc_address_problem(gateway_ip, '', '', '')
         if _clash:
             print(json.dumps({'success': False, 'error': _clash + '. Nothing was created.'}))
             sys.exit(0)
@@ -7411,11 +7411,14 @@ try:
         # value this save changes: a VLAN that already shares an L2VNI or a
         # subnet with another one stays editable.
         _new_addrs = []
+        _half_pair = None
         if svi_enabled and not l3_lock:
             _vrf_moved = str(vlan_entry.get('vrf') or 'default') != str(vrf)
             for key, val in ((('vrr_vip', vrr_vip), ('even_ip', even_ip), ('odd_ip', odd_ip)) if vrr_enabled else (('ip', gateway_ip),)):
                 if val and (_vrf_moved or str(vlan_entry.get(key)) != str(val)):
                     _new_addrs.append(val)
+            if vrr_enabled and any(bool(val) != bool(vlan_entry.get(key)) for key, val in (('even_ip', even_ip), ('odd_ip', odd_ip))):
+                _half_pair = _vc_half_pair(even_ip, odd_ip)
         if _new_vni or _new_addrs:
             _defs = _vc_vlan_defs(vlan_config['vlan_profiles'], _all_hosts)
             _clash = _vc_vni_conflict(l2vni, vlan_id, _defs) if _new_vni else None
@@ -7627,6 +7630,9 @@ try:
             _refused = [_p for _h, _hcfg in _users for _p in _new_problems(_h, _hcfg, _templates(_h, _hcfg))]
             if _refused:
                 print(json.dumps({'success': False, 'error': 'Nothing was saved. ' + _ref_summary(_refused, 3)}))
+                sys.exit(0)
+            if _half_pair:
+                print(json.dumps({'success': False, 'error': _half_pair + '. Nothing was saved.'}))
                 sys.exit(0)
             # A device without a list of its own can have the profile from that of a
             # group. Where its groups cannot be told, this is only said

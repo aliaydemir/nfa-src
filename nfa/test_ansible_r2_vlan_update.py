@@ -144,11 +144,14 @@ class SviOffDhcpUsersTest(UpdateVlanTest):
                            vrf="mgt", gateway_ip="198.51.100.1/24")
         self.assertTrue(result.get("success"), result)
         self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610]["ip"], "198.51.100.1/24")
-        # one address of the pair is enough for the role to render the SVI
-        result = self.post("PAIR_ONLY", 3200, description="pair", l2vni=103200, svi_enabled=True, vrr_enabled=True,
-                           vrf="default", vrr_vip="", even_ip="192.0.2.4/29", odd_ip="")
+        # the pair without a VIP is enough for the role to render the SVI, one address of it is not
+        pair = dict(description="pair", l2vni=103200, svi_enabled=True, vrr_enabled=True, vrf="default", vrr_vip="")
+        result = self.post("PAIR_ONLY", 3200, even_ip="192.0.2.4/29", odd_ip="192.0.2.6/29", **pair)
         self.assertTrue(result.get("success"), result)
-        self.assertEqual(self.profiles()["PAIR_ONLY"]["vlans"][3200]["even_ip"], "192.0.2.4/29")
+        self.assertEqual(self.profiles()["PAIR_ONLY"]["vlans"][3200]["odd_ip"], "192.0.2.6/29")
+        for left, missing in (("even_ip", "odd"), ("odd_ip", "even")):
+            result = self.post("PAIR_ONLY", 3200, **dict(dict(pair, even_ip="", odd_ip=""), **{left: "192.0.2.4/29"}))
+            self.assertEqual(result, {"success": False, "error": f"The {missing} IP is missing: each switch of a pair takes one of the two. Nothing was saved."})
 
     def test_new_svi_without_an_address_on_an_l2_vlan_is_not_refused(self):
         self.host("tor1.yaml", "vlan_templates:\n  - L2_ONLY\ndhcp_relay:\n  - vrf: mgt\n    interfaces: [vlan620]\n")

@@ -216,7 +216,7 @@ class HiddenIpTest(UpdateVlanTestBase):
         self.assertNotIn("warning", result)
 
     def test_a_changed_pair_address_or_vrf_names_the_ip(self):
-        for change in ({"even_ip": "198.51.100.5/24"}, {"odd_ip": ""}, {"vrf": "other"}):
+        for change in ({"even_ip": "198.51.100.5/24"}, {"even_ip": "", "odd_ip": ""}, {"vrf": "other"}):
             with self.subTest(change=change):
                 self.file.write_text(VLAN_PROFILES)
                 result = self.post(self.unchanged_form("PAIR_AND_SINGLE"), **change)

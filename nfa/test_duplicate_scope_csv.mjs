@@ -34,7 +34,7 @@ test('Duplicate CSV intersects the commissioning scope with column filters in ev
     };
     const page = vm.createContext({
         document, location: { pathname: '/monitor-results/duplicate-analysis.html' },
-        state: { scope: 'commissioning' }, HIDDEN_CLASS: 'nfa-lifecycle-hidden',
+        state: { scope: 'commissioning' }, HIDDEN_CLASS: 'nfa-lifecycle-hidden', GLOBAL_CLASS: 'nfa-lifecycle-global-only',
         applyNow: () => {}, isDownloadControl: () => true,
         setTimeout: restore => cleanups.push(restore),
     });

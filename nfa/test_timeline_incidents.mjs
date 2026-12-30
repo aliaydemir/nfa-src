@@ -25,8 +25,8 @@ async function load() {
     const one = key => (elements[key] ??= element());
     const context = vm.createContext({
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {},
-                    visibilityState: 'visible' },
-        window: { addEventListener(name, listener) { (listeners[name] ??= []).push(listener); } }, console, setInterval() {}, fetch: async () => ({ ok: false }),
+                    visibilityState: 'visible', documentElement: { dataset: {} }, dispatchEvent() {} }, CustomEvent: class {},
+        window: { addEventListener(name, listener) { (listeners[name] ??= []).push(listener); }, NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } }, console, setInterval() {}, fetch: async () => ({ ok: false }),
     });
     vm.runInContext(script, context);
     await new Promise(resolve => setTimeout(resolve, 20));   // the first load found no sidecar

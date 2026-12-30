@@ -122,6 +122,43 @@ test('Manage Handover carries the draft without applying it, including in an exi
     assert.equal(h.api.active(h.api.read()),false);
 });
 
+test('a part of the name narrows every count, is applied with Enter and goes to Handover', async () => {
+    const h = await mount({pathname: '/monitor-results/ber-analysis.html'});
+    const type = value => { h.el('scope-name').value = value; h.el('scope-name').oninput({target: h.el('scope-name')}); };
+    h.open();
+    assert.equal(h.el('scope-name').value, '');
+    type('B');
+    assert.equal(h.el('scope-count').textContent, '1 / 3');
+    assert.equal(h.el('scope-explain').textContent, '“B”');
+    // The counts of the choices are those of this name, too.
+    const counts = field => Object.fromEntries(h.el('scope-' + field).children.map(b => [b.textContent, b.children[0].textContent]));
+    assert.deepEqual(counts('fabric'), {'All': 1, 'Compute (EW)': 1, OOB: 0});
+    h.choose('fabric', 'Compute (EW)');
+    assert.deepEqual(counts('plane'), {'All planes': 1, 'EW-P1': 1, 'EW-P2': 0});
+    // Another letter does not take the blank or the focus away: the box is not written.
+    type('b ');
+    assert.equal(h.el('scope-name').value, 'b ');
+    h.click('scope-manage');
+    assert.equal(h.frame.src, 'provision.html?tab=handover&fabric=EW&plane=all&state=all&name=b');
+    assert.equal(h.api.active(h.api.read()), false);
+    h.open();
+    type('b');
+    h.el('scope-apply').click = () => h.click('scope-apply');
+    let kept = 0;
+    h.el('scope-name').onkeydown({key: 'x', preventDefault() { kept++; }});
+    assert.deepEqual([h.visits, kept], [[], 0]);
+    // The closed dialog gives the focus back to its button, which the same key pressed: it was open again.
+    h.el('scope-name').onkeydown({key: 'Enter', preventDefault() { kept++; }});
+    assert.deepEqual([h.visits, kept], [['reload'], 1]);
+    assert.equal(h.api.read().name, 'b');
+    assert.equal(h.el('tracking-view-current').textContent, '“b”');
+    h.open();
+    assert.equal(h.el('scope-name').value, 'b');
+    h.click('scope-reset');
+    assert.equal(h.el('scope-name').value, '');
+    assert.equal(h.el('scope-count').textContent, '3 / 3');
+});
+
 test('operators can filter reports without opening Handover or reloading Fabric', async () => {
     const h = await mount({admin:false});
     h.open();

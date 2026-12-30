@@ -124,7 +124,7 @@ test('Timeline shows when the pipeline ran', async () => {
         await vm.runInNewContext('(async () => {' + slice(source, 'function fmtTime(ts){', 'function severityBadge(')
             + slice(source, "  try {\n    var response = await fetch(noCacheUrl('/monitor-results/.nfa-current.json')",
                 "  var banner = document.getElementById('freshnessBanner');") + '})()', {
-            allEvents: [1, 2], noCacheUrl: url => url, fetch: async () => answer,
+            allEvents: [1, 2], names: null, noCacheUrl: url => url, fetch: async () => answer,
             document: { getElementById: id => elements[id] },
         });
         return elements.lastUpdated.textContent;

@@ -90,6 +90,20 @@ html[data-theme="light"] #tracking-view-modal { filter: invert(1) hue-rotate(180
 #scope-manage:hover, #scope-reset:hover { text-decoration: underline; }
 #scope-manage svg { width: 13px; height: 13px; }
 .scope-choices { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
+#scope-name {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 40px;
+    margin-top: 8px;
+    padding: 8px 11px;
+    font: inherit;
+    font-size: 13px;
+    color: #f3f3f3;
+    background: #303030;
+    border: 1px solid #4a4a4a;
+    border-radius: 6px;
+}
+#scope-name:focus-visible { outline: 2px solid #cdff80; outline-offset: 1px; }
 #tracking-view-modal .scope-choices button {
     display: flex;
     align-items: center;

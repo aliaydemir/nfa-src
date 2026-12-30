@@ -9,7 +9,7 @@
     <script src="/css/auth.js"></script>
     <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/ip-address.js?v=20261021-1"></script>
-    <script src="css/analysis-scope.js?v=20261220-1"></script>
+    <script src="css/analysis-scope.js?v=20261230-1"></script>
     <style>
         /* Prevent browser autofill from changing input background */
         input:-webkit-autofill,
@@ -1395,7 +1395,7 @@
 
     <div style="display:flex; gap:10px; align-items:center; margin-bottom: 12px; flex-wrap:wrap;">
         <button class="btn btn-secondary btn-sm" onclick="loadUpgradeCandidates()">Refresh Candidates</button>
-        <button class="btn btn-secondary btn-sm" onclick="upgradeSelectAll(true)">Select All Candidates</button>
+        <button class="btn btn-secondary btn-sm" onclick="upgradeSelectAll(true)" title="All candidates that the filters below show">Select All Candidates</button>
         <button class="btn btn-secondary btn-sm" onclick="upgradeSelectAll(false)">None</button>
         <button class="btn btn-primary btn-sm" id="btnUpgradePrecheck" onclick="runUpgradePrecheck()">Precheck Selected</button>
         <button class="btn btn-warning btn-sm" onclick="startUpgradeJob()" id="btnStartUpgrade">Start Upgrade</button>
@@ -1409,13 +1409,34 @@
         <span id="upgradeStatusText" style="font-size:12px;color:#888;margin-left:auto;"></span>
     </div>
 
+    <div class="toolbar">
+        <div class="toolbar-left">
+            <input type="search" class="search-filter" id="upgradeSearch" aria-label="Filter by hostname, IP, or role" placeholder="Filter by hostname, IP, or role..." oninput="filterUpgradeRows()" autocomplete="off" readonly onfocus="this.removeAttribute('readonly');">
+            <select class="form-input" id="upgradeFabricFilter" aria-label="Fabric" onchange="changeUpgradeFabric()">
+                <option value="all">All fabrics</option>
+            </select>
+            <select class="form-input" id="upgradePlaneFilter" aria-label="Compute plane" onchange="filterUpgradeRows()" hidden>
+                <option value="all">All planes</option>
+            </select>
+            <select class="form-input" id="upgradeStateFilter" aria-label="Handover status" onchange="filterUpgradeRows()">
+                <option value="all">All states</option>
+                <option value="commissioning">Commissioning</option>
+                <option value="handed_over">Handed Over</option>
+            </select>
+            <select class="form-input" id="upgradeRoleFilter" aria-label="Role" onchange="filterUpgradeRows()">
+                <option value="all">All roles</option>
+            </select>
+            <span id="upgradeListInfo" aria-live="polite" style="font-size:12px; color:#aaa;"></span>
+        </div>
+    </div>
+
     <div id="reservedUpgradeTargets" hidden style="margin-bottom:12px;"></div>
     <div id="unmatchedUpgradeTargets" hidden style="margin-bottom:12px;"></div>
     <div class="table-wrapper" style="max-height: calc(100vh - 330px);">
         <table class="data-table" id="upgradeTable">
             <thead>
                 <tr>
-                    <th style="width:36px;"><input type="checkbox" id="upgradeSelectAllBox" onchange="upgradeSelectAll(this.checked)" style="accent-color:#76b900;"></th>
+                    <th style="width:36px;"><input type="checkbox" id="upgradeSelectAllBox" onchange="upgradeSelectAll(this.checked, false)" style="accent-color:#76b900;"></th>
                     <th class="sortable asc" onclick="sortUpgrade('hostname')">Hostname <span class="sort-arrow" id="usort-hostname"></span></th>
                     <th class="sortable" onclick="sortUpgrade('ip')">IP <span class="sort-arrow" id="usort-ip"></span></th>
                     <th class="sortable" onclick="sortUpgrade('role')">Role <span class="sort-arrow" id="usort-role"></span></th>
@@ -1746,7 +1767,7 @@ window.openHandoverScope = function(scope = {}, {refresh = false} = {}) {
         return false;
     }
     if (window.NFAAnalysisScope) refreshTrackingScopeFilters(window.NFAAnalysisScope.normalize(scope));
-    document.getElementById('trackingSearch').value = '';
+    document.getElementById('trackingSearch').value = window.NFAAnalysisScope?.normalize(scope).name || '';
     document.getElementById('trackingRoleFilter').value = 'all';
     // A new Manage Handover request can follow changes made by another
     // operator. Refresh only tracking, retaining unrelated drafts and picks.
@@ -1755,18 +1776,19 @@ window.openHandoverScope = function(scope = {}, {refresh = false} = {}) {
     return true;
 };
 
-function trackingScope() {
+// The filters of Handover (tracking) and of Upgrade (upgrade), by the start of their ids.
+function trackingScope(tab = 'tracking') {
     return {
-        fabric: document.getElementById('trackingFabricFilter').value || 'all',
-        plane: document.getElementById('trackingPlaneFilter').value || 'all',
-        state: document.getElementById('trackingStateFilter').value || 'all',
+        fabric: document.getElementById(tab + 'FabricFilter').value || 'all',
+        plane: document.getElementById(tab + 'PlaneFilter').value || 'all',
+        state: document.getElementById(tab + 'StateFilter').value || 'all',
     };
 }
 
-function refreshTrackingScopeFilters(scope = trackingScope()) {
+function refreshTrackingScopeFilters(scope = trackingScope(), tab = 'tracking', devices = trackingDevices) {
     const api = window.NFAAnalysisScope;
-    const fabric = document.getElementById('trackingFabricFilter');
-    const plane = document.getElementById('trackingPlaneFilter');
+    const fabric = document.getElementById(tab + 'FabricFilter');
+    const plane = document.getElementById(tab + 'PlaneFilter');
     function options(select, label, values, selected, format = value => value) {
         // Keep a requested group through initial load or an inventory change.
         // An absent group must yield zero rows, never expand a bulk operation.
@@ -1776,10 +1798,10 @@ function refreshTrackingScopeFilters(scope = trackingScope()) {
         for (const value of available) select.add(new Option(format(value), value));
         select.value = selected;
     }
-    options(fabric, 'All fabrics', api.fabrics(trackingDevices), scope.fabric, api.fabricLabel);
-    options(plane, 'All planes', api.planes(trackingDevices, scope.fabric), scope.plane);
+    options(fabric, 'All fabrics', api.fabrics(devices), scope.fabric, api.fabricLabel);
+    options(plane, 'All planes', api.planes(devices, scope.fabric), scope.plane);
     plane.hidden = scope.fabric !== 'EW' && scope.plane === 'all';
-    document.getElementById('trackingStateFilter').value = scope.state;
+    document.getElementById(tab + 'StateFilter').value = scope.state;
 }
 
 function changeTrackingFabric() {
@@ -1920,11 +1942,11 @@ async function loadTracking(force = false, preserveSelection = false) {
     await applyTrackingPayload(data, [], generation);
 }
 
-function refreshTrackingRoleFilter() {
-    const select = document.getElementById('trackingRoleFilter');
+function refreshTrackingRoleFilter(tab = 'tracking', devices = trackingDevices) {
+    const select = document.getElementById(tab + 'RoleFilter');
     if (!select) return;
     const current = select.value || 'all';
-    const roles = Array.from(new Set(trackingDevices.map(device => device.role || 'ungrouped')))
+    const roles = Array.from(new Set(devices.map(device => device.role || 'ungrouped')))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
     select.innerHTML = '<option value="all">All roles</option>' + roles.map(role =>
         `<option value="${escHtml(role)}">${escHtml(role)}</option>`
@@ -6347,6 +6369,48 @@ function upgradeSetSel(ip, checked) {
     if (checked) upgradeSelected.add(ip); else upgradeSelected.delete(ip);
     syncUpgradeSelectAll();
 }
+
+// Fabric, plane and handover state of the monitored switches, by name. Without them
+// the list has its search box and the roles.
+let upgradeGroups = new Map();
+async function loadUpgradeGroups() {
+    let devices = [];
+    try {
+        devices = await window.NFAAnalysisScope.load();
+    } catch { /* see above */ }
+    upgradeGroups = new Map(devices.map(device => [window.NFAAnalysisScope.hostKey(device.hostname), device]));
+    for (const id of ['upgradeFabricFilter', 'upgradeStateFilter']) document.getElementById(id).disabled = !devices.length;
+    if (devices.length) refreshTrackingScopeFilters(trackingScope('upgrade'), 'upgrade', devices);
+    refreshTrackingRoleFilter('upgrade', upgradeDevices);
+    filterUpgradeRows();
+}
+
+function changeUpgradeFabric() {
+    refreshTrackingScopeFilters({ ...trackingScope('upgrade'), plane: 'all' }, 'upgrade', [...upgradeGroups.values()]);
+    filterUpgradeRows();
+}
+
+function upgradeRowShown(device) {
+    const search = (document.getElementById('upgradeSearch').value || '').trim().toLowerCase();
+    const role = document.getElementById('upgradeRoleFilter').value || 'all';
+    const scope = trackingScope('upgrade');
+    if (role !== 'all' && (device.role || 'ungrouped') !== role) return false;
+    if (window.NFAAnalysisScope?.active(scope)) {
+        const known = upgradeGroups.get(window.NFAAnalysisScope.hostKey(device.hostname));
+        if (!known || !window.NFAAnalysisScope.matches(known, scope)) return false;
+    }
+    return !search || [device.hostname, device.ip, device.role].some(value => String(value || '').toLowerCase().includes(search));
+}
+
+// A row that the filters hide stays selected, as in Handover: the line beside them counts it,
+// and the question before the start names it.
+function filterUpgradeRows() {
+    document.querySelectorAll('.upgrade-dev-cb').forEach(cb => {
+        const device = upgradeDevices[parseInt(cb.dataset.index, 10)];
+        if (device) cb.closest('tr').hidden = !upgradeRowShown(device);
+    });
+    syncUpgradeSelectAll();
+}
 let upgradeImages = [];
 let upgradeImageGone = '';      // the chosen image, when it is no longer on the server
 let upgradeJobId = null;
@@ -6556,6 +6620,7 @@ async function loadUpgradeCandidates() {
     retainDeploySelections(upgradeSelected, upgradeDevices, data.devices || []);
     upgradeDevices = data.devices || [];
     upgradeCandidatesBlocked = false;
+    loadUpgradeGroups();
     if (_lastUpgradeJob && (!_lastUpgradeJob.complete || _lastUpgradeJob.alias_rollback_failed)) {
         renderUpgradeTable(_lastUpgradeJob);
     } else {
@@ -6645,19 +6710,28 @@ function selectedUpgradeDevices() {
 function syncUpgradeSelectAll() {
     const all = document.getElementById('upgradeSelectAllBox');
     if (!all) return;
-    const eligible = Array.from(document.querySelectorAll('.upgrade-dev-cb')).filter(cb => !cb.disabled);
+    const boxes = Array.from(document.querySelectorAll('.upgrade-dev-cb'));
+    const shown = boxes.filter(cb => !cb.closest('tr').hidden);
+    const outside = boxes.filter(cb => cb.checked && cb.closest('tr').hidden).length;
+    document.getElementById('upgradeListInfo').textContent = !boxes.length ? '' :
+        `${shown.length} of ${boxes.length} switches` + (outside ? ` · ${outside} selected outside these filters` : '');
+    const eligible = shown.filter(cb => !cb.disabled);
     const selected = eligible.filter(cb => cb.checked).length;
     all.disabled = !eligible.length;
     all.checked = selected > 0 && selected === eligible.length;
     all.indeterminate = selected > 0 && selected < eligible.length;
 }
 
-function upgradeSelectAll(checked) {
-    // None also forgets devices temporarily disabled by the target version.
-    if (!checked) upgradeSelected.clear();
+// The box in the header and "Select All Candidates" are about the rows that are shown.
+function upgradeSelectAll(checked, everywhere = !checked) {
+    // None also forgets devices temporarily disabled by the target version, and
+    // those outside the filters.
+    if (everywhere) upgradeSelected.clear();
     document.querySelectorAll('.upgrade-dev-cb').forEach(cb => {
+        if (!everywhere && cb.closest('tr').hidden) return;
         cb.checked = checked && !cb.disabled;
         if (cb.checked) upgradeSelected.add(cb.dataset.ip);
+        else if (!checked) upgradeSelected.delete(cb.dataset.ip);
     });
     syncUpgradeSelectAll();
 }
@@ -6808,7 +6882,7 @@ function renderUpgradeTable(job = null) {
             : status;
         const badgeClass = displayStatus === 'done' ? 'badge-success' : displayStatus === 'failed' ? 'badge-error' : displayStatus === 'already' ? 'badge-info' : displayStatus === 'queued' ? 'badge-pending' : displayStatus === 'upgrading' || displayStatus === 'waiting_reboot' ? 'badge-warning' : candidate ? 'badge-match' : 'badge-unreachable';
         const detail = merged.error || merged.message || (merged.checks ? merged.checks.join('; ') : '') || (merged.already ? 'Already at selected target version' : '');
-        return `<tr id="upgrade-${rowIdFromIp(merged.ip)}" onclick="toggleUpgradeRow(${i})" style="${candidate ? 'cursor:pointer;' : 'opacity:0.75;'}">
+        return `<tr id="upgrade-${rowIdFromIp(merged.ip)}" ${upgradeRowShown(merged) ? '' : 'hidden'} onclick="toggleUpgradeRow(${i})" style="${candidate ? 'cursor:pointer;' : 'opacity:0.75;'}">
             <td><input type="checkbox" class="upgrade-dev-cb" data-index="${i}" data-ip="${escHtml(merged.ip)}" ${candidate ? '' : 'disabled'} ${candidate && upgradeSelected.has(merged.ip) ? 'checked' : ''} onclick="event.stopPropagation();" onchange="upgradeSetSel(this.dataset.ip, this.checked)" style="accent-color:#76b900;"></td>
             <td><strong>${escHtml(merged.hostname)}</strong></td>
             <td style="font-family:monospace;font-size:12px;">${escHtml(merged.ip)}</td>

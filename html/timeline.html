@@ -138,6 +138,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
 <script src="/css/jquery-3.5.1.min.js"></script>
 <script src="/css/select2.min.js"></script>
 <script src="/css/auth.js"></script>
+<script src="/css/analysis-scope.js?v=20261230-1"></script>
 <script>
 // Client-side aggregation of the per-domain event sidecars each analyzer
 // publishes under monitor-results/events/. The published tree is swapped
@@ -174,6 +175,7 @@ var KIND_LABELS = {
   'discards': 'Packets discarded', 'discards-ended': 'Discards ended'
 };
 var allEvents = [];
+var analysisScope = {scope: null, names: null};   // names: the switches of the Analysis Scope, null for all
 var TABLE_ROW_LIMIT = 2000;
 var domainAvailable = {};
 // Per domain: time of the newest event the per-domain cap discarded (0 = none).
@@ -247,6 +249,8 @@ async function loadEvents(){
     domainAvailable[EVENT_SOURCES[index].domain] = events !== null;
     if (events) allEvents = allEvents.concat(events);
   });
+  var names = analysisScope.names;
+  if (names) allEvents = allEvents.filter(function(event){ return names.has(window.NFAAnalysisScope.hostKey(event.device)); });
   allEvents.sort(function(a, b){ return b.ts - a.ts; });
 
   try {
@@ -263,6 +267,7 @@ async function loadEvents(){
   if (document.getElementById('lastUpdated').textContent.indexOf('Pipeline') !== 0) {
     document.getElementById('lastUpdated').textContent = allEvents.length + ' event(s) retained';
   }
+  if (names) document.getElementById('lastUpdated').textContent += ' · ' + window.NFAAnalysisScope.label(analysisScope.scope);
   var banner = document.getElementById('freshnessBanner');
   if (unread) {
     banner.style.display = 'block';
@@ -679,7 +684,28 @@ document.querySelector('#tlt tbody').addEventListener('click', function(event){
   if (row) toggleIncident(row);
 });
 
-loadEvents();
+// The events of the switches in the Analysis Scope of this tab, or of all. When it cannot
+// be told which these are, nothing is shown: not the events of all under its name.
+async function loadScopedEvents(){
+  try {
+    analysisScope = await window.NFAAnalysisScope.selection();
+  } catch (error) {
+    // A refresh that got no answer goes on with the switches that were read before.
+    if (!analysisScope.names) {
+      var banner = document.getElementById('freshnessBanner');
+      banner.style.display = 'block';
+      banner.textContent = 'Analysis Scope could not be verified, so no events are shown. ' +
+        'This page tries again every 3 minutes.';
+      render();
+      return;
+    }
+  }
+  await loadEvents();
+}
+loadScopedEvents().finally(function(){
+  document.documentElement.dataset.nfaScopeReady = '1';
+  document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
+});
 
 // Auto-refresh: re-read the event sidecars when the tab becomes visible and
 // every 3 minutes. Domain/range/device filters live in module state, so
@@ -688,7 +714,7 @@ var refreshInFlight = false;
 function refreshEvents(){
   if (refreshInFlight) return;
   refreshInFlight = true;
-  loadEvents().finally(function(){ refreshInFlight = false; });
+  loadScopedEvents().finally(function(){ refreshInFlight = false; });
 }
 setInterval(refreshEvents, 180000);
 document.addEventListener('visibilitychange', function(){

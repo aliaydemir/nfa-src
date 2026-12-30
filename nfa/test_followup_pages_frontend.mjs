@@ -357,8 +357,9 @@ test('LLDP Problems does not call it well when not one port was checked', async 
         const area = { innerHTML: '', textContent: '' };
         const context = vm.createContext({
             refreshTimer: 0, retryCount: 0, hasRenderedData: false, REFRESH_INTERVAL_MS: 1, clearTimeout() {}, setTimeout() {},
-            setLastUpdated() {}, displayLLDPResults() { area.textContent = 'table'; },
-            document: { getElementById: () => area },
+            setLastUpdated() {}, displayLLDPResults() { area.textContent = 'table'; }, inScope: report => report, scopeReady() {},
+            window: { NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } },
+            document: { getElementById: id => id === 'scope-label' ? {} : area },
             fetch: async () => ({ ok: true, headers: new Map(), text: async () => report }),
         });
         vm.runInContext(fragment(read('html/lldp-problem.html'), '        function scheduleNextFetch(',

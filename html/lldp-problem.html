@@ -7,6 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
+    <script src="/css/analysis-scope.js?v=20261230-1"></script>
     <style>
         * {
             margin: 0;
@@ -132,7 +133,7 @@
         <div>
             <div class="page-title">LLDP Problems</div>
             <div class="page-subtitle">Raw format - showing only problematic connections</div>
-            <div class="last-updated">Last Updated: <span id="last-updated">--</span><span id="stale-warning" class="stale-warning" style="display: none;"> (stale - report is older than 1 hour)</span></div>
+            <div class="last-updated">Last Updated: <span id="last-updated">--</span><span id="scope-label"></span><span id="stale-warning" class="stale-warning" style="display: none;"> (stale - report is older than 1 hour)</span></div>
         </div>
     </div>
     
@@ -158,23 +159,50 @@
         let refreshTimer = null;
         let retryCount = 0;
         let hasRenderedData = false;
+        let selection = null;       // the Analysis Scope and its switches, as last read
+
+        // The report has a section for each switch, "=== leaf-01 ===": those of the Analysis Scope.
+        function inScope(report, names) {
+            if (!names) return report;
+            const [head, ...sections] = report.split(/^(?==+ \S+ =+\s*$)/m);
+            return head + sections.filter(section =>
+                names.has(window.NFAAnalysisScope.hostKey(section.split(/\s+/, 2)[1]))).join('');
+        }
+
+        function scopeReady() {
+            document.documentElement.dataset.nfaScopeReady = '1';
+            document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
+        }
 
         function scheduleNextFetch(delay) {
             clearTimeout(refreshTimer);
             refreshTimer = setTimeout(fetchAndDisplayLLDPResults, delay);
         }
 
-        function fetchAndDisplayLLDPResults() {
+        async function fetchAndDisplayLLDPResults() {
+            try {
+                selection = await window.NFAAnalysisScope.selection();
+            } catch (_) { /* a refresh goes on with the switches that were read before */ }
+            if (!selection) {
+                // Not the problems of all switches under the name of a scope
+                document.getElementById('metinAlani-1').textContent =
+                    'Analysis Scope could not be verified. This page tries again every minute.';
+                scopeReady();
+                scheduleNextFetch(REFRESH_INTERVAL_MS);
+                return;
+            }
+            const { scope, names } = selection;
             fetch('problems-lldp_results.ini', { cache: 'no-store' })
                 .then(async response => {
                     if (!response.ok) {
                         throw new Error('File not found');
                     }
                     const lastModified = response.headers?.get?.('Last-Modified') || '';
-                    return { data: await response.text(), lastModified };
+                    return { data: inScope(await response.text(), names), lastModified };
                 })
                 .then(({ data, lastModified }) => {
                     retryCount = 0;
+                    document.getElementById('scope-label').textContent = names ? ' · ' + window.NFAAnalysisScope.label(scope) : '';
                     const firstLine = data.split(/\r?\n/).find(line => line.trim())?.trim() || '';
                     setLastUpdated(firstLine.startsWith('Created on ')
                         ? firstLine.slice('Created on '.length)
@@ -187,9 +215,11 @@
                         displayLLDPResults(data);
                     }
                     hasRenderedData = true;
+                    scopeReady();
                     scheduleNextFetch(REFRESH_INTERVAL_MS);
                 })
                 .catch(error => {
+                    scopeReady();
                     if (retryCount < MAX_RETRIES) {
                         retryCount += 1;
                         scheduleNextFetch(RETRY_DELAY_MS);
@@ -286,6 +316,7 @@
                     document.getElementById('metinAlani-1').textContent =
                         NFAAuth.lastCheckMessage();
                 }
+                scopeReady();
                 return;
             }
             fetchAndDisplayLLDPResults();

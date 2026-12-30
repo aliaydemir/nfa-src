@@ -136,6 +136,23 @@ test('current MAC observations precede stale SVI matches at the display limit', 
     assert.match(text, /swp82 .*leaf1 \(stale\)/);
 });
 
+test('the number of devices names them at a click', async () => {
+    // "12/550 devices" said how many have the route, not which.
+    const route = { prefix: '10.1.2.0/24', nexthop: '10.0.0.1', interface: 'swp1', protocol: 'bgp' };
+    const markup = async options => {
+        const ctx = vm.createContext({});
+        vm.runInContext(script + '\nthis.named = namedDevices;', ctx);
+        return options(ctx.named);
+    };
+    const cell = await markup(named => named('2/3 devices', ['leaf10', 'leaf2', 'leaf2', '', null]));
+    assert.match(cell, /^<details><summary[^>]*>2\/3 devices<\/summary><div[^>]*>leaf2<br>leaf10<\/div><\/details>$/);
+    assert.equal(await markup(named => named('0/3 devices', undefined)), '0/3 devices');
+    assert.match(await markup(named => named('1 <b>', ['<img src=x>'])), /1 &lt;b&gt;.*&lt;img src=x&gt;/);
+    const text = await search(ip, { routes: ['leaf2', 'leaf10'].map(device => ({ ...route, device })),
+        response: action => action === 'search-cached-routes' ? {} : {} });
+    assert.match(text, /2\/2 devices leaf2 leaf10/);
+});
+
 test('ECMP consistency compares addresses and ports while ignoring order and repetition', async () => {
     const route = (device, members) => ({ device, prefix: '10.1.2.0/24', nexthop: 'ECMP',
         protocol: 'bgp', ecmp_nexthops: members.map(([ip, port]) => ({ ip, interface: port })) });

@@ -8,9 +8,9 @@
     <link rel="stylesheet" type="text/css" href="/css/main_styles.css">
     <script src="/css/theme.js"></script>
     <script src="/css/auth.js"></script>
-    <link rel="stylesheet" href="/css/analysis-scope.css?v=20261219-1">
-    <script src="/css/analysis-scope.js?v=20261220-2"></script>
-    <script src="/css/analysis-scope-dialog.js?v=20261220-2"></script>
+    <link rel="stylesheet" href="/css/analysis-scope.css?v=20261230-1">
+    <script src="/css/analysis-scope.js?v=20261230-1"></script>
+    <script src="/css/analysis-scope-dialog.js?v=20261230-1"></script>
     <style>
         body {
             margin: 0;
@@ -873,6 +873,10 @@
                 <div id="scope-plane" class="scope-choices" role="group" aria-label="Compute plane"></div>
             </div>
             <div>
+                <label class="scope-row" for="scope-name">Switch name</label>
+                <input id="scope-name" type="search" placeholder="Part of the name, such as ew-p1-leaf-6" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
                 <div class="scope-row">Handover status
                     <a id="scope-manage" target="content-iframe" hidden>Manage Handover
                         <svg class="scope-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
@@ -990,10 +994,11 @@
             '/lldp.html', '/matrix.html', '/bmc.html', '/bgp-analysis.html', '/evpn-mh-analysis.html', '/duplicate-analysis.html',
             '/link-flap-analysis.html', '/optical-analysis.html', '/ber-analysis.html',
             '/pfc-ecn-analysis.html', '/hardware-analysis.html', '/log-analysis.html',
-            '/assets.html', '/transceiver.html', '/predictive.html'
+            '/assets.html', '/transceiver.html', '/predictive.html', '/timeline.html', '/lldp-problem.html',
+            '/routes-analysis.html', '/config-drift-analysis.html', '/fabric-check-analysis.html'
         ]);
 
-        const SELF_SCOPED_REPORTS = new Set(['/lldp.html', '/matrix.html', '/bmc.html']);
+        const SELF_SCOPED_REPORTS = new Set(['/lldp.html', '/matrix.html', '/bmc.html', '/timeline.html', '/lldp-problem.html']);
 
         // Named-target navigation changes the frame location, not its src.
         function scopedReportPath(address) {
@@ -1043,7 +1048,7 @@
             if (SELF_SCOPED_REPORTS.has(path) || doc.getElementById('nfa-lifecycle-scope-script')) return;
             const script = doc.createElement('script');
             script.id = 'nfa-lifecycle-scope-script';
-            script.src = '/lifecycle-scope.js?v=20261229-1';
+            script.src = '/lifecycle-scope.js?v=20261230-1';
             script.onerror = failed;
             doc.head.appendChild(script);
         }

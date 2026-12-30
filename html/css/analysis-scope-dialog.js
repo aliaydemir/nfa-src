@@ -55,9 +55,10 @@ function addTrackingViewControl() {
     function render() {
         const rows = devices || [];
         const planes = api.planes(rows, draft.fabric);
-        choices('fabric', api.fabrics(rows), api.fabricLabel, fabric => ({fabric}));
+        const {name} = draft;
+        choices('fabric', api.fabrics(rows), api.fabricLabel, fabric => ({fabric, name}));
         get('scope-planes').hidden = !(draft.fabric === 'EW' && planes.length) && draft.plane === 'all';
-        choices('plane', planes, p => p === 'all' ? 'All planes' : p, plane => ({fabric: draft.fabric, plane}));
+        choices('plane', planes, p => p === 'all' ? 'All planes' : p, plane => ({fabric: draft.fabric, plane, name}));
         choices('state', Object.keys(states), state => states[state], state => ({...draft, state}));
         if (NFAAuth.isAdmin()) {
             manage.href = 'provision.html?tab=handover&' + new URLSearchParams(draft);
@@ -119,6 +120,7 @@ function addTrackingViewControl() {
     trigger.addEventListener('click', () => {
         editorWarning = false;
         draft = api.read();
+        get('scope-name').value = draft.name || '';
         refresh();
         render();
         dialog.showModal();
@@ -133,7 +135,20 @@ function addTrackingViewControl() {
     get('scope-close').onclick = get('scope-cancel').onclick = () => dialog.close();
     get('scope-reset').onclick = () => {
         draft = api.normalize({});
+        get('scope-name').value = '';
         render();
+    };
+    // What is typed stays as it is typed: only the counts are drawn again.
+    get('scope-name').oninput = event => {
+        draft = api.normalize({...draft, name: event.target.value});
+        render();
+    };
+    get('scope-name').onkeydown = event => {
+        if (event.key !== 'Enter') return;
+        // The button that opened the dialog has the focus again when it closes: the same
+        // key would press it.
+        event.preventDefault();
+        get('scope-apply').click();
     };
     get('scope-apply').onclick = () => {
         if (get('scope-apply').disabled || reportEditorOpen()) return;

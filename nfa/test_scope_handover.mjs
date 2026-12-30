@@ -105,6 +105,13 @@ test('a delayed tracking response uses the most recent frame request without a s
     assert.deepEqual(h.names(), ['leaf-1']);
     assert.equal(h.requests.length, 1);
     assert.equal(h.el('trackingStatSelected').textContent, 0);
+    // The name of a scope goes into the search box, where it can be seen and changed.
+    h.open({name: 'SPINE'});
+    await settle();
+    assert.equal(h.el('trackingSearch').value, 'SPINE');
+    assert.deepEqual(h.names(), ['spine-2']);
+    h.open({fabric: 'NS'});
+    assert.equal(h.el('trackingSearch').value, '');
 });
 
 test('missing scope script cannot open an unfiltered Handover table', async () => {

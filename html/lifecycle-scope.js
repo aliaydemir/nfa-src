@@ -42,7 +42,8 @@
             '/lldp.html', '/bgp-analysis.html', '/evpn-mh-analysis.html', '/duplicate-analysis.html',
             '/link-flap-analysis.html', '/optical-analysis.html', '/ber-analysis.html',
             '/pfc-ecn-analysis.html', '/hardware-analysis.html', '/log-analysis.html',
-            '/assets.html', '/transceiver.html', '/predictive.html'
+            '/assets.html', '/transceiver.html', '/predictive.html',
+            '/routes-analysis.html', '/config-drift-analysis.html', '/fabric-check-analysis.html'
         ].some(function (suffix) { return path.endsWith(suffix); });
     }
 
@@ -551,8 +552,84 @@
         metric('#kpi-scored', '—');
     }
 
+    // The cards of these reports have no ids: by their labels, as they were at first.
+    function cardMetrics(values) {
+        document.querySelectorAll('.summary-card').forEach(function (card) {
+            var label = card.querySelector('.metric-label');
+            var key = normalize(label?.getAttribute('data-lifecycle-original') || label?.textContent);
+            if (!Object.prototype.hasOwnProperty.call(values, key)) return;
+            var target = card.querySelector('.metric');
+            // A check that compared nothing has no result, in no scope.
+            var original = target?.getAttribute('data-lifecycle-original') || target?.textContent;
+            if (original !== 'N/A') metricElement(target, values[key]);
+            if (/ \(fabric-wide\)$/.test(key)) metricElement(label, 'ROUTES (IN SCOPE)');
+            // Nothing found in this scope is no red card, whatever the others have.
+            if (/^(?:0|(\d+)\/\1)$/.test(String(values[key])) &&
+                    (card.classList.contains('card-critical') || card.classList.contains('card-warning'))) {
+                card.classList.remove('card-critical', 'card-warning');
+                card.classList.add('card-excellent');
+            }
+        });
+    }
+
+    function sum(rows, index) {
+        return rows.reduce(function (total, row) { return total + numberAt(row, index); }, 0);
+    }
+
+    function updateRoutes() {
+        var rows = scopedRows('#rtt > tbody > tr');
+        var current = rows.filter(function (row) { return row.dataset.status === 'current'; });
+        var since = Date.now() / 1000 - 86400;
+        cardMetrics({
+            'routes (fabric-wide)': sum(rows, 3).toLocaleString('en-US'),
+            'vrfs on switches, with mgmt': new Set(rows.map(function (row) { return textAt(row, 1); })
+                .filter(function (name) { return name && name !== '-'; })).size,
+            'devices reporting': uniqueDevices(current) + '/' + uniqueDevices(rows),
+            'route anomalies (24h)': scopedRows('#evt > tbody > tr').filter(function (row) {
+                return Number(row.cells[0]?.getAttribute('data-sort')) >= since;
+            }).length,
+            'bgp routes': sum(rows, 5).toLocaleString('en-US')
+        });
+    }
+
+    function updateDrift() {
+        var events = scopedRows('#evt > tbody > tr');
+        var switches = scopedRows('#devt > tbody > tr');
+        function changed(seconds) {
+            return uniqueDevices(events.filter(function (row) { return Number(row.dataset.age) <= seconds; }));
+        }
+        cardMetrics({
+            'devices tracked': switches.length,
+            'devices changed (24h)': changed(86400),
+            'devices changed (7d)': changed(604800),
+            'drift events (90d)': events.length,
+            'missing configs': switches.filter(function (row) { return row.dataset.status === 'missing'; }).length
+        });
+    }
+
+    function updateFabricCheck() {
+        var rows = scopedRows('#fct > tbody > tr');
+        function found(check) {
+            return rows.filter(function (row) { return row.dataset.check === check; }).length;
+        }
+        cardMetrics({
+            // The page names the findings, not the links and switches it looked at.
+            'links checked': '—',
+            'devices covered': '—',
+            'mtu mismatches': found('mtu-mismatch'),
+            'speed mismatches': found('speed-mismatch'),
+            'fec mismatches': found('fec-mismatch'),
+            'autoneg mismatches': found('autoneg-mismatch'),
+            'config ≠ running mtu': found('config-mtu-mismatch')
+        });
+        document.getElementById('mtut')?.closest('.dashboard-section')?.classList.add(GLOBAL_CLASS);
+    }
+
     function updateSummaries() {
         var path = location.pathname.toLowerCase();
+        if (path.endsWith('/routes-analysis.html')) return updateRoutes();
+        if (path.endsWith('/config-drift-analysis.html')) return updateDrift();
+        if (path.endsWith('/fabric-check-analysis.html')) return updateFabricCheck();
         if (path.endsWith('/lldp.html')) return updateLLDP();
         if (path.endsWith('/bgp-analysis.html')) return updateBGP();
         if (path.endsWith('/evpn-mh-analysis.html')) return updateEvpnMh();
@@ -619,6 +696,9 @@
         if (path.endsWith('/assets.html')) return document.querySelector('#assets-table');
         if (path.endsWith('/transceiver.html')) return document.querySelector('#module-table')?.closest('table');
         if (path.endsWith('/predictive.html')) return document.querySelector('#predictive-table');
+        if (path.endsWith('/routes-analysis.html')) return document.querySelector('#rtt');
+        if (path.endsWith('/config-drift-analysis.html')) return document.querySelector('#evt');
+        if (path.endsWith('/fabric-check-analysis.html')) return document.querySelector('#fct');
         return null;
     }
 
@@ -684,7 +764,9 @@
         }
         // Duplicate exports IP, MAC and APIPA as one file. Respect the scope
         // on every contributing table for the duration of the native export.
-        var excluded = Array.from(document.querySelectorAll('tbody tr.' + HIDDEN_CLASS));
+        // A section that is about the whole fabric is hidden, and no part of the file.
+        var excluded = Array.from(document.querySelectorAll('tbody tr.' + HIDDEN_CLASS))
+            .concat(Array.from(document.querySelectorAll('.' + GLOBAL_CLASS + ' tbody tr')));
         var previous = excluded.map(function (row) {
             return { row: row, display: row.style.display, hidden: row.hidden };
         });
@@ -803,7 +885,8 @@
         // Keep new rows from flashing during progressive rendering. Existing
         // rows stay visible while the observer batches hundreds of inserts.
         '.nfa-lifecycle-active :is(#ber-table,#optical-table,#flap-table,#ports,#hardware-table,' +
-        '#bgp-table,#evpn-mh-table,#mlag-table,#log-table,#assets-table,#predictive-table,#apt,#ipt,#mact)' +
+        '#bgp-table,#evpn-mh-table,#mlag-table,#log-table,#assets-table,#predictive-table,#apt,#ipt,#mact,' +
+        '#rtt,#evt,#devt,#fct)' +
         '>tbody>tr:not([data-lifecycle-scoped-row]),' +
         '.nfa-lifecycle-active #module-table>tr:not([data-lifecycle-scoped-row]){visibility:hidden}' +
         '#nfa-lifecycle-empty{margin:14px;padding:12px 14px;border-left:4px solid #76b900}' +

@@ -23,8 +23,9 @@ async function open(answer) {
     const elements = {}, one = key => (elements[key] ??= element());
     const seen = { checks: 0, answer };
     const context = vm.createContext({
-        document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {}, visibilityState: 'visible' },
-        window: { addEventListener() {} }, console, setInterval() {}, NFAAuth: { check() { seen.checks++; } }, fetch: async url => seen.answer(url),
+        document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {}, visibilityState: 'visible',
+            documentElement: { dataset: {} }, dispatchEvent() {} }, CustomEvent: class {},
+        window: { addEventListener() {}, NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } }, console, setInterval() {}, NFAAuth: { check() { seen.checks++; } }, fetch: async url => seen.answer(url),
     });
     vm.runInContext(script, context);
     await new Promise(resolve => setTimeout(resolve, 20));   // the page reads once by itself

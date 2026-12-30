@@ -15,10 +15,13 @@
     // A saved plane may have disappeared from inventory. Keep it selected
     // until the user changes it, even if that means zero matching switches.
     function normalize(scope) {
+        // A part of the switch name: a pod or a row is often to be seen in it only.
+        const name = text(scope?.name).slice(0, 100);
         return {
             fabric: text(scope?.fabric) || 'all',
             plane: text(scope?.plane) || 'all',
-            state: ['commissioning', 'handed_over'].includes(scope?.state) ? scope.state : 'all'
+            state: ['commissioning', 'handed_over'].includes(scope?.state) ? scope.state : 'all',
+            ...(name && {name})
         };
     }
 
@@ -46,15 +49,16 @@
     }
 
     function active(scope) {
-        const {fabric, plane, state} = normalize(scope);
-        return fabric !== 'all' || plane !== 'all' || state !== 'all';
+        const {fabric, plane, state, name} = normalize(scope);
+        return fabric !== 'all' || plane !== 'all' || state !== 'all' || !!name;
     }
 
     function matches(device, scope) {
-        const {fabric, plane, state} = normalize(scope);
+        const {fabric, plane, state, name} = normalize(scope);
         return (fabric === 'all' || device.fabric === fabric)
             && (plane === 'all' || device.plane === plane)
-            && (state === 'all' || device.state === state);
+            && (state === 'all' || device.state === state)
+            && (!name || hostKey(device.hostname).includes(name.toLowerCase()));
     }
 
     function fabrics(devices) {
@@ -74,9 +78,9 @@
     }
 
     function label(scope) {
-        const {fabric, plane, state} = normalize(scope);
+        const {fabric, plane, state, name} = normalize(scope);
         const group = plane !== 'all' ? plane : fabric !== 'all' ? fabric : '';
-        return [group, stateLabels[state]].filter(Boolean).join(' · ') || 'All Switches';
+        return [group, name && `“${name}”`, stateLabels[state]].filter(Boolean).join(' · ') || 'All Switches';
     }
 
     // Inventory roles and topology_config groups use several spellings.

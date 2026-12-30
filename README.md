@@ -405,7 +405,8 @@ access via web UI: `http://<server>/search.html`
 - **route best match**: shows how each VRF would route an IP (longest prefix match)
   - VRF-based grouping with colored badges
   - "No Route" indicator for VRFs without matching routes
-  - Device consistency check (shows if all devices use same route)
+  - Device consistency check (shows if all devices use same route); a click on a
+    number such as "12/550 devices" lists them
   - Uses cached data for fast queries
 
 ### per-device tables
@@ -778,9 +779,9 @@ local models).
 ## [02g] switch lifecycle and Analysis Scope
 
 Admins and operators can open **Analysis Scope** below their name in the
-sidebar. Combine a fabric, a compute plane and a handover status. For example,
-**Compute (EW) → EW-P2 → Commissioning** shows only switches in the second
-compute plane that are still being commissioned.
+sidebar. Combine a fabric, a compute plane, a part of the switch name and a
+handover status. For example, **Compute (EW) → EW-P2 → Commissioning** shows only
+switches in the second compute plane that are still being commissioned.
 
 * **Fabric** lists the groups in the current inventory, including NS, OOB
   and Border where present. NFA reads switch roles first, then checks topology
@@ -789,7 +790,10 @@ compute plane that are still being commissioned.
 * **Compute plane** appears when the compute fabric has known planes.
   **All planes** includes switches without a plane assignment. Switching
   fabrics clears the plane selection.
-* **Handover status** shows counts within the chosen fabric and plane.
+* **Switch name** takes any part of a name, in upper or lower case, for a pod or
+  a row that only the names show: `ew-p1-leaf-6` finds `ew-p1-leaf-6` and
+  `ew-p1-leaf-60` to `ew-p1-leaf-69`.
+* **Handover status** shows counts within the chosen fabric, plane and name.
   **All statuses** includes **Commissioning** and **Handed Over**.
   Zero matches give an empty report.
 
@@ -802,11 +806,14 @@ device selections and lifecycle states unchanged.
 
 Scope filtering applies to LLDP Results and Matrix, BMC results, BGP,
 Duplicate, Link Flap, Optical, BER, PFC/ECN, EVPN-MH, MLAG, Hardware, Logs,
-Assets, Transceiver and Predictive views. LLDP uses the switch reporting
+Assets, Transceiver, Predictive, Timeline, Routes, Config-Drift, Fabric-Check
+and LLDP Problems views. LLDP uses the switch reporting
 each port. A neighbor can appear in that record even when the neighbor
-is outside the scope. Fabric, Timeline, Routes, Config-Drift, Fabric-Check,
-LLDP Problems, Archive and the passwordless Cable Check view remain global,
-and so do their files. Collection still runs across the fabric.
+is outside the scope. Fabric, Archive and the passwordless Cable Check view
+remain global, and so do their files. Collection still runs across the fabric.
+Fabric-Check shows a link when one of its ends is in the scope. It names only
+what it found, so the links and switches it looked at have no scoped count, and
+the MTU distribution is hidden.
 On the Transceiver view the scoped **Total Modules** figure counts each
 physical module once and the port figure beside it counts the visible rows.
 On the BER view the scoped **Not Graded** figure counts the ports of the
@@ -4669,6 +4676,11 @@ To verify on a switch after ZTP:
 `sudo chage -l cumulus | head -2` must not ask for a password change.
 
 ### Upgrade Tab
+
+The list has the filters of **Handover**: name, address or role, fabric, compute
+plane and handover status. **Select All Candidates** and the box in the header take
+the rows that are shown. A switch that was chosen before stays chosen when a filter
+hides it; the line beside the filters counts these, and **None** clears them all.
 
 Refresh Candidates retains a selection only when the name, address and
 inventory identity still match. Check the target list in the confirmation

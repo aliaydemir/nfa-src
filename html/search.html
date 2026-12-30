@@ -1870,7 +1870,7 @@
                                     html += '<td style="color: #888;">No Route</td>';
                                     html += '<td>-</td><td>-</td><td>-</td>';
                                     html += '<td style="text-align: right; color: #888;">' +
-                                        escapeHtml(expectedCount === null ? '-' : '0/' + expectedCount + ' devices') + '</td>';
+                                        (expectedCount === null ? '-' : namedDevices('0/' + expectedCount + ' devices', missingDevices)) + '</td>';
                                     html += '</tr>';
                                 } else {
                                     const signatures = new Map();
@@ -1912,7 +1912,7 @@
                                         html += '<td>' + escapeHtml(route.interface || '-') + '</td>';
                                         html += '<td>' + escapeHtml(route.protocol || '-') + '</td>';
                                         html += '<td style="text-align: right; color:' + (fullyConsistent ? '#76b900' : '#f0ad4e') + ';">' +
-                                            (fullyConsistent ? '✓ ' : '') + escapeHtml(deviceText) + '</td>';
+                                            namedDevices((fullyConsistent ? '✓ ' : '') + deviceText, group.map(item => item.device)) + '</td>';
                                         html += '</tr>';
                                     });
 
@@ -1920,7 +1920,7 @@
                                         html += '<tr style="opacity:0.75;">';
                                         html += '<td><span class="badge ' + getVrfBadgeClass(vrf) + '">' + escapeHtml(vrf) + '</span></td>';
                                         html += '<td style="color:#f0ad4e;">No matching route</td><td>-</td><td>-</td><td>-</td>';
-                                        html += '<td style="text-align:right;color:#f0ad4e;">' + escapeHtml(missingDevices.length + ' device(s)') + '</td>';
+                                        html += '<td style="text-align:right;color:#f0ad4e;">' + namedDevices(missingDevices.length + ' device(s)', missingDevices) + '</td>';
                                         html += '</tr>';
                                     }
                                 }
@@ -1959,6 +1959,14 @@
         let currentRouteData = null;
         let currentRouteVrf = 'all';
         
+        // "12/550 devices": a click names them.
+        function namedDevices(text, names) {
+            const list = [...new Set((Array.isArray(names) ? names : []).filter(Boolean).map(String))]
+                .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+            return !list.length ? escapeHtml(text) : '<details><summary style="cursor:pointer;">' + escapeHtml(text) + '</summary>' +
+                '<div style="max-height:220px;overflow:auto;color:#d4d4d4;">' + list.map(escapeHtml).join('<br>') + '</div></details>';
+        }
+
         // VRF sorting function - default first, then alphabetical
         function sortVrfs(vrfNames) {
             return vrfNames.sort((a, b) => {

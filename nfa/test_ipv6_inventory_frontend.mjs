@@ -1245,11 +1245,78 @@ test('Upgrade candidate refresh and confirmation ignore an unsaved ZTP server', 
     assert.equal(h.run('upgradeDevices[0].precheck_revision'), undefined);
 });
 
+test('Upgrade has the filters of Handover, and a hidden row stays selected and is counted', async () => {
+    // 550 rows and no filter: a pod could only be ticked one by one.
+    const h = harness();
+    const devices = [['ew-p1-leaf-01', 'compute_p1_leaf', true], ['ew-p1-leaf-02', 'compute_p1_leaf', false], ['ew-p2-leaf-01', 'compute_p2_leaf', true], ['ns-leaf-01', 'ns_leaf', true]]
+        .map(([hostname, role, reachable], i) => ({ ip: '192.0.2.' + (i + 1), hostname, role, reachable, startup_config: true, current_version: '5.14.0' }));
+    h.run(`upgradeDevices = ${JSON.stringify(devices)}`);
+    h.element('upgradeImage').value = 'x.bin';
+    h.element('upgradeTargetVersion').value = '5.16.1';
+    const known = { 'ew-p1-leaf-01': ['EW', 'EW-P1', 'commissioning'], 'ew-p1-leaf-02': ['EW', 'EW-P1', 'commissioning'], 'ew-p2-leaf-01': ['EW', 'EW-P2', 'handed_over'], 'ns-leaf-01': ['NS', '', 'commissioning'] };
+    h.context.window.NFAAnalysisScope = { hostKey: name => name.toLowerCase(), load: async () => Object.entries(known).map(([hostname, [fabric, plane, state]]) => ({ hostname, fabric, plane, state })),
+        active: s => s.fabric !== 'all' || s.plane !== 'all' || s.state !== 'all', fabricLabel: f => f, fabrics: () => ['EW', 'NS'], planes: () => ['EW-P1', 'EW-P2'],
+        matches: (d, s) => ['fabric', 'plane', 'state'].every(key => s[key] === 'all' || d[key] === s[key]) };
+    // The table as the page draws it: one row and one box for each device.
+    let boxes = [];
+    const draw = () => {
+        h.context.renderUpgradeTable();
+        boxes = [...h.element('upgradeBody').innerHTML.matchAll(/<tr id="[^"]*" (hidden)? onclick[^>]*>\s*<td><input[^>]*data-index="(\d+)" data-ip="([^"]*)" (disabled)? (checked)?/g)]
+            .map(([, hidden, index, ip, disabled, checked]) => { const row = { hidden: !!hidden }; return { dataset: { index, ip }, disabled: !!disabled, checked: !!checked, closest: () => row }; });
+        h.context.syncUpgradeSelectAll();
+    };
+    h.context.document.querySelectorAll = selector => selector === '.upgrade-dev-cb' ? boxes : selector === '.upgrade-dev-cb:checked' ? boxes.filter(b => b.checked) : [];
+    h.context.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+    for (const id of ['upgradeFabricFilter', 'upgradePlaneFilter']) Object.assign(h.element(id), { replaceChildren() {}, add() {} });
+    const shown = () => boxes.filter(b => !b.closest().hidden).map(b => devices[b.dataset.index].hostname);
+    const info = () => h.element('upgradeListInfo').textContent;
+    draw();
+    assert.equal(boxes.length, 4);
+    await h.context.loadUpgradeGroups();
+    assert.equal(info(), '4 of 4 switches');
+    assert.match(h.element('upgradeRoleFilter').innerHTML, /compute_p1_leaf[\s\S]*ns_leaf/);
+    h.element('upgradePlaneFilter').value = 'EW-P1';
+    h.context.filterUpgradeRows();
+    assert.deepEqual(shown(), ['ew-p1-leaf-01', 'ew-p1-leaf-02']);
+    h.context.upgradeSelectAll(true, false);
+    assert.deepEqual([...h.run('[...upgradeSelected]')], ['192.0.2.1']);
+    // Another plane: what was chosen before stays, is counted, and drawn again as chosen.
+    h.element('upgradePlaneFilter').value = 'EW-P2';
+    h.context.filterUpgradeRows();
+    assert.deepEqual([shown(), info()], [['ew-p2-leaf-01'], '1 of 4 switches · 1 selected outside these filters']);
+    h.context.upgradeSelectAll(true, false);
+    draw();
+    assert.deepEqual([shown(), info()], [['ew-p2-leaf-01'], '1 of 4 switches · 1 selected outside these filters']);
+    assert.deepEqual([...h.context.selectedUpgradeDevices()].map(d => d.hostname), ['ew-p1-leaf-01', 'ew-p2-leaf-01']);
+    // The box in the header takes the shown rows only, None takes all.
+    h.context.upgradeSelectAll(false, false);
+    assert.deepEqual([...h.run('[...upgradeSelected]')], ['192.0.2.1']);
+    h.context.upgradeSelectAll(false);
+    assert.equal(h.run('upgradeSelected.size'), 0);
+    h.element('upgradePlaneFilter').value = 'all';
+    for (const [text, names] of [['NS-', ['ns-leaf-01']], ['192.0.2.2', ['ew-p1-leaf-02']], ['p2_leaf', ['ew-p2-leaf-01']], ['none', []]]) {
+        h.element('upgradeSearch').value = text;
+        h.context.filterUpgradeRows();
+        assert.deepEqual(shown(), names, text);
+    }
+    h.element('upgradeSearch').value = '';
+    h.element('upgradeRoleFilter').value = 'compute_p1_leaf';
+    h.element('upgradeStateFilter').value = 'handed_over';
+    h.context.filterUpgradeRows();
+    assert.deepEqual(shown(), []);
+    // Without the groups the search box and the roles still work.
+    h.element('upgradeStateFilter').value = 'all';
+    h.context.window.NFAAnalysisScope.load = async () => { throw new Error('offline'); };
+    await h.context.loadUpgradeGroups();
+    assert.equal(h.element('upgradeFabricFilter').disabled, true);
+    assert.deepEqual(shown(), ['ew-p1-leaf-01', 'ew-p1-leaf-02']);
+});
+
 test('Upgrade None clears even temporarily disabled selections and keeps the header in sync', () => {
     const h = upgradeHarness(), all = h.element('upgradeSelectAllBox');
     h.context.document.querySelectorAll = selector => {
         const row = h.element('upgradeBody').innerHTML;
-        const cb = {dataset:{ip:h.row.ip, index:'0'}, checked:row.includes(' checked '), disabled:row.includes(' disabled ')};
+        const cb = {dataset:{ip:h.row.ip, index:'0'}, checked:row.includes(' checked '), disabled:row.includes(' disabled '), closest:() => ({hidden:false})};
         return selector === '.upgrade-dev-cb' || (selector === '.upgrade-dev-cb:checked' && cb.checked) ? [cb] : [];
     };
     function select(version) {
@@ -1266,8 +1333,9 @@ test('Upgrade None clears even temporarily disabled selections and keeps the hea
     assert.equal(select('5.16.1'), 0);
     assert.equal(all.disabled, false);
     assert.equal(all.checked, false);
-    const first = {dataset:{ip:h.row.ip}, checked:true};
-    h.context.document.querySelectorAll = () => [first, {dataset:{ip:'192.0.2.15'}, checked:false}];
+    const shown = {closest:() => ({hidden:false})};
+    const first = {dataset:{ip:h.row.ip}, checked:true, ...shown};
+    h.context.document.querySelectorAll = () => [first, {dataset:{ip:'192.0.2.15'}, checked:false, ...shown}];
     h.context.upgradeSetSel(h.row.ip, true);
     assert.equal(all.indeterminate, true);
     h.context.upgradeSelectAll(false);

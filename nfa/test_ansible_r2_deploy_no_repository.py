@@ -29,7 +29,7 @@ class NoRepositoryTests(unittest.TestCase):
         # The CGI runs beside a stub auth-guard.sh; its scratch files stay in
         # the test directory and no installed NFA configuration is read.
         source = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
-        source = source.replace("/tmp/ansible-", f"{self.root}/ansible-")
+        source = source.replace("/var/lib/nfa/ansible-", f"{self.root}/ansible-")
         source = source.replace("/usr/local/bin/nfa-config", f"{self.root}/no-nfa-config")
         (self.html_dir / "ansible-api.sh").write_text(source, encoding="utf-8")
         (self.html_dir / "auth-guard.sh").write_text(

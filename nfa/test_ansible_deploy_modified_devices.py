@@ -25,7 +25,7 @@ class ModifiedDevicesGitErrorTests(unittest.TestCase):
         # (ANSIBLE_HOME, git config) stay inside the test directory, and an
         # installed NFA configuration cannot point it at a real project.
         source = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
-        source = source.replace("/tmp/ansible-", f"{self.root}/ansible-")
+        source = source.replace("/var/lib/nfa/ansible-", f"{self.root}/ansible-")
         source = source.replace("/usr/local/bin/nfa-config", f"{self.root}/no-nfa-config")
         (self.html_dir / "ansible-api.sh").write_text(source, encoding="utf-8")
         (self.html_dir / "auth-guard.sh").write_text(

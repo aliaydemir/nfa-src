@@ -73,7 +73,7 @@ class PlaybookAccountTests(unittest.TestCase):
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         self.environment = {
-            "PATH": "%s:%s" % (tools, os.environ["PATH"]), "HOME": "/tmp/ansible-www", "OF_THE_WEB_SERVER": "1",
+            "PATH": "%s:%s" % (tools, os.environ["PATH"]), "HOME": "/var/lib/nfa/ansible-www", "OF_THE_WEB_SERVER": "1",
             "FABRIC_LOCK_DIR": str(self.root / "locks"), "FABRIC_LOCK_GROUP": grp.getgrgid(os.getgid()).gr_name,
             "ANSIBLE_HOME": str(self.root / "state"), "NFA_DIR": str(ROOT / "nfa"), "NFA_USER": "noc",
             "ANSIBLE_DIR": str(self.project)}

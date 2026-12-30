@@ -2484,9 +2484,8 @@ project directories.
 
 Normal native uninstall also removes NFA's dedicated transient/runtime
 directories, including the service user's `~/.nfa-state/`, `/var/lib/nfa/`
-and `/var/log/nfa/`, plus the fixed Ansible CGI runtime roots
-`/tmp/ansible-{www,tmp,cache}` and known NFA lock/state files under `/run`
-and `/tmp`. Shared parent directories are not recursively removed. This
+and `/var/log/nfa/`, plus `/tmp/ansible-{www,tmp,cache}` of earlier versions
+and known NFA lock/state files under `/run` and `/tmp`. Shared parent directories are not recursively removed. This
 cleanup is separate from the retained-data copy described above and never
 includes `~/.ssh/`, `~/nfa-backup-*` or external Ansible/project data.
 

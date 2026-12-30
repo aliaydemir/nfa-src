@@ -42,7 +42,7 @@ class AnsibleEditorCgiCase(unittest.TestCase):
         html_dir = self.root / "html"
         html_dir.mkdir()
         # The CGI keeps git config, job state and Ansible temp files under fixed
-        # /tmp/ansible-* paths; this copy keeps them inside the temp directory.
+        # /var/lib/nfa/ansible-* paths; this copy keeps them inside the temp directory.
         source = (ROOT / "html" / "ansible-api.sh").read_text(encoding="utf-8")
         # An installed host has /usr/local/bin/nfa-config. The CGI evaluates its
         # output after the environment set below, which would point this copy
@@ -52,9 +52,11 @@ class AnsibleEditorCgiCase(unittest.TestCase):
                       "html/ansible-api.sh no longer loads its configuration from "
                       "/usr/local/bin/nfa-config; update this test so the CGI copy "
                       "cannot reach an installed /etc/nfa.conf")
+        # In /tmp another account could be there first, with settings that run its programs
+        self.assertNotIn("/tmp/", source)
         source = source.replace(INSTALLED_HELPER, f"{self.root}/no-nfa-config")
         self.cgi = html_dir / "ansible-api.sh"
-        self.cgi.write_text(source.replace("/tmp/ansible-", f"{self.root}/state/ansible-"), encoding="utf-8")
+        self.cgi.write_text(source.replace("/var/lib/nfa/ansible-", f"{self.root}/state/ansible-"), encoding="utf-8")
         (html_dir / "auth-guard.sh").write_text(
             "#!/usr/bin/env bash\nrequire_admin() { NFA_AUTH_USER=admin; NFA_AUTH_ROLE=admin; }\n",
             encoding="utf-8",

@@ -36,11 +36,13 @@ fi
 # Normalize: if EDITOR_ROOT is NoNe but ANSIBLE_DIR is set, use ANSIBLE_DIR
 [[ "$EDITOR_ROOT" == "NoNe" || -z "$EDITOR_ROOT" ]] && EDITOR_ROOT="$ANSIBLE_DIR"
 
-# State of the web account, which has no home it can write in
-export ANSIBLE_HOME="/tmp/ansible-www"
+# State of the web account, which has no home it can write in. Not in /tmp:
+# any account of the server could be there first and leave settings for git
+# and Ansible in it, which can name programs to run.
+export ANSIBLE_HOME="/var/lib/nfa/ansible-www"
 export HOME="$ANSIBLE_HOME"
 mkdir -p "$ANSIBLE_HOME" 2>/dev/null || true
-chmod 775 "$ANSIBLE_HOME" 2>/dev/null || true
+chmod 770 "$ANSIBLE_HOME" 2>/dev/null || true
 
 # Share Fabric API's inventory lock for edits, git and Ansible jobs. Using
 # separate locks lets the two editors overwrite each other or change inputs
@@ -1031,7 +1033,7 @@ git_pull() {
         return
     }
     
-    export GIT_CONFIG_GLOBAL=/tmp/ansible-gitconfig
+    export GIT_CONFIG_GLOBAL="$ANSIBLE_HOME/gitconfig"
     ensure_safe_directory
 
     # Working-tree/.git mutation: must not overlap a running deploy/diff/generate.
@@ -1124,7 +1126,7 @@ git_status() {
         return
     }
 
-    export GIT_CONFIG_GLOBAL=/tmp/ansible-gitconfig
+    export GIT_CONFIG_GLOBAL="$ANSIBLE_HOME/gitconfig"
     ensure_safe_directory
 
     # Capture stderr separately and honor the exit status, so git failures
@@ -1154,7 +1156,7 @@ git_log() {
         return
     }
     
-    export GIT_CONFIG_GLOBAL=/tmp/ansible-gitconfig
+    export GIT_CONFIG_GLOBAL="$ANSIBLE_HOME/gitconfig"
     ensure_safe_directory
 
     local output
@@ -1171,7 +1173,7 @@ git_diff() {
         return
     }
     
-    export GIT_CONFIG_GLOBAL=/tmp/ansible-gitconfig
+    export GIT_CONFIG_GLOBAL="$ANSIBLE_HOME/gitconfig"
     ensure_safe_directory
 
     local output

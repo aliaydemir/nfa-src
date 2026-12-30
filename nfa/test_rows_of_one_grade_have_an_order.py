@@ -35,12 +35,14 @@ class OrderOfEqualRowsTests(unittest.TestCase):
             ("leaf-02", "swp10"),  # the one with a problem
             ("leaf-01", "swp1s0"), ("leaf-01", "swp1s1"), ("leaf-02", "swp1"), ("leaf-02", "swp2")])
 
-    def test_logs_by_number_then_by_device(self):
+    def test_logs_by_the_worst_lines_then_by_device(self):
         analyzer = LogAnalyzer(self.root)
-        for device, lines in (("spine-01", 2), ("leaf-02", 5), ("leaf-01", 2), ("border-01", 2)):
-            analyzer.log_counts[device]["info"] = lines
-        self.assertEqual([device for device, _ in analyzer._devices_by_total_logs()],
-                         ["leaf-02", "border-01", "leaf-01", "spine-01"])
+        for device, lines in (("spine-01", {"info": 2}), ("leaf-02", {"info": 500, "warning": 1}), ("leaf-01", {"info": 2}),
+                              ("border-01", {"info": 2}), ("leaf-04", {"critical": 1}), ("leaf-03", {"error": 3, "critical": 1}),
+                              ("leaf-05", {"error": 1, "info": 1}), ("leaf-06", {"info": 900})):
+            analyzer.log_counts[device].update(lines)
+        self.assertEqual([device for device, _ in analyzer._devices_worst_first()],
+                         ["leaf-03", "leaf-04", "leaf-05", "leaf-02", "leaf-06", "border-01", "leaf-01", "spine-01"])
 
     def test_pfc_by_device_and_port(self):
         counters = {"ecn_marked_frames": 0, "tx_frames": 0, "tx_uc_buffer_discards": 0, "wred_discards": 0,

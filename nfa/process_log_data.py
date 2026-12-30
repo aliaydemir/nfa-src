@@ -756,9 +756,10 @@ class LogAnalyzer:
             'unsupported_sources': unsupported_sources,
         }
 
-    def _devices_by_total_logs(self):
-        return sorted(self.log_counts.items(),
-                      key=lambda x: (-sum(x[1].values()), x[0]))
+    def _devices_worst_first(self):
+        # One critical line is behind the info lines of a hundred others in the totals
+        return sorted(self.log_counts.items(), key=lambda x: (
+            *(-x[1][severity] for severity in ("critical", "error", "warning", "info")), x[0]))
 
     def generate_html_report(self):
         """Generate HTML report for log analysis"""
@@ -995,7 +996,7 @@ class LogAnalyzer:
                 <tbody>"""
         
         # Sort devices by total log count (descending)
-        sorted_devices = self._devices_by_total_logs()
+        sorted_devices = self._devices_worst_first()
         
         for device_name, counts in sorted_devices:
             total_count = sum(counts.values())
@@ -1904,11 +1905,11 @@ class LogAnalyzer:
         _atomic_write(summary_file, json.dumps(summary_data, indent=2))
 
         # Public machine-readable export: same log entries the HTML report
-        # embeds, in display order (devices by total log count descending,
+        # embeds, in display order (devices with the worst lines first,
         # severities critical -> error -> warning -> info), with the same
         # headline totals as log_summary.json. I/O errors must propagate so
         # the monitor transaction rolls back.
-        sorted_devices = self._devices_by_total_logs()
+        sorted_devices = self._devices_worst_first()
         export_rows = []
         for device_name, _counts in sorted_devices:
             categories = self.log_analysis.get(device_name, {})

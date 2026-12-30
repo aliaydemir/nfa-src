@@ -201,6 +201,25 @@ class AlertSiteTestCase(unittest.TestCase):
         return alerts
 
 
+class SymbolErrorsAloneTests(AlertSiteTestCase):
+    def scan(self, **grades):
+        """The messages after a scan; "symbols" is a warning for a few symbol errors alone."""
+        shard = self.results / "ber-history" / f"{HOST}.json"
+        shard.parent.mkdir(exist_ok=True)
+        shard.write_text(json.dumps({"current": {f"{HOST}:{port}": {
+            "timestamp": time.time(), "effective_grade": "warning" if grade == "symbols" else grade, "symbols_only": grade == "symbols",
+        } for port, grade in grades.items()}}))
+        return [(title, message) for _severity, title, message in self.immediate().delivered if title.startswith("BER")]
+
+    def test_they_open_no_alert_and_hold_none_open(self):
+        for grades in (dict(swp1="good"), dict(swp1="symbols"), dict(swp1="good"), dict(swp1="symbols", swp2="symbols")):
+            self.assertEqual(self.scan(**grades), [])
+        self.assertEqual([title for title, _message in self.scan(swp1="critical", swp2="good")], ["BER Critical"])
+        self.assertEqual(self.scan(swp1="symbols", swp2="good"), [
+            ("BER Recovered", "Processed BER analysis reports no other warning or critical condition; 1 port has a few symbol errors")])
+        self.assertEqual([title for title, _message in self.scan(swp1="symbols", swp2="warning")], ["BER Warning"])
+
+
 class IdlePortSummaryTests(AlertSiteTestCase):
     def _collect(self, second_port):
         for cycle in (1, 2):
@@ -445,6 +464,32 @@ class SummarySignatureTests(AlertSiteTestCase):
                 self.assert_resends(True, reports)
                 # ... and once more when the condition clears.
                 self.assert_resends(True, {})
+
+    def test_of_these_warnings_only_none_or_some_is_news(self):
+        """A few ports of a large fabric are always near a limit: with 3, 5 and 4 of them the summary went out all day."""
+        self.assert_resends(True, {})
+        for name in ("optical", "ber", "hardware"):
+            with self.subTest(name):
+                self.assert_resends(True, {name: dict(warnings=3)})
+                for number in (5, 4, 1):
+                    self.assert_resends(False, {name: dict(warnings=number)})
+                for critical in (1, 2, 1):
+                    self.assert_resends(True, {name: dict(warnings=1, critical=critical)})
+                self.assert_resends(True, {})
+        # Everything else is counted
+        for change in ({"optical": dict(down=1)}, {"optical": dict(down=2)}, {"optical": dict(unplugged=1)}, {"hardware": dict(unknown=1)}):
+            self.assert_resends(True, change)
+
+    def test_a_few_symbol_errors_alone_send_nothing_and_are_counted_where_the_page_counts_them(self):
+        self.assert_resends(True, {})
+        symbols = dict(excellent=2, warnings=2, symbols_only=2)
+        self.assert_resends(False, {"ber": symbols})
+        ((severity, _title, message),) = self.assert_resends(True, {"ber": symbols, "optical": dict(critical=1)})
+        self.assertEqual(self.open_issues(message), ["[CRITICAL] Optical: 1 ports with critical issues"])
+        self.assertIn("Warnings: 2 (2 for symbol errors alone)     Critical: 0", message)
+        ((severity, _title, message),) = self.assert_resends(True, {"ber": dict(symbols, warnings=3)})
+        self.assertEqual((severity, self.open_issues(message)), ("WARNING", ["[WARNING] BER: 1 ports with warnings"]))
+        self.assertIn("Warnings: 3 (2 for symbol errors alone)", message)
 
     def test_awaiting_ports_neither_resend_nor_open_an_issue(self):
         self.assert_resends(True, {})

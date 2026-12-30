@@ -143,6 +143,30 @@ class ReportTests(BerSiteTestCase):
         summary = self.read_json("summary/ber-summary.json")
         self.assertEqual((summary["critical"], summary["warning"]), (0, 1))
 
+    def test_symbol_errors_alone_are_told_apart(self):
+        """Any new one is a warning on the page. Slack got two messages for each, 108 in five days for one port."""
+        def alone():
+            summary = self.read_json("summary/ber-summary.json")
+            self.assertIn(f'data-ber-symbols-only="{summary["warning_symbols_only"]}"', self.page())
+            return summary["warning"], summary["warning_symbols_only"]
+        self.read(0, 0)
+        self.read(10, 3)
+        self.assertEqual(alone(), (1, 1))
+        # l1-show does not answer: the warning stays for the same reason
+        self.assertEqual(self.read(20, None, l1=False)["status"], "WARNING")
+        self.assertEqual(alone(), (1, 1))
+        # Another reason beside it, first in this sample and then in the one before
+        self.assertEqual(self.read(30, 5, raw=(3, -6))["status"], "WARNING")
+        self.assertEqual(alone(), (1, 0))
+        self.assertEqual(self.read(40, None, l1=False)["status"], "WARNING")
+        self.assertEqual(alone(), (1, 0))
+        self.read(50, 7)
+        self.assertEqual(alone(), (1, 1))
+        self.assertEqual(self.read(60, 7)["status"], "GOOD")
+        self.assertEqual(alone(), (0, 0))
+        self.assertEqual(self.read(70, 9000)["status"], "CRITICAL")
+        self.assertEqual(alone(), (0, 0))
+
     def test_the_page_says_what_the_number_is(self):
         self.graded(((0, 0), (451, 1001)))
         page = self.page()

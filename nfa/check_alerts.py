@@ -1557,12 +1557,13 @@ class NFAAlerts:
         )
 
     def _notify_processed_health(self, device, alert_type, label, status,
-                                 ports=None, idle_ports=0):
+                                 ports=None, idle_ports=0, symbol_ports=0):
         """Deliver one stateful alert from an analyzer's per-device grade.
 
         ``ports`` maps each port of the device to its health behind an
         optical grade, when the caller knows it. ``idle_ports`` is the
-        number of ungraded idle ports behind a BER grade.
+        number of ungraded idle ports behind a BER grade, ``symbol_ports``
+        that of the ports which have a few symbol errors.
         """
         normalized = str(status or "unknown").lower()
         if normalized == "not_applicable":
@@ -1621,16 +1622,23 @@ class NFAAlerts:
             state, severity = "OK", "RECOVERED"
             title = f"{label} Recovered"
             message = f"Processed {label} analysis is healthy"
+            notes = []
+            if symbol_ports:
+                notes.append(f"{symbol_ports} {'port has' if symbol_ports == 1 else 'ports have'} a few symbol errors")
             if idle_ports:
                 # A port that stopped carrying traffic (link down, unused)
                 # is not graded: "healthy" would claim more than was
                 # measured, most of all when the faulty port itself went
                 # quiet.
-                message = (
-                    f"Processed {label} analysis reports no warning or "
-                    f"critical condition; {idle_ports} idle "
+                notes.append(
+                    f"{idle_ports} idle "
                     f"{'port is' if idle_ports == 1 else 'ports are'} "
                     "not graded"
+                )
+            if notes:
+                message = (
+                    f"Processed {label} analysis reports no {'other ' if symbol_ports else ''}warning or "
+                    f"critical condition; " + "; ".join(notes)
                 )
         else:
             state, severity = "WARNING_UNSUPPORTED", "WARNING"
@@ -1770,6 +1778,7 @@ class NFAAlerts:
             results = [self._notify_processed_health(
                 device, "ber_health", "BER", ber,
                 idle_ports=getattr(self, "_ber_idle_ports", {}).get(device, 0),
+                symbol_ports=getattr(self, "_ber_symbol_ports", {}).get(device, 0),
             )]
         run_manifest = getattr(self, "run_manifest", None)
         skipped = (
@@ -3059,9 +3068,12 @@ class NFAAlerts:
         
         if ber_stats.get('critical', 0) > 0:
             critical_issues.append(f"BER: {ber_stats['critical']} ports with critical errors")
-        if ber_stats.get('warnings', 0) > 0:
+        # A few symbol errors are a warning on the page and no issue here
+        ber_symbols = ber_stats.get('symbols_only', 0)
+        ber_warnings = ber_stats.get('warnings', 0) - ber_symbols
+        if ber_warnings > 0:
             warning_issues.append(
-                f"BER: {ber_stats['warnings']} ports with warnings"
+                f"BER: {ber_warnings} ports with warnings"
             )
         # Ungraded ports are idle (no traffic and no errors: unused or down)
         # or still collecting a complete traffic sample. Neither is a fault,
@@ -3150,9 +3162,11 @@ class NFAAlerts:
         # Only actionable counts belong here: a port or device moving between
         # the healthy bands (excellent <-> good), or a BER port moving between
         # graded, idle and awaiting a sample, must not re-send the summary.
+        # On a large fabric a few ports are always near a limit: of the
+        # warnings of optics, BER and hardware only none or some counts.
         optical_signature = (
             "skipped" if optical_skipped else
-            f"{optical_stats['warnings']}:{optical_stats['critical']}:"
+            f"{int(optical_stats['warnings'] > 0)}:{optical_stats['critical']}:"
             f"{optical_stats.get('down', 0)}:"
             f"{optical_stats.get('unplugged', 0)}:"
             f"{optical_stats.get('unknown', 0)}:"
@@ -3170,7 +3184,7 @@ class NFAAlerts:
             duplicate_signature += ":" + duplicate_stats["active_ip_signature"]
         summary_signature = "_".join(map(str, (
             total_devices,
-            hardware_stats['warnings'], hardware_stats['critical'],
+            int(hardware_stats['warnings'] > 0), hardware_stats['critical'],
             hardware_stats.get('unknown', 0),
             int(bool(hardware_stats.get('coverage_partial'))),
             # What changes with every collection is no state change: log
@@ -3186,7 +3200,7 @@ class NFAAlerts:
             int(bool(bgp_stats.get('coverage_partial'))),
             asset_stats['failed'],
             asset_stats['unknown'], asset_stats['stale'],
-            ber_stats['warnings'], ber_stats['critical'],
+            int(ber_warnings > 0), ber_stats['critical'],
             int(bool(ber_stats.get('coverage_partial'))),
             int(flap_stats['warnings'] > 0), int(flap_stats['critical'] > 0),
             int(bool(flap_stats.get('coverage_partial'))), optical_signature,
@@ -3339,7 +3353,7 @@ Stable: {flap_stats['stable']}     Warnings: {flap_stats['warnings']}     Critic
 BER Analysis Results:
 
 
-Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: {ber_stats['warnings']}     Critical: {ber_stats['critical']}     Awaiting Sample: {ber_awaiting}     Idle: {ber_idle}
+Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: {ber_stats['warnings']}{f' ({ber_symbols} for symbol errors alone)' if ber_symbols else ''}     Critical: {ber_stats['critical']}     Awaiting Sample: {ber_awaiting}     Idle: {ber_idle}
 
 
 ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──
@@ -4567,6 +4581,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             evaluated = set()
             faults = {}
             idle_ports = 0
+            symbol_ports = 0
             awaiting = 0
             max_age_seconds = self.get_data_max_age_seconds()
             now = time.time()
@@ -4606,6 +4621,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                         and grade not in ("warning", "warnings", "critical")):
                     awaiting += 1
                     continue
+                if grade == "warning" and port_stats.get("symbols_only"):
+                    # A few symbol errors stay on the page and send no message
+                    symbol_ports += 1
+                    grade = "good"
                 grades.append(grade)
                 if grade in ("warning", "warnings", "critical"):
                     faults[port_name] = grade
@@ -4615,6 +4634,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             # Remembered for the alert step, which words a recovery
             # differently while idle ports are left ungraded.
             self.__dict__.setdefault("_ber_idle_ports", {})[device] = idle_ports
+            self.__dict__.setdefault("_ber_symbol_ports", {})[device] = symbol_ports
             previous = {}
             if self._state_severity_rank(self.get_alert_state(device, "ber_health")):
                 marker = self._alert_marker_file(device, "ber_health", "ports")
@@ -4902,6 +4922,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     "critical": critical,
                     "unknown": unknown,
                     "idle": idle or 0,
+                    # Of the warnings those for a few symbol errors alone
+                    "symbols_only": self.extract_attribute_int(content, 'data-ber-symbols-only') or 0,
                 }
                 required_metrics = [
                     "excellent", "good", "warnings", "critical", "unknown"

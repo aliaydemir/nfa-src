@@ -1675,9 +1675,18 @@ class BERAnalyzer:
                 if self._grade_priority(last_phy.get(label)) > self._grade_priority(status):
                     status, graded_at = last_phy[label], fault_times[label]
 
+        # Whether a few symbol errors are all there is: a warning on the page,
+        # and no message, as they are no problem of their own on the Timeline
+        others = [frame_grade, raw_grade, effective_grade]
+        others += [last_phy.get(label) for label in missing if label != "symbol errors"]
+        if kept and (grades or not prior.get("symbols_only")):
+            others.append(before)
+
         # Persist the L1 snapshot on the current history record so the next run
         # can calculate a real symbol counter delta.
         stats.update({
+            'symbols_only': (status == BERGrade.WARNING.value and max(map(self._grade_priority, others))
+                             < self._grade_priority(BERGrade.WARNING.value)),
             'frame_error_share': frame_share,
             'frame_error_side': frame_side,
             'raw_ber': raw_ber,
@@ -1735,6 +1744,7 @@ class BERAnalyzer:
             "symbol_error_delta": stats["symbol_error_delta"],
             "symbol_grade": symbol_grade,
             "status": stats["effective_grade"],
+            "symbols_only": bool(stats.get("symbols_only")),
             "graded_at": stats.get("graded_at"),
             "severity_reasons": stats["severity_reasons"],
             "sample_status": stats.get("sample_status", "analyzed"),
@@ -1838,6 +1848,11 @@ class BERAnalyzer:
             events.append({"ts": int(stats["timestamp"]), "severity": severity, "device": device,
                            "object": interface, "kind": kind, "detail": detail})
         return events
+
+    @staticmethod
+    def symbol_port_count(summary: Dict[str, Any]) -> int:
+        """Ports with a warning for a few symbol errors alone."""
+        return sum(port_info["symbols_only"] for port_info in summary["warning_ports"])
 
     @staticmethod
     def idle_port_count(summary: Dict[str, Any]) -> int:
@@ -2068,7 +2083,7 @@ class BERAnalyzer:
         # parse table rows; it does not alter the report's layout.
         idle_count = self.idle_port_count(summary)
         awaiting_count = len(summary['unknown_ports']) - idle_count
-        coverage_attrs += f' data-ber-idle="{idle_count}"'
+        coverage_attrs += f' data-ber-idle="{idle_count}" data-ber-symbols-only="{self.symbol_port_count(summary)}"'
 
         # Determine overall health status
         total_problematic = len(summary['warning_ports']) + len(summary['critical_ports'])

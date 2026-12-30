@@ -57,16 +57,17 @@ class BerTimelineTests(AlertSiteTestCase):
         })
         return self.immediate()
 
-    def open_warning(self):
+    def open_alarm(self):
+        """Many symbol errors: a few alone send no message."""
         self.poll({"swp1": (BUSY, 0), "swp2": (BUSY, 0)}, {"swp1": 100, "swp2": 5})
         fault = self.poll(
-            {"swp1": (2 * BUSY, 0), "swp2": (2 * BUSY, 0)}, {"swp1": 104, "swp2": 5})
-        self.assertEqual(titles(fault), ["BER Warning"])
+            {"swp1": (2 * BUSY, 0), "swp2": (2 * BUSY, 0)}, {"swp1": 2100, "swp2": 5})
+        self.assertEqual(titles(fault), ["BER Critical"])
 
     def test_a_port_that_goes_down_after_symbol_errors_closes_its_alarm(self):
-        self.open_warning()
+        self.open_alarm()
         down = self.poll(
-            {"swp1": (2 * BUSY, 0), "swp2": (3 * BUSY, 0)}, {"swp1": 104, "swp2": 5})
+            {"swp1": (2 * BUSY, 0), "swp2": (3 * BUSY, 0)}, {"swp1": 2100, "swp2": 5})
         self.assertEqual(titles(down), ["BER Recovered"])
         self.assertIn("1 idle port is not graded", down.delivered[0][2])
         self.assertEqual(down.get_alert_state(HOST, "ber_health"), "OK")
@@ -76,13 +77,13 @@ class BerTimelineTests(AlertSiteTestCase):
         for cycle, errors in ((4, 200000), (5, 200000), (6, 400000)):
             seen += titles(self.poll(
                 {"swp1": (2 * BUSY, 0), "swp2": (cycle * BUSY, errors)},
-                {"swp1": 104, "swp2": 5}))
+                {"swp1": 2100, "swp2": 5}))
         self.assertEqual(seen, ["BER Critical", "BER Recovered", "BER Critical"])
 
     def test_l1_collection_switched_off_ends_the_wait(self):
         for line in ("l1-show skipped\n", "l1-show not available\n"):
             with self.subTest(line=line):
-                self.open_warning()
+                self.open_alarm()
                 off = self.poll({"swp1": (3 * BUSY, 0), "swp2": (3 * BUSY, 0)}, line)
                 self.assertEqual(titles(off), ["BER Recovered"])
                 for path in (self.root / "alert-states").iterdir():
@@ -91,7 +92,7 @@ class BerTimelineTests(AlertSiteTestCase):
                 (self.results / "ber_baseline.json").unlink()
 
     def test_a_failed_l1_reading_is_waited_for_no_longer_than_a_day(self):
-        self.open_warning()
+        self.open_alarm()
         gap = self.poll({"swp1": (3 * BUSY, 0), "swp2": (3 * BUSY, 0)}, "l1-show failed\n")
         self.assertEqual(titles(gap), [])
         self.assertNotEqual(gap.get_alert_state(HOST, "ber_health"), "OK")

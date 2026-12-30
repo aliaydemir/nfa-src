@@ -555,6 +555,7 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
         # Subset of "unknown": unused or down ports that are not awaiting
         # a traffic sample.
         "idle": idle_ports,
+        "warning_symbols_only": ber_analyzer.symbol_port_count(summary),
     }
     ber_analyzer._atomic_json_write(
         os.path.join(result_dir, "summary", "ber-summary.json"),

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import resource
 import sys
 import tarfile
 from pathlib import Path
@@ -53,7 +54,8 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
 
     def test_what_the_backup_would_replace(self):
         self.assertEqual(self.call_setup("backup-inspect", {"data": bundle(devices_yaml=DEVICES, tracking_yaml=TRACKING)}),
-                         {"success": True, "files": ["devices.yaml", "tracking.yaml"], "devices": 1, "devices_now": 2, "settings": {}, "clears": [], "key": False})
+                         {"success": True, "files": ["devices.yaml", "tracking.yaml"], "devices": 1, "devices_now": 2, "settings": {}, "clears": [], "key": False,
+                          "designs": [], "designs_new": []})
         self.assertEqual(self.inventory.read_text(), MORE)
         self.assertEqual(self.kept(), [])
         for data, problem in (("eA==", "gzip"), (bundle(devices_yaml="devices: [\n"), "devices.yaml")):
@@ -120,6 +122,44 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
         self.assertEqual((restored["kept"]["lacking"], restored["kept"]["new"]),
                          (["devices.yaml was left out of the bundle: it has no devices."], ["notifications.yaml"]))
 
+    CABLING = json.dumps({"kind": "p2p", "filename": "cabling.xlsx", "summary": {}, "data": {"format": "p2p", "connections": [
+        {"source_name": "leaf-01", "source_port": "swp1", "dest_name": "srv-01", "dest_port": "eth0"}]}})
+
+    def test_a_design_that_was_not_here_is_asked_for_and_stays(self):
+        """It was put in use without a word, and after going back it was in use all the same."""
+        data = bundle(devices_yaml=DEVICES, inventory__p2p__json=self.CABLING)
+        asked = self.call_setup("backup-inspect", {"data": data})
+        self.assertEqual([asked["designs"], asked["designs_new"], "designs_only" in asked], [["P2P cabling"], ["P2P cabling"], False])
+        restored = self.call_setup("backup-import", {"data": data})
+        self.assertEqual((restored["inventory"], restored["kept"]["new"]), (["P2P cabling restored and in use"], ["the P2P cabling"]))
+        asked = self.call_setup("backup-inspect", {"data": data})
+        self.assertEqual([asked["designs"], asked["designs_new"]], [["P2P cabling"], []])
+        self.assertEqual(self.call_setup("backup-import", {"data": data})["kept"]["new"], [])
+
+    def test_a_key_that_was_not_here_stays(self):
+        restore = backup_import.restore_bundle
+        for lacking, new in (([], ["the SSH key"]), (["~/.ssh/id_rsa is damaged and not in it."], [])):
+            with mock.patch.object(backup_import, "restore_bundle", side_effect=lambda *a, **k: {**restore(*a, **k), "keys": ["id_ed25519"]}), \
+                    mock.patch.object(backup_import, "export_preferences", side_effect=lambda _lines, _keys, _cron, left_out: left_out.extend(lacking) or []):
+                self.assertEqual(self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})["kept"]["new"], new)
+
+    def test_on_a_full_disk_no_half_copy_counts_as_one_of_the_last_three(self):
+        """Two restores into a full home left two halves, and the good copy from before was deleted for them."""
+        good = [self.home / f"nfa-before-restore-2026010{number}-000000.tar.gz" for number in range(1, 4)]
+        for path in good:
+            path.write_text("good")
+        (self.application / "topology.dot").write_text("graph {\n" + "\n".join(f'"{os.urandom(12).hex()}":"swp1" -- "{os.urandom(12).hex()}":"swp1"' for _ in range(4000)) + "\n}\n")
+        limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (65536, limit[1]))
+            refused = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+        self.assertEqual((refused["success"], self.inventory.read_text(), sorted(self.home.glob("nfa-before*"))), (False, MORE, good), refused)
+        self.assertRegex(refused["no_copy"], "File (too large|size limit)")
+        self.assertTrue(self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})["success"])
+        self.assertEqual(self.kept()[:2], good[1:])
+
     def test_a_file_that_is_no_backup(self):
         """It asked about "designs of the Inventory only" and ended with "name 'before' is not defined"."""
         for action in ("backup-inspect", "backup-import"):
@@ -137,7 +177,8 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
                 (self.web / name).symlink_to(REPO / "html" / name)
         data = bundle(inventory__locations__json=json.dumps(design)).encode().decode()
         asked = self.call_setup("backup-inspect", {"data": data})
-        self.assertEqual((asked["success"], asked["files"], asked["designs"]), (True, [], ["locations"]), asked)
+        self.assertEqual((asked["success"], asked["files"], asked["designs"], asked["designs_new"], asked["designs_only"]),
+                         (True, [], ["Rack / Unit Mapping"], ["Rack / Unit Mapping"], True), asked)
         restored = self.call_setup("backup-import", {"data": data})
         self.assertTrue(restored["success"], restored)
         self.assertRegex(restored["inventory"][0], r"^Rack / Unit Mapping")

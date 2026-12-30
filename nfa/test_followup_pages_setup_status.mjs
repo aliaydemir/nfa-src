@@ -201,7 +201,14 @@ test('nothing is replaced before the answer to the question what will be', async
     element('bk-file').files = [{}];
     await context.backupImport();
     assert.deepEqual([asked.length, status.at(-1).message], [2, 'Backup restore failed: not a gzip file']);
-    assert.match(context.restoreQuestion({ files: [], settings: {}, designs: ['p2p'] }, false), /designs of the Inventory only\. They are added as new versions\. Continue\?$/);
+    assert.match(context.restoreQuestion({ files: [], settings: {}, designs: ['P2P cabling'], designs_only: true }, false), /designs of the Inventory only\. They are added as new versions\. Continue\?$/);
+    // Where none of its kind is in use, a design is put in use: nobody had been asked
+    const LINE = '• the P2P cabling: none is in use here, so it is put in use';
+    assert.equal(context.restoreQuestion({ files: [], settings: {}, designs: ['P2P cabling'], designs_new: ['P2P cabling'], designs_only: true }, false),
+        `The backup has designs of the Inventory only. They are added as new versions.\n\n${LINE}\n\nContinue?`);
+    assert.equal(context.restoreQuestion({ files: ['topology.dot'], settings: {}, designs: ['P2P cabling', 'IP allocation'], designs_new: ['P2P cabling'] }, false),
+        `The restore replaces at once:\n\n• topology.dot\n${LINE}\n\nWhat is here now is kept on the server. Continue?`);
+    assert.match(context.restoreQuestion({ files: [], settings: {}, designs: ['P2P cabling'], designs_new: [] }, false), /nothing that is different here, beside designs that are added as versions\. Restore/);
     assert.equal(context.restoreQuestion({ files: [], settings: {} }, false), 'The backup has nothing that is different here. Restore it all the same?');
     assert.match(context.restoreNotes({ kept: { error: 'disk full' } }), /There is no copy of what was here before: disk full\.$/);
     assert.match(context.restoreNotes({ kept: { name: 'x.tar.gz', folder: '/home/nfa/nfa/config', new: ['bmc.yaml'],

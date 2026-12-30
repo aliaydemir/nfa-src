@@ -184,11 +184,14 @@ class SwitchSettingTests(unittest.TestCase):
     def test_setup_reads_and_writes_each_switch_for_itself(self):
         conf = {}
         self.assertEqual(self.request(conf, "get-public-exports"), {"success": True, "enabled": True})
-        self.assertEqual(self.request(conf, "set-public-exports", enabled=False), {"success": True, "enabled": False})
+        self.assertEqual(self.request(conf, "set-public-exports", enabled=False), {"success": True, "enabled": False, "cable_check": True})
         self.assertEqual(conf, {"PUBLIC_EXPORTS": "false"})
         self.assertIs(self.request(conf, "get-public-exports")["enabled"], False)
         self.assertIs(self.request(conf, "get-cable-check")["enabled"], True)
         self.request(conf, "set-cable-check", enabled=False)
+        # What Cable Check opens is said by what is stored: its box on the page may wait for its own Save
+        self.assertIs(self.request(conf, "set-public-exports", enabled=False)["cable_check"], False)
+        self.assertIn("(d.cable_check ? ' Cable Check is on: without a password it still opens", (ROOT / "html/setup.html").read_text(encoding="utf-8"))
         self.request(conf, "set-public-exports", enabled=True)
         self.assertEqual(conf, {"PUBLIC_EXPORTS": "true", "CABLE_CHECK": "false"})
         for value in ("false", 0, None):

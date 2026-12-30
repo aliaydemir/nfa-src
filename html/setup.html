@@ -3214,11 +3214,10 @@ async function savePublicExports() {
         const d = await runCardSend('save-public-exports-btn', { action: 'set-public-exports', enabled: enabled });
         if (d.success) {
             runCardSaved('save-public-exports-btn', sent, function () { document.getElementById('public-exports-enabled').checked = enabled; runCardRead('save-public-exports-btn', true); });
-            // The session of Cable Check is one that everybody gets
-            const cable = document.getElementById('cable-check-enabled').checked;
+            // The session of Cable Check is one that everybody gets. Its box may wait for its own Save
             setStatus('public-exports-status', enabled
                 ? 'Saved ✓ — the exports answer without a sign-in.'
-                : 'Saved ✓ — the exports need a session from now on.' + (cable ? ' Cable Check is on: without a password it still opens the LLDP results, the data of the topology map and the exports of BER and Link Flap.' : ''), 'ok');
+                : 'Saved ✓ — the exports need a session from now on.' + (d.cable_check ? ' Cable Check is on: without a password it still opens the LLDP results, the data of the topology map and the exports of BER and Link Flap.' : ''), 'ok');
         } else setStatus('public-exports-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('public-exports-status', 'Save failed: ' + e.message, 'err'); }
 }
@@ -3479,8 +3478,12 @@ function restoreQuestion(found, unsaved){
     const others=Object.keys(settings).filter(key=>key!=='CABLE_CHECK'&&key!=='PUBLIC_EXPORTS').map(restoredSetting);
     if(others.length) lines.push(count(others.length,'setting')+' with another value: '+others.slice(0,6).join(', ')+(others.length>6 ? ' and '+(others.length-6)+' more' : ''));
     if((found.clears||[]).length) lines.push('the API key of Ask-AI: it is removed, because the backup names another endpoint. The copy has no such key');
-    if((found.designs||[]).length) return 'The backup has designs of the Inventory only. They are added as new versions. Continue?'+(unsaved ? '\n\nUnsaved changes in the editors of Setup are lost.' : '');
-    if(!lines.length) return 'The backup has nothing that is different here. Restore it all the same?';
+    // Of the designs only one of a kind that has none in use here changes anything
+    const fresh=(found.designs_new||[]).map(name=>'the '+name+': none is in use here, so it is put in use');
+    if(found.designs_only) return 'The backup has designs of the Inventory only. They are added as new versions.'
+        +(fresh.length ? '\n\n'+fresh.map(line=>'\u2022 '+line).join('\n')+'\n\n' : ' ')+'Continue?'+(unsaved ? '\n\nUnsaved changes in the editors of Setup are lost.' : '');
+    lines.push(...fresh);
+    if(!lines.length) return 'The backup has nothing that is different here'+((found.designs||[]).length ? ', beside designs that are added as versions' : '')+'. Restore it all the same?';
     return 'The restore replaces at once:\n\n'+lines.map(line=>'\u2022 '+line).join('\n')
         +'\n\nWhat is here now is kept on the server.'+(unsaved ? ' Unsaved changes in the editors of Setup are lost.' : '')+' Continue?';
 }

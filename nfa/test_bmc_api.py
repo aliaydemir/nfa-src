@@ -311,7 +311,7 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
         source = (REPO / "html/setup-api.sh").read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
         self.handlers = {}
         body = ast.parse(source).body
-        shared = [node for node in body if isinstance(node, ast.FunctionDef) and node.name in ("config_bundle", "same_setting")]
+        shared = [node for node in body if isinstance(node, ast.FunctionDef) and node.name in ("config_bundle", "same_setting", "inventory_designs")]
         for node in body:
             if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
                 if isinstance(node.test.left, ast.Name) and node.test.left.id == "action":

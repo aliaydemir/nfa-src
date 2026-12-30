@@ -351,12 +351,13 @@ def _as_collector(user, arguments, **kwargs):
     return _run(["sudo", "-u", user, *arguments], **kwargs)
 
 
-def _collector_shell(user, script, *arguments, timeout=10):
+def _collector_shell(user, script, *arguments, timeout=10, input_data=None):
     # The script is constant. Paths are positional arguments, never shell text.
     return _as_collector(
         user,
         ["bash", "-c", script, "nfa-backup-import", *arguments],
         timeout=timeout,
+        input_data=input_data,
     )
 
 
@@ -2890,7 +2891,15 @@ def keep_before_restore(user, nfa_dir, name, content, keep=3):
     volume = os.path.join(nfa_dir, "config")
     folder = volume if os.path.ismount(volume) else os.path.expanduser(f"~{user}")
     path = os.path.join(folder, name)
-    _secure_write(user, path, content)
+    # On a full disk nothing with this name stays: it would be one of the last three. It has the
+    # key of the collector, so nobody else reads it from its first byte on.
+    _collector_shell(
+        user,
+        'umask 077; part=$2/nfa-before-restore.part; rm -f -- "$part" && cat > "$part" && sync -f -- "$part"'
+        ' && mv -- "$part" "$1" || { rm -f -- "$part"; exit 1; }',
+        path, folder, timeout=60, input_data=content,
+    )
+    _secure_require_private_file(user, path)
     _collector_shell(
         user,
         'cd -- "$1" && ls -1 nfa-before-restore-????????-??????.tar.gz 2>/dev/null'

@@ -1931,9 +1931,11 @@ if action == 'set-hostname':
 # it off; html/auth-guard.sh and html/auth-api.sh read the keys the same way.
 CABLE_CHECK_OFF_VALUES = ('false', '0', 'no', 'n', 'off')
 
+def switched_on(key):
+    return read_conf().get(key, 'true').strip().casefold() not in CABLE_CHECK_OFF_VALUES
+
 def answer_switch(key):
-    value = read_conf().get(key, 'true').strip().casefold()
-    print(json.dumps({'success': True, 'enabled': value not in CABLE_CHECK_OFF_VALUES}))
+    print(json.dumps({'success': True, 'enabled': switched_on(key)}))
     sys.exit(0)
 
 def set_switch(key):
@@ -1943,7 +1945,9 @@ def set_switch(key):
         sys.exit(0)
     conf_status = write_conf({key: 'true' if value else 'false'})
     if conf_status:
-        print(json.dumps({'success': True, 'enabled': value}))
+        # The session of Cable Check opens some of the exports, whatever its box on the page says
+        print(json.dumps({'success': True, 'enabled': value,
+                          **({'cable_check': switched_on('CABLE_CHECK')} if key == 'PUBLIC_EXPORTS' else {})}))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:
@@ -3512,6 +3516,16 @@ if action == 'backup-export':
                       'data': base64.b64encode(bundle).decode()}))
     sys.exit(0)
 
+def inventory_designs(data=None):
+    """The designs of the Inventory in a bundle, or without one those in use here, as the page calls them."""
+    import base64
+    if web_root not in sys.path:
+        sys.path.insert(0, web_root)
+    import inventory_bundle
+    kinds = (inventory_bundle.in_use(INVENTORY_STATE_DIR) if data is None
+             else inventory_bundle.kinds_in(base64.b64decode(data, validate=True)))
+    return [inventory_bundle.LABELS[kind] for kind in kinds]
+
 # ─── Action: What a restore of this bundle would replace, for the question before it ───
 if action == 'backup-inspect':
     try:
@@ -3521,16 +3535,14 @@ if action == 'backup-inspect':
             pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
     except Exception as exc:
         # Designs of the Inventory alone replace nothing: they become versions
-        found = {'files': [], 'devices': 0, 'settings': {}, 'key': False, 'clears': []}
-        if type(exc).__name__ == 'EmptyBundleError':
-            import base64
-            if web_root not in sys.path:
-                sys.path.insert(0, web_root)
-            import inventory_bundle
-            found['designs'] = inventory_bundle.kinds_in(base64.b64decode(post_data['data'], validate=True))
-        if not found.get('designs'):
+        found = {'files': [], 'devices': 0, 'settings': {}, 'key': False, 'clears': [], 'designs_only': True}
+        if type(exc).__name__ != 'EmptyBundleError' or not (designs := inventory_designs(post_data['data'])):
             print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
             sys.exit(0)
+    else:
+        designs = inventory_designs(post_data['data'])
+    found['designs'], here = designs, inventory_designs()
+    found['designs_new'] = [label for label in designs if label not in here]
     now = settings_in_force()
     found['settings'] = {key: value for key, value in found['settings'].items() if same_setting(value) != now.get(key, '')}
     try:
@@ -3559,7 +3571,8 @@ if action == 'backup-import':
         importer.inspect_bundle(b64, nfa_dir=nfa_dir, web_root=web_root,
                                 pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
         try:
-            copy, held, _has_key, _sensitive, lacking = config_bundle(True, before_restore=True)
+            copy, held, had_key, _sensitive, lacking = config_bundle(True, before_restore=True)
+            designs_before = inventory_designs()
             name = 'nfa-before-restore-%s.tar.gz' % _t.strftime('%Y%m%d-%H%M%S')
             kept = {'name': name, 'folder': importer.keep_before_restore(nfa_user, nfa_dir, name, copy), 'lacking': lacking}
         except Exception as exc:
@@ -3613,6 +3626,9 @@ if action == 'backup-import':
             if kept.get('name'):
                 kept['new'] = [name for name in result.get('restored') or () if name not in held
                                and not any(line.startswith(name + ' ') for line in kept['lacking'])]
+                kept['new'] += ['the ' + label for label in inventory_designs() if label not in designs_before]
+                if result.get('keys') and not had_key and not any(line.startswith('~/.ssh/') for line in kept['lacking']):
+                    kept['new'].append('the SSH key')
             result['kept'] = kept
     print(json.dumps(result))
     sys.exit(0)

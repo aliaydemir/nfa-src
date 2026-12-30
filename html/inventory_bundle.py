@@ -215,6 +215,11 @@ def kinds_in(raw):
     return [kind for kind in KINDS if member_name(kind) in names]
 
 
+def in_use(inventory_dir):
+    """The kinds of which a design is in use here. A restore puts one of any other kind in use."""
+    return [kind for kind in KINDS if _data_in_use(os.path.join(inventory_dir, kind)) is not None]
+
+
 def validate_ipam_structure(data):
     """Reject unreadable record collections before publishing or backing up."""
     fields = ("fabric", "hosts", "subnets", "l3_links")

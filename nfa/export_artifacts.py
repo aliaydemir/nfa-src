@@ -56,7 +56,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
         "interface", "state", "health", "asn", "uptime", "down_since",
         "prefixes_received", "prefixes_sent", "messages_received",
         "messages_sent", "in_queue", "out_queue", "table_version",
-        "version", "description",
+        "version", "description", "prefixes_before",
     ),
     "evpn-mh": (
         "esi", "status", "reason", "device_a", "bond_a", "df_a", "lacp_a",

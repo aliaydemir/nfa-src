@@ -169,6 +169,11 @@ class BGPNeighbor:
     timers_pending: bool = False
     # Non-flap reasons behind the neighbor alert at the time of collection.
     neighbor_issues: Optional[List[str]] = None
+    # A session that brings nothing any more: what it brought before, since
+    # when it is up without any, and whether a second scan has seen that.
+    prefixes_before: Optional[int] = None
+    no_prefixes_since: Optional[float] = None
+    no_prefixes: bool = False
 
 @dataclass
 class EVPNStats:
@@ -231,6 +236,8 @@ class BGPAnalyzer:
     # The value still judges the events written before a quiet rate was
     # recorded, and names the ones older versions judged against it.
     STORM_ASSUMED_QUIET_RATE = 20.0
+    # A session without the prefixes it had: after a week that is how it is.
+    NO_PREFIXES_SECONDS = 7 * 86400
 
     def __init__(self, data_dir="monitor-results"):
         self.data_dir = data_dir
@@ -662,12 +669,53 @@ class BGPAnalyzer:
             )
             if ratio < ratio_threshold:
                 issues.append("message_ratio")
+        if neighbor.no_prefixes:
+            issues.append("no_prefixes")
         # A session that is up again after dropping is not healthy: the flap
         # thresholds decide, the same ones the anomaly list uses.
         if self.flap_severity(int(neighbor.flaps_1h or 0)):
             issues.append("session_flaps")
         return issues
     
+    def follow_prefixes(self, neighbor, before, now, same_scan):
+        """Note an established session that brings no prefix any more, though it did before.
+
+        A route filter that takes everything leaves the session up and green. It counts once
+        a second scan sees it. A session that never brought any, like that of a firewall which
+        only takes the default route, has no number from before.
+        """
+        had, since = before.get("prefixes_received") or before.get("prefixes_before"), before.get("no_prefixes_since")
+        if neighbor.prefixes_received or not had:
+            return
+        neighbor.prefixes_before = had
+        if neighbor.state == BGPState.ESTABLISHED:
+            neighbor.no_prefixes_since = now if since is None else since
+            seen_twice = before.get("no_prefixes") or since is not None and not same_scan
+            neighbor.no_prefixes = bool(seen_twice) and not self._long_without_prefixes(neighbor, now)
+
+    def _long_without_prefixes(self, neighbor, now=None):
+        since = neighbor.no_prefixes_since
+        return since is not None and (time.time() if now is None else now) - since > self.NO_PREFIXES_SECONDS
+
+    def _prefix_events(self, device, neighbors, now):
+        """What *neighbors*, [(session, its record of the scan before)], lost or have again, for the Timeline."""
+        names = lambda found: ", ".join(found[:3]) + (f" (+{len(found) - 3} more)" if len(found) > 3 else "")
+        lost, back = {}, {}
+        for neighbor, before in neighbors:
+            if neighbor.no_prefixes and not before.get("no_prefixes"):
+                lost.setdefault(neighbor.neighbor_name, neighbor)
+            elif before.get("no_prefixes") and neighbor.prefixes_received:
+                back.setdefault(neighbor.neighbor_name, neighbor)
+        if lost:
+            self.cycle_events.append({
+                "ts": int(min(neighbor.no_prefixes_since for neighbor in lost.values())), "severity": "warning", "device": device,
+                "object": "bgp", "kind": "bgp-prefixes-lost",
+                "detail": "no prefixes any more from " + names([f"{name} ({lost[name].prefixes_before} before)" for name in sorted(lost)])})
+        if back:
+            self.cycle_events.append({
+                "ts": int(now), "severity": "info", "device": device, "object": "bgp", "kind": "bgp-prefixes-back",
+                "detail": "prefixes again from " + names([f"{name} ({back[name].prefixes_received})" for name in sorted(back)])})
+
     def parse_uptime(self, uptime_str: str) -> Optional[timedelta]:
         """Parse BGP uptime string to timedelta"""
         try:
@@ -1527,6 +1575,10 @@ class BGPAnalyzer:
             key = identity(item.get("vrf"), item.get("neighbor_name"),
                            item.get("interface"), item.get("address_family"))
             previous_neighbors[key] = item
+        # What each session brought, also one that could not be read last time.
+        before = {**previous_neighbors, **{
+            identity(item.get("vrf"), item.get("neighbor_name"), item.get("interface"), item.get("address_family")): item
+            for item in previous_unresolved if item.get("conflict_only")}}
         unresolved = []
         retired = 0
         # A skipped notification cycle must not turn removal into recovery.
@@ -1578,6 +1630,8 @@ class BGPAnalyzer:
                 "interface": n.interface if n else None,
                 "address_family": n.address_family if n else key[1],
                 "state": "unknown", "conflict_only": True,
+                "prefixes_before": (before.get(key, {}).get("prefixes_received")
+                                    or before.get(key, {}).get("prefixes_before")),
             })
         
         # Set hostname for all neighbors
@@ -1598,6 +1652,7 @@ class BGPAnalyzer:
                                      neighbor.state == BGPState.ESTABLISHED)
                 if detail["last_reset"] and age is not None:
                     neighbor.last_reset_at = max(0.0, current_time - age)
+            self.follow_prefixes(neighbor, before.get(neighbor_key(neighbor), {}), current_time, revised)
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
@@ -1657,6 +1712,9 @@ class BGPAnalyzer:
                 neighbor.vrf, neighbor.neighbor_name, neighbor.interface))
             neighbor_dict = neighbor.__dict__.copy()
             neighbor_dict['state'] = get_enum_value(neighbor.state)
+            if neighbor.prefixes_before is None:
+                for name in ("prefixes_before", "no_prefixes_since", "no_prefixes"):
+                    del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor_dict["neighbor_issues"] = [
                     issue for issue in self.established_neighbor_issues(neighbor)
@@ -1789,6 +1847,8 @@ class BGPAnalyzer:
                         previous_down, current_down,
                         history_entry["total_neighbors"]),
                 })
+
+        self._prefix_events(hostname, [(n, before.get(neighbor_key(n), {})) for n in neighbors], current_time)
 
         if revised and self.bgp_history[hostname]:
             self.bgp_history[hostname][-1] = history_entry
@@ -2343,6 +2403,25 @@ class BGPAnalyzer:
                             "state": get_enum_value(neighbor.state)
                         },
                         "action": "Verify route advertisements and filtering policies"
+                    })
+                if "no_prefixes" in issues:
+                    anomalies.append({
+                        "device": hostname,
+                        "neighbor": neighbor.neighbor_name,
+                        "type": "BGP_NO_PREFIXES",
+                        "severity": "warning",
+                        "message": f"The session is up, but brings no prefixes any more ({neighbor.prefixes_before} before)",
+                        "details": {
+                            "prefixes_received": 0,
+                            "prefixes_before": neighbor.prefixes_before,
+                            "state": get_enum_value(neighbor.state),
+                            "uptime": neighbor.uptime,
+                            "asn": neighbor.asn,
+                            "interface": neighbor.interface,
+                            "vrf": neighbor.vrf,
+                            "address_family": neighbor.address_family,
+                        },
+                        "action": "Check the route filters on both ends: route-map, prefix-list, and what the neighbor advertises"
                     })
                 if "message_ratio" in issues:
                     ratio = min(neighbor.messages_sent, neighbor.messages_received) / max(
@@ -3407,7 +3486,14 @@ class BGPAnalyzer:
                 "last_reset": neighbor.last_reset or None,
                 "last_reset_at": epoch(neighbor.last_reset_at),
                 "bfd": neighbor.bfd,
+                "prefixes_before": (neighbor.prefixes_before if neighbor.no_prefixes
+                                    or self._long_without_prefixes(neighbor) else None),
+                "no_prefixes_since": epoch(neighbor.no_prefixes_since),
             }
+            prefixes_received = neighbor.prefixes_received
+            if neighbor.no_prefixes:
+                prefixes_received = (f'<span class="badge badge-orange" title="No prefixes any more, '
+                                     f'{neighbor.prefixes_before} before">0</span>')
 
             row_class = "bgp-row" if row_id < ROW_WINDOW else "bgp-row rw-hidden"
             html_content += f"""
@@ -3418,7 +3504,7 @@ class BGPAnalyzer:
             <td><span class="{state_badge_class}">{state_val.upper()}</span></td>
             <td>{neighbor.asn}</td>
             <td>{display_uptime}</td>
-            <td>{neighbor.prefixes_received}/{neighbor.prefixes_sent}</td>
+            <td>{prefixes_received}/{neighbor.prefixes_sent}</td>
             <td>{neighbor.messages_received}/{neighbor.messages_sent}</td>
             <td>{neighbor.in_queue}/{neighbor.out_queue}</td>
             <td><span class="{health_badge_class}">{health_val.upper()}</span></td>
@@ -3466,6 +3552,7 @@ class BGPAnalyzer:
                 <tbody>
                     <tr><td>Critical Down Time</td><td>__BGP_DOWN_THRESHOLD__</td><td>Shorter non-established periods remain warnings</td></tr>
                     <tr><td>High Queue Depth</td><td>__BGP_QUEUE_THRESHOLD__</td><td>Processing delays or congestion</td></tr>
+                    <tr><td>No Prefixes Any More</td><td>0 in two scans in a row</td><td>An established session that brought some before; until they return, for a week at most</td></tr>
                     <tr><td>Low Prefix Count</td><td>__BGP_PREFIX_THRESHOLD__</td><td>Disabled by default; policy-specific opt-in</td></tr>
                     <tr><td>Message Ratio</td><td>__BGP_RATIO_THRESHOLD__</td><td>Disabled by default; directional-policy opt-in</td></tr>
                 </tbody>
@@ -3532,7 +3619,8 @@ class BGPAnalyzer:
                 kvRow('Table Version', d.table_version) +
                 kvRow('Uptime', d.uptime) +
                 kvRow('Down Since', d.down_since_at ? bgpTime(d.down_since_at) : d.down_since) +
-                kvRow('Prefixes RX / TX', d.prefixes_received + ' / ' + d.prefixes_sent) +
+                kvRow('Prefixes RX / TX', d.prefixes_received + ' / ' + d.prefixes_sent +
+                    (d.prefixes_before ? ' — none any more since ' + bgpTime(d.no_prefixes_since) + ', ' + d.prefixes_before + ' before' : '')) +
                 kvRow('Messages RX / TX', d.messages_received + ' / ' + d.messages_sent) +
                 kvRow('Queue In / Out', d.in_queue + ' / ' + d.out_queue) +
                 kvRow('Flaps (24h)', d.flaps_24h == null ? '0' : d.flaps_24h) +
@@ -4543,7 +4631,7 @@ class BGPAnalyzer:
              if key not in ("flaps_24h", "msg_rate_per_min", "timers",
                             "timers_configured", "timers_pending",
                             "down_since_at", "last_reset", "last_reset_at",
-                            "bfd")}
+                            "bfd", "no_prefixes_since")}
             for row in row_details.values()
         ]
         export_artifacts.write_export(

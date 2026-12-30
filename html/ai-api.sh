@@ -2041,6 +2041,7 @@ def build_fabric_summary():
             total_sessions = 0
             down_sessions = {}      # neighbor -> {device: ["neighbor: state", ...]}
             down_rows = 0
+            silent = {}             # Established, but its prefixes are gone
             # A session has one row per address family and each row repeats
             # its flap counts: key them by session so nothing is counted twice.
             flapping = {}
@@ -2070,6 +2071,9 @@ def build_fabric_summary():
                             name if named else f"{name} in VRF {vrf}" if address else f"{device} {name}", {}).setdefault(device, [])
                         if text not in lost:
                             lost.append(text)
+                    elif info.get('no_prefixes'):
+                        silent[f"  {device} → {neighbor}, {info.get('address_family')}"
+                               + ('' if (info.get('vrf') or 'default') == 'default' else f" in VRF {info['vrf']}")] = info.get('prefixes_before')
                     # A session that is Established again after dropping looks
                     # healthy by state alone; the flap counts say otherwise.
                     flaps_1h = _nonnegative_int(info.get('flaps_1h'))
@@ -2087,6 +2091,7 @@ def build_fabric_summary():
             summary.append(
                 f"BGP: {total_sessions} session rows (one per address family), "
                 f"{down_rows} not established, "
+                + (f"{len(silent)} established without the prefixes they had, " if silent else '') +
                 f"{sum(1 for row in flapping if row[0])} sessions flapped in the last hour, "
                 f"{sum(row[1] for row in flapping)} session flaps in 24h"
             )
@@ -2105,6 +2110,13 @@ def build_fabric_summary():
                         lines += [f"{device} → {text}" for device, texts in sorted(lost_on.items()) for text in texts]
                 more = [f"... and {len(lines) - 25} more"] if len(lines) > 25 else []
                 summary.append("BGP ISSUES:\n" + '\n'.join(lines[:25] + more))
+            if silent:
+                summary.append(
+                    "BGP SESSIONS WITHOUT PREFIXES (Established, but in two scans in a row nothing came any more: a route filter on one of the two ends, "
+                    "or the neighbor has no routes itself):\n"
+                    + '\n'.join([f"{name}: 0 prefixes, {had} before" for name, had in sorted(silent.items())[:15]]
+                                + ([f"  ... and {len(silent) - 15} more"] if len(silent) > 15 else []))
+                )
             if flapping:
                 flapping.sort(key=lambda row: (-row[0], -row[1], row[2]))
                 summary.append(
@@ -2454,7 +2466,8 @@ def build_device_detail(hostname, devices, device_health):
                         )
                         state = info.get('state', '?')
                         pfx = info.get('prefixes_received', info.get('prefixes', '?'))
-                        detail.append(f"    {neighbor}: {state} (prefixes: {pfx})")
+                        had = f", {info.get('prefixes_before')} before" if info.get('no_prefixes') else ''
+                        detail.append(f"    {neighbor}: {state} (prefixes: {pfx}{had})")
     except Exception:
         pass
     

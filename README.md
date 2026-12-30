@@ -188,6 +188,10 @@ is now in the group `www-data`, and a shell that was open before is not.
 ## [02] analysis coverage
 
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
+- **sessions without prefixes**: an established session that brings no prefix any more, though
+  it did before, is a warning once a second scan sees it. A route filter that takes everything
+  looks like that: the session stays up and the way is gone. It ends when prefixes come
+  again; after a week that is how it is. A session that never brought any is none
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **isolated VNIs**: an L2 VNI for which a switch has no remote VTEP, though other
   switches carry it, is critical when it is still so after five minutes, as a rule in
@@ -265,8 +269,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   transitions, ISO-stamped critical/error log lines, and when a problem began
   and ended: a switch that does not answer, a fan, a supply, a temperature, a
   service that is not running, a port with errored frames, a broken MLAG pair, a
-  VNI that reaches no other switch, a cable that is not where the design has it, a
-  port that the switch itself has shut, optics at their limits, and discards; with an
+  VNI that reaches no other switch, a BGP session without its prefixes, a cable that
+  is not where the design has it, a port that the switch itself has shut, optics at
+  their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
   before the first scan began at an unknown time and is not there. A BGP drop stands at
   the time FRR gives for it, beside its log lines; most other events have the
@@ -1184,7 +1189,8 @@ The complete version-1 registry is:
 - **BGP:** `device`, `neighbor`, `neighbor_ip`, `vrf`, `address_family`,
   `interface`, `state`, `health`, `asn`, `uptime`, `down_since`,
   `prefixes_received`, `prefixes_sent`, `messages_received`, `messages_sent`,
-  `in_queue`, `out_queue`, `table_version`, `version`, `description`
+  `in_queue`, `out_queue`, `table_version`, `version`, `description`,
+  `prefixes_before` (set while a session brings no prefix any more)
 - **EVPN-MH:** `esi`, `status`, `reason`, `device_a`, `bond_a`, `df_a`,
   `lacp_a`, `device_b`, `bond_b`, `df_b`, `lacp_b`, `vnis`, `orphan`,
   `inconsistent`, `bypass_active`
@@ -3246,7 +3252,8 @@ What reports and messages say differently on a network that has not changed:
   back, not a day later. The summary names such VRFs, ends of a link with different
   MTUs and critical EVPN Multihoming segments; it counted none of them.
 - **BGP**: another neighbor that is lost while the switch is already critical sends a
-  message of its own.
+  message of its own. An established session that brings no prefixes any more is a
+  warning, with the number it brought before.
 - **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
   port or sensor stands near its limit. Critical values are told as before.
 - **Duplicate**: ten or more MACs of a VLAN that move between the same switches are one

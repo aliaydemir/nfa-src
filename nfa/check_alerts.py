@@ -1428,9 +1428,10 @@ class NFAAlerts:
             if not send_recovery:
                 self.record_state_without_delivery(device, "bgp_neighbors", current_state)
             elif self.should_send_alert(device, "bgp_neighbors", current_state):
+                silent = self._silent_text(device, counted=False)
                 self.send_stateful_notification(
                     "BGP Neighbors Recovered",
-                    "All BGP neighbors established",
+                    "All BGP neighbors established" + (f". After a week no longer counted: no prefixes from {silent}" if silent else ""),
                     "RECOVERED", device, "bgp_neighbors", current_state
                 )
 
@@ -3079,8 +3080,12 @@ class NFAAlerts:
                 f"BGP: {bgp_stats['critical']} critical neighbors"
             )
         if bgp_stats.get('warnings', 0) > 0:
+            self._load_bgp_current_stats()
+            silent = [f"{device} from {name}" for device in sorted(devices)
+                      for name in sorted({name for name, _where, _before in self._silent_neighbors(device).values()})]
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors"
+                + (f" (no prefixes any more: {self._names_text(silent)})" if silent else "")
             )
         if bgp_stats.get("unresolved", 0):
             warning_issues.append(
@@ -4414,12 +4419,27 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     def _lost_neighbors(self, device):
         """{(VRF, port or address): (peer, where, down since)} of the sessions that are down and not shut."""
+        return self._named_neighbors(device, "down_since", lambda peer: not (
+            peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
+            in ("established", "unknown")))
+
+    def _silent_neighbors(self, device, counted=True):
+        """The established sessions that bring no prefixes any more, with what they brought before;
+        without *counted* those of more than a week."""
+        return self._named_neighbors(device, "prefixes_before", lambda peer: peer.get("no_prefixes_since")
+                                     and time.time() - peer["no_prefixes_since"] > 7 * 86400 if not counted else peer.get("no_prefixes"))
+
+    def _silent_text(self, device, counted=True):
+        """Like "spine-03 (swp33s0), 103 before"."""
+        silent = [f"{name} ({where}), {before} before" if where else f"{name}, {before} before"
+                  for name, where, before in sorted(self._silent_neighbors(device, counted).values())]
+        return "; ".join(silent[:5]) + (f"; and {len(silent) - 5} more" if len(silent) > 5 else "")
+
+    def _named_neighbors(self, device, value, wanted):
         lost = {}
         device_bgp = (self._bgp_current_stats or {}).get(device) or {}
         for peer in device_bgp.get("neighbors") or []:
-            if (not isinstance(peer, dict) or peer.get("admin_down")
-                    or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
-                    in ("established", "unknown")):
+            if not isinstance(peer, dict) or not wanted(peer):
                 continue
             # "spine-03(swp1)" names the host, "swp1" and "192.0.2.1" do not
             named, host, _ = str(peer.get("neighbor_name") or "").partition("(")
@@ -4430,7 +4450,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             lost.setdefault((vrf, where), (
                 name or where,
                 ", ".join(([where] if name else []) + ([f"VRF {vrf}"] if vrf != "default" else [])),
-                peer.get("down_since")))
+                peer.get(value)))
         return lost
 
     @staticmethod
@@ -4457,9 +4477,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                    if minutes >= 2 * size or size == 1)
                 text += f", down for {count} {unit}{'' if count == 1 else 's'}"
             lost.append(text)
+        silent = self._silent_text(device)
         if lost:
             more = f"; and {len(lost) - 5} more" if len(lost) > 5 else ""
-            return f"{device} lost {'; '.join(lost[:5])}{more}"
+            return f"{device} lost {'; '.join(lost[:5])}{more}" + (f". It gets no prefixes any more from {silent}" if silent else "")
+        if silent:
+            return f"{device} gets no prefixes any more from {silent}. The session is up: look at the route filters on both ends"
         return "Processed BGP analysis reports that a neighbor " + (
             "exceeded the configured down-duration threshold" if state == "CRITICAL"
             else "is in a warning state (grace-period or queue/policy issue)")

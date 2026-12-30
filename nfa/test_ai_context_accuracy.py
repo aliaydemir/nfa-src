@@ -248,6 +248,19 @@ border-02 → host-of-border-02(10.9.0.1): Idle
         self.assertIn("leaf-19, leaf-20 and 4 more\naccess-00 → ", text)
         self.assertIn("... and 6 more", text)
 
+    def test_a_session_that_brings_nothing_any_more_is_named(self):
+        """It is Established; the state alone calls it well."""
+        gone = dict(prefixes_received=0, prefixes_before=103, no_prefixes_since=1, no_prefixes=True)
+        self.write("bgp_history.json", {"current_bgp_stats": {"alpha": {"total_neighbors": 4, "neighbors": [
+            self.neighbor("spine-1(swp1)", address_family="IPv4 Unicast", **gone), self.neighbor("spine-2(swp2)", address_family="IPv4 Unicast", prefixes_received=103),
+            self.neighbor("exit(swp3)", address_family="IPv4 Unicast", vrf="red", **gone),
+            self.neighbor("spine-3(swp4)", address_family="IPv4 Unicast", **{**gone, "no_prefixes": False})]}}})       # seen in one scan
+        text = self.summary()
+        self.assertIn("BGP: 4 session rows (one per address family), 0 not established, 2 established without the prefixes they had, 0 sessions flapped", text)
+        lines = text.split("BGP SESSIONS WITHOUT PREFIXES")[1].split("\n\n")[0].splitlines()[1:]
+        self.assertEqual(lines[:2], ["  alpha → exit(swp3), IPv4 Unicast in VRF red: 0 prefixes, 103 before", "  alpha → spine-1(swp1), IPv4 Unicast: 0 prefixes, 103 before"])
+        self.assertNotIn("spine-3", text)
+
     def test_what_all_switches_lost_is_said_once(self):
         def lost(*rows):
             self.write("bgp_history.json", {"current_bgp_stats": {f"leaf-{n:02}": {"total_neighbors": 1, "neighbors": [

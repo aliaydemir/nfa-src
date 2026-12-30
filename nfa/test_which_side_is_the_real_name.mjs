@@ -62,6 +62,10 @@ test('Results takes a table with an empty column or a comma at the line ends, an
         assert.deepEqual(paste('devices', table), rows, JSON.stringify(table));
         assert.deepEqual([paste.said(), paste.left()], ['', '']);
     }
+    // A third column is a rack: it does not take the place of a label that is missing
+    assert.deepEqual(paste('devices', 'dc1-leaf-01\tL1\tRack 5\ndc1-leaf-02\t\tRack 6\n;gpu-7;Rack 7'), [['dc1-leaf-01', 'L1']]);
+    assert.equal(paste.said(), 'Lines 2, 3 without two names: left out.');
+    assert.deepEqual(paste('devices', rows.map(row => row.join('\t')).join('\n')), rows);
     // Only names: the rows stay, and so does the text
     assert.deepEqual(paste('devices', 'dc1-leaf-01\n\ngpu-7'), rows);
     assert.deepEqual([paste.said(), paste.left()], ['Lines 1, 3 without two names: nothing was imported.', 'dc1-leaf-01\n\ngpu-7']);

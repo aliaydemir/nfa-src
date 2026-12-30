@@ -817,13 +817,19 @@
         function importAliasRows(containerId, textareaId) {
             const area = document.getElementById(textareaId), status = document.getElementById('aliasStatus');
             // A label may hold a space. Excel writes a semicolon where the comma is the decimal sign.
-            // An empty column, or a sign at the end of a line, is no name.
-            const names = line => ['\t', /[,;]/, /[\s,;]+/].map(sign => line.split(sign).map(part => part.trim()).filter(Boolean)).find(parts => parts.length > 1);
+            const table = (area.value || '').split('\n').map(line => {
+                const text = line.replace(/[\s,;]+$/, ''), sign = ['\t', /[,;]/].find(sign => text.search(sign) >= 0);
+                return (sign ? text.split(sign) : text.trim().split(/\s+/)).map(part => part.trim());
+            });
+            // The names are the first two columns that hold anything. A line where one of
+            // them is empty is left out: its next column is a rack, not a name.
+            const columns = [...Array(table.reduce((most, row) => Math.max(most, row.length), 0)).keys()]
+                .filter(column => table.some(row => row[column])).slice(0, 2);
             const rows = [], leftOut = [];
-            (area.value || '').split('\n').forEach((line, index) => {
-                const parts = names(line);
-                if (parts) rows.push(parts);
-                else if (line.trim()) leftOut.push(index + 1);
+            table.forEach((row, index) => {
+                const parts = columns.map(column => row[column]);
+                if (parts.length === 2 && parts.every(Boolean)) rows.push(parts);
+                else if (row.some(Boolean)) leftOut.push(index + 1);
             });
             const lines = (leftOut.length > 1 ? 'Lines ' : 'Line ') + leftOut.slice(0, 5).join(', ') + (leftOut.length > 5 ? ' and more' : '');
             status.style.color = '#ffb74d';

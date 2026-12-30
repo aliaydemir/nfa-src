@@ -18,7 +18,6 @@ import re
 import sys
 import tempfile
 import time
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +44,7 @@ from collection_freshness import (
 )
 import export_artifacts
 from report_time import local_time
+from worker_pool import ProcessPoolExecutor
 
 try:
     from device_names import canonical
@@ -2299,7 +2299,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                         for host, new_slims, seed, mtime in shard_tasks
                     ]
                     shard_results = [future.result() for future in futures]
-            except (OSError, PermissionError, BrokenProcessPool):
+            except (OSError, PermissionError, RuntimeError, BrokenProcessPool):
                 # Constrained containers can deny multiprocessing primitives.
                 # Fall back to the same complete sequential pass; shards the
                 # pool already wrote are recognized by their source_mtime and

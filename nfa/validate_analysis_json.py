@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import json
 import os
@@ -14,6 +13,7 @@ import time
 from typing import List, Optional, Sequence, Tuple
 
 import analysis_sidecar
+from worker_pool import ProcessPoolExecutor
 
 
 ValidationResult = Tuple[str, int, Optional[str]]
@@ -79,7 +79,7 @@ def validate_json_files(
                 for relative in relatives
             ]
             return [future.result() for future in futures]
-    except (OSError, PermissionError, BrokenProcessPool):
+    except (OSError, PermissionError, RuntimeError, BrokenProcessPool):
         # Constrained containers can deny multiprocessing primitives. Fall
         # back to the same complete sequential parse, never to a skipped check.
         return [_validate_one(root, relative) for relative in relatives]

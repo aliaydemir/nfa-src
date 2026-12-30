@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 import json
@@ -46,6 +45,7 @@ from predictive_engine import (  # noqa: E402
 )
 
 import collection_freshness  # noqa: E402
+from worker_pool import ProcessPoolExecutor  # noqa: E402
 
 SCHEMA_VERSION = 1
 DEFAULT_MODEL_PATH = SCRIPT_DIR / "predictive_model.json"
@@ -495,7 +495,7 @@ def _measure(
             for status in statuses:
                 raw_status_map.update(status)
             return features, raw_status_map
-        except (OSError, PermissionError, BrokenProcessPool):
+        except (OSError, PermissionError, RuntimeError, BrokenProcessPool):
             # Constrained containers can deny multiprocessing primitives, and
             # a process can be ended for want of memory: one does it all.
             pass

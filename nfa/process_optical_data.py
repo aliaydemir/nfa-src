@@ -12,7 +12,6 @@ import os
 import re
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 import analysis_sidecar
@@ -24,6 +23,7 @@ from optical_analyzer import (
     OpticalAnalyzer,
     _atomic_write,
 )
+from worker_pool import ProcessPoolExecutor
 from collection_freshness import (
     asset_snapshot_is_valid,
     is_current_collection,
@@ -671,7 +671,7 @@ def _classify_optical_files(result_dir, tasks):
                     yield hostname, ops, file_failures, shard_error
                     completed += 1
                 return
-        except (OSError, PermissionError, BrokenProcessPool):
+        except (OSError, PermissionError, RuntimeError, BrokenProcessPool):
             # Constrained containers can deny multiprocessing primitives.
             # Fall back to the same complete parse for the remaining files,
             # never to a skipped device.

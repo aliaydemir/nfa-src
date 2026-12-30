@@ -333,7 +333,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   VXLAN interfaces that are up and have no 802.1X; it counts when two scans in a
   row see it. In a file that somebody writes by hand, a port counts that has an
   `iface` stanza of its own: what a range or a glob makes of the others is not
-  judged, and of a file with a template (`%for`) nothing. Drivers that do not
+  judged, and of a file with a template (`%for`) nothing. A file that was changed
+  and waits for `ifreload -a` looks like a missing VLAN. Drivers that do not
   disclose their active FEC
   ("Not-reported") are skipped instead of fabricating mismatches. A check
   that compared no link shows N/A on its card instead of a clean zero. An

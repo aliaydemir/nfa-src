@@ -1556,9 +1556,12 @@
             const vrfName = assigningVrfName;
             // Only a box that was changed here counts. A device without one, because the list did
             // not load or because inventory.ini does not have it, keeps the VRF.
+            // One that stands in several groups of inventory.ini has a box in each of them.
             const boxes = Array.from(document.querySelectorAll('input[name="assign-vrf-devices"]'));
-            let toAdd = boxes.filter(cb => cb.checked && !cb.defaultChecked).map(cb => cb.value);
-            let toRemove = boxes.filter(cb => !cb.checked && cb.defaultChecked).map(cb => cb.value);
+            const ticked = new Set(boxes.filter(cb => cb.checked).map(cb => cb.value));
+            const had = new Set(boxes.filter(cb => cb.defaultChecked).map(cb => cb.value));
+            let toAdd = [...ticked].filter(device => !had.has(device));
+            let toRemove = [...had].filter(device => !ticked.has(device));
 
             // While the dialog asks which device to copy from, the button
             // assigns the VRF to the devices that wait for that choice and
@@ -1658,8 +1661,11 @@
             // Remove VRF from unchecked devices. Not while a device waits
             // for the choice of what to copy: a removal can take away the
             // very definition that is offered (a VRF that moves from one
-            // device to another), so the removals follow the choice.
-            for (const [index, device] of (waiting.length > 0 ? [] : toRemove).entries()) {
+            // device to another), so the removals follow the choice. Nor when no
+            // device got it and none keeps it: the definition would be gone.
+            const moves = toAdd.length > 0 && waiting.length === 0 && addedCount + alreadyThere.length + stays.length === 0;
+            if (moves && toRemove.length) errors.push(`Not removed from ${toRemove.join(', ')}: no other device has the VRF, and its definition would be gone.`);
+            for (const [index, device] of (waiting.length > 0 || moves ? [] : toRemove).entries()) {
                 if (stopped) { errors.push(`Remove ${device}: stopped`); continue; }
                 btn.textContent = `Removing ${index + 1} of ${toRemove.length}...`;
                 try {
@@ -1672,6 +1678,10 @@
                     if (!result.success) errors.push(`Remove ${device}: ${result.error}`);
                     else {
                         removedCount++;
+                        // Somebody else took it from the others while this page was open
+                        if (stays.length > 0 && result.remaining_devices === 0 && !result.group_vars_definitions) {
+                            notes.push(`${device} was the last one: no device has the VRF any more.`);
+                        }
                         if (result.warning) {
                             notes.push(`${device}: ${result.warning}`);
                             if (result.leaking_cleanup_failed) leakCleanupFailed = true;
@@ -1968,7 +1978,8 @@ html += `
                 
                 // Parse peers - could be interfaces (swpX) or IPs (IPv4/IPv6)
                 if (peersText) {
-                    const peers = peersText.split(/[\s,;]+/).filter(Boolean);
+                    // An expression has blanks of its own: it is the whole line
+                    const peers = peersText.split('\n').flatMap(line => /\{[{%]/.test(line) ? [line.trim()] : line.split(/[\s,;]+/)).filter(Boolean);
                     const looksLikeIp = (p) => {
                         const s = p.split('/')[0].trim();
                         return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s) ||

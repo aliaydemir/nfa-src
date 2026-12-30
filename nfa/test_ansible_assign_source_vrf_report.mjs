@@ -449,6 +449,45 @@ test('the last devices of a VRF are asked for', async () => {
     assert.match(p.alerts.at(-1), /^VRF "blue" removed from leaf-9\nIt was the last one: no device has the VRF any more\.$/);
 });
 
+// The new one refused, and the VRF was gone from the fabric: the message named only the refusal
+test('a VRF that moves stays where it is when nobody gets it', async () => {
+    for (const [reply, has, said] of [
+        [{ success: false, error: 'VLAN 4001 is a VLAN for servers there' }, ['leaf-1'], /Add leaf-4: VLAN 4001 .*\n.*Not removed from leaf-1: no other device has the VRF, and its definition would be gone\./],
+        [added, ['leaf-4'], /Added to 1 device\(s\)\n- Removed from 1 device\(s\)$/],
+    ]) {
+        const p = open(call => call.action === 'unassign-vrf' ? { success: true } : reply, ['leaf-1']);
+        await p.openDialog('blue', 'leaf-4');
+        await p.apply();
+        assert.deepEqual([p.state.has, p.state.asked], [has, []]);
+        assert.match(p.alerts.at(-1), said);
+    }
+    // One that keeps it is enough
+    const p = open(call => call.action === 'unassign-vrf' ? { success: true, remaining_devices: 1 } : { success: false, error: 'no lo_ip' });
+    await p.openDialog('blue', 'leaf-1', 'leaf-4');
+    await p.apply();
+    assert.deepEqual(p.state.has, ['leaf-1']);
+});
+
+test('the last one is named when somebody else took the VRF from the others', async () => {
+    const p = open(() => ({ success: true, remaining_devices: 0 }));
+    await p.openDialog('blue', 'leaf-1');
+    await p.apply();
+    assert.match(p.alerts.at(-1), /leaf-9 was the last one: no device has the VRF any more\./);
+});
+
+// [leafs] and [hall1] have it: each device was removed twice, and the second answer was "not found"
+test('a device that stands in two groups of the inventory is one device', async () => {
+    const p = open(() => ({ success: true }), ['leaf-1'], ['leaf-1', 'leaf-4', 'leaf-1', 'leaf-4']);
+    await p.openDialog('blue', 'leaf-1');
+    p.element('assign-device-list').inputs[0].checked = false;
+    await p.apply();
+    assert.deepEqual([p.posts(), p.alerts], [[], ['No changes made']]);
+    await p.openDialog('blue');
+    await p.apply();
+    assert.match(p.state.asked[0], /Remove it from leaf-1\?$/);
+    assert.deepEqual(p.posts(), [['unassign-vrf', { device: 'leaf-1', vrf: 'blue' }]]);
+});
+
 test('the next opening of the dialog starts without the question, also for another VRF', async () => {
     const other = 'gr"ee<n>';
     const p = open(call => call.body.vrfs?.[0] === 'blue' ? firstPass(call) : { success: true, added: [other] });

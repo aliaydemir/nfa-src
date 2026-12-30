@@ -132,6 +132,9 @@ test('several neighbors on one line are several', async () => {
     const post = await save({}, [entry('A', { peers: 'swp1, swp2\nswp3 swp4;swp5' }), entry('B', { peers: '10.0.0.1, 2001:db8::1' })]);
     assert.deepEqual(post.peer_groups.A.peers, ['swp1', 'swp2', 'swp3', 'swp4', 'swp5']);
     assert.deepEqual(post.peer_groups.B.peers, { '10.0.0.1': {}, '2001:db8::1': {} });
+    // The blanks of an expression are its own: "{{" was a neighbor, and every save was refused
+    const fw = await save({}, [entry('FW', { peers: '{{ fw1_ip }}\n  {{ fw2_ip }} \nswp3, swp4\n{% if x %}swp5{% endif %}' })]);
+    assert.deepEqual(fw.peer_groups.FW.peers, ['{{ fw1_ip }}', '{{ fw2_ip }}', 'swp3', 'swp4', '{% if x %}swp5{% endif %}']);
 });
 
 test('an expression in the file is shown and not sent', async () => {

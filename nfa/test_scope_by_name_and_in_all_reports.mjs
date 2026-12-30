@@ -344,6 +344,36 @@ test('Problems shows the switches of the scope', async () => {
     const now = { failed: false }, open = await show({ name: 'leaf-7' }, text, { now });
     now.failed = true;
     assert.match(await open.again(), /leaf-7[\s\S]*swp2/);
+    // A name that no switch has is not a network without problems
+    assert.equal((await show({ name: 'leaf-9' })).said, 'No switches match the selected Analysis Scope.');
+});
+
+test('Problems says when its list stands still', async () => {
+    const page = read('html/lldp-problem.html');
+    const elements = {}, timers = [], report = { ok: true, status: 200 };
+    const context = vm.createContext({ console, REFRESH_INTERVAL_MS: 60000, RETRY_DELAY_MS: 5000, MAX_RETRIES: 1, STALE_THRESHOLD_MS: 3600000,
+        setTimeout: (_work, delay) => timers.push(delay), clearTimeout() {}, CustomEvent: class {}, window: { NFAAnalysisScope: { selection: async () => ({}) } },
+        document: { documentElement: { dataset: {} }, dispatchEvent() {}, createElement: () => ({}),
+            getElementById: id => elements[id] ??= { style: {}, textContent: '', appendChild(e) { this.textContent += e.textContent || ''; }, append() {} } },
+        fetch: async () => ({ ...report, headers: { get: () => new Date(Date.now() - (report.age || 0)).toUTCString() },
+            text: async () => 'Created on 2026-12-30 17-50-00\n\n=== leaf-7 ===\nswp2 No-Info a b None None UP\n' }) });
+    vm.runInContext(page.slice(page.indexOf('        let refreshTimer = null;'), page.indexOf('        window.onload = ')), context);
+    async function minute(answer) {
+        Object.assign(report, { age: 0 }, answer);
+        context.fetchAndDisplayLLDPResults();
+        await settle();
+        const warning = elements['stale-warning'];
+        assert.equal(warning.style.display, warning.textContent ? '' : 'none');
+        assert.match(elements['metinAlani-1'].textContent, /leaf-7/);
+        return [warning.textContent, timers.at(-1)];
+    }
+    assert.deepEqual(await minute({}), ['', 60000]);
+    // Closed exports: the session of the page ended
+    assert.deepEqual(await minute({ ok: false, status: 401 }), [' (signed out, no longer updated. Reload the page to sign in)', 60000]);
+    assert.deepEqual(await minute({ ok: true, status: 200 }), ['', 60000]);
+    assert.deepEqual(await minute({ ok: false, status: 502 }), ['', 5000]);
+    assert.deepEqual(await minute({}), [' (no longer updated, the report could not be read)', 60000]);
+    assert.deepEqual(await minute({ ok: true, status: 200, age: 7200000 }), [' (stale - report is older than 1 hour)', 60000]);
 });
 
 test('the shell gives these reports their scope', () => {

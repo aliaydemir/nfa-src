@@ -133,7 +133,7 @@
         <div>
             <div class="page-title">LLDP Problems</div>
             <div class="page-subtitle">Raw format - showing only problematic connections</div>
-            <div class="last-updated">Last Updated: <span id="last-updated">--</span><span id="scope-label"></span><span id="stale-warning" class="stale-warning" style="display: none;"> (stale - report is older than 1 hour)</span></div>
+            <div class="last-updated">Last Updated: <span id="last-updated">--</span><span id="scope-label"></span><span id="stale-warning" class="stale-warning" style="display: none;"></span></div>
         </div>
     </div>
     
@@ -195,7 +195,7 @@
             fetch('problems-lldp_results.ini', { cache: 'no-store' })
                 .then(async response => {
                     if (!response.ok) {
-                        throw new Error('File not found');
+                        throw Object.assign(new Error('File not found'), { signedOut: response.status === 401 });
                     }
                     const lastModified = response.headers?.get?.('Last-Modified') || '';
                     return { data: inScope(await response.text(), names), lastModified };
@@ -207,7 +207,9 @@
                     setLastUpdated(firstLine.startsWith('Created on ')
                         ? firstLine.slice('Created on '.length)
                         : '', lastModified);
-                    if (/ among the 0 checked/.test(data)) {
+                    if (names && !names.size) {
+                        document.getElementById('metinAlani-1').textContent = 'No switches match the selected Analysis Scope.';
+                    } else if (/ among the 0 checked/.test(data)) {
                         showNothingChecked();
                     } else if (data.includes('Good news') || !/^===/m.test(data)) {
                         showNoProblems();
@@ -220,7 +222,7 @@
                 })
                 .catch(error => {
                     scopeReady();
-                    if (retryCount < MAX_RETRIES) {
+                    if (retryCount < MAX_RETRIES && !error.signedOut) {
                         retryCount += 1;
                         scheduleNextFetch(RETRY_DELAY_MS);
                         return;
@@ -229,6 +231,9 @@
                     if (!hasRenderedData) {
                         const element = document.getElementById('metinAlani-1');
                         element.innerHTML = '<div class="error-message">No problem data available or error loading file.</div>';
+                    } else {
+                        // The list of the last minute it was read stays, and says so
+                        warn(error.signedOut ? 'signed out, no longer updated. Reload the page to sign in' : 'no longer updated, the report could not be read');
                     }
                     scheduleNextFetch(REFRESH_INTERVAL_MS);
                 });
@@ -248,9 +253,14 @@
             return Number.isNaN(parsed.getTime()) ? null : parsed;
         }
 
+        function warn(text) {
+            const warning = document.getElementById('stale-warning');
+            warning.textContent = text ? ` (${text})` : '';
+            warning.style.display = text ? '' : 'none';
+        }
+
         function setLastUpdated(timestampFromFile, lastModifiedHeader) {
             const output = document.getElementById('last-updated');
-            const warning = document.getElementById('stale-warning');
             // Prefer the HTTP Last-Modified header: it carries a timezone,
             // while the report timestamp is naive server-local time and would
             // be misread in the browser's timezone.
@@ -258,11 +268,11 @@
                 parseReportTimestamp(timestampFromFile);
             if (!parsed) {
                 output.textContent = 'Unavailable';
-                warning.style.display = 'none';
+                warn('');
                 return;
             }
             output.textContent = parsed.toLocaleString('sv-SE');
-            warning.style.display = (Date.now() - parsed.getTime() > STALE_THRESHOLD_MS) ? '' : 'none';
+            warn(Date.now() - parsed.getTime() > STALE_THRESHOLD_MS ? 'stale - report is older than 1 hour' : '');
         }
 
         function showNothingChecked() {

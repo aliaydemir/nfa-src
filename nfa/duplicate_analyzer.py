@@ -1980,8 +1980,11 @@ class DuplicateAnalyzer:
                         and not rec.get("sequence_active") and ends[key] <= set(between)]
                 for rec in recs:
                     rec.update(classification="loop", loop_count=len(recs), loop_between=between, loop_frozen=True)
+        # A scan that read none of its switches says nothing about a loop
+        read, expected = (set(self.coverage.get(name, self._mac_current_hosts())) for name in ("loop_current", "expected"))
         self.new_state["loop-macs"] = {
-            "|".join(key): list(rec["loop_between"]) for key, rec in self.mac_dups.items() if rec.get("loop_between")}
+            **{key: between for key, between in frozen.items() if not read & set(between) and expected & set(between)},
+            **{"|".join(key): list(rec["loop_between"]) for key, rec in self.mac_dups.items() if rec.get("loop_between")}}
 
         # Age-out: a quiesced (WARNING) duplicate whose EVPN sequence has not moved for a long time
         # AND has no recent log event is "stale" -- still real, just historical (e.g. storage VIPs

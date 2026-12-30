@@ -98,12 +98,13 @@ class LoopTests(unittest.TestCase):
                     self.last.vni_to_vlan[vni] = vlan
         self.assertEqual(self.last.open_loops(), [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100", "VLAN 200", "VNI 100900"], "macs": 90, "frozen": 0}])
 
-    def loop(self, macs, switches, vteps, before=None, moves=400, frozen=None):
+    def loop(self, macs, switches, vteps, before=None, moves=400, frozen=None, read=None):
         """A loop in which each address is seen on some of the switches; vteps: an MLAG pair has one."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         analyzer, chance = DuplicateAnalyzer(folder.name), random.Random(macs)
-        analyzer.coverage = {"expected": set(switches), "current": set(switches), "failures": [], "partial": False}
+        read = switches if read is None else read
+        analyzer.coverage = {"expected": set(switches), "current": set(read), "failures": [], "partial": False}
         analyzer.vni_to_vlan["100100"] = "100"
         if before is not None:
             analyzer.prev_state = json.loads(json.dumps(before.new_state))
@@ -114,7 +115,7 @@ class LoopTests(unittest.TestCase):
                 here = chance.random() < .4
                 rows[host].append(f"02:00:00:00:00:{number:02x} {'local ' if here else 'remote'}       "
                                   f"{'swp10' if here else vteps[other]:<30} {'100' if here else '   '}   {moves}/{moves + 1}")
-        for host in switches:
+        for host in read:
             analyzer.self_vteps[host] = {vteps[host]}
             analyzer._parse_mac_mobility(host, rows[host])
             if frozen is not None:
@@ -153,6 +154,11 @@ class LoopTests(unittest.TestCase):
                 for _scan in range(3):
                     scans.append(self.loop(30, names, vteps, before=scans[-1], moves=400, frozen=config))
                     self.assertEqual(scans[-1].open_loops(), [{"switches": names, "vlans": ["VLAN 100"], "macs": 30, "frozen": 30}] * open_later)
+                # Whoever reads neither of its switches does not know that it is over
+                for read in (names[:1], [], []):
+                    scans.append(self.loop(30, names, vteps, before=scans[-1], moves=400, frozen=config, read=read))
+                scans.append(self.loop(30, names, vteps, before=scans[-1], moves=400, frozen=config))
+                self.assertEqual([loop["frozen"] for loop in scans[-1].open_loops()], [30] * open_later)
                 # Cleared: FRR does not list them any more
                 self.assertEqual(self.loop(30, names, vteps, before=scans[-1], moves=400).open_loops(), [])
 

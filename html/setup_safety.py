@@ -283,12 +283,15 @@ def _refuse_unread_devices(devices: dict, defaults) -> None:
         if _is_ip(name) and not _is_ip(address):
             raise SetupSafetyError(f"devices.yaml has '{address}: {name}' the wrong way round. "
                                    f"Write the address first: '{name}: {address}'.")
+    login = defaults.get("username") if isinstance(defaults, dict) else None
     for place, keys, read in [("defaults", defaults, ("username",))] + [
             (address, device, ("username", "role", "hostname")) for address, device in devices.items()]:
         for wrong in keys if isinstance(keys, dict) else ():
             right = _DEVICE_KEYS.get(str(wrong).casefold(), str(wrong).casefold())
             if right in read and right not in keys:
-                raise SetupSafetyError(f"devices.yaml, {place}: NFA does not read '{wrong}'. Write '{right}'.")
+                # The name in such a line was never used, and may be a wrong one.
+                raise SetupSafetyError(f"devices.yaml, {place}: NFA does not read '{wrong}'. Write '{right}'" + (
+                    f", or remove the line: NFA signs in as '{login or 'cumulus'}'." if right == "username" else "."))
 
 
 def validate_devices(content: str, parser_path: str, *, topology: Optional[str] = None) -> None:

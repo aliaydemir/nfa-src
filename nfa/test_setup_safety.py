@@ -159,8 +159,8 @@ class SetupSafetyWriteTests(unittest.TestCase):
         for line, problem in (("leaf-01: 192.0.2.1", "Write the address first: '192.0.2.1: leaf-01'"), ("leaf-01: 192.0.2.1 @leaf", "'192.0.2.1: leaf-01'"),
                               ('leaf-01: "192.0.2.1\\t@leaf"', "'192.0.2.1: leaf-01'"),
                               ("leaf-01: {hostname: '2001:db8::1'}", "'2001:db8::1: leaf-01'"),
-                              ("192.0.2.1: {hostname: leaf-01, user: admin}", "192.0.2.1: NFA does not read 'user'. Write 'username'"),
-                              ("192.0.2.1: {hostname: leaf-01, roles: leaf}", "does not read 'roles'. Write 'role'"),
+                              ("192.0.2.1: {hostname: leaf-01, user: admin}", "192.0.2.1: NFA does not read 'user'. Write 'username', or remove the line: NFA signs in as 'cumulus'\\."),
+                              ("192.0.2.1: {hostname: leaf-01, roles: leaf}", "does not read 'roles'. Write 'role'\\.$"),
                               ("192.0.2.1: {Hostname: leaf-01}", "does not read 'Hostname'. Write 'hostname'"),
                               ("192.0.2.1: {name: leaf-01}", "does not read 'name'. Write 'hostname'"),
                               ("192.0.2.1: {hostname: leaf-01, Username: admin}", "does not read 'Username'. Write 'username'"),
@@ -171,6 +171,9 @@ class SetupSafetyWriteTests(unittest.TestCase):
         for key in ("user", "Username", "login"):
             with self.subTest(key), self.assertRaisesRegex(SAFETY.SetupSafetyError, f"devices.yaml, defaults: NFA does not read '{key}'. Write 'username'"):
                 SAFETY.validate_devices(f"defaults:\n  {key}: admin\ndevices:\n  192.0.2.9: leaf-09\n", parser)
+        # The name in it was never used: following "Write 'username'" could lock NFA out of every switch
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, "or remove the line: NFA signs in as 'netops'"):
+            SAFETY.validate_devices("defaults: {username: netops}\ndevices:\n  192.0.2.9: {hostname: leaf-09, user: admin}\n", parser)
         with self.assertRaisesRegex(SAFETY.SetupSafetyError, "one line for each switch with a blank behind the colon"):
             SAFETY.validate_devices("devices:\n  - 192.0.2.1: leaf-01\n", parser)
         # A switch that is reached by its name, one that has no other name than its address, and further keys

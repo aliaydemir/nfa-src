@@ -3044,8 +3044,8 @@ except Exception as e:
 PYTHON
 }
 
-# What a device has from its groups and not in its own file: VLANs, ports and
-# bonds. Without it the page called such a device one without VLANs.
+# What a device has from its groups and not in its own file: VRFs, VLANs, DHCP
+# relays, ports and bonds. Without it the page called such a device one without.
 get_inherited() {
     export DEVICE_HOSTNAME="$1"
     python3 << PYTHON
@@ -3070,9 +3070,9 @@ for path in _ansible_entity_files(os.path.join(inventory, 'host_vars'), hostname
         pass  # get-device names a file that does not parse
 found = {}
 for key, (value, path, sure) in _inherited_vars(inventory, hostname).items():
-    if key in ('vlan_templates', 'interfaces', 'bonds') and key not in own and value:
-        # A list, a mapping, or an expression that Ansible computes
-        names = [str(name) for name in value] if hasattr(value, '__iter__') and not isinstance(value, str) else []
+    if key in ('vrfs', 'vlan_templates', 'dhcp_relay', 'interfaces', 'bonds') and key not in own and value:
+        # A list, a mapping, or an expression that Ansible computes. A relay has the name of its VRF
+        names = [str(name.get('vrf') if isinstance(name, dict) else name) for name in value] if hasattr(value, '__iter__') and not isinstance(value, str) else []
         found[key] = {'names': names, 'text': '' if names else str(value), 'file': path, 'sure': sure}
 print(json.dumps({'success': True, 'inherited': found}))
 PYTHON

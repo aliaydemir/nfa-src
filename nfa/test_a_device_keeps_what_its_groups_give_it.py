@@ -179,16 +179,18 @@ class GroupsTest(unittest.TestCase):
             return answer["inherited"]
         vlans = {"names": ["WEB", "SPARE"], "text": "", "file": "group_vars/dc1/vlans.yaml", "sure": True}
         ports = {"names": ["swp1", "swp2"], "text": "", "file": "group_vars/dc1/ports.yaml", "sure": True}
-        self.assertEqual(shown("dc1-leaf01"), {"vlan_templates": vlans, "interfaces": ports, "bonds": dict(ports, names=["bond1"])})
+        vrfs = dict(vlans, names=["default", "BLUE"], file="group_vars/dc1/vrfs.yaml")
+        self.assertEqual(shown("dc1-leaf01"), {"vlan_templates": vlans, "interfaces": ports, "bonds": dict(ports, names=["bond1"]),
+                                               "vrfs": vrfs, "dhcp_relay": dict(ports, names=["BLUE"])})
         self.assertEqual(shown("dc2-leaf01"), {})
         # Its own list goes before that of the group, an empty one as well, in whatever file it is
-        self.put("host_vars/dc1-leaf01.yaml", "vlan_templates: [BACKUP]\nbonds: {}\n")
+        self.put("host_vars/dc1-leaf01.yaml", "vlan_templates: [BACKUP]\nbonds: {}\nvrfs:\ndhcp_relay: []\n")
         self.assertEqual(shown("dc1-leaf01"), {"interfaces": ports})
         self.put("host_vars/dc1-leaf02.yaml", "vrr_ip: [\n")
-        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "interfaces", "bonds"})
+        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "interfaces", "bonds", "vrfs", "dhcp_relay"})
         (self.inventory / "host_vars/dc1-leaf02.yaml").unlink()
         self.put("host_vars/dc1-leaf02/ports.yml", "interfaces: {swp9: {}}\n")
-        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "bonds"})
+        self.assertEqual(set(shown("dc1-leaf02")), {"vlan_templates", "bonds", "vrfs", "dhcp_relay"})
         self.put("group_vars/dc1/vlans.yaml", "vlan_templates: \"{{ dc1_vlans }}\"\n")
         self.assertEqual(shown("dc1-leaf02")["vlan_templates"], dict(vlans, names=[], text="{{ dc1_vlans }}"))
         # Without an INI inventory nobody knows the groups of a device

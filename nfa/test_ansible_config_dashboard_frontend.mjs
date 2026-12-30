@@ -370,18 +370,21 @@ const section = (html, title) => text(html.split('<div class="dashboard-section"
 
 test('VLANs, ports and bonds of a group are shown with their file', async () => {
     const inherited = { vlan_templates: FROM(['VLAN_A', NAME], 'dc1/vlans.yaml'), interfaces: FROM(['swp1', 'swp2'], 'dc1/ports.yaml'),
-        bonds: FROM(['bond1'], 'leafs.yml', { sure: false }) };
+        bonds: FROM(['bond1'], 'leafs.yml', { sure: false }), vrfs: FROM(['RED', 'BLUE'], 'dc1/vrfs.yaml'), dhcp_relay: FROM(['RED'], 'dc1/vrfs.yaml') };
     const p = await open(reply({ vrr_ip: 'even' }), { 'get-inherited': { success: true, inherited } });
     assert.doesNotMatch(content(p), /No VLANs assigned to this device|<img/);
     assert.match(section(content(p), 'VLAN Profiles ('), /VLAN Profiles \(2\).*VLAN_A.*From group_vars\/dc1\/vlans\.yaml, like the other devices of that group\. Change it there, in the Fabric Editor\./);
     assert.match(section(content(p), 'Interfaces ('), /^Interfaces \(2\) swp1swp2 From group_vars\/dc1\/ports\.yaml/);
     assert.match(section(content(p), 'Bonds / LAG ('), /^Bonds \/ LAG \(1\) bond1 Perhaps from group_vars\/leafs\.yml/);
+    // "VRFs (0) No VRFs assigned to this device" stood above the VLANs that are in them
+    assert.match(section(content(p), 'VRFs ('), /^VRFs \(2\).*REDBLUE From group_vars\/dc1\/vrfs\.yaml, like the other devices of that group\./);
+    assert.match(section(content(p), 'DHCP Relay ('), /^DHCP Relay \(1\).*RED From group_vars\/dc1\/vrfs\.yaml/);
     // Edit lists them too: a change of a profile reaches the devices of the group
     p.context.openEditVlanModal();
     assert.match(p.element('edit-vlan-list').innerHTML, /data-vlan="VLAN_A" onclick="editVlan/);
     // Without a file of its own the device has nothing else to show
     const bare = await open(reply({}), { 'get-inherited': { success: true, inherited } });
-    assert.match(text(content(bare)), /does not have a host_vars configuration file.*VLAN Profiles \(2\).*Interfaces \(2\).*Bonds \/ LAG \(1\)/);
+    assert.match(text(content(bare)), /does not have a host_vars configuration file.*VRFs \(2\).*VLAN Profiles \(2\).*DHCP Relay \(1\).*Interfaces \(2\).*Bonds \/ LAG \(1\)/);
 });
 
 test('a long list, an expression and no answer', async () => {

@@ -1547,7 +1547,7 @@
         }
 
         function inheritedSections(...keys) {
-            const titles = { vlan_templates: 'VLAN Profiles', interfaces: 'Interfaces', bonds: 'Bonds / LAG' };
+            const titles = { vrfs: 'VRFs', vlan_templates: 'VLAN Profiles', dhcp_relay: 'DHCP Relay', interfaces: 'Interfaces', bonds: 'Bonds / LAG' };
             return keys.filter(key => currentInherited[key]).map(key => `
                 <div class="dashboard-section">
                     <div class="section-header">${titles[key]} (${currentInherited[key].names.length || '?'})</div>
@@ -1582,7 +1582,7 @@
                         <p>This device (${escapeHtml(selectedDevice)}) does not have a host_vars configuration file.</p>
                         <p style="font-size: 12px; color: #666;">Group: ${escapeHtml(deviceInfo.group || 'Unknown')} | IP: ${escapeHtml(deviceInfo.ip || 'N/A')}</p>
                     </div>
-                ` + inheritedSections('vlan_templates', 'interfaces', 'bonds');
+                ` + inheritedSections('vrfs', 'vlan_templates', 'dhcp_relay', 'interfaces', 'bonds');
                 return;
             }
             
@@ -1732,7 +1732,7 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
                             </svg>
-                            VRFs (${vrfCount})
+                            VRFs (${vrfCount || currentInherited.vrfs?.names.length || 0})
                         </div>
                         <div style="display: flex; gap: 6px;">
                             <button class="btn-add-small btn-assign" onclick="openAssignVrfModal()">
@@ -1809,7 +1809,7 @@
                 
                 html += '</tbody></table></div>';
             } else {
-                html += `
+                html += inheritedNames('vrfs') || `
                     <div class="section-content">
                         <div style="color: #888; padding: 10px 0;">No VRFs assigned to this device</div>
                     </div>
@@ -1967,7 +1967,7 @@
             }
             
             // DHCP Relay Section - show if device has at least 1 VLAN
-            if (config.vlan_templates && config.vlan_templates.length > 0) {
+            if (config.vlan_templates && config.vlan_templates.length > 0 || currentInherited.dhcp_relay) {
                 const dhcpRelays = config.dhcp_relay || [];
                 html += `
                     <div class="dashboard-section">
@@ -1975,7 +1975,7 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 14l-5-5 1.41-1.41L12 14.17l7.59-7.59L21 8l-9 9z"/>
                             </svg>
-                            DHCP Relay (${dhcpRelays.length})
+                            DHCP Relay (${dhcpRelays.length || currentInherited.dhcp_relay?.names.length || 0})
                             <div style="margin-left: auto; display: flex; gap: 8px;">
                                 <button class="btn-add-small" onclick="openDhcpRelayModal()">
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
@@ -2032,7 +2032,7 @@
                     
                     html += '</tbody></table></div>';
                 } else {
-                    html += `
+                    html += inheritedNames('dhcp_relay') || `
                         <div class="section-content">
                             <div style="color: #888; padding: 10px 0;">No DHCP Relay configured. Click Create to add one.</div>
                         </div>

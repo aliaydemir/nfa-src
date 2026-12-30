@@ -1568,6 +1568,7 @@
                 warning: 0,
                 noInfo: 0,
                 noInfoByDevice: {},
+                unread: [],
                 unavailable: false,
                 coveragePartial: false
             };
@@ -1579,6 +1580,7 @@
             const validPortStatus = new Set(['UP', 'DOWN', 'UNKNOWN', 'N/A']);
             let currentDevice = '';
             let hasColumns = false;
+            const noInfoRows = [], withRows = new Set(), read = new Set();
 
             for (const line of body) {
                 const deviceMatch = line.match(/^=+\s+(\S+)\s+=+$/);
@@ -1603,15 +1605,25 @@
                 if (!validPortStatus.has(portStatus)) return null;
 
                 summary.totalConnections++;
+                withRows.add(currentDevice);
+                if (parts[1] !== 'No-Info' || portStatus !== 'N/A') read.add(currentDevice);
                 const localPort = parts[0].trim().toLowerCase();
                 if (localPort === 'none' || localPort === 'n/a') summary.failed++;
                 else if (parts[1] === 'Pass') summary.successful++;
                 else if (parts[1] === 'No-Info') {
                     summary.noInfo++;
-                    summary.noInfoByDevice[currentDevice] = (summary.noInfoByDevice[currentDevice] || 0) + 1;
+                    noInfoRows.push([currentDevice, parts[2].toLowerCase()]);
                 }
                 else if (portStatus === 'DOWN') summary.failed++;
                 else summary.warning++;
+            }
+            // A switch whose LLDP was not read, because lldpd has stopped there, says nothing of
+            // any port. That is one issue, and so are the ports of others that lead to it.
+            summary.unread = [...withRows].filter(device => !read.has(device));
+            const missed = new Set(summary.unread.map(device => device.toLowerCase()));
+            for (const [device, neighbor] of noInfoRows) {
+                if (missed.has(device.toLowerCase())) summary.noInfoByDevice[device] = 1;
+                else if (!missed.has(neighbor)) summary.noInfoByDevice[device] = (summary.noInfoByDevice[device] || 0) + 1;
             }
 
             if (completeEmpty) {
@@ -2663,6 +2675,7 @@
                 'Unavailable Analyses': unavailableDomainNames,
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
                 'Assets No Information': few(neverSeen),
+                'LLDP No Information': few((lldpData.unread || []).filter(name => !silent.has(name))),
                 'Route Anomalies': few(routesData.lostRoutes || []),
                 'Ports without their VLAN': few(fabricCheckData.vlanPorts || []),
                 'Possible Loops': few(dupData.loops || []),

@@ -66,6 +66,25 @@ test('what has another reason is still counted beside it', () => {
     assert.deepEqual(count(data), { 'Assets Failed': 1, 'LLDP No Information': 2 });
 });
 
+// lldpd of one leaf in the lab was stopped: 24 more open issues, 20 of its ports and the four of the spines
+test('a switch that answers without its LLDP is one issue, with its name', () => {
+    const { context } = shell(), head = 'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';
+    const block = (name, ...rows) => `======= ${name} =======\n${head}${rows.join('\n')}\n`;
+    const lldp = (...blocks) => context.summarizeLldpReport('Created on 2026-12-29 10-00-00\n' + blocks.join(''));
+    const leaf = block('Leaf-1', ...Array.from({ length: 20 }, (_, i) => `swp${i} No-Info host-${i} eth0 None None N/A`));
+    const issue = lldpData => { const row = context.openIssues(reports([], { lldpData })).find(issue => issue.source === 'LLDP No Information'); return [row.count, [...row.names]]; };
+    const spine = more => block('spine-1', 'swp1 No-Info leaf-1 swp0 None None UP', 'swp2 Pass leaf-2 swp0 leaf-2 swp0 UP', ...more);
+    let data = lldp(leaf, spine([]));
+    assert.deepEqual([data.noInfo, issue(data)], [21, [1, ['Leaf-1']]]);
+    // A port of its own that misses another neighbor counts, and so do ports of a switch that was read
+    data = lldp(leaf, spine(['swp3 No-Info leaf-3 swp0 None None UP', 'swp4 No-Info leaf-4 swp0 None None UP']));
+    assert.deepEqual(issue(data), [3, ['Leaf-1']]);
+    data = lldp(block('leaf-1', 'swp1 No-Info a b None None UP', 'swp2 No-Info c d None None N/A'));
+    assert.deepEqual(issue(data), [2, []]);
+    // One that does not answer at all is that already
+    assert.deepEqual(count(reports(['leaf-1'])), { 'Assets Failed': 1 });
+});
+
 test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
     const data = reports([], { evpnMhData: { mlagCritical: 1, mlagWarning: 2 } });
     assert.deepEqual(count(data), { 'MLAG Critical': 1, 'MLAG Warning': 2 });

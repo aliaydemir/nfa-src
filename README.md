@@ -1757,8 +1757,10 @@ it adds up, and every line leads to its page:
   them), and one while the reports are not current
 
 A switch that does not answer is one issue. Its ports without information, and
-the reports that are partial because of it alone, are not counted again. A
-changed configuration is no issue: it stands on its card and on the Timeline.
+the reports that are partial because of it alone, are not counted again. A switch
+that answers without its LLDP, because `lldpd` has stopped there, is one as well,
+with its name. A changed configuration is no issue: it stands on its card and on the
+Timeline.
 
 The card **Route Anomalies (24h)** counts the ones that are over as well. It is red
 while one is open and orange for the rest of the day.

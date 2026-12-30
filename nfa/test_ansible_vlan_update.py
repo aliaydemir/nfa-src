@@ -387,6 +387,49 @@ class ChangedValueConflictTest(UpdateVlanTest):
                             "in VRF mgt. Two VLANs cannot share a subnet in one VRF.",
                             "V4_TWIN", 611, gateway_ip="198.51.100.10/24", **twin)
 
+    def test_a_mistyped_address_of_the_pair_is_refused(self):
+        """Even IP in another subnet, or the VIP once more: saved, generated and deployed to the even switch."""
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        for key, value, problem in (("even_ip", "198.51.101.2/24", "The even IP 198.51.101.2/24 is not in the subnet of the VRR VIP 198.51.100.1/24"),
+                                    ("odd_ip", "198.51.100.1/24", "The VRR VIP and the odd IP are the same address, 198.51.100.1"),
+                                    ("odd_ip", "198.51.100.2/24", "The even IP and the odd IP are the same address, 198.51.100.2"),
+                                    ("vrr_vip", "198.51.100.1", "The VRR VIP 198.51.100.1 has no prefix length, such as /24")):
+            with self.subTest(value):
+                self.assert_refused(problem + ". Nothing was saved.", "V4_VNI", vlan_id, **dict(fields, **{key: value}))
+        # The pair moves as a whole
+        moved = self.post("V4_VNI", vlan_id, **dict(fields, vrr_vip="203.0.113.1/28", even_ip="203.0.113.2/28", odd_ip="203.0.113.3/28"))
+        self.assertTrue(moved.get("success"), moved)
+
+    def test_a_change_that_another_device_with_the_vlan_cannot_take_is_refused(self):
+        """Opened on one leaf, "updated successfully": the others got a gateway in a VRF that they do not define."""
+        pair = "vlan_templates: [V4_VNI, L2_ONLY]\nmlag: {priority: %d}\nvrfs: {mgt: {}%s}\n"
+        for name, priority, more in (("leaf2", 1000, ", green: {}"), ("leaf3", 2000, ""), ("leaf4", 1000, "")):
+            (self.host_vars / f"{name}.yaml").write_text(pair % (priority, more))
+        (self.host_vars / "leaf5.yaml").write_text("vlan_templates: [L2_ONLY]\nvrfs: {}\n")
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        self.assert_refused("Nothing was saved. VLAN 610 (profile V4_VNI) uses VRF green, which is not defined on leaf3; assign the VRF to the device first; "
+                            "VLAN 610 (profile V4_VNI) uses VRF green, which is not defined on leaf4; assign the VRF to the device first",
+                            "V4_VNI", vlan_id, **dict(fields, vrf="green"))
+        refused = self.post("V4_VNI", vlan_id, **dict(fields, odd_ip=""))
+        self.assertIn("has no even/odd IP pair, but leaf2 is an MLAG/EVPN-MH member", refused["error"])
+        # The answer names every device that the change reaches
+        self.assertEqual(self.post("V4_VNI", vlan_id, **dict(fields, description="new")).get("devices"), ["leaf2", "leaf3", "leaf4"])
+        # One that could not take the VLAN before is no reason to refuse
+        (self.host_vars / "leaf6.yaml").write_text("vlan_templates: [V4_VNI]\n")
+        self.assertTrue(self.post("V4_VNI", vlan_id, **dict(fields, vrr_vip="198.51.100.9/24"))["success"])
+
+    def test_devices_that_may_have_the_vlan_from_a_group_are_named(self):
+        """Which devices a group has is not known here: the save is done, and the answer says what would not fit."""
+        (self.host_vars.parent / "group_vars/leafs.yaml").write_text("vlan_templates: [L2_ONLY, V4_VNI]\n")
+        for name, more in (("leaf7", ""), ("leaf8", ", green: {}"), ("leaf9", "}\nvlan_templates: [L2_ONLY]\nmlag: {")):
+            (self.host_vars / f"{name}.yaml").write_text("vrr_ip: odd\nvrfs: {mgt: {}%s}\n" % more)
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        moved = self.post("V4_VNI", vlan_id, **dict(fields, vrf="green"))
+        self.assertEqual((moved["success"], moved["devices"], moved.get("warning")), (True, [],
+            "group_vars/leafs.yaml gives this VLAN to its group. If the device is in it: "
+            "VLAN 610 (profile V4_VNI) uses VRF green, which is not defined on leaf7; assign the VRF to the device first."))
+        self.assertNotIn("warning", self.post("V4_VNI", vlan_id, **dict(fields, vrf="green", description="new")))
+
     def test_ipv6_vlan_is_not_checked_for_the_ipv4_values_it_ignores(self):
         result = self.post("V6_VRR", 111, description="v6", l2vni=111, svi_enabled=True, vrr_enabled=True,
                            vrf="mgt", vrr_vip="198.51.100.129/25", even_ip="198.51.100.130/25",

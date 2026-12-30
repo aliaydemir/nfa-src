@@ -396,6 +396,29 @@ test('edit VLAN: the note update-vlan returns about that ip is shown after the s
     assert.deepEqual(p.alerts, ['VLAN updated successfully! Run Generate, then Deploy, to apply changes.\nNote: ' + warning]);
 });
 
+test('edit VLAN: the form and the answer name the devices that a change reaches', async () => {
+    const p = await editVlanDialog('GATEWAY', { success: true, devices: ['leaf-1', 'leaf-2'] });
+    assert.equal(p.element('edit-vlan-devices').textContent, '');
+    p.seed({ vlanDeviceMap: { GATEWAY: ['leaf-1', 'leaf-2'] } });
+    await p.run('editVlan("GATEWAY")');
+    assert.equal(p.element('edit-vlan-devices').textContent, 'A change here reaches all 2 devices with this VLAN: leaf-1, leaf-2.');
+    await p.run('saveVlanEdit()');
+    // A message with a line break stays until it is closed
+    assert.deepEqual(p.alerts, ['VLAN updated successfully!\nRun Generate, then Deploy, to apply changes on 2 devices: leaf-1, leaf-2.']);
+});
+
+test('edit port profile: the answer names the devices, and a group file that has ports with it', async () => {
+    const edited = { P: { description: 'up', sw_port_mode: 'access', access_vlan: 100 } };
+    for (const [reply, alerts] of [[{ devices: ['leaf-1', 'leaf-2'] }, ['leaf-1, leaf-2']], [{ devices: ['leaf-1'], group_files: ['group_vars/a/ports.yaml'] }, ['leaf-1, the group of group_vars/a/ports.yaml']], [{ devices: [] }, []]]) {
+        const p = open({ 'update-port-profile': { success: true, ...reply } });
+        p.seed({ portProfiles: edited, vlanProfiles: { V: { vlans: { 100: {} } } } });
+        await p.run('openEditPortProfileModal("P")');
+        p.element('edit-pp-access-vlan').value = '100';
+        await p.run('savePortProfile()');
+        assert.deepEqual(p.alerts, alerts.map(names => `Port profile saved.\nRun Generate, then Deploy, to apply it on ${names}.`));
+    }
+});
+
 test('edit VLAN: the description is shown as it is stored', async () => {
     // the table shows "-" for no description; a VLAN can be described by that text
     const cases = { DASH: '-', NO_DESC: '', NUMBER: '170', GATEWAY: 'lab-140' };

@@ -202,7 +202,7 @@ class RenameOnlyTest(UpdateVlanTest):
         result = self.post("TWO_VLANS", None, profile_name="TWO_RENAMED", description="changed", l2vni=100701,
                            svi_enabled=True, vrr_enabled=True, vrf="default", vrr_vip="192.0.2.9/29")
         self.assertEqual(result, {"success": True, "profile_name": "TWO_RENAMED", "renamed": True,
-                                  "updated_hosts": ["leaf2"], "rename_only": True, "warning": RENAME_ONLY_WARNING})
+                                  "updated_hosts": ["leaf2"], "devices": ["leaf2"], "rename_only": True, "warning": RENAME_ONLY_WARNING})
         self.assertEqual(self.profiles()["TWO_RENAMED"], self.before["TWO_VLANS"])
         self.assertNotIn("TWO_VLANS", self.profiles())
 

@@ -146,6 +146,24 @@ test('edit: an L2-only VLAN opens with SVI off and an unchanged save posts no SV
         l2vni: 100602, svi_enabled: false, vrr_enabled: false }]);
 });
 
+test('edit: the form and the answer name every device with the VLAN, not only the one it was opened on', async () => {
+    const leaves = ['leaf-1', 'leaf-2', 'leaf-3', 'leaf-4'];
+    for (const [devices, named] of [[leaves, 'leaf-1, leaf-2, leaf-3, leaf-4'], [[...Array(12).keys()].map(n => `leaf-${n}`), 'leaf-7 and 4 more'], [['leaf-1'], '']]) {
+        const p = open({ 'get-vrfs': { success: true, vrfs: VRFS }, 'update-vlan': { success: true, devices }, 'get-vlan-report': { success: true, vlan_device_map: { V4: devices, L2: [] } } });
+        p.seed({ vlanProfiles: { V4: flat(610, VRR_VLAN, true), L2: flat(602, L2_VLAN, false) } });
+        await p.run('editVlan("V4")');
+        await settle(); await settle();
+        const line = p.element('edit-vlan-devices').textContent;
+        assert.equal(line.startsWith(`A change here reaches all ${devices.length} devices`), !!named, line);
+        assert.ok(line.includes(named), line);
+        await p.run('saveVlanEdit()');
+        assert.equal(p.modal().html.includes('Each of them needs Generate and Deploy'), !!named);
+        await p.run('editVlan("L2")');
+        await settle();
+        assert.equal(p.element('edit-vlan-devices').textContent, '');
+    }
+});
+
 test('edit: ticking SVI on an L2-only VLAN starts from an empty form in VRF default', async () => {
     const p = editDialog({ V4: flat(610, VRR_VLAN, true), L2: flat(602, L2_VLAN, false) });
     await p.run('editVlan("V4")');

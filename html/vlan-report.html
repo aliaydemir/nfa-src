@@ -831,6 +831,7 @@
             <div class="modal-body">
                 <form id="edit-form" onsubmit="event.preventDefault(); saveVlanEdit();">
                     <input type="hidden" id="edit-vlan-original-name">
+                    <div class="form-hint" id="edit-vlan-devices" style="color: #ffb74d; margin-bottom: 12px;"></div>
                     
                     <div class="form-row">
                         <div class="form-group">
@@ -2204,6 +2205,11 @@
             return ['ip6', 'even_ip6', 'odd_ip6', 'vrr_vip6', 'ipv6_nd'].filter(k => vlanInfo && vlanInfo[k] !== undefined);
         }
         
+        // A profile belongs to the fabric: a change reaches every device that has it.
+        function deviceNames(devices) {
+            return devices.slice(0, 8).join(', ') + (devices.length > 8 ? ` and ${devices.length - 8} more` : '');
+        }
+
         async function editVlan(vlanName) {
             editingVlanName = vlanName;
             const vp = vlanProfiles[vlanName];
@@ -2229,6 +2235,9 @@
             const nameOnly = !/^\d+$/.test(String(details.vlanId));
 
             document.getElementById('edit-vlan-original-name').value = vlanName;
+            const reached = vlanDeviceMap[vlanName] || [];
+            document.getElementById('edit-vlan-devices').textContent = reached.length > 1
+                ? `A change here reaches all ${reached.length} devices with this VLAN: ${deviceNames(reached)}.` : '';
             document.getElementById('edit-vlan-profile-name').value = vlanName;
             document.getElementById('edit-vlan-id').value = details.vlanId;
             // The description as it is stored, not as the table shows it: there
@@ -2538,9 +2547,12 @@
                     }
                     
                     closeEditModal();
+                    // With a line break the message stays until it is closed
+                    const several = (result.devices || []).length > 1;
                     alert(`VLAN updated successfully!${leakingMsg}` +
-                        (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') +
-                        'Run Generate, then Deploy, to apply changes.' +
+                        (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : several ? '\n' : ' ') +
+                        'Run Generate, then Deploy, to apply changes' +
+                        (several ? ` on ${result.devices.length} devices: ${deviceNames(result.devices)}.` : '.') +
                         (result.warning ? `\nNote: ${result.warning}` : ''));
                     await loadData();
                 } else if (result.conflict) {
@@ -3152,6 +3164,8 @@
                 
                 if (result.success) {
                     closeEditPortProfileModal();
+                    const reached = (result.devices || []).concat((result.group_files || []).map(file => `the group of ${file}`));
+                    if (reached.length > 0) alert(`Port profile saved.\nRun Generate, then Deploy, to apply it on ${deviceNames(reached)}.`);
                     await loadData();
                 } else if (result.conflict) {
                     // As for the Edit VLAN form: stays open, refused until reopened

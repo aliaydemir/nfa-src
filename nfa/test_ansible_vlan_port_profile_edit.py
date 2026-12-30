@@ -62,6 +62,21 @@ class UpdatePortProfileTest(unittest.TestCase):
         self.assertEqual(self.profile()["trunk_allowed_vlan_list"], ["60-250"])
         self.assertTrue(self.profile()["stp_bpduguard"])
 
+    def test_the_answer_names_every_device_with_the_profile(self):
+        """Changed in VLAN Report, four leaves changed with it, and nothing said so."""
+        host_vars = self.ansible_dir / "inventory" / "host_vars"
+        host_vars.mkdir()
+        port = "{sw_port_profile: TRUNK_RANGE}"
+        (host_vars / "leaf1.yaml").write_text(f"interfaces: {{swp1: {port}, swp2: {port}}}\n")
+        (host_vars / "leaf2.yaml").write_text(f"bonds: {{bond1: {port}}}\n")
+        (host_vars / "leaf3.yaml").write_text("interfaces: {swp1: {sw_port_profile: ACCESS_HOST_LOCAL}}\n")
+        self.assertEqual(self.update_trunk(trunk_allowed_vlans=["60-250"])["devices"], ["leaf1", "leaf2"])
+        ports = self.ansible_dir / "inventory/group_vars/leafs/ports.yaml"
+        ports.parent.mkdir(parents=True)
+        ports.write_text(f"interfaces: {{swp9: {port}}}\n")
+        renamed = self.update_trunk(profile_name="RENAMED", trunk_allowed_vlans=["60-250"])
+        self.assertEqual((renamed["devices"], renamed["group_files"]), (["leaf1", "leaf2"], ["group_vars/leafs/ports.yaml"]))
+
     def test_an_unchanged_list_keeps_its_line(self):
         self.assertTrue(self.update_trunk(trunk_allowed_vlans=["60-250"]).get("success"))
         self.assertIn("    trunk_allowed_vlan_list: [60-250]\n", self.file.read_text())

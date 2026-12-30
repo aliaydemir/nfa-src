@@ -555,6 +555,29 @@ def _vc_subnet_conflict(_addrs, _vrf, _vlan_id, _defs):
                     return "SVI address {} overlaps {} of VLAN {} ({}) in VRF {}".format(_a, _vc.get(_k), _vid, _where, _vrf)
     return None
 
+def _vc_address_problem(_single, _vip, _even, _odd):
+    # Why these cannot be the addresses of one SVI: no prefix length, or a VRR
+    # VIP and switch addresses that are not different ones of one subnet.
+    # Returns the error text or None. An empty field is no problem here.
+    import ipaddress as _cip
+    _seen = []
+    for _label, _text in (("gateway IP", _single), ("VRR VIP", _vip), ("even IP", _even), ("odd IP", _odd)):
+        if not _text:
+            continue
+        if "/" not in str(_text):
+            return "The {} {} has no prefix length, such as /24".format(_label, _text)
+        try:
+            _a = _cip.ip_interface(str(_text).strip())
+        except ValueError:
+            continue
+        for _other, _b in _seen:
+            if _a.ip == _b.ip:
+                return "The {} and the {} are the same address, {}".format(_other, _label, _a.ip)
+            if _a.version != _b.version or _a.ip not in _b.network and _b.ip not in _a.network:
+                return "The {} {} is not in the subnet of the {} {}".format(_label, _text, _other, _b)
+        _seen.append((_label, _a))
+    return None
+
 def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
     # Why the profiles in _names cannot join the vlan_templates of _device:
     # the duplicate VLAN id and VRF reference asserts of preflight_asserts.yml
@@ -845,7 +868,7 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
                     _refs.append({"device": _dev, "vrf": str(_vn), "peer": str(_pr), "peer_group": str(_pg)})
     return _refs
 
-def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
+def _scan_port_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Ports/bonds whose sw_port_profile still points at _profile (dangling
     # refs are silently skipped by swp_ports.j2/bonding_ports.j2, stripping
     # the bridge stanza from the port on the next deploy)
@@ -865,6 +888,8 @@ def _scan_port_profile_refs(_inventory_base, _yaml, _profile):
             for _pn, _pc in _sect.items():
                 if hasattr(_pc, "get") and _pc.get("sw_port_profile") == _profile:
                     _refs.append({"device": _var_file_owner(_p, _inventory_base), "port": str(_pn)})
+                    if _with_file:
+                        _refs[-1]["file"] = _ros.path.relpath(_p, _inventory_base)
     return _refs
 
 def _subif_owned_by_vrf(_sub_cfg, _vrf):
@@ -5804,7 +5829,14 @@ if original_name != profile_name:
                 if os.path.exists(_hpath): os.unlink(_hpath)
                 update_errors[os.path.relpath(hv, inventory_base)] = str(_we)
 
-_resp = {'success': True, 'profile_name': profile_name, 'updated_hosts': updated_hosts}
+# The devices this change reaches, whichever page it is made on. A group file
+# can have ports too: it reaches those of its group
+_refs = _scan_port_profile_refs(f"{ansible_dir}/inventory", yaml, profile_name, _with_file=True)
+_reached = sorted(set(_ref['device'] for _ref in _refs if _ref['file'].startswith('host_vars')))
+_group_files = sorted(set(_ref['file'] for _ref in _refs if not _ref['file'].startswith('host_vars')))
+_resp = {'success': True, 'profile_name': profile_name, 'updated_hosts': updated_hosts, 'devices': _reached}
+if _group_files:
+    _resp['group_files'] = _group_files
 if update_errors:
     _resp['update_errors'] = update_errors
 print(json.dumps(_resp))
@@ -6010,6 +6042,10 @@ try:
         print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
         sys.exit(0)
     if svi_enabled:
+        _clash = _vc_address_problem(*(('', vrr_vip, even_ip, odd_ip) if vrr_enabled else (gateway_ip, '', '', '')))
+        if _clash:
+            print(json.dumps({'success': False, 'error': _clash + '. Nothing was created.'}))
+            sys.exit(0)
         _clash = _vc_subnet_conflict([vrr_vip, even_ip, odd_ip] if vrr_enabled else [gateway_ip], vrf, vlan_id, _defs)
         if _clash:
             print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
@@ -6767,6 +6803,7 @@ $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
 $NFA_REF_SCAN_DEF
 $NFA_VLAN_CHECK_DEF
+import copy
 import json
 import re
 import glob
@@ -6847,6 +6884,11 @@ try:
 
     # Get existing profile data
     existing = vlan_config['vlan_profiles'][original_name]
+    _stored_profile = copy.deepcopy(existing)
+    _all_hosts = _vc_hosts(ansible_dir, yaml)
+    # The devices this change reaches, whichever page it is made on
+    _users = [(_h, _hcfg) for _h, _hcfg in _all_hosts
+              if isinstance(_hcfg.get('vlan_templates'), list) and original_name in _hcfg['vlan_templates']]
     existing_vlans = existing.get('vlans', {}) or {}
     l3_lock = ''
     rename_only = False
@@ -6933,7 +6975,7 @@ try:
                 if val and (_vrf_moved or str(vlan_entry.get(key)) != str(val)):
                     _new_addrs.append(val)
         if _new_vni or _new_addrs:
-            _defs = _vc_vlan_defs(vlan_config['vlan_profiles'], _vc_hosts(ansible_dir, yaml))
+            _defs = _vc_vlan_defs(vlan_config['vlan_profiles'], _all_hosts)
             _clash = _vc_vni_conflict(l2vni, vlan_id, _defs) if _new_vni else None
             if _clash:
                 print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
@@ -6941,6 +6983,10 @@ try:
             _clash = _vc_subnet_conflict(_new_addrs, vrf, vlan_id, _defs)
             if _clash:
                 print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
+                sys.exit(0)
+            _clash = _vc_address_problem(*(('', vrr_vip, even_ip, odd_ip) if vrr_enabled else (gateway_ip, '', '', ''))) if _new_addrs else None
+            if _clash:
+                print(json.dumps({'success': False, 'error': _clash + '. Nothing was saved.'}))
                 sys.exit(0)
 
         # A save that takes the SVI away: the box unticked, or ticked with no
@@ -7006,7 +7052,7 @@ try:
             # A device can also have the profile from a group_vars list
             _group_lists = _group_vlan_template_lists(inventory_base, yaml, original_name)
             _svi_users = []
-            for _h, _hcfg in _vc_hosts(ansible_dir, yaml):
+            for _h, _hcfg in _all_hosts:
                 _vt = _hcfg.get('vlan_templates')
                 _via = None
                 if not isinstance(_vt, list) or original_name not in _vt:
@@ -7119,6 +7165,30 @@ try:
                     _yaml_set(profile_entry, 'vrr', {'state': _want_vrr})
         profile_entry['vlans'] = existing_vlans
 
+        # What assign-vlans refuses for a device is refused here for every device
+        # that has the profile: a VRF it does not define, or no address for its
+        # side of a pair. One that could not take it before does not hold it up.
+        if svi_enabled and not l3_lock:
+            _group_keys = _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh'))
+            _then = dict(vlan_config['vlan_profiles'].items())
+            _then[original_name] = _stored_profile
+
+            def _new_problems(_h, _hcfg, _names):
+                _alone = dict(_hcfg.items(), vlan_templates=[_t for _t in _names if _t != original_name])
+                return [] if _vc_assign_problems(_h, _alone, [original_name], _then, _group_keys) else _vc_assign_problems(
+                    _h, _alone, [original_name], vlan_config['vlan_profiles'], _group_keys)
+
+            _refused = [_p for _h, _hcfg in _users for _p in _new_problems(_h, _hcfg, _hcfg['vlan_templates'])]
+            if _refused:
+                print(json.dumps({'success': False, 'error': 'Nothing was saved. ' + _ref_summary(_refused, 3)}))
+                sys.exit(0)
+            # A device without a list of its own can have the profile from that of a
+            # group. Which devices a group has is not known here, so this is only said
+            for _gf, _names in _group_vlan_template_lists(inventory_base, yaml, original_name):
+                _problems = [_p for _h, _hcfg in _all_hosts if 'vlan_templates' not in _hcfg for _p in _new_problems(_h, _hcfg, _names)]
+                if _problems:
+                    _kept_note = ' '.join(filter(None, (_kept_note, f'{_gf} gives this VLAN to its group. If the device is in it: ' + _ref_summary(_problems, 3) + '.')))
+
     # A renamed profile keeps its place in the file: the comment lines that
     # follow it introduce the profile after it, and the comment that ends
     # its key line stays on that line
@@ -7188,7 +7258,8 @@ try:
         'success': True,
         'profile_name': profile_name,
         'renamed': is_rename,
-        'updated_hosts': updated_hosts
+        'updated_hosts': updated_hosts,
+        'devices': list(dict.fromkeys(_h for _h, _hcfg in _users))
     }
     if update_errors:
         _resp['update_errors'] = update_errors

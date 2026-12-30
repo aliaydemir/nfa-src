@@ -451,6 +451,7 @@ class UpdateWritersTest(CommentTailTestBase):
     def test_update_vlan_adds_keys_in_front_of_the_next_comment_block(self):
         # Switching VRR on adds the three addresses to the VLAN entry and a
         # vrr block to the profile, both at the end of what they belong to
+        self.host_file.write_text("vrr_ip: even\n" + self.host_file.read_text())
         result = run_action(UPDATE_VLAN_BODY, dict(
             self.VLAN_10, svi_enabled=True, vrf="red", vrr_enabled=True, vrr_vip="198.51.100.1/24",
             even_ip="198.51.100.2/24", odd_ip="198.51.100.3/24"), self.ansible_dir)

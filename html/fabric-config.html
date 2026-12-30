@@ -3485,6 +3485,24 @@
             document.getElementById('edit-vlan-modal').classList.remove('visible');
         }
         
+        // A VLAN profile belongs to the fabric: opened on one leaf, it changes all that have it.
+        function deviceNames(devices) {
+            return devices.slice(0, 8).join(', ') + (devices.length > 8 ? ` and ${devices.length - 8} more` : '');
+        }
+
+        async function showVlanDevices(profileName) {
+            const line = document.getElementById('edit-vlan-devices');
+            line.textContent = '';
+            try {
+                const data = await (await fetch('/fabric-api.sh?action=get-vlan-report')).json();
+                const devices = (data.vlan_device_map || {})[profileName] || [];
+                // Another VLAN may have been opened meanwhile
+                if (devices.length > 1 && document.getElementById('edit-vlan-original-name').value === profileName) {
+                    line.textContent = `A change here reaches all ${devices.length} devices with this VLAN: ${deviceNames(devices)}.`;
+                }
+            } catch (e) { /* only a hint: the answer to the save names them as well */ }
+        }
+
         async function editVlan(profileName) {
             closeEditVlanModal();
             
@@ -3509,6 +3527,7 @@
             const modal = document.getElementById('vlan-edit-form-modal');
             document.getElementById('edit-vlan-profile-name').value = profileName;
             document.getElementById('edit-vlan-original-name').value = profileName;
+            showVlanDevices(profileName);
             document.getElementById('edit-vlan-id').value = vp.vlan_id || '';
             document.getElementById('edit-vlan-description').value = vp.description || '';
             document.getElementById('edit-vlan-l2vni').value = vp.l2vni || '';
@@ -3835,6 +3854,10 @@
                     }
                     if (result.warning) {
                         msg += `<div style="color: #ffb74d; margin-bottom: 10px;">Note: ${escapeHtml(result.warning)}</div>`;
+                    }
+                    if ((result.devices || []).length > 1) {
+                        msg += `<div style="color: #ffb74d; margin-bottom: 10px;">${result.devices.length} devices have this VLAN: ${escapeHtml(deviceNames(result.devices))}. ` +
+                            'Each of them needs Generate and Deploy; <a href="/fabric-deploy.html" style="color: #4fc3f7;">Fabric Deploy</a> does several at once.</div>';
                     }
                     msg += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     showOutputModal('VLAN Updated', msg, 'success', true);
@@ -6467,6 +6490,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
             <div class="vlan-modal-body">
                 <form id="edit-vlan-form" onsubmit="event.preventDefault(); saveVlanEdit();">
                     <input type="hidden" id="edit-vlan-original-name">
+                    <div class="form-hint" id="edit-vlan-devices" style="color: #ffb74d; margin-bottom: 12px;"></div>
                     
                     <div class="form-group-inline">
                         <div class="form-group">

@@ -3028,6 +3028,14 @@ Operators upgrading existing LLDPq history from 4.3.1 or earlier saw these chang
 
 ### NFA 0.1.84 upgrade notes
 
+Update soon: this version closes a hole that all earlier ones have. The name
+that a server sends with LLDP stood in the BER page as it came, and the host
+name of a BGP neighbor in the page of a switch. A name made for that purpose
+could run a script in the browser of the administrator who opened the page, with
+everything an administrator may do. Names are text on every page now. Also, the
+session of a deleted account could stay open when the account had signed in with
+its name in another spelling.
+
 What the reports say differently after the first scan, on a network that has not changed:
 
 - **BER**: a port is graded by the share of its frames that had errors: a

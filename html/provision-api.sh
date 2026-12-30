@@ -2703,6 +2703,41 @@ def persist_docker_dhcp_desired_state(running):
     )
 
 
+def systemd_has_unit(service):
+    """False without systemd too. Then NFA starts and stops dhcpd itself."""
+    try:
+        result = subprocess.run(['systemctl', 'show', '-p', 'LoadState', '--value', service],
+                                capture_output=True, text=True, timeout=5)
+        return result.returncode == 0 and result.stdout.strip() in ('loaded', 'masked')
+    except Exception:
+        return False
+
+
+def control_dhcp_unit(service, action):
+    """start, stop or restart a unit of systemd. Returns (success, message)."""
+    try:
+        result = subprocess.run(['sudo', 'systemctl', action, service],
+                                capture_output=True, text=True, timeout=15)
+    except Exception as exc:
+        return False, f'{service}: {exc}'
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().split('\n')[0]
+        return False, f'{service}: {detail[:200] or action + " failed"} (see DHCP log)'
+    if action == 'stop':
+        # One that an older NFA started beside the unit does not end with it.
+        conf = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf').replace('.', '[.]')
+        if subprocess.run(['pgrep', '-f', f'dhcpd -d -cf {conf} '], capture_output=True, timeout=5).returncode == 0:
+            subprocess.run(['sudo', 'pkill', '-x', 'dhcpd'], capture_output=True, timeout=5)
+        return True, f'{service} stopped'
+    # systemd answers before dhcpd finds port 67 taken and ends.
+    time.sleep(1)
+    verify = subprocess.run(['systemctl', 'is-active', service],
+                            capture_output=True, text=True, timeout=5)
+    if verify.stdout.strip() != 'active':
+        return False, f'{service} ended right after its start (see DHCP log)'
+    return True, f'{service} {action}ed'
+
+
 def restart_dhcp():
     """Restart ISC DHCP server. Returns (success, message)."""
     docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
@@ -2711,18 +2746,9 @@ def restart_dhcp():
                        'use docker-compose.provisioning.yml on a Linux host')
     if docker_dhcp_mode not in ('disabled', 'host'):
         for svc in ['isc-dhcp-server', 'dhcpd']:
-            try:
-                result = subprocess.run(
-                    ['sudo', 'systemctl', 'restart', svc],
-                    capture_output=True, text=True, timeout=15
-                )
-                if result.returncode == 0:
-                    verify = subprocess.run(['systemctl', 'is-active', svc],
-                                            capture_output=True, text=True, timeout=5)
-                    if verify.returncode == 0 and verify.stdout.strip() == 'active':
-                        return True, f"{svc} restarted"
-            except Exception:
-                continue
+            if systemd_has_unit(svc):
+                # Never start one beside a unit: Stop would not reach it.
+                return control_dhcp_unit(svc, 'restart')
     
     # Try direct dhcpd restart (Docker). Use -d so dhcpd logs to stderr, redirected to
     # DHCP_LOG_FILE (no syslog/journald in the container); detach so it survives the CGI.
@@ -4601,26 +4627,18 @@ def _action_dhcp_service_control_locked():
     docker_dhcp_mode = os.environ.get('NFA_DHCP_MODE', '').strip().lower()
     if docker_dhcp_mode not in ('disabled', 'host'):
         for svc in ['isc-dhcp-server', 'dhcpd']:
-            try:
-                r = subprocess.run(
-                    ['sudo', 'systemctl', action, svc],
-                    capture_output=True, text=True, timeout=15
-                )
-                if r.returncode == 0:
-                    # Stop also disables (prevent auto-start on boot)
-                    if action == 'stop':
-                        subprocess.run(['sudo', 'systemctl', 'disable', svc],
-                                       capture_output=True, text=True, timeout=10)
-                        result_json({"success": True, "message": f"{svc} stopped & disabled"})
-                    # Start also enables
-                    elif action == 'start':
-                        subprocess.run(['sudo', 'systemctl', 'enable', svc],
-                                       capture_output=True, text=True, timeout=10)
-                        result_json({"success": True, "message": f"{svc} started & enabled"})
-                    else:
-                        result_json({"success": True, "message": f"{svc} restarted"})
-            except Exception:
+            if not systemd_has_unit(svc):
                 continue
+            ok, msg = control_dhcp_unit(svc, action)
+            if not ok:
+                error_json(msg)
+            # Stop also disables (prevent auto-start on boot), Start also enables.
+            follow_up = {'stop': 'disable', 'start': 'enable'}.get(action)
+            if follow_up:
+                subprocess.run(['sudo', 'systemctl', follow_up, svc],
+                               capture_output=True, text=True, timeout=10)
+                msg += f' & {follow_up}d'
+            result_json({"success": True, "message": msg})
     
     # Fallback: direct process management (Docker/non-systemd).
     if action in ('stop', 'restart'):
@@ -4629,7 +4647,11 @@ def _action_dhcp_service_control_locked():
             kill_command.insert(0, 'sudo')
         subprocess.run(kill_command, capture_output=True, timeout=5)
         if action == 'stop':
-            if dhcp_is_running():
+            for _ in range(50):     # dhcpd ends some milliseconds after the signal
+                if not dhcp_is_running():
+                    break
+                time.sleep(0.1)
+            else:
                 error_json('dhcpd did not stop')
             try:
                 persist_docker_dhcp_desired_state(False)

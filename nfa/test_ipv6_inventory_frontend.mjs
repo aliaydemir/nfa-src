@@ -1737,6 +1737,15 @@ test('recovery accepts a shared deployment only after the server confirms the su
     assert.equal(waits.length,0);
 });
 
+test('no restart is offered while the DHCP server is stopped: it would start it', () => {
+    for (const [running, offers] of [[true, 1], [null, 1], [false, 0]]) {
+        const h = harness();
+        h.run(`_dhcpServiceRunning = ${running}`);
+        h.context.offerDhcpRestart();
+        assert.equal(h.confirmations.length, offers, String(running));
+    }
+});
+
 test('Discover offers a separate DHCP restart only when Export changes reservations', async () => {
     for (const changed of [false, true]) {
         const h = harness(), actions = [];

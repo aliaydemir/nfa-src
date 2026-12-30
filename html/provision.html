@@ -4266,6 +4266,8 @@ async function exportDiscoveredToDevicesYaml() {
 }
 
 function offerDhcpRestart() {
+    // A stopped server reads them when it starts, and a restart would start it.
+    if (_dhcpServiceRunning === false) return;
     showConfirmModal('Restart DHCP?',
         'Reservations saved. Restart the DHCP server to apply them?<br><br>' +
         'If you skip this step, a running DHCP server will continue using the previous reservations until restarted.',

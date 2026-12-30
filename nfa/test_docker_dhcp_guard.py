@@ -1037,24 +1037,108 @@ class DockerDhcpLifecycleContractTests(unittest.TestCase):
         self.assertTrue(caught.exception.payload.get("success"))
         self.assertFalse(any("systemctl" in command for command in calls))
 
-    def test_native_systemctl_and_direct_fallback_are_preserved(self):
-        restart = python_function_source("restart_dhcp")
-        control = python_function_source("_action_dhcp_service_control_locked")
-        require_text(
-            restart,
-            "['sudo', 'systemctl', 'restart', svc]",
-            "native restart",
-        )
-        require_text(
-            control,
-            "['sudo', 'systemctl', action, svc]",
-            "native service control",
-        )
-        require_text(
-            restart,
-            "['sudo', 'dhcpd', '-d', '-cf', conf, iface]",
-            "native direct fallback",
-        )
+    def test_stop_waits_for_the_end_of_dhcpd_and_is_recorded(self):
+        """dhcpd ends 20 ms after the signal. "dhcpd did not stop" was the answer every time, and
+        the next start of the container served addresses again."""
+        for looks, answer in ((3, {"success": True, "message": "dhcpd stopped"}), (None, {"error": "dhcpd did not stop"})):
+            with self.subTest(looks=looks):
+                recorded, seen = [], []
+
+                class Response(Exception):
+                    pass
+
+                def answered(payload):
+                    raise Response(payload)
+                function = load_python_function("_action_dhcp_service_control_locked", {
+                    "json": json, "os": os, "POST_DATA": '{"action":"stop"}',
+                    "subprocess": types.SimpleNamespace(run=lambda command, **_: types.SimpleNamespace(returncode=0, stdout="", stderr="")),
+                    "time": types.SimpleNamespace(sleep=lambda seconds: seen.append(seconds)),
+                    "dhcp_is_running": lambda: looks is None or len(seen) < looks,
+                    "persist_docker_dhcp_desired_state": recorded.append,
+                    "result_json": answered, "error_json": lambda message: answered({"error": message}),
+                })
+                with mock.patch.dict(os.environ, {"NFA_DHCP_MODE": "host"}), self.assertRaises(Response) as caught:
+                    function()
+                self.assertEqual(caught.exception.args[0], answer)
+                self.assertEqual(recorded, [False] if looks else [])
+                self.assertLessEqual(sum(seen), 5.01)
+
+    def native(self, action, *, unit="loaded", code=0, stays=True, beside=False, direct=True):
+        """Start, stop or restart on a server with systemd: (answer, commands). `beside`: a dhcpd that an older NFA started itself."""
+        calls = []
+
+        class Response(BaseException):
+            pass
+
+        def answered(payload):
+            raise Response(payload)
+
+        def run(command, **_):
+            calls.append(" ".join(command[1:] if command[0] == "sudo" else command))
+            result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "show" in command:
+                result.stdout = (unit if command[-1] == "isc-dhcp-server" else "not-found") + "\n"
+                result.returncode = 1 if unit is None else 0
+            elif "is-active" in command:
+                result.stdout = "active\n" if stays else "failed\n"
+            elif command[0] == "pgrep":
+                result.returncode = 0 if beside else 1
+            elif action in command:
+                result.returncode, result.stderr = code, "Start request repeated too quickly.\nSee the journal" if code else ""
+            return result
+
+        class Popen:
+            returncode = None
+
+            def __init__(self, command, **_):
+                calls.append("direct: " + " ".join(command))
+                self.returncode = None if direct else 1
+
+            def poll(self):
+                return self.returncode
+        namespace = {
+            "json": json, "os": os, "POST_DATA": json.dumps({"action": action}), "DOCKER_DHCP_GUARD": GUARD_PATH,
+            "subprocess": types.SimpleNamespace(run=run, Popen=Popen, DEVNULL=-3), "time": types.SimpleNamespace(sleep=lambda _: None),
+            "read_isc_dhcp_interface": lambda: "ens3", "open": lambda *_: open(os.devnull, "w"), "dhcp_is_running": lambda: False,
+            "result_json": answered, "error_json": lambda message: answered({"success": False, "error": message}),
+            "persist_docker_dhcp_desired_state": lambda _: None,
+        }
+        for name in ("systemd_has_unit", "control_dhcp_unit", "restart_dhcp", "_action_dhcp_service_control_locked"):
+            load_python_function(name, namespace)
+        with mock.patch.dict(os.environ, {"NFA_DHCP_MODE": "", "DHCP_CONF_FILE": "/etc/dhcp/dhcpd.conf"}), self.assertRaises(Response) as caught:
+            namespace["_action_dhcp_service_control_locked"]()
+        return caught.exception.args[0], calls
+
+    def test_a_start_is_only_reported_when_dhcpd_stays(self):
+        """Port 67 taken: systemd had already answered, and the page said "started & enabled"."""
+        for action, message in (("start", "isc-dhcp-server started & enabled"), ("restart", "isc-dhcp-server restarted")):
+            answer, calls = self.native(action)
+            self.assertEqual(answer, {"success": True, "message": message})
+            self.assertEqual("systemctl enable isc-dhcp-server" in calls, action == "start")
+            for wrong, reason in (({"stays": False}, "ended right after its start"), ({"code": 1}, "Start request repeated too quickly.")):
+                with self.subTest(action=action, wrong=wrong):
+                    answer, calls = self.native(action, **wrong)
+                    self.assertFalse(answer["success"])
+                    self.assertIn(reason, answer["error"])
+                    self.assertIn("see DHCP log", answer["error"])
+                    # A second one beside the unit served on after "stopped & disabled".
+                    self.assertFalse([call for call in calls if "direct" in call or "enable " in call], calls)
+
+    def test_stop_also_ends_the_one_that_an_older_version_started_beside_the_unit(self):
+        for beside in (False, True):
+            answer, calls = self.native("stop", beside=beside)
+            self.assertEqual(answer, {"success": True, "message": "isc-dhcp-server stopped & disabled"})
+            self.assertEqual("pkill -x dhcpd" in calls, beside)
+        self.assertIn("pgrep -f dhcpd -d -cf /etc/dhcp/dhcpd[.]conf ", calls)
+
+    def test_without_a_unit_of_systemd_nfa_starts_dhcpd_itself(self):
+        for unit in (None, "not-found"):
+            with self.subTest(unit=unit):
+                answer, calls = self.native("start", unit=unit)
+                self.assertTrue(answer["success"], answer)
+                self.assertIn("direct: sudo dhcpd -d -cf /etc/dhcp/dhcpd.conf ens3", calls)
+                self.assertFalse([call for call in calls if call.startswith("systemctl start")])
+        self.assertFalse(self.native("start", unit=None, direct=False)[0]["success"])
         require_text(INSTALL, SYSTEM_DHCPD, "native installer sudoers")
 
     def test_docker_sudoers_allows_guard_and_not_raw_dhcpd(self):

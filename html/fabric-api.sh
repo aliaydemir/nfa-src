@@ -2751,16 +2751,17 @@ try:
     _GroupVarsLoader.add_multi_constructor('!', lambda _loader, _suffix, _node: None)
     _group_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
     _group_maps = []
-    _reaches_all = False
+    _reaches_all = _group_side = False
     for _path in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursive=True)
                   + glob.glob(os.path.join(_group_dir, '**', '*.yml'), recursive=True)):
         try:
             with open(_path, 'r') as f:
                 _group_text = f.read()
-            # Only a file that mentions the key can carry a mapping
-            _group_cfg = yaml.load(_group_text, Loader=_GroupVarsLoader) if 'vxlan_int' in _group_text else None
+            # Only a file that mentions the key can carry a mapping, or the side of a pair
+            _group_cfg = yaml.load(_group_text, Loader=_GroupVarsLoader) if 'vxlan_int' in _group_text or 'vrr_ip' in _group_text else None
         except Exception:
             continue  # a file that does not parse is not loaded by Ansible either
+        _group_side = _group_side or isinstance(_group_cfg, dict) and _group_cfg.get('vrr_ip') is not None
         _map = _group_cfg.get('vxlan_int') if isinstance(_group_cfg, dict) else None
         if isinstance(_map, dict):
             _group_maps.append({str(k): v for k, v in _map.items()})
@@ -2801,7 +2802,8 @@ try:
         'vlan_profiles': vlan_profiles_data,
         'vlan_profiles_revision': vlan_profiles_revision,
         'vxlan_int_mapping': vxlan_int_mapping,
-        'vxlan_int_unsure': sorted(vxlan_int_unsure)
+        'vxlan_int_unsure': sorted(vxlan_int_unsure),
+        'group_vrr_ip': _group_side
     }, default=str))
 
 except Exception as e:

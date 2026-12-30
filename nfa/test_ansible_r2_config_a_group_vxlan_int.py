@@ -69,6 +69,11 @@ class GroupMappings(unittest.TestCase):
         self.group("all/vlan_profiles.yaml", "vlan_profiles: {}\n")
         self.assertEqual(self.reported(), ({}, []))
 
+    def test_a_group_file_that_sets_the_side_of_a_pair_is_reported(self):
+        for name, text, reported in (("all/notes.yaml", "# vrr_ip: even\nntp: []\n", False), ("rack_a/main.yml", "vrr_ip: odd\n", True)):
+            self.group(name, text)
+            self.assertIs(get_device(self.ansible_dir, "tor-a1")["group_vrr_ip"], reported)
+
     def test_a_group_mapping_makes_the_vrfs_it_differs_on_unsure(self):
         # the mapping of rack_a replaces the one of all for its hosts: RED is
         # 3000 there, BLUE has no VLAN there, GREEN has none elsewhere

@@ -76,13 +76,14 @@ function open(evpnMh) {
 }
 
 const SYSMAC = '44:38:39:ff:0a:00';
+const LISTED = ['50000 (Primary)', '40000 (Secondary)', '10000 (odd switch of a pair)'];
 const texts = p => p.df().options.map(o => o.textContent);
 
 test('Edit shows "Not set" for an evpn_mh without df_preference and an untouched save posts none', async () => {
     const p = open({ sysmac: SYSMAC });
     p.run('openEvpnMhModal(true)');
     assert.equal(p.df().value, '');
-    assert.deepEqual(texts(p), ['50000 (Primary)', '40000 (Secondary)', 'Not set (switch default)']);
+    assert.deepEqual(texts(p), [...LISTED, 'Not set (switch default)']);
     await p.save();
     assert.deepEqual(p.posts, [{ action: 'save-evpn-mh', body: { device: 'leaf-07', evpn_mh: { sysmac: SYSMAC } } }]);
     assert.match(p.element('output-modal-content').innerHTML, /DF Preference: <strong>not set<\/strong>/);
@@ -108,22 +109,39 @@ test('"Not set" is offered once and only while the stored evpn_mh has no df_pref
     const p = open({ sysmac: SYSMAC });
     p.run('openEvpnMhModal(true)');
     p.run('openEvpnMhModal(true)');
-    assert.deepEqual(texts(p), ['50000 (Primary)', '40000 (Secondary)', 'Not set (switch default)']);
+    assert.deepEqual(texts(p), [...LISTED, 'Not set (switch default)']);
 
     // a device that stores a value: its value, no "Not set"
-    p.setConfig({ evpn_mh: { sysmac: SYSMAC, df_preference: 10000 } });
+    p.setConfig({ evpn_mh: { sysmac: SYSMAC, df_preference: 20000 } });
     p.run('openEvpnMhModal(true)');
-    assert.deepEqual(texts(p), ['50000 (Primary)', '40000 (Secondary)', '10000 (current value)']);
-    assert.equal(p.df().value, '10000');
+    assert.deepEqual(texts(p), [...LISTED, '20000 (current value)']);
+    assert.equal(p.df().value, '20000');
     await p.save();
-    assert.deepEqual(p.posts[0].body.evpn_mh, { sysmac: SYSMAC, df_preference: 10000 });
+    assert.deepEqual(p.posts[0].body.evpn_mh, { sysmac: SYSMAC, df_preference: 20000 });
 
     // Create: the fixed list with its default
     p.setConfig({ evpn_mh: { sysmac: SYSMAC } });
     p.run('openEvpnMhModal(true)');
     p.run('openEvpnMhModal(false)');
-    assert.deepEqual(texts(p), ['50000 (Primary)', '40000 (Secondary)']);
+    assert.deepEqual(texts(p), LISTED);
     assert.equal(p.df().value, '50000');
     await p.save();
     assert.deepEqual(p.posts[1].body.evpn_mh, { sysmac: '44:38:39:ff:XX:XX', df_preference: 50000 });
+});
+
+test('a device without vrr_ip is told which value gives it a side of the pair', () => {
+    const p = open(undefined);
+    const side = value => { p.df().value = value; p.run('showDfSide()'); return p.element('evpn-mh-df-side').textContent; };
+    p.run('openEvpnMhModal(false)');
+    assert.match(p.element('evpn-mh-df-side').textContent, /40000 the even one, 10000 the odd one\. With any other value Generate fails/);
+    assert.match(side('40000'), /with 40000 it takes the even IP/);
+    assert.match(side('10000'), /with 10000 it takes the odd IP/);
+    for (const config of [{ vrr_ip: 'even' }, { mlag: { priority: 2000 } }]) {
+        p.setConfig(config);
+        assert.equal(side('50000'), '');
+    }
+    // A group file may set it for this device
+    p.setConfig({});
+    p.run('currentGroupVrrIp = true');
+    assert.equal(side('40000'), '');
 });

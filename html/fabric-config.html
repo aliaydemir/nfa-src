@@ -1136,6 +1136,7 @@
         let currentHostVarsFile = null;  // Name of the host_vars file get-device read for selectedDevice (<host>.yaml or <host>.yml)
         let currentVxlanIntMapping = {};  // VRF -> VXLAN interface VLAN mapping
         let currentVxlanIntUnsure = [];  // VRFs whose VLAN depends on which group-level vxlan_int mapping applies to the device
+        let currentGroupVrrIp = false;  // Whether a group file sets vrr_ip, for this device or others
         let ansibleDir = '';
         let vlanProfiles = {};  // Global VLAN profiles
         let vlanProfilesRevision = null;  // sha256 of vlan_profiles.yaml as get-device read it
@@ -1435,6 +1436,7 @@
                     currentDeviceRevision = typeof data.revision === 'string' ? data.revision : '';
                     currentVxlanIntMapping = data.vxlan_int_mapping || {};  // Save for DHCP relay
                     currentVxlanIntUnsure = Array.isArray(data.vxlan_int_unsure) ? data.vxlan_int_unsure : [];
+                    currentGroupVrrIp = !!data.group_vrr_ip;
                     renderDeviceDashboard(data);
                     return true;
                 } else {
@@ -6156,8 +6158,21 @@
                 document.getElementById('evpn-mh-sysmac').value = '44:38:39:ff:XX:XX';
                 selectStoredValue(dfSelect, '50000');
             }
+            showDfSide();
             
             modal.classList.add('visible');
+        }
+        
+        // Without vrr_ip and mlag.priority the preference decides which IP of a pair the
+        // device takes (resolveSviPairSide), and most values decide nothing.
+        function showDfSide() {
+            const c = currentDeviceConfig || {};
+            const other = currentGroupVrrIp || (c.vrr_ip !== undefined && c.vrr_ip !== null) || (c.mlag && c.mlag.priority !== undefined && c.mlag.priority !== null);
+            const value = document.getElementById('evpn-mh-df-preference').value;
+            const side = { 40000: 'even', 10000: 'odd' }[value];
+            document.getElementById('evpn-mh-df-side').textContent = other ? '' : side
+                ? `This device has no vrr_ip: with ${value} it takes the ${side} IP of a VLAN.`
+                : 'This device has no vrr_ip, so this value decides which IP of a VLAN it takes: 40000 the even one, 10000 the odd one. With any other value Generate fails for a VLAN with an even and an odd IP.';
         }
         
         function closeEvpnMhModal() {
@@ -7084,11 +7099,13 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     </div>
                     <div class="form-group">
                         <label>DF Preference</label>
-                        <select id="evpn-mh-df-preference" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
+                        <select id="evpn-mh-df-preference" onchange="showDfSide()" style="width: 100%; padding: 10px 12px; background: #1e1e1e; border: 1px solid #404040; border-radius: 4px; color: #fff; font-size: 14px;">
                             <option value="50000">50000 (Primary)</option>
                             <option value="40000">40000 (Secondary)</option>
+                            <option value="10000">10000 (odd switch of a pair)</option>
                         </select>
                         <div class="form-hint">Higher value = preferred DF (Designated Forwarder)</div>
+                        <div class="form-hint" id="evpn-mh-df-side" style="color: #ffb74d;"></div>
                     </div>
                 </div>
                 <div class="vlan-modal-footer">

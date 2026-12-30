@@ -251,8 +251,9 @@ class GetDeviceListsFabricPorts(Inventory):
         # revision and vlan_profiles_revision are the file revisions Fabric
         # Config posts back with a save (test_ansible_staleness_*.py);
         # host_vars_file is the file its Git Reset resets; vxlan_int_unsure
-        # lists the VRFs the group-level vxlan_int mappings differ on
-        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'host_vars_file',
+        # lists the VRFs the group-level vxlan_int mappings differ on;
+        # group_vrr_ip says whether a group file sets the side of a pair
+        self.assertEqual(sorted(result), ['config', 'device_info', 'fabric_ports', 'group_vrr_ip', 'host_vars_file',
                                           'host_vars_warning', 'port_profiles', 'revision', 'success',
                                           'vlan_profiles', 'vlan_profiles_revision', 'vlan_to_vrf',
                                           'vxlan_int_mapping', 'vxlan_int_unsure'])

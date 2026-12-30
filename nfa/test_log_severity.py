@@ -81,7 +81,7 @@ class SyslogPriorityFieldTests(unittest.TestCase):
 
     def test_a_debug_line_of_nvued_is_no_finding_by_the_words_in_it(self):
         # What `nv config diff` leaves, the nightly Fabric Scan runs it on every switch
-        head = "Dec 28 03:33:39 leaf-01 nvued[3441]:"
+        journal, own_file = "Dec 28 03:33:39 leaf-01 nvued[3441]:", "2026-12-28T03:33:39.856752+00:00 leaf-01 nvued:"
         for level, text, severity in (
             ("  DEBUG", "JobsThread nos.funits.cue_switchd_v1.lifecycle lifecycle.py:120 "
                         "{'configured': True, 'state': 'disabled', 'timeout': 600}", "info"),
@@ -94,8 +94,9 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             ("   INFO", "JobsThread cue_config_v1.apply_config Applying 99: apply_fail", "info"),
             ("   INFO", "JobsThread cue_config_v1.apply_config commit failed", "error"),
         ):
-            with self.subTest(level=level, text=text):
-                self.assertEqual(self.analyzer.categorize_log_line(f"{head} {level}: {text}", "NVUE_CONFIG_LOGS"), severity)
+            for head in (journal, own_file):
+                with self.subTest(level=level, text=text, head=head):
+                    self.assertEqual(self.analyzer.categorize_log_line(f"{head} {level}: {text}", "NVUE_CONFIG_LOGS"), severity)
         # Another program that says "debug" is still read by its words
         self.assertEqual(self.analyzer.categorize_log_line("ptmd[7]: DEBUG: neighbor timeout on swp1"), "warning")
 

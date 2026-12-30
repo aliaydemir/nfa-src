@@ -292,8 +292,9 @@ class LogAnalyzer:
         # nvued writes its own level, and a DEBUG line prints whole settings:
         # "{'state': 'disabled', 'timeout': 600}". The `nv config diff` of the
         # nightly Config Scan was a warning on every switch by that word. What
-        # it warns about ("Failed to get leakage sensors") is no error.
-        nvued = re.search(r'\bnvued\[\d+\]:\s+(debug|warning|error):', line_lower)
+        # it warns about ("Failed to get leakage sensors") is no error. Its own
+        # file, which is read while it is stopped, has no process number.
+        nvued = re.search(r'\bnvued(?:\[\d+\])?:\s+(debug|warning|error):', line_lower)
         if nvued:
             return self._own_level('info' if nvued.group(1) == 'debug' else nvued.group(1), line_lower, section)
 

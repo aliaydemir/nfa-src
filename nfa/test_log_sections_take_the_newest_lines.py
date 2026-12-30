@@ -267,6 +267,16 @@ class NewestLinesTests(unittest.TestCase):
                 lines, _asked = collect(self, [], stopped={"switchd": [f"{before} leaf01 switchd[1]: a.c:1 CRIT of long ago"] + [f"{now} leaf01 {text}" for text in said]})
                 self.assertEqual([line.split("leaf01 ")[1] for line in section(lines, "SWITCHD_LOGS") if "switchd[" in line], [said[0], said[2]])
 
+    def test_what_the_collection_leaves_in_the_file_of_a_stopped_nvued(self):
+        # The file has no process number: "nvued:   ERROR:". A virtual switch has no VPD, and every collection asks for it.
+        now = (datetime.now() - timedelta(hours=3)).strftime("%Y-%m-%dT05:00:00.123456+00:00")
+        failed = f"{now} leaf01 nvued:   ERROR: Thread-3 cue_acl_v1 commit failed: invalid rule"
+        vpd = f"{now} leaf01 nvued:   ERROR: Thread-9 cue_platform_v1.native native.py:2493 Failed to read VPD data"
+        for virt, expected in (("kvm", [failed]), ("none", [vpd] * 30)):
+            with self.subTest(virt=virt):
+                lines, _asked = collect(self, [], virt=virt, stopped={"nvued": [failed] + [vpd] * 40})
+                self.assertEqual([line for line in section(lines, "NVUE_CONFIG_LOGS") if "leaf01" in line], expected)
+
     def test_what_clagd_says_about_the_other_switch_is_kept(self):
         # Its messages are in small letters, and no bond has to be named "bond"
         kept = ["Peer link is down; checking if the peer switch is alive.", "The peer switch is no longer active",

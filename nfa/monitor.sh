@@ -4604,7 +4604,7 @@ EOF
         _nfa_log_own=""
         case "$(systemd-detect-virt 2>/dev/null)" in
             ""|none) ;;
-            *) _nfa_log_own="nvued[[][0-9]+[]]: .*Failed to read VPD data" ;;
+            *) _nfa_log_own="nvued([[][0-9]+[]])?: .*Failed to read VPD data" ;;
         esac
         # A line that comes again and again fills a section as well. On 60
         # switches a proxy that had run out of connections wrote two lines
@@ -4784,7 +4784,7 @@ EOF
             _source_status=$?
             if [ "$_source_status" -eq 0 ]; then
                 _nfa_log_status NVUE OK
-                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | tail -30 | grep -E "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" || echo "No recent NVUE config issues"
+                printf "%s\n" "$_source_output" | grep -E "$_nfa_log_today" | grep -Ev "${_nfa_log_own:-^$}" | tail -30 | grep -E "(ERROR|WARN|FAIL|EXCEPT|config|commit|rollback)" || echo "No recent NVUE config issues"
             else
                 _nfa_log_status NVUE ERROR
             fi

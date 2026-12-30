@@ -11993,7 +11993,8 @@ PYTHON
             eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
         fi
         _device=$(python3 -c 'import os, urllib.parse as u; print(u.parse_qs(os.environ.get("QUERY_STRING", "")[:4096]).get("device", [""])[0])')
-        if [[ ! "$_device" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$ ]]; then
+        _name='^[A-Za-z0-9][A-Za-z0-9_.()-]{0,252}$'
+        if [[ ! "$_device" =~ $_name ]]; then
             echo '{"success": false, "error": "Invalid device name format"}'
         else
             python3 "$NFA_DIR/device_reports.py" "${WEB_ROOT:-/var/www/html}" "$NFA_DIR" "$_device" ||

@@ -438,8 +438,9 @@ access via web UI: `http://<server>/search.html`
 
 access via web UI: `http://<server>/device.html`
 
-Above the tabs stand the **findings** of the switch, as on the topology maps: what the
-reports of the last scan say about it, each with a link to its report.
+Above the tabs stand the **findings** of the switch: what the reports of the last scan
+say about it, each with a link to its report. The topology maps show them as well,
+without those of Fabric Check, Duplicates and PFC/ECN.
 
 ### tabs
 | Tab | Description |

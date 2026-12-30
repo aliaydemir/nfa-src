@@ -15,7 +15,7 @@ from pathlib import Path
 import lldp_report
 
 EXPORTS = {"bgp": "bgp", "hardware": "hardware", "flap": "flap", "ber": "ber", "optical": "optical", "mh": "evpn-mh",
-           "drift": "config-drift", "routes": "routes"}
+           "drift": "config-drift", "routes": "routes", "fabric": "fabric-check", "pfc": "pfc-ecn"}
 
 
 def _load(path):
@@ -42,6 +42,13 @@ def reports(results, device):
     if summary is not None:
         found["mlag"] = {"generated_at": summary.get("generated_at"),
                          "mlag_open": [pair for pair in summary.get("mlag_open") or () if wanted in map(str.lower, pair["switches"])]}
+    duplicate, loops = _load(results / "export/duplicate.json"), _load(results / "summary/duplicate-summary.json")
+    if duplicate is not None:
+        found["duplicate"] = {
+            "generated_at": duplicate.get("generated_at"),
+            "rows": [row for row in duplicate.get("rows") or () if row.get("finding_type") == "ip"
+                     and wanted in str(row.get("hosts") or "").lower().split()],
+            "open_loops": [loop for loop in (loops or {}).get("open_loops") or () if wanted in map(str.lower, loop["switches"])]}
     logs = _load(results / "log_summary.json")
     if logs is not None:
         found["logs"] = {**{key: logs[key] for key in ("generated_epoch", "generated_at", "timestamp") if key in logs},

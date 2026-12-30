@@ -49,6 +49,17 @@ class ReportTests(unittest.TestCase):
                                                for number, a, b in ((1, "leaf-01", "leaf-02"), (2, "leaf-02", "leaf-01"), (3, "leaf-03", "leaf-04"))]})
         write("summary/evpn-mh-summary.json", {"mlag_open": [{"switches": ["leaf-01", "leaf-02"], "severity": "critical", "cause": "peer is not alive"},
                                                              {"switches": ["leaf-03", "leaf-04"], "severity": "warning", "cause": "x"}]})
+        write("export/fabric-check.json", {"rows": [{"check": check, "severity": severity, "device_a": "Leaf-01", "port_a": port, "device_b": "spine-01", "port_b": "swp1"}
+                                                    for check, severity, port in (("mtu-mismatch", "critical", "swp31"), ("mtu-mismatch", "critical", "swp32"),
+                                                                                  ("config-mtu-mismatch", "warning", "swp7"))]})
+        write("export/duplicate.json", {"rows": [
+            {"finding_type": "ip", "severity": severity, "address": address, "hosts": hosts} for severity, address, hosts in (
+                ("CRITICAL", "10.1.1.7", "leaf-01 leaf-02"), ("WARNING", "10.1.1.8", "leaf-01"), ("CRITICAL", "10.1.1.9", "leaf-011"), ("OK", "10.1.1.10", "leaf-01"), ("CRITICAL", "x", None))]
+            + [{"finding_type": "mac", "severity": "CRITICAL", "address": "02:00:00:00:00:01", "hosts": "leaf-01"}]})
+        write("summary/duplicate-summary.json", {"open_loops": [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30},
+                                                                {"switches": ["leaf-03", "leaf-04"], "vlans": ["VLAN 200"], "macs": 30}]})
+        write("export/pfc-ecn.json", {"rows": [{"device": device, "interface": f"swp{port}", "loss_delta": lost} for device, port, lost in (
+            ("leaf-01", 5, 1_200_000), ("leaf-01", 6, 0), ("leaf-01", 7, None), ("leaf-01", 8, 34), ("leaf-02", 5, 9))]})
         (self.results / "log_summary.json").write_text(json.dumps({"timestamp": "2026-12-30T10:00:00+00:00", "messages": ["much"],
                                                                    "device_counts": {"leaf-01": {"critical": 2}, "leaf-02": {"critical": 9}}}))
         self.cables("Fail spine-03 swp1 None None DOWN")
@@ -64,7 +75,10 @@ class ReportTests(unittest.TestCase):
     def test_only_the_rows_of_the_switch(self):
         answer = self.ask("leaf-01")
         reports = answer["reports"]
-        self.assertEqual(sorted(reports), ["bgp", "hardware", "logs", "mh", "mlag"])
+        self.assertEqual(sorted(reports), ["bgp", "duplicate", "fabric", "hardware", "logs", "mh", "mlag", "pfc"])
+        self.assertEqual(([row["address"] for row in reports["duplicate"]["rows"]], [loop["vlans"] for loop in reports["duplicate"]["open_loops"]]),
+                         (["10.1.1.7", "10.1.1.8", "10.1.1.10"], [["VLAN 100"]]))
+        self.assertEqual({row["device"] for row in reports["pfc"]["rows"]}, {"leaf-01"})
         self.assertEqual({row["device"] for name in ("bgp", "hardware") for row in reports[name]["rows"]}, {"leaf-01"})
         self.assertEqual(reports["bgp"]["extra"], {"evpn": {"isolated_vnis": [{"device": "leaf-01", "vnis": [100102], "others": []}]}})
         self.assertEqual([row["esi"] for row in reports["mh"]["rows"]], [1, 2])
@@ -91,7 +105,9 @@ class ReportTests(unittest.TestCase):
                                capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(found), ["crit", [
             ["crit", "2 links with a wiring problem"], ["crit", "BGP: 1 critical of 1 session"], ["crit", "VNI 100102 reaches no other switch"],
-            ["crit", "Hardware health critical: frr is not running"], ["crit", "MLAG with leaf-02: peer is not alive"], ["warn", "2 critical log messages"]]])
+            ["crit", "Hardware health critical: frr is not running"], ["crit", "MLAG with leaf-02: peer is not alive"],
+            ["crit", "MTU mismatch on swp31, swp32"], ["warn", "Running MTU is not the configured one on swp7"], ["crit", "Duplicate IP 10.1.1.7"],
+            ["crit", "Possible loop in VLAN 100 with leaf-02"], ["crit", "1,200,034 packets discarded on swp5, swp8"], ["warn", "2 critical log messages"]]])
 
     def test_the_action_takes_a_name_and_nothing_else(self):
         api = (ROOT / "html/fabric-api.sh").read_text(encoding="utf-8")
@@ -100,6 +116,7 @@ class ReportTests(unittest.TestCase):
         ask = lambda query: json.loads(subprocess.run(["bash", "-c", body], capture_output=True, text=True, env={
             **os.environ, "QUERY_STRING": query, "WEB_ROOT": str(self.root / "web"), "NFA_DIR": str(ROOT / "nfa")}).stdout)
         self.assertTrue(ask("action=get-device-reports&device=leaf-01")["success"])
+        self.assertTrue(ask("action=get-device-reports&device=leaf-01%28R5%29")["success"])
         for name in ("", "..%2Fx", "a%20b", "-x", "a%3Bid"):
             self.assertEqual(ask("device=" + name), {"success": False, "error": "Invalid device name format"})
 

@@ -39,7 +39,13 @@
         drift: '/monitor-results/config-drift-analysis.html',
         logs: '/monitor-results/log-analysis.html',
         wiring: '/lldp.html',
+        fabric: '/monitor-results/fabric-check-analysis.html',
+        duplicate: '/monitor-results/duplicate-analysis.html',
+        pfc: '/monitor-results/pfc-ecn-analysis.html',
     };
+    const LINK_CHECKS = { 'mtu-mismatch': 'MTU mismatch', 'speed-mismatch': 'Speed mismatch', 'fec-mismatch': 'FEC mismatch',
+                          'autoneg-mismatch': 'Autonegotiation mismatch', 'config-mtu-mismatch': 'Running MTU is not the configured one' };
+    const few = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
     const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
     const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };
     // A device reports these when it has nothing to say (a virtual switch).
@@ -201,6 +207,28 @@
             routes.ecmp = Math.max(routes.ecmp, Number(row.max_ecmp_width) || 0);
         });
 
+        // These three come with the Details page of a switch; the maps do not read them
+        rowsOf(src.fabric).forEach((row) => {
+            ['a', 'b'].forEach((side) => {
+                const device = mark(row['device_' + side], 'fabric');
+                if (device) (device.links || (device.links = [])).push({ check: text(row.check), port: text(row['port_' + side]), level: levelOf(row.severity) || 'warn' });
+            });
+        });
+        rowsOf(src.duplicate).forEach((row) => {
+            text(row.hosts).split(/\s+/).forEach((name) => {
+                const device = levelOf(row.severity) && mark(name, 'duplicate');
+                if (device) (device.twice || (device.twice = [])).push({ address: text(row.address), level: levelOf(row.severity) });
+            });
+        });
+        ((src.duplicate && src.duplicate.open_loops) || []).forEach((loop) => (loop.switches || []).forEach((name) => {
+            const device = mark(name, 'duplicate');
+            if (device) (device.loops || (device.loops = [])).push({ vlans: loop.vlans || [], others: loop.switches.filter((other) => other !== name) });
+        }));
+        rowsOf(src.pfc).forEach((row) => {
+            const device = mark(row.device, 'pfc'), lost = Number(row.loss_delta) || 0;
+            if (device && lost > 0) (device.discards || (device.discards = [])).push({ port: text(row.interface), lost });
+        });
+
         const logCounts = src.logs && src.logs.device_counts;
         if (logCounts && typeof logCounts === 'object') {
             Object.keys(logCounts).forEach((name) => {
@@ -237,7 +265,7 @@
         });
 
         const generated = {};
-        ['bgp', 'hardware', 'flap', 'ber', 'optical', 'mh', 'mlag', 'drift', 'routes', 'logs'].forEach((domain) => {
+        ['bgp', 'hardware', 'flap', 'ber', 'optical', 'mh', 'mlag', 'drift', 'routes', 'logs', 'fabric', 'duplicate', 'pfc'].forEach((domain) => {
             const stamp = epochOf(src[domain]);
             if (stamp) generated[domain] = stamp;
         });
@@ -317,6 +345,26 @@
         if (found && found.lost) {
             const lost = found.lost;
             add('crit', 'routes', lost[0] + (lost.length > 1 ? ', and ' + count(lost.length - 1, 'VRF') + ' more' : ''));
+        }
+        if (found && found.links) {
+            Object.keys(LINK_CHECKS).forEach((check) => {
+                const links = found.links.filter((link) => link.check === check);
+                if (links.length) {
+                    add(links.some((link) => link.level === 'crit') ? 'crit' : 'warn', 'fabric',
+                        LINK_CHECKS[check] + ' on ' + few(links.map((link) => link.port)));
+                }
+            });
+        }
+        if (found && found.twice) {
+            const active = found.twice.filter((address) => address.level === 'crit'), listed = active.length ? active : found.twice;
+            add(active.length ? 'crit' : 'warn', 'duplicate', (active.length ? 'Duplicate IP ' : 'Duplicate IP, quiet now: ') + few(listed.map((address) => address.address)));
+        }
+        ((found && found.loops) || []).forEach((loop) => {
+            add('crit', 'duplicate', 'Possible loop in ' + few(loop.vlans) + ' with ' + few(loop.others));
+        });
+        if (found && found.discards) {
+            const lost = found.discards.reduce((sum, port) => sum + port.lost, 0);
+            add('crit', 'pfc', (lost === 1 ? '1 packet' : lost.toLocaleString('en-US') + ' packets') + ' discarded on ' + few(found.discards.map((port) => port.port)));
         }
         if (found && found.logs && found.logs.critical) {
             // Log lines are history, not state: they flag the device, not fail it.

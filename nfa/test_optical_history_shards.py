@@ -480,7 +480,7 @@ class OpticalShardConsumerContractTests(unittest.TestCase):
                       optical_extract)
         shard_helper = source.split("def _stream_history_shards(", 1)[1]
         shard_helper = shard_helper.split("\ndef ", 1)[0]
-        self.assertIn("_load_history_shard(shard, callback)", shard_helper)
+        self.assertIn("_load_history_shard(shard, callback, start)", shard_helper)
 
     def test_ai_correlate_merges_shards(self):
         source = self._read("html/ai_correlate.py")

@@ -112,6 +112,10 @@ _JSON_WS_BYTES_RE = re.compile(br"[ \t\r\n]*")
 _JSON_STRING_SPECIAL_RE = re.compile(br'["\\\x00-\x1f]')
 _JSON_COMPOSITE_SPECIAL_RE = re.compile(br'["\\{}\[\]\x00-\x1f]')
 _JSON_HEX = frozenset(b"0123456789abcdefABCDEF")
+# How the analyzers write a sample
+_SAMPLE_HEAD = b'{"timestamp":'
+_LEADING_NUMBER_RE = re.compile(br"[0-9]+(?:\.[0-9]+)?(?=[,}])")
+_SAMPLE_TIME_RE = re.compile(br'\{"timestamp":([0-9]+(?:\.[0-9]+)?)[,}]')
 # Every digit as 0, the rest of a number as it is, a space for everything else
 _NUMBERS_ONLY = bytes(48 if byte in b"0123456789." else 101 if byte in b"eE" else 43 if byte == 43 else 32
                       for byte in range(256))
@@ -899,10 +903,43 @@ def _stream_history(
     return "loaded", state
 
 
+def _recent_part(raw: bytes, start: float) -> bytes:
+    """The text of a shard with, of every series, the samples from ``start``
+    on and the one before them.
+
+    A question about the last hour looks at seven samples of 145, and decoding
+    all of them was four fifths of its time. The analyzers write the time first
+    in every sample. A series stays whole when one of the samples to be left
+    out is written in another way or is not older than those that stay.
+    """
+    pieces, done, head = [], 0, raw.find(b"[" + _SAMPLE_HEAD)
+    while head >= 0:
+        following = raw.find(b"[" + _SAMPLE_HEAD, head + 1)
+        end = len(raw) if following < 0 else following
+        # Behind the last series stand the current records of the ports
+        other = raw.find(b":" + _SAMPLE_HEAD, head, end)
+        at = end = end if other < 0 else other
+        first, stamp = head + 1, None
+        while at > first:
+            at = raw.rfind(_SAMPLE_HEAD, first, at)
+            stamp = _LEADING_NUMBER_RE.match(raw, at + len(_SAMPLE_HEAD))
+            if stamp is None or float(stamp[0]) < start:
+                break
+        if at > first and stamp is not None:
+            older = _SAMPLE_TIME_RE.findall(raw, first, at)
+            # Of one form and length, so their text is in the order of time
+            if len(older) == raw.count(_SAMPLE_HEAD, first, at) and max(older) <= stamp[0]:
+                pieces.append(raw[done:first])
+                done = at
+        head = following
+    return b"".join([*pieces, raw[done:]])
+
+
 def _load_history_shard(
-    path: Path, callback: Callable[[str, Sequence[Any], int], None]
+    path: Path, callback: Callable[[str, Sequence[Any], int], None], start: Optional[float] = None
 ) -> Tuple[str, _HistoryStreamState]:
-    """The history of one switch, decoded at once.
+    """The history of one switch, decoded at once; with ``start`` only what a
+    look at the time since then needs.
 
     The stream above looks at every quotation mark in Python: the shards of 55
     switches with 16 ports took it 36 seconds, and an answer has 20. It stays
@@ -920,7 +957,12 @@ def _load_history_shard(
             after = os.fstat(stream.fileno())
         if len(raw) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise _JsonStreamError("history source changed while being read")
-        root = _strict_json_loads(raw)
+        try:
+            root = _strict_json_loads(raw if start is None else _recent_part(raw, start))
+        except ValueError:
+            if start is None:
+                raise
+            root = _strict_json_loads(raw)
         if not isinstance(root, dict) or not isinstance(root.get("history"), dict):
             raise _JsonStreamError("required history field is missing")
         for key, series in root["history"].items():
@@ -973,6 +1015,7 @@ def _stream_history_shards(
     path: Path,
     callback: Callable[[str, Sequence[Any], int], None],
     deadline: Optional[float] = None,
+    start: Optional[float] = None,
 ) -> Tuple[str, _HistoryStreamState, int, Optional[Tuple[int, int]]]:
     """Merge every per-device shard under ``path`` into one source view.
 
@@ -1000,7 +1043,7 @@ def _stream_history_shards(
             budget_stop = (processed, shard_total)
             break
         processed += 1
-        shard_status, shard_state = _load_history_shard(shard, callback)
+        shard_status, shard_state = _load_history_shard(shard, callback, start)
         if shard_status not in {"loaded", "partial"}:
             failed += 1
             if failed == 1:
@@ -1531,7 +1574,7 @@ def _extract_optical(path: Path, start: float, now: float, max_age: int, deadlin
     budget_stop = None
     if path.is_dir():
         load_status, stream_state, failed_shards, budget_stop = _stream_history_shards(
-            path, consume_series, deadline
+            path, consume_series, deadline, start if now - start < 24 * 3600 else None
         )
     else:
         load_status, stream_state = _stream_history(
@@ -1944,7 +1987,7 @@ def _extract_congestion(path: Path, start: float, now: float, max_age: int, dead
     budget_stop = None
     if path.is_dir():
         load_status, stream_state, failed_shards, budget_stop = _stream_history_shards(
-            path, consume_series, deadline
+            path, consume_series, deadline, start if now - start < 24 * 3600 else None
         )
     else:
         load_status, stream_state = _stream_history(

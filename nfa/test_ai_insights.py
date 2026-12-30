@@ -753,6 +753,44 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertIn("no retained flap events", flap["detail"])
         self.assertIn("No retained baseline", flap["detail"])
 
+    def test_a_question_about_the_last_hour_does_not_read_the_day(self):
+        """Of 145 samples it needs seven, and the one before them."""
+        def day(kind, port):
+            for n in range(144, -1, -1):
+                bad = (n + port) % 7 == 0
+                yield {"timestamp": NOW - 600 * n - 0.5, **(
+                    {"sample_status": "analyzed", "signal": "loss" if bad else "quiet", "loss_delta": int(bad)} if kind == "pfc_ecn"
+                    else {"health": "critical" if bad else "good", "rx_power_dbm": -3.0})}
+
+        def told(kind, window, text):
+            folder = self.monitor / {"pfc_ecn": "pfc-ecn-history", "optical": "optical-history"}[kind]
+            folder.mkdir(exist_ok=True)
+            (folder / "leaf01.json").write_text(text)
+            timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window=window, now=NOW, max_events=500)
+            coverage = next(row for row in timeline["coverage"] if row["source"] == kind)
+            return [event for event in timeline["events"] if event["source"] == kind], coverage["status"], coverage["samples"]
+        for kind in ("pfc_ecn", "optical"):
+            whole = {"history": {f"leaf01:swp{port}": list(day(kind, port)) for port in range(1, 4)},
+                     "current": {"leaf01:swp1": {"timestamp": NOW, "health": "good"}}}
+            shuffled, as_text, one_new = json.loads(json.dumps(whole)), json.loads(json.dumps(whole)), json.loads(json.dumps(whole))
+            shuffled["history"]["leaf01:swp1"].insert(0, shuffled["history"]["leaf01:swp1"].pop(142))
+            as_text["history"]["leaf01:swp2"][5]["timestamp"] = "2027-01-15T07:30:00Z"
+            del one_new["history"]["leaf01:swp3"][:-2]
+            compact = {"separators": (",", ":")}
+            for name, text, read in (
+                    ("as written", json.dumps(whole, **compact), {"1h": 21, "6h": 111, "24h": 435}),
+                    ("one out of order", json.dumps(shuffled, **compact), {"1h": 159, "6h": 219, "24h": 435}),
+                    ("one written in another way", json.dumps(as_text, **compact), {"1h": 159, "6h": 219, "24h": 435}),
+                    ("a new port", json.dumps(one_new, **compact), {"1h": 16, "6h": 76, "24h": 292}),
+                    ("with spaces", json.dumps(whole), {"1h": 435, "6h": 435, "24h": 435})):
+                for window, samples in read.items():
+                    with self.subTest(kind=kind, history=name, window=window):
+                        events, status, count = told(kind, window, text)
+                        with mock.patch.object(ai_insights, "_recent_part", lambda raw, start: raw):
+                            self.assertEqual((events, status), told(kind, window, text)[:2])
+                        self.assertEqual(count, samples)
+                        self.assertTrue(events)
+
     def test_history_pruned_at_its_retention_limit_covers_the_window(self):
         # A 24 h history sampled every 10 minutes always starts a little
         # inside a 24 h window; that is not a gap.

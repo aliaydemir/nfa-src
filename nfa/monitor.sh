@@ -2146,6 +2146,18 @@ EOF
     mv -f "$html_temp" "$html_file"
 }
 
+# The overview of a switch comes from the switch, ready with its tags, and it
+# has names in it that others chose: a BGP neighbor sends its own host name.
+# Only the tags that the collection below writes stay tags, the rest is text.
+keep_own_tags() {
+    LC_ALL=C sed -E '
+        s/</\x01/g; s/>/\x02/g
+        s@\x01(/?(h1|h3|font|pre|span))\x02@<\1>@g
+        s@\x01(font color="#[0-9a-f]{6}"|pre style="font-family:monospace;"|span style="color:[a-z]+;")\x02@<\1>@g
+        s/\x01/\&lt;/g; s/\x02/\&gt;/g
+    ' -- "$1"
+}
+
 split_collection_bundle() {
     local raw_file=$1 stage_dir=$2 carrier_output=$3 optical_output=$4
     python3 "$SCRIPT_DIR/collection_bundle.py" "$raw_file" \
@@ -4962,7 +4974,7 @@ EOF
 
     if ! split_collection_bundle "$raw_file" "$bundle_stage" \
             "$carrier_body" "$optical_body" ||
-       ! cat "$bundle_stage/html.body" >> "$html_temp"; then
+       ! keep_own_tags "$bundle_stage/html.body" >> "$html_temp"; then
         COLLECTION_FAILURE_KIND=invalid
         echo "Could not stage the complete collection bundle for ${hostname}" >&2
         rm -rf "$bundle_stage"

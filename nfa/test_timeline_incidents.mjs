@@ -21,16 +21,16 @@ function element() {
 }
 
 async function load() {
-    const elements = {};
+    const elements = {}, listeners = {};
     const one = key => (elements[key] ??= element());
     const context = vm.createContext({
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {},
                     visibilityState: 'visible' },
-        window: {}, console, setInterval() {}, fetch: async () => ({ ok: false }),
+        window: { addEventListener(name, listener) { (listeners[name] ??= []).push(listener); } }, console, setInterval() {}, fetch: async () => ({ ok: false }),
     });
     vm.runInContext(script, context);
     await new Promise(resolve => setTimeout(resolve, 20));   // the first load found no sidecar
-    return { context, body: one('#tlt tbody'), button: one('groupToggle') };
+    return { context, body: one('#tlt tbody'), button: one('groupToggle'), listeners };
 }
 
 const T = 1_800_000_000;
@@ -161,4 +161,62 @@ test('a bar of the activity chart has the colour of its worst event', async () =
     const bars = context.document.getElementById('activitySvg').innerHTML.matchAll(/fill="(#\w+)"/g);
     // green, orange and red as the badges of the events; #333 is a time without any
     assert.deepEqual(Array.from(bars, bar => bar[1]).filter(colour => colour !== '#333'), ['#76b900', '#ff9800', '#f44336']);
+});
+
+test('the CSV has the events of a group, and a filter looks at events', async () => {
+    const { context } = await load();
+    const classes = (...names) => ({ contains: name => names.includes(name) });
+    const row = (text, ...names) => ({ style: {}, classList: classes(...names), querySelector: () => null, cells: [{ innerText: text }] });
+    const group = row('3 devices', 'incident'), hidden = row('4 devices', 'incident', 'tf-hidden');
+    const table = context.document.getElementById('tlt');
+    table.tHead = { rows: [{ cells: [{ innerText: 'Device' }] }] };
+    table.tBodies = [{ rows: [row('leaf-9'), group, hidden, row('leaf-8', 'tf-hidden')], querySelector: () => null }];
+    const toggled = [], body = table.tBodies[0], children = ['leaf-1', 'leaf-2', 'leaf-3'].map(name => row(name, 'incident-child'));
+    context.toggleIncident = item => {
+        toggled.push(item);
+        if (toggled.length === 1) body.rows.splice(2, 0, ...children); else body.rows.splice(2, 3);
+    };
+    let csv, applied = 0;
+    Object.assign(context, { nfaCSV(text) { csv = text; }, URL: { createObjectURL: () => '' } });
+    context.window.NFAP2P = { apply() { applied += 1; } };
+    Object.assign(context.document, { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } });
+    context.downloadCSV();
+    assert.equal(csv, '"Device"\n"leaf-9"\n"leaf-1"\n"leaf-2"\n"leaf-3"');
+    assert.deepEqual(toggled, [group, group]);
+    assert.deepEqual([body.rows.length, applied], [4, 1]);
+    // More rows than the page shows: the file says that it was cut
+    table.tBodies = [{ rows: [row('leaf-9')], querySelector: () => ({ textContent: 'Showing the newest 2,000 of 2,607 rows' }) }];
+    context.downloadCSV();
+    assert.equal(csv, '"Device"\n"leaf-9"\n"# Showing the newest 2,000 of 2,607 rows"');
+});
+
+test('the filter of a device or an object opens the groups first, with the names the page shows', async () => {
+    const { context, listeners } = await load();
+    let applied = 0;
+    context.window.NFAP2P = { apply() { applied += 1; assert.equal(vm.runInContext('groupIncidents', context), false); } };
+    const click = (title, button = true) => {
+        const head = { textContent: title + ' \u25b2\u25bc' };
+        listeners.click.forEach(listener => listener({ target: { closest: what => (what === 'th' ? head : button ? {} : null) } }));
+        return vm.runInContext('groupIncidents', context);
+    };
+    assert.equal(click('Severity'), true);        // an old critical group stays in the table
+    assert.equal(click('Device', false), true);   // the title, not its filter
+    assert.equal(applied, 0);
+    assert.equal(click('Device'), false);
+    assert.equal(applied, 1);
+    assert.equal(click('Object'), false);         // open already
+    assert.equal(applied, 1);
+});
+
+test('a filter for the names of single events does not hide the groups', async () => {
+    const { context } = await load();
+    const titles = [...page.match(/<table[^>]*id="tlt"[\s\S]*?<\/thead>/)[0].matchAll(/<th>(\w+)<\/th>/g)].map(m => m[1]);
+    const cleared = [];
+    context.window.TableFilter = { clearAll(table, columns) {
+        assert.equal(table, context.document.getElementById('tlt'));
+        cleared.push(Array.from(columns, column => titles[column]));
+    } };
+    context.toggleGrouping();
+    context.toggleGrouping();
+    assert.deepEqual(cleared, Array(2).fill(['Device', 'Object', 'Detail']));
 });

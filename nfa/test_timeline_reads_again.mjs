@@ -24,7 +24,7 @@ async function open(answer) {
     const seen = { checks: 0, answer };
     const context = vm.createContext({
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {}, visibilityState: 'visible' },
-        window: {}, console, setInterval() {}, NFAAuth: { check() { seen.checks++; } }, fetch: async url => seen.answer(url),
+        window: { addEventListener() {} }, console, setInterval() {}, NFAAuth: { check() { seen.checks++; } }, fetch: async url => seen.answer(url),
     });
     vm.runInContext(script, context);
     await new Promise(resolve => setTimeout(resolve, 20));   // the page reads once by itself

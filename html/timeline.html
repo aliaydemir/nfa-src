@@ -499,6 +499,9 @@ function toggleGrouping(){
   var button = document.getElementById('groupToggle');
   button.classList.toggle('active', groupIncidents);
   button.textContent = groupIncidents ? 'Grouped' : 'Ungrouped';
+  // A group has "5 devices" and a text of its own in these columns: a filter for
+  // the names of single events would hide every group, and the other way round.
+  if (window.TableFilter) window.TableFilter.clearAll(document.getElementById('tlt'), [3, 4, 6]);
   render();
 }
 
@@ -523,7 +526,7 @@ function renderTable(events){
     incidentsShown.push(item.incident);
     return incidentRow(item.incident, incidentsShown.length - 1, times);
   }).join('') + (items.length > shown.length
-    ? "<tr><td colspan='7' class='empty'>Showing the newest " + shown.length.toLocaleString() +
+    ? "<tr class='tf-always'><td colspan='7' class='empty'>Showing the newest " + shown.length.toLocaleString() +
       " of " + items.length.toLocaleString() + " rows in this range. Pick a shorter range, " +
       "a device or fewer domains to see the rest.</td></tr>"
     : '');
@@ -609,16 +612,35 @@ function csvEsc(v){ v=(v==null?'':String(v)); return '"'+v.replace(/"/g,'""')+'"
 function downloadCSV(){
   var t = document.getElementById('tlt');
   var out = [Array.prototype.slice.call(t.tHead.rows[0].cells).map(function(c){ return (c.innerText||'').trim(); })];
+  // A group goes into the file as its events: "5 devices, and 1 more" names nobody
+  var closed = Array.prototype.filter.call(t.tBodies[0].rows, function(r){
+    return r.classList.contains('incident') && !r.classList.contains('open') && !r.classList.contains('tf-hidden');
+  });
+  closed.forEach(toggleIncident);
+  if (closed.length && window.NFAP2P) window.NFAP2P.apply();
   Array.prototype.slice.call(t.tBodies[0].rows).forEach(function(r){
-    if(r.style.display==='none' || r.querySelector('.empty') || r.classList.contains('tf-hidden')) return;
+    if(r.style.display==='none' || r.querySelector('.empty') || r.classList.contains('tf-hidden') || r.classList.contains('incident')) return;
     out.push(Array.prototype.slice.call(r.cells).map(function(c){ return (c.innerText||'').trim().replace(/\s+/g,' '); }));
   });
+  closed.forEach(toggleIncident);
+  var cut = t.tBodies[0].querySelector('.tf-always');
+  if (cut) out.push(['# ' + cut.textContent.trim()]);
   var csv = out.map(function(r){ return r.map(csvEsc).join(','); }).join('\n');
   var d=new Date(), pad=function(n){ return (n<10?'0':'')+n; };
   var ts=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'_'+pad(d.getHours())+'-'+pad(d.getMinutes());
   var blob=nfaCSV(csv); var a=document.createElement('a');
   a.href=URL.createObjectURL(blob); a.download='Event_Timeline_'+ts+'.csv'; document.body.appendChild(a); a.click(); a.remove();
 }
+
+// The filter of these columns finds the names of single events, not those in a
+// group. The others stay as they are: a group is one of the newest rows, its
+// events can push an older one out of the table.
+window.addEventListener('click', function(event){
+  var head = groupIncidents && event.target.closest && event.target.closest('#tlt .tf-btn') && event.target.closest('th');
+  if (!head || !/^(Device|Object)/.test(head.textContent.trim())) return;
+  toggleGrouping();
+  if (window.NFAP2P) window.NFAP2P.apply();
+}, true);
 
 document.querySelector('#tlt tbody').addEventListener('click', function(event){
   var row = event.target.closest('tr.incident');

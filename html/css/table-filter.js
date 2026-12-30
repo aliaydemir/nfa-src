@@ -94,8 +94,9 @@
             for (var i = 0; i < trs.length; i++) {
                 var row = trs[i];
                 if (!isDataRow(row, table)) {
-                    // glue: non-data rows follow visibility of the preceding data row
-                    row.classList.toggle('tf-hidden', parentHidden);
+                    // glue: non-data rows follow visibility of the preceding data
+                    // row, but for a note about the whole table
+                    if (!row.classList.contains('tf-always')) row.classList.toggle('tf-hidden', parentHidden);
                     continue;
                 }
                 var hide = false;
@@ -356,9 +357,10 @@
             if (table) { injectButtons(table); applyFilters(table); }
             else scan();
         },
-        clearAll: function (table) {
+        clearAll: function (table, cols) {   // cols: only these columns
             var st = getState(table);
-            st.filters.clear();
+            if (cols) cols.forEach(function (col) { st.filters.delete(col); });
+            else st.filters.clear();
             applyFilters(table);
         },
         isHidden: function (row) { return row.classList.contains('tf-hidden'); }

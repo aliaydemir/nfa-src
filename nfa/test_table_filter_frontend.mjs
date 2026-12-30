@@ -72,6 +72,18 @@ test('legacy tables retain raw labels, natural ordering, blanks, and select-all 
     assert.deepEqual(h.hidden(), [false,false,false,false,false]);
 });
 
+test('the filters of some columns can be cleared alone', () => {
+    const h = harness([{value:'leaf-1'}, {value:'leaf-2'}]);
+    const list = h.open().querySelector('.tf-list');
+    list.boxes[0].checked = false;
+    list.dispatch('change');
+    assert.deepEqual(h.hidden(), [true, false]);
+    h.api.clearAll(h.table, [3, 4]);
+    assert.deepEqual(h.hidden(), [true, false]);
+    h.api.clearAll(h.table, [0]);
+    assert.deepEqual(h.hidden(), [false, false]);
+});
+
 test('select all with a search selects what the search finds', () => {
     // 400 of 500 are found, the list shows the first 300 of them
     const h = harness(Array.from({length:500}, (_, i) => ({value:`leaf-${i + 1}`, label: i < 400 ? `ROW ${i + 1}` : undefined})));

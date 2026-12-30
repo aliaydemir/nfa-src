@@ -264,7 +264,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   (same event, at most two minutes between two of them, ten minutes in all):
   a stalled control plane or a deploy shows up as "BGP session flap, 42
   devices" instead of 80 rows, and a click lists the events. The **Grouped**
-  button switches this off; a device filter lists every event of the device.
+  button switches this off, and so does the filter of the Device or Object
+  column; a device filter lists every event of the device. **Download CSV** has
+  every event of a group.
   **Fabric Deploy runs** are events of the System domain: the deploy playbook
   of the Ansible project leaves `backups/<run>/<host>-result.json`, and a
   result that changed a switch becomes "Config deployed" (one that did not

@@ -946,6 +946,13 @@ test('Base Config goes to every ticked device, also to one that the search hides
     assert.equal(h.element('bcSelectedCount').textContent, '0 selected');
 });
 
+test('an edit in the serial mappings counts while it is typed', () => {
+    const h = harness();
+    h.run("serialMappings = [{serial: 'SN1', hostname: 'leaf'}]");
+    h.context.renderSerialMapping();
+    assert.equal((h.element('serialMappingBody').innerHTML.match(/ oninput="serialMappings\[0\]/g) || []).length, 2);
+});
+
 test('the device list of Base Config is read whenever its tab opens', async () => {
     const h = harness();
     for (const time of [1, 2]) {
@@ -1909,6 +1916,25 @@ test('a DHCP configuration that cannot be read says why', async () => {
     h.context.apiCall = async () => ({success: false, error: 'Could not load DHCP configuration. No such file'});
     await h.context.loadDHCPConfig();
     assert.match(h.element('dhcpPoolList').textContent, /No such file/);
+});
+
+test('a reload asks before it drops any draft of the page, and only then', () => {
+    const drafts = {
+        'the script': h => { h.element('ztpEditor').value += '\n# mine'; },
+        'a serial number': h => h.run("serialMappings.push({serial: 'SN1', hostname: 'leaf-01'})"),
+        'a pool': h => { h.element('dhcpInterface').value = 'eth1'; },
+        'Inventory': h => h.run('bindingsModified = true'),
+    };
+    for (const [name, edit] of Object.entries(drafts)) {
+        const h = harness();
+        assert.equal(h.context.unsavedDrafts(), false, 'an untouched page');
+        h.element('ztpEditor').value = h.element('ztpEditor').ztpSaved = '#!/bin/bash';
+        h.element('dhcpInterface').value = 'eth0';
+        h.run('ztpLoaded = true; serialMappings = [{serial: "A", hostname: "b"}]; savedSerialDraft = JSON.stringify(serialMappings); savedDhcpDraft = dhcpDraft()');
+        assert.equal(h.context.unsavedDrafts(), false, name);
+        edit(h);
+        assert.equal(h.context.unsavedDrafts(), true, name);
+    }
 });
 
 test('no restart is offered while the DHCP server is stopped: it would start it', () => {

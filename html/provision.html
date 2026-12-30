@@ -1626,8 +1626,19 @@ const BASE_CONFIG_FILES = [
 ];
 
 // ===================== UNSAVED CHANGES WARNING =====================
+// Drafts that a reload would drop. Only Inventory asked before.
+let savedSerialDraft = '[]', savedDhcpDraft = null;
+const dhcpDraft = () => JSON.stringify([document.getElementById('dhcpInterface').value,
+    ...dhcpPoolCards().map(card => DHCP_POOL_FIELDS.map(field => dhcpPoolField(card, field)))]);
+
+function unsavedDrafts() {
+    const editor = document.getElementById('ztpEditor');
+    return bindingsModified || (ztpLoaded && editor.value !== editor.ztpSaved) ||
+        JSON.stringify(serialMappings) !== savedSerialDraft || (savedDhcpDraft !== null && dhcpDraft() !== savedDhcpDraft);
+}
+
 window.addEventListener('beforeunload', (e) => {
-    if (bindingsModified) {
+    if (unsavedDrafts()) {
         e.preventDefault();
         e.returnValue = '';
     }
@@ -2734,6 +2745,7 @@ async function loadDHCPConfig() {
         }
 
         renderDHCPPoolCards(pools);
+        savedDhcpDraft = dhcpDraft();
         applyDhcpConfigError();
     } else {
         document.getElementById('dhcpPoolList').textContent = data.error || 'Could not load the DHCP configuration.';
@@ -2777,9 +2789,11 @@ async function saveDHCPConfig() {
         return;
     }
     try {
+        const submitted = dhcpDraft();
         const data = await apiCall('save-dhcp-config', config);
         if (data.success) {
             savedDhcpPools = pools.length ? pools : null;
+            savedDhcpDraft = submitted;
             if (data.revision && _dhcpRevision === config.revision) _dhcpRevision = data.revision;
             // Refresh the saved automatic scope, never the operator's draft.
             // Even an empty scope matters when the new subnet is too large.
@@ -4920,6 +4934,7 @@ function applySerialLoad(request, data) {
     serialRevision = data.revision;
     serialInventoryRevision = '';
     serialMappings = data.mappings;
+    savedSerialDraft = JSON.stringify(serialMappings);
     setSerialControls(true);
     const commented = data.commented_lines || [];
     if (commented.length) {
@@ -4949,8 +4964,8 @@ function renderSerialMapping() {
     tbody.innerHTML = serialMappings.map((m, i) => {
         const hasConfig = configSet.has(m.hostname);
         return `<tr>
-            <td><input type="text" class="form-input" value="${escHtml(m.serial)}" onchange="serialMappings[${i}].serial=this.value;document.getElementById('serialMappingStatus').textContent='Unsaved changes — click Save';document.getElementById('serialMappingStatus').style.color='#ff8c00';" autocomplete="off" style="width:100%;font-family:'Cascadia Code','Consolas',monospace;font-size:12px;" placeholder="Serial number"></td>
-            <td><input type="text" class="form-input" value="${escHtml(m.hostname)}" onchange="serialMappings[${i}].hostname=this.value;document.getElementById('serialMappingStatus').textContent='Unsaved changes — click Save';document.getElementById('serialMappingStatus').style.color='#ff8c00';" autocomplete="off" style="width:100%;font-size:12px;" placeholder="Hostname"></td>
+            <td><input type="text" class="form-input" value="${escHtml(m.serial)}" oninput="serialMappings[${i}].serial=this.value;document.getElementById('serialMappingStatus').textContent='Unsaved changes — click Save';document.getElementById('serialMappingStatus').style.color='#ff8c00';" autocomplete="off" style="width:100%;font-family:'Cascadia Code','Consolas',monospace;font-size:12px;" placeholder="Serial number"></td>
+            <td><input type="text" class="form-input" value="${escHtml(m.hostname)}" oninput="serialMappings[${i}].hostname=this.value;document.getElementById('serialMappingStatus').textContent='Unsaved changes — click Save';document.getElementById('serialMappingStatus').style.color='#ff8c00';" autocomplete="off" style="width:100%;font-size:12px;" placeholder="Hostname"></td>
             <td style="text-align:center;">${hasConfig ? '<span style="color:#76b900;" title="Config available">&#10004;</span>' : '<span style="color:#666;" title="No config file">&#8212;</span>'}</td>
             <td style="text-align:center;"><button class="btn btn-sm" onclick="serialMappings.splice(${i},1);renderSerialMapping();document.getElementById('serialMappingStatus').textContent='Unsaved changes — click Save';document.getElementById('serialMappingStatus').style.color='#ff8c00';" style="color:#ff4444;background:none;border:none;cursor:pointer;font-size:16px;" title="Remove">&times;</button></td>
         </tr>`;
@@ -4985,6 +5000,7 @@ async function saveSerialMapping() {
         if (data.success) {
             serialInventoryRevision = '';
             serialMappings = data.mappings;
+            savedSerialDraft = JSON.stringify(serialMappings);
             serialRevision = data.revision || null;
             renderSerialMapping();
             renderGeneratedConfigsBadges();

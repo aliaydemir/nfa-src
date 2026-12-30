@@ -4526,8 +4526,10 @@ that save on.
 
 Inventory never writes `dhcpd.conf`. A second DNS server, an option or a rule that
 you added there by hand stops a save in the **DHCP Server** tab, not here. Here it
-is a subnet or a range that cannot be read. Every range and every `host` of that
-file counts as taken.
+is a subnet or a range that cannot be read, or a file that `dhcpd.conf` includes and
+the web server may not read. Every range and every `host` of these files counts as
+taken. A switch that has a `host` there already is not saved: dhcpd would go by that
+one, so remove it from `dhcpd.conf` first.
 
 The case of a serial number does not matter, neither in the ZTP mapping nor when
 Base Config, Upgrade or a deployment checks that a switch is the one in Inventory.

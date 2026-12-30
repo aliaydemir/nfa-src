@@ -5126,6 +5126,25 @@ def parse_dhcp_pools(content):
     return pools, ''
 
 
+def _with_dhcp_includes(content, depth=5):
+    """This dhcpd.conf with the files it includes in their places, all but the one NFA writes."""
+    scan, plain = _mask_dhcp_comments(content)
+    for include in reversed(list(re.finditer(r'(?:^|(?<=[;{}]))\s*include\s+"([^"]+)"\s*;', scan, re.M | re.I))):
+        path = plain[slice(*include.span(1))]
+        if path == get_dhcp_hosts_path():
+            continue
+        if not depth:
+            raise ValueError(f'dhcpd.conf includes {path}, more than five files deep.')
+        try:
+            with open(os.path.join('/', path), 'r', encoding='utf-8', errors='replace') as handle:
+                text = handle.read()
+        except OSError as exc:
+            raise ValueError(f'dhcpd.conf includes {path}, which NFA could not read: {exc.strerror}. Ranges and '
+                             'reservations may stand in it, so the web server has to be able to read it.')
+        content = f'{content[:include.start()]}\n{_with_dhcp_includes(text, depth - 1)}\n{content[include.end():]}'
+    return content
+
+
 def read_dhcp_networks(content):
     """The pools of a dhcpd.conf for whoever does not write it.  Returns (pools, error).
 
@@ -5137,41 +5156,57 @@ def read_dhcp_networks(content):
     pools, refused = parse_dhcp_pools(content)
     if not refused:
         return pools, ''
-    scan, plain = _mask_dhcp_comments(content)
+    try:
+        content = _with_dhcp_includes(content)
+    except ValueError as exc:
+        return [], str(exc)
+    written, plain = _mask_dhcp_comments(content)
+    # dhcpd takes its words in any case. Offsets stay as they are.
+    scan, plain = (re.sub('[A-Z]+', lambda word: word[0].lower(), text) for text in (written, plain))
     if scan.count('{') != scan.count('}') or any(
-            path.strip() != f'"{get_dhcp_hosts_path()}"'
-            for path in re.findall(r'(?:^|[;{}])\s*include\s+([^;]+)', scan, re.M | re.I)):
+            path.strip() != f'"{get_dhcp_hosts_path()}"'.lower()
+            for path in re.findall(r'(?:^|[;{}])\s*include\s+([^;]+)', scan, re.M)):
         return [], refused
 
-    def subnets(start, end):
+    def blocks(keyword, start=0, end=len(scan)):
         for block in _iter_dhcp_blocks(scan, start, end):
-            if _dhcp_block_keyword(block[1]) == 'subnet':
+            if _dhcp_block_keyword(block[1]) == keyword:
                 yield block
             else:
-                yield from subnets(*block[2:])
+                yield from blocks(keyword, *block[2:])
 
-    pools, networks, reserved = [], [], {}
-    for span_start, header, body_start, body_end in subnets(0, len(scan)):
+    pools, networks, reserved, own_hosts = [], [], {}, {}
+    for span_start, header, body_start, body_end in blocks('subnet'):
         pool = _read_dhcp_subnet_block(plain, header, body_start, body_end)
         try:
             networks.append(ipaddress.IPv4Network(f'{pool["subnet"]}/{pool["netmask"]}', strict=False))
         except (TypeError, ValueError):
             return [], f'This subnet in dhcpd.conf could not be read: "{" ".join(header.split())}". Fix it by hand first.'
         pool.update(name=_read_dhcp_pool_name_marker(content, span_start, body_start) or f'Pool-{len(pools) + 1}',
-                    ranges=[], reserved=reserved)
+                    ranges=[], reserved=reserved, own_hosts=own_hosts)
         pools.append(pool)
     # One subnet may have several ranges, also inside a "pool" of it or of its shared-network.
     for text in re.findall(r'(?:^|[;{}])\s*range\s+([^;{}]*)', scan, re.M):
         ends = [word for word in text.split() if word != 'dynamic-bootp']
         try:
-            first, last = ipaddress.IPv4Address(ends[0]), ipaddress.IPv4Address(ends[-1])
+            first, last = sorted((ipaddress.IPv4Address(ends[0]), ipaddress.IPv4Address(ends[-1])))
             owner, = [pool for pool, network in zip(pools, networks) if first in network and last in network]
         except (IndexError, ValueError):
             return [], f'This range in dhcpd.conf could not be read: "{" ".join(text.split())}". Fix it by hand first.'
         owner['ranges'].append((first, last))
-    for name, body in DHCP_HOST_PATTERN.findall(scan):
-        for text in re.findall(r'\bfixed-address\s+([^;]*)', body, re.I):
-            reserved.update(dict.fromkeys(re.findall(r'[\d.]+', text), name))
+    for start, _, body_start, body_end in blocks('host'):
+        name = ' '.join(written[start:body_start - 1].split()[1:])
+        body = scan[body_start:body_end]
+        macs = [':'.join(part.zfill(2) for part in mac.split(':'))
+                for mac in re.findall(r'\bhardware\s+ethernet\s+([\da-f:]+)', body)]
+        for word in re.split(r'[\s,]+', ' '.join(re.findall(r'\bfixed-address\s+([^;]*)', body))):
+            try:
+                address = ipaddress.IPv4Address(word)
+            except ValueError:
+                continue  # A name, which dhcpd asks DNS for
+            reserved[str(address)] = name
+            for mac in macs:
+                own_hosts.setdefault(mac, []).append((name, address))
     return pools, ''
 
 
@@ -5241,6 +5276,7 @@ def dhcp_pools_from_parsed(parsed):
             'range_end': range_end,
             'ranges': entry.get('ranges', ()),
             'reserved': entry.get('reserved', {}),
+            'own_hosts': entry.get('own_hosts', {}),
         })
     return pools
 
@@ -5615,6 +5651,7 @@ def validate_bindings_against_pools(bindings, pools):
         return [str(exc)]
     orphans = []
     conflicts = []
+    twice = []
     for binding in bindings:
         if not _binding_is_dhcp_managed(binding):
             continue
@@ -5627,6 +5664,13 @@ def validate_bindings_against_pools(bindings, pools):
             orphans.append((hostname, address))
             continue
         pool = owners[0]
+        # dhcpd offers a MAC the address of the first host that has one in this network.
+        mac = str(binding.get('mac') or '').strip().lower()
+        own = [f'host {name} with {other}' for name, other in pool.get('own_hosts', {}).get(mac, ())
+               if other in pool['network']]
+        if own:
+            twice.append(f'{hostname} ({address}): {", ".join(own)}')
+            continue
         reason = ''
         if address == pool['network'].network_address:
             reason = 'is the network address of'
@@ -5662,6 +5706,13 @@ def validate_bindings_against_pools(bindings, pools):
             + '; '.join(conflicts[:10])
             + (f' and {len(conflicts) - 10} more' if len(conflicts) > 10 else '')
             + '. Change the address or the pool range.'
+        )
+    if twice:
+        errors.append(
+            'dhcpd.conf has a reservation of its own for the MAC of these devices, and dhcpd '
+            'would go by that one: ' + '; '.join(twice[:10])
+            + (f' and {len(twice) - 10} more' if len(twice) > 10 else '')
+            + '. Remove it from dhcpd.conf first.'
         )
     return errors
 

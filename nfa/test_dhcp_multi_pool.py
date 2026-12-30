@@ -220,7 +220,7 @@ API_NAMES = (
     'inventory_revision',
     '_mask_dhcp_comments', '_iter_dhcp_blocks', '_dhcp_block_keyword',
     '_read_dhcp_pool_name_marker', '_read_dhcp_subnet_block', 'is_packaged_dhcp_sample', 'parse_dhcp_pools',
-    'read_dhcp_networks', 'read_dhcp_conf_text', 'read_dhcp_pools_from_live_config',
+    '_with_dhcp_includes', 'read_dhcp_networks', 'read_dhcp_conf_text', 'read_dhcp_pools_from_live_config',
     'dhcp_pools_from_parsed', 'read_live_dhcp_pools',
     'annotate_bindings_with_pool', 'read_isc_dhcp_interface',
     'render_isc_dhcp_defaults', 'interface_ipv4_addresses',
@@ -1218,6 +1218,58 @@ class DhcpConfigSaveTests(ApiFixture):
             self.assertIn(reason, reply['error'])
         self.assertTrue(self.bindings_beside(conf, ('leaf1', '192.168.100.70'), ('leaf2', '192.168.100.81'),
                                              ('leaf3', '10.20.30.6'))['success'])
+
+    def test_dhcpd_reads_these_too(self):
+        """Its words in capitals, a range written backwards, a host with an "if" in it."""
+        dynamic = 'range 192.168.100.210 192.168.100.249;'
+        conf = self.render(self.primary()).replace('authoritative;', 'authoritative; deny unknown-clients;')
+        host = 'host con1 { hardware ethernet aa:bb:cc:dd:ee:77; if known { filename "a"; } fixed-address 192.168.100.5; }\n'
+        for own, ip in ((conf.replace(dynamic, dynamic.replace('range', 'RANGE')), '192.168.100.215'),
+                        (conf.replace(dynamic, 'range 192.168.100.249 192.168.100.210;'), '192.168.100.215'),
+                        (conf.replace('subnet ', 'SUBNET ').replace(' netmask ', ' NETMASK ').replace('option routers', 'OPTION ROUTERS'),
+                         '192.168.100.1'),
+                        (conf + host, '192.168.100.5'), (conf + 'group { ' + host.upper() + '}\n', '192.168.100.5')):
+            with self.subTest(conf=own):
+                self.assertNotEqual(own, conf)
+                reply = self.bindings_beside(own, ('leaf1', ip))
+                self.assertFalse(reply['success'], reply)
+                self.assertIn(f'leaf1 ({ip})', reply['error'])
+                self.assertTrue(self.bindings_beside(own, ('leaf1', '192.168.100.11'))['success'])
+
+    def test_files_that_dhcpd_conf_includes_are_read(self):
+        """One include, of a key or of options, and no switch could be added or deleted any more."""
+        conf = self.render(self.primary())
+        site, more = self.conf_dir / 'site.conf', self.conf_dir / 'more.conf'
+        own = conf.replace('authoritative;', f'authoritative; # include "/none";\ninclude "{site}";')
+        site.write_text('option time-offset 3600; # the clock')
+        self.assertTrue(self.bindings_beside(own, ('leaf1', '192.168.100.11'))['success'])
+        site.write_text(f'INCLUDE "{more}";\nhost con1 {{ hardware ethernet aa:bb:cc:dd:ee:77; fixed-address 192.168.100.5; }}')
+        more.write_text('shared-network b { subnet 10.20.30.0 netmask 255.255.255.0 { range 10.20.30.50 10.20.30.59; } }')
+        for ip, reason in (('192.168.100.5', 'con1'), ('10.20.30.55', 'range'), ('10.9.9.9', 'outside')):
+            self.assertIn(reason, self.bindings_beside(own, ('leaf1', ip))['error'])
+        self.assertTrue(self.bindings_beside(own, ('leaf1', '10.20.30.60'))['success'])
+        # What cannot be read may hold a range, and nothing that stands in it is shown.
+        for text, said in ((None, f'includes {more}, which NFA could not read: No such file or directory'),
+                           (f'include "{site}";', 'five files deep'), ('option x "secret"; }', 'include')):
+            more.unlink(missing_ok=True) if text is None else more.write_text(text)
+            reply = self.bindings_beside(own, ('leaf1', '192.168.100.11'))
+            self.assertFalse(reply['success'])
+            self.assertIn(said, reply['error'])
+            self.assertNotIn('secret', reply['error'])
+        self.assertIn('include', self.api['parse_dhcp_pools'](own)[1])
+
+    def test_a_switch_with_a_host_of_its_own_in_dhcpd_conf(self):
+        """Inventory said "saved", and dhcpd went on offering the address of the other host."""
+        conf = self.render(self.primary(), self.relayed())
+        for own, new in (('192.168.100.99', '192.168.100.11'), ('192.168.100.11', '192.168.100.11')):
+            reply = self.bindings_beside(conf + f'host old {{ hardware ethernet 0:11:22:33:44:1; fixed-address {own}; }}\n', ('leaf1', new))
+            self.assertFalse(reply['success'], reply)
+            self.assertIn(f'leaf1 ({new}): host old with {own}. Remove it from dhcpd.conf first.', reply['error'])
+            self.assertNotIn('Change the address', reply['error'])
+        # An address in another network, and a host that only sets an option, leave this one alone.
+        for own in ('fixed-address 10.20.30.99;', 'filename "x";', 'fixed-address con1.example.com;'):
+            self.assertTrue(self.bindings_beside(conf + 'host old { hardware ethernet 00:11:22:33:44:01; ' + own + ' }\n',
+                                                 ('leaf1', '192.168.100.11'))['success'], own)
 
     def test_subnets_that_share_a_wire_are_all_read(self):
         inner = self.render(self.primary(), self.relayed()).split('subnet ', 1)

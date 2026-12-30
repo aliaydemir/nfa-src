@@ -662,7 +662,7 @@ correlations, and the checks performed by the agent.
 - Analysis findings carry **NEW** / **ONGOING** / **RESOLVED** badges (plus worsened/reopened) tracked across runs; a device missing from the current collection is never marked resolved. The analysis is given the findings it tracks, each with an id: an issue the model reports again under its id goes on as **ONGOING** however the model words it this time, as long as it is about the same device and category. A finding without an id is known by the words of its description, as before.
 - Known-benign findings can be acknowledged with `suppress: <device|*|@role> [CATEGORY] <regex> [ttl=7d] [because ...]` and removed with `unsuppress: <id or fragment>`. Suppressions expire on TTL and auto-reopen when the finding's severity worsens past the acknowledged level.
 - Recent fabric changes (24h git log of the Ansible directory plus running-config drift) are correlated into analysis and change-related chat questions.
-- The analysis is told by name what is wrong now: on **Hardware**, a switch that does not answer, MLAG pairs, EVPN Multihoming segments, duplicate addresses and optics (15 of each kind, the critical ones first). Reboots, restarted services and hardware problems that began or ended are events of the timeline.
+- The analysis is told by name what is wrong now: on **Hardware**, a switch that does not answer, MLAG pairs, EVPN Multihoming segments, **Fabric Check**, duplicate addresses, optics, PFC/ECN discards and switches whose PFC/ECN counters could not be read (15 of each kind, the critical ones first), cables, lost BGP neighbors and ports with link errors. Reboots, restarted services and hardware problems that began or ended are events of the timeline.
 - The timeline covers its whole window for BGP and link errors. Their histories hold eight and two hours at one scan in ten minutes; what is older comes from the events of the **Timeline** page.
 - What a healthy fabric does all day is in the timeline only while there is room for every event: ECN marks and pause frames without a discard, optical or BER health between excellent and good. It is no reason for a new report.
 - Optical events in the timeline: a change of a port's optical health is reported. A link-margin drop of 3 dB or more is reported between two consecutive samples that grade the same Rx lanes, an Rx-power drop when they also name the same worst lane. When the graded lanes change (a breakout plan change, an upgrade that assigns lanes differently) the comparison starts again and the change alone creates no event. Two samples that do not both list their lanes (history written by an earlier version) are compared unless they name different worst lanes.
@@ -3075,21 +3075,28 @@ What the reports say differently after the first scan, on a network that has not
 What reports and messages say differently on a network that has not changed:
 
 - **Optical**: a Warning or Critical grade ends when the reading that gave it is
-  0.5 dB, 3 °C or 3 % of the bias current inside its limit. A module at a limit
-  passed it both ways all day, each time with a message. A module that is just
-  inside its limit during the update can send one more "Recovered" and "Warning".
-- **BER**: a port whose bit error rate could not be read in one scan keeps the
-  last reading for that scan.
+  0.5 dB, 3 °C, 0.03 V or 3 % of the bias current inside its limit. A module at a
+  limit passed it both ways all day, each time with a message. A module that is
+  just inside its limit during the update can send one more "Recovered" and
+  "Warning".
+- **BER**: a port with a Warning or Critical bit error rate keeps that grade, with
+  the time of its reading, in a scan that could not read it, for up to a day. It
+  was **Not Graded** in between.
 - **Predictive**: a bit error rate that climbs for hours counts also when NFA
-  scans every ten minutes, from two hours after the update on. The history held
-  too short a time for it.
+  scans every ten minutes, from about three hours after the update on. The
+  history held too short a time for it. **Raw Status** of a port with ECN marks
+  and pause frames is a warning, as on the PFC/ECN page, and no longer critical.
+- **Tracepath**: a path is **Inferred** and no longer **Partial** when the only
+  reason was a port without a neighbor somewhere in the fabric.
 - **Ask-AI**: the hourly report is told by name which switch, cable, neighbor or
   module is in trouble. In a fabric with much RoCE traffic it hears of real
   events again: ECN marks and pause frames had filled its timeline. It is
-  written anew less often, because an event that is a day old is no change.
+  written anew less often, because an event that is a day old is no change. On a
+  network where nothing happens the old text can stay for six hours after the
+  update.
 
-Predictive reads the histories of a large fabric with all processors of the
-server. With 570 switches and RoCE traffic that part of a scan took seven
+Predictive reads the histories of a large fabric with up to eight processors of
+the server. With 570 switches and RoCE traffic that part of a scan took seven
 minutes, with four processors it takes three.
 
 ## [06] dependency management

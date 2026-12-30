@@ -4266,9 +4266,10 @@ operator review. Use **Base Config** for a deliberate new deployment.
 
 ### Post-Provision Automation
 
-Before any mutation, the scheduler verifies the responding device identity
-against the Inventory record. The three optional actions have independent,
-verified completion state:
+The three optional actions run in a scan that somebody starts with **Scan**, never
+in a scheduled one. Before any mutation, NFA verifies the responding device
+identity against the Inventory record. Each action has its own verified completion
+state:
 
 | Action | Verified state on the switch |
 |---|---|
@@ -4628,11 +4629,11 @@ New switch powers on
       - Ping OK → reachable
       - SSH key auth OK → Provisioned
       - Verify serial/MAC/IP identity against Inventory
-      - Run each enabled, incomplete post-provision action:
+      - Started with Scan: run each enabled, incomplete post-provision action:
           - Deploy and verify Base Config manifest
           - Disable and verify ZTP state
           - Set and verify hostname target
-  → Device fully configured, zero manual intervention
+  → Device fully configured
 ```
 
 ## [15] Ansible Integration

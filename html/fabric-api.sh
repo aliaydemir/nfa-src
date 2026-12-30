@@ -314,40 +314,78 @@ def _yaml_commented(_node):
         return _out
     return _node
 
+# (parent, key) of the empty mappings that _yaml_set has given lines to: these
+# go behind the first entry, or they would stand between the key and the entry
+_yaml_waiting = []
+
+def _yaml_lead(_parent, _pkey, _lead):
+    # Puts lines between the key _pkey and the first entry of its collection
+    if not _lead:
+        return
+    try:
+        from ruamel.yaml.error import CommentMark
+        from ruamel.yaml.tokens import CommentToken
+        _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
+        _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
+    except Exception:
+        pass
+
 def _yaml_set(_map, _key, _value):
     # _map[_key] = _value. A new key goes in front of the lines that follow
     # the mapping. A stored list is rewritten in place: entries that stay
-    # keep their comments and the lines after the list stay after it.
+    # keep their comments and the lines after the list stay after it. The
+    # lines in front of an entry introduce it. Those of one that goes stand
+    # in front of the next one that stays, as when a key goes (_yaml_del).
     _rest = ""
     try:
         _own = _yaml_own_keys(_map)
         if _key not in _own:
             if _own:
                 _rest = _yaml_tail_take(_map, _own[-1])
+            else:
+                _rest = "".join(_yaml_tail_take(_p, _k) for _p, _k in _yaml_waiting if _p.get(_k) is _map)
         else:
             _seq = _map[_key]
             _rest = _yaml_tail_take(_map, _key)
             if (hasattr(_seq, "ca") and isinstance(_seq, list) and not _yaml_anchored(_seq)
                     and isinstance(_value, list) and _value):
-                _kept = {}
-                for _i, _item in enumerate(_seq):
-                    if _i in _seq.ca.items:
-                        _kept.setdefault(str(_item), _seq.ca.items[_i])
+                _was, _new = [str(_item) for _item in _seq], [str(_item) for _item in _value]
+                _lines = [""] + [_yaml_tail_take(_seq, _i) for _i in range(len(_was) - 1)]
+                _notes = dict(_seq.ca.items)
+                if _was[0] != _new[0] and _notes.get(0) and _notes[0][1]:
+                    # ruamel 0.17 holds the lines above the first entry of a
+                    # list that starts at the column of its key on that entry
+                    _lines[0] = "".join(" " * _t.start_mark.column + _t.value for _t in _notes[0][1])
+                    _notes[0][1] = None
                 _seq.ca.items.clear()
                 while len(_seq):
                     del _seq[len(_seq) - 1]
-                for _i, _item in enumerate(_value):
-                    _seq.append(_item)
-                    if str(_item) in _kept:
-                        _seq.ca.items[_i] = _kept.pop(str(_item))
+                for _item in _value:
+                    _seq.append(_yaml_commented(_item))
+                _front, _open = {}, ""
+                for _i, _item in enumerate(_was):
+                    _open += _lines[_i]
+                    if _item in _new and _new.index(_item) not in _front:
+                        _front[_new.index(_item)] = _open
+                        _open = ""
+                        if _i in _notes:
+                            _seq.ca.items[_new.index(_item)] = _notes[_i]
+                _rest = _open + _rest
+                for _i, _text in _front.items():
+                    if _i:
+                        _yaml_tail_give(_seq, _i - 1, _text)
+                    else:
+                        _yaml_lead(_map, _key, _text)
                 _value = _seq
-        if _rest:
-            _value = _yaml_commented(_value)
+        # Lines may have to stand behind it later as well
+        _value = _yaml_commented(_value)
     except Exception:
         pass
     _map[_key] = _value
     try:
         _yaml_tail_give(_map, _key, _rest)
+        if _rest and hasattr(_map[_key], "ca") and not len(_map[_key]):
+            _yaml_waiting.append((_map, _key))
     except Exception:
         pass
 
@@ -1553,7 +1591,7 @@ def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan, _or_else=", or create 
     for _k in _same:
         _yaml_del(_host_map, _k)
     _yaml_set(_host_map, _vrf_name, _vlan)
-    _host_data["vxlan_int"] = _host_map
+    _yaml_set(_host_data, "vxlan_int", _host_map)
     return None
 
 def _load_group_all(_inventory_base, _yaml, _fname, _key):
@@ -2002,8 +2040,7 @@ def _unpin_l3vni_vlan(_host_data, _group, _vrf_name, _elsewhere=()):
     # goes only when no group mapping names a VRF the device keeps, so that
     # nothing starts to render.
     _left = set(str(_k) for _k in _host_vrfs.keys() if str(_k) != str(_vrf_name))
-    _yaml_keep(_host_data, "vxlan_int", [_k for _k in _host_map if _k not in _gone],
-               _group is not None and not (_left & (set(_group[0]) | set(_group[1]))))
+    _yaml_drop(_host_data, "vxlan_int", _gone, _group is not None and not (_left & (set(_group[0]) | set(_group[1]))))
     return True
 
 def _vlan_templates_in_group_vars(_inventory_base):
@@ -2110,14 +2147,16 @@ def _yaml_drop(_parent, _pkey, _gone, _drop_empty=False):
         except Exception:
             pass
     _yaml_keep(_parent, _pkey, _left, _drop_empty)
-    if _lead:
-        try:
-            from ruamel.yaml.error import CommentMark
-            from ruamel.yaml.tokens import CommentToken
-            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
-            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
-        except Exception:
-            pass
+    _yaml_lead(_parent, _pkey, _lead)
+
+def _yaml_drop_item(_parent, _pkey, _index):
+    # As _yaml_drop, for the entry _index of the list _parent[_pkey]. The key
+    # goes with the last entry.
+    _left = [_e for _i, _e in enumerate(_parent[_pkey]) if _i != _index]
+    if _left:
+        _yaml_set(_parent, _pkey, _left)
+    else:
+        _yaml_del(_parent, _pkey)
 
 def _fabric_port_reasons(_ansible_dir, _device, _host):
     # {port: why} for the ports that carry the fabric itself, by the rule of
@@ -2928,7 +2967,7 @@ new_profile = {
     'vlans': vlans_dict
 }
 
-vlan_profiles[profile_name] = new_profile
+_yaml_set(vlan_profiles, profile_name, new_profile)
 existing['vlan_profiles'] = vlan_profiles
 
 # Created for one device (Fabric Config): a range that device would refuse is
@@ -3193,7 +3232,7 @@ if os.path.exists(host_file):
 
 # Initialize vrfs if not exists
 if 'vrfs' not in host_data:
-    host_data['vrfs'] = {}
+    _yaml_set(host_data, 'vrfs', {})
 
 # Check if VRF already exists
 if vrf_name in host_data['vrfs']:
@@ -3281,7 +3320,7 @@ if bgp_asn or bgp_profile:
     if bgp_profile:
         vrf_entry['bgp']['bgp_profile'] = _nfa_yaml11_ref(yaml, 'bgp_profiles', bgp_profile)
 
-host_data['vrfs'][vrf_name] = vrf_entry
+_yaml_set(host_data['vrfs'], vrf_name, vrf_entry)
 
 # Write back: host_vars plus the staged bgp_profiles.yaml leak entry in one
 # two-phase commit (both dumps must succeed before either file is renamed)
@@ -3493,7 +3532,7 @@ for device in devices:
         # Initialize vrfs if not exists
         _new_vrfs = 'vrfs' not in host_data
         if _new_vrfs:
-            host_data['vrfs'] = {}
+            _yaml_set(host_data, 'vrfs', {})
 
         # Skip devices where this VRF already exists (mirror single-device create_vrf)
         if vrf_name in host_data['vrfs']:
@@ -3859,7 +3898,7 @@ def _assign(device):
 
     # Initialize vrfs if not exists
     if 'vrfs' not in host_data:
-        host_data['vrfs'] = {}
+        _yaml_set(host_data, 'vrfs', {})
 
     _read_definitions()
 
@@ -4219,8 +4258,8 @@ except Exception:
     _group_vxlan_int = None
 _unpin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, [
     _v for _d, _v in _l3vni_vlan_by_device(os.path.join(ansible_dir, 'inventory'), vrf_name).items() if _d != device])
-# _yaml_keep leaves the comment lines that follow the vrfs behind them
-_yaml_keep(host_data, 'vrfs', [_k for _k in host_data['vrfs'] if _k != vrf_name])
+# _yaml_drop leaves the comment lines of the other VRFs in front of them
+_yaml_drop(host_data, 'vrfs', [vrf_name])
 
 # Write back host_vars
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -4389,8 +4428,8 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
             _this = os.path.basename(host_file).rsplit('.', 1)[0]
             _unpin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name,
                               [_v for _d, _v in _l3vni_vlans.items() if _d != _this])
-            # _yaml_keep leaves the comment lines that follow the vrfs behind them
-            _yaml_keep(host_data, 'vrfs', [_k for _k in host_data['vrfs'] if _k != vrf_name])
+            # _yaml_drop leaves the comment lines of the other VRFs in front of them
+            _yaml_drop(host_data, 'vrfs', [vrf_name])
             _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
             _nfa_mode_floor(_tmp_fd, host_file)
             try:
@@ -5798,7 +5837,7 @@ elif sw_port_mode == 'trunk':
     elif trunk_allowed_vlans:
         profile_entry['trunk_allowed_vlan_list'] = trunk_allowed_vlans
 
-config['sw_port_profiles'][profile_name] = profile_entry
+_yaml_set(config['sw_port_profiles'], profile_name, profile_entry)
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
 _nfa_mode_floor(_tmp_fd, port_file)
@@ -5894,7 +5933,7 @@ existing_entry = config['sw_port_profiles'].get(original_name)
 if not hasattr(existing_entry, 'get'):
     existing_entry = {}
 profile_entry = existing_entry
-profile_entry['sw_port_mode'] = sw_port_mode
+_yaml_set(profile_entry, 'sw_port_mode', sw_port_mode)
 
 def _unset(_key):
     # An empty field takes a key away only when the key holds a value. One
@@ -5902,12 +5941,12 @@ def _unset(_key):
     # the field that stays empty is no change, and the key stays as it is
     # written
     if profile_entry.get(_key):
-        profile_entry.pop(_key, None)
+        _yaml_del(profile_entry, _key)
 
 # description: absent/None = leave unchanged, '' = explicit clear
 if description is not None:
     if description:
-        profile_entry['description'] = description
+        _yaml_set(profile_entry, 'description', description)
     else:
         _unset('description')
 
@@ -5917,17 +5956,17 @@ if sw_port_mode == 'access':
         if access_vlan is None:
             print(json.dumps({'success': False, 'error': 'Invalid access VLAN (must be 1-4094)'}))
             sys.exit(0)
-        profile_entry['access_vlan'] = access_vlan
+        _yaml_set(profile_entry, 'access_vlan', access_vlan)
     else:
         _unset('access_vlan')
     # Only what was submitted is written (the modal sends a box only when the
     # user changed it): an unchanged save adds no stp_* key and keeps the rest.
     if stp_bpduguard is not None:
-        profile_entry['stp_bpduguard'] = stp_bpduguard
+        _yaml_set(profile_entry, 'stp_bpduguard', stp_bpduguard)
     if stp_portadminedge is not None:
-        profile_entry['stp_portadminedge'] = stp_portadminedge
+        _yaml_set(profile_entry, 'stp_portadminedge', stp_portadminedge)
     if stp_portautoedgedisable is not None:
-        profile_entry['stp_portautoedgedisable'] = stp_portautoedgedisable
+        _yaml_set(profile_entry, 'stp_portautoedgedisable', stp_portautoedgedisable)
     # Access profiles carry no trunk keys
     for k in ('trunk_untagged', 'trunk_allowed_vlan_all', 'trunk_allowed_vlan_list', 'trunk_allowed_vlan_range'):
         _unset(k)
@@ -5970,7 +6009,7 @@ elif sw_port_mode == 'trunk':
         if native_vlan is None:
             print(json.dumps({'success': False, 'error': 'Invalid native VLAN (must be 1-4094)'}))
             sys.exit(0)
-        profile_entry['trunk_untagged'] = native_vlan
+        _yaml_set(profile_entry, 'trunk_untagged', native_vlan)
     else:
         _unset('trunk_untagged')
     # Otherwise the modal payload is authoritative for trunk membership: only
@@ -6004,27 +6043,26 @@ elif sw_port_mode == 'trunk':
     _old_allowed = profile_entry.get('trunk_allowed_vlan_list')
     # The key is rewritten only when this save changes what it says to the
     # role: a stored value that already reads as off stays as it is written
-    if bool(trunk_allowed_vlan_all) == _all_off:
-        profile_entry.pop('trunk_allowed_vlan_all', None)
+    if bool(trunk_allowed_vlan_all) == _all_off and 'trunk_allowed_vlan_all' in profile_entry:
+        _yaml_del(profile_entry, 'trunk_allowed_vlan_all')
     if _range_kept or _all_kept:
         pass
     elif trunk_allowed_vlan_all:
         _unset('trunk_allowed_vlan_list')
-        profile_entry['trunk_allowed_vlan_all'] = True
+        _yaml_set(profile_entry, 'trunk_allowed_vlan_all', True)
     elif not _allowed:
         _unset('trunk_allowed_vlan_list')
     elif not (isinstance(_old_allowed, list) and list(_old_allowed) == _allowed):
         # An unchanged list keeps its node, and with it the way it is written
-        profile_entry.pop('trunk_allowed_vlan_list', None)
-        profile_entry['trunk_allowed_vlan_list'] = _allowed
+        _yaml_set(profile_entry, 'trunk_allowed_vlan_list', _allowed)
     # Trunk profiles legitimately carry stp_* options, but the modal does not
     # send them in trunk mode: only set what was submitted, preserve the rest.
     if stp_bpduguard is not None:
-        profile_entry['stp_bpduguard'] = stp_bpduguard
+        _yaml_set(profile_entry, 'stp_bpduguard', stp_bpduguard)
     if stp_portadminedge is not None:
-        profile_entry['stp_portadminedge'] = stp_portadminedge
+        _yaml_set(profile_entry, 'stp_portadminedge', stp_portadminedge)
     if stp_portautoedgedisable is not None:
-        profile_entry['stp_portautoedgedisable'] = stp_portautoedgedisable
+        _yaml_set(profile_entry, 'stp_portautoedgedisable', stp_portautoedgedisable)
     # Access-only key does not belong on a trunk profile
     _unset('access_vlan')
 
@@ -6326,7 +6364,7 @@ try:
     }
     
     # Add to vlan_profiles
-    vlan_config['vlan_profiles'][profile_name] = profile_entry
+    _yaml_set(vlan_config['vlan_profiles'], profile_name, profile_entry)
 
     # Created for one device (Fabric Config): a profile that device would
     # refuse is not created, so no profile is left behind that no device uses
@@ -6353,12 +6391,12 @@ try:
     _writes = [(vlan_config, vlan_profiles_file)]
     _port_profile_created = access_profile_name not in port_config['sw_port_profiles']
     if _port_profile_created:
-        port_config['sw_port_profiles'][access_profile_name] = {
+        _yaml_set(port_config['sw_port_profiles'], access_profile_name, {
             'description': description,
             'sw_port_mode': 'access',
             'access_vlan': vlan_id,
             'stp_bpduguard': stp_bpduguard
-        }
+        })
         _writes.append((port_config, port_profiles_file))
 
     # Two-phase commit: both files are staged first, renamed only after both
@@ -8987,10 +9025,8 @@ try:
         with open(host_file, 'r') as f:
             host_data = yaml.load(f) or {}
     
-    # Initialize dhcp_relay if not exists
-    if 'dhcp_relay' not in host_data:
-        host_data['dhcp_relay'] = []
-    
+    _relays = host_data.get('dhcp_relay') or []
+
     # Build relay entry. 'upstream' is always emitted (even empty):
     # dhcp_relay.j2 iterates relay.upstream without an 'is defined' guard,
     # so a missing key breaks the whole device render. giaddr is guarded.
@@ -9008,13 +9044,13 @@ try:
         # to append on a stale/out-of-range index (e.g. after a concurrent
         # delete shifted the list) would create a second entry for a VRF,
         # and dhcp_relay.j2 renders duplicate mapping keys (invalid NVUE YAML)
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(host_data['dhcp_relay']):
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(_relays):
             print(json.dumps({'success': False, 'error': 'DHCP relay entry not found (the list may have changed since the page was loaded); reload and retry'}))
             sys.exit(0)
 
     # NVUE keys DHCP relays by VRF: refuse a save that would leave two
     # entries for the same VRF (duplicate mapping key in the rendered config)
-    for _i, _e in enumerate(host_data['dhcp_relay']):
+    for _i, _e in enumerate(_relays):
         if _i != index and hasattr(_e, 'get') and _e.get('vrf') == vrf:
             print(json.dumps({'success': False, 'error': f'A DHCP relay for VRF {vrf} already exists on this device; edit that entry instead'}))
             sys.exit(0)
@@ -9023,7 +9059,7 @@ try:
         # Update existing in place: only the keys the form models are
         # written, so source_ip, agent and the comments of the entry stay.
         # A shape the form cannot show is refused instead of flattened.
-        _old = host_data['dhcp_relay'][index]
+        _old = _relays[index]
         _why = ''
         if not hasattr(_old, 'get'):
             _why = 'the stored entry is not a mapping'
@@ -9050,8 +9086,8 @@ try:
         elif 'giaddr' in _old:
             _yaml_del(_old, 'giaddr')
     else:
-        # Create new
-        host_data['dhcp_relay'].append(relay_entry)
+        # Create new, in front of the comment lines that introduce what follows
+        _yaml_set(host_data, 'dhcp_relay', list(_relays) + [relay_entry])
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -9077,6 +9113,7 @@ PYTHON
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -9130,12 +9167,9 @@ try:
         print(json.dumps({'success': False, 'error': 'DHCP relay entry not found'}))
         sys.exit(0)
     
-    # Delete the entry
-    del host_data['dhcp_relay'][index]
-    
-    # If empty, remove the key
-    if len(host_data['dhcp_relay']) == 0:
-        del host_data['dhcp_relay']
+    # Delete the entry, and the key with the last one. The comment lines that
+    # follow introduce the next section and stay.
+    _yaml_drop_item(host_data, 'dhcp_relay', index)
     
     # Write back
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_file), suffix='.tmp')
@@ -9232,10 +9266,10 @@ try:
         if df_given:
             current_mh['df_preference'] = df_preference
     else:
-        host_data['evpn_mh'] = {
+        _yaml_set(host_data, 'evpn_mh', {
             'sysmac': evpn_mh.get('sysmac'),
             'df_preference': df_preference
-        }
+        })
     
     # Write back. The generated file is read back first: one that no YAML
     # parser reads is refused and the host file stays as it is.
@@ -9312,7 +9346,7 @@ try:
         sys.exit(0)
 
     # Delete evpn_mh
-    del host_data['evpn_mh']
+    _yaml_del(host_data, 'evpn_mh')
     
     # Write back. The generated file is read back first: one that no YAML
     # parser reads is refused and the host file stays as it is.
@@ -9638,7 +9672,7 @@ try:
             # writes the empty mapping next to the port name and keeps the
             # comment lines behind it.
             if len(_dsubs) > 1:
-                _yaml_del(_dsubs, _dkey)
+                _yaml_drop(iface, 'subinterfaces', [_dkey])
             elif len(iface) > 1:
                 _yaml_del_in(iface, 'subinterfaces', _dkey)
                 del iface['subinterfaces']
@@ -9808,10 +9842,21 @@ try:
     _fabric = _fabric_port_reasons(ansible_dir, device, host_data) if interface_type in ('bond', 'bond-member', 'l2') else {}
     _note = ''
 
+    # The comment lines behind the port or bond introduce the next one. ruamel has
+    # them on its last key: aside while the keys change, also down to none.
+    _section = 'bonds' if interface_type == 'bond' else 'interfaces'
+    _edited = interface_name.rsplit('.', 1)[0] if interface_type == 'subif' else interface_name
+    _behind = ''
+    if hasattr(host_data.get(_section), 'ca') and _edited in host_data[_section]:
+        try:
+            _behind = _yaml_tail_take(host_data[_section], _edited)
+        except Exception:
+            pass
+
     if interface_type == 'bond':
         # Update bond
         if 'bonds' not in host_data:
-            host_data['bonds'] = {}
+            _yaml_set(host_data, 'bonds', {})
         if interface_name not in host_data['bonds']:
             _name_err = _v_new_bond_name_error(interface_name, host_data)
             if _name_err:
@@ -9941,7 +9986,7 @@ try:
     elif interface_type == 'breakout':
         # Physical port with breakout config
         if 'interfaces' not in host_data:
-            host_data['interfaces'] = {}
+            _yaml_set(host_data, 'interfaces', {})
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10019,7 +10064,7 @@ try:
         # Add to target bond
         if target_bond:
             if 'bonds' not in host_data:
-                host_data['bonds'] = {}
+                _yaml_set(host_data, 'bonds', {})
             if target_bond not in host_data['bonds']:
                 _name_err = _v_new_bond_name_error(target_bond, host_data)
                 if _name_err:
@@ -10034,7 +10079,7 @@ try:
         # Update description on interface; a bond slave must not carry its own
         # L2/L3 config, so drop sw_port_profile/ip/vrf from its interface entry.
         if 'interfaces' not in host_data:
-            host_data['interfaces'] = {}
+            _yaml_set(host_data, 'interfaces', {})
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
 
@@ -10056,7 +10101,7 @@ try:
                     _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
-            host_data['interfaces'] = {}
+            _yaml_set(host_data, 'interfaces', {})
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10100,17 +10145,16 @@ try:
             parent_if, sub_id = interface_name.rsplit('.', 1)
             
             if 'interfaces' not in host_data:
-                host_data['interfaces'] = {}
+                _yaml_set(host_data, 'interfaces', {})
             if parent_if not in host_data['interfaces']:
                 _yaml_set(host_data['interfaces'], parent_if, {})
             _parent_port = _port_stanza(host_data['interfaces'], parent_if)
-            # Also for a subinterfaces key that is written without a value
-            if _parent_port.get('subinterfaces') is None:
-                _parent_port['subinterfaces'] = {}
-            
             # YAML keys subinterfaces as int (unquoted) or str; edit whichever
-            # form exists so the update cannot land in a duplicate parallel key
-            _subs = _parent_port['subinterfaces']
+            # form exists so the update cannot land in a duplicate parallel key.
+            # The first one is written with the key below, also for a
+            # subinterfaces key that is written without a value.
+            _first_sub = _parent_port.get('subinterfaces') is None
+            _subs = {} if _first_sub else _parent_port['subinterfaces']
             sub_key = sub_id
             if sub_id not in _subs:
                 try:
@@ -10171,7 +10215,7 @@ try:
                 _check_address(ip, data.get('vrf', ''), subif)
                 subif['ip'] = ip
             elif 'ip' in subif:
-                del subif['ip']
+                _yaml_del(subif, 'ip')
 
             # Update VRF
             vrf = data.get('vrf', '')
@@ -10181,7 +10225,7 @@ try:
                     sys.exit(0)
                 subif['vrf'] = vrf
             elif 'vrf' in subif:
-                del subif['vrf']
+                _yaml_del(subif, 'vrf')
             
             # The description belongs to the sub-interface itself (the role
             # renders subinterfaces[id].description); the parent port keeps
@@ -10194,10 +10238,12 @@ try:
                 elif 'description' in subif:
                     _yaml_del(subif, 'description')
 
-            if _bare_sub:
+            if _first_sub:
+                _yaml_set(_parent_port, 'subinterfaces', {sub_key: subif})
+            elif _bare_sub:
                 _keep_emptied(_subs, sub_key, subif)
             else:
-                _subs[sub_key] = subif
+                _yaml_set(_subs, sub_key, subif)
                 _keep_emptied(_subs, sub_key)
             _keep_emptied(host_data['interfaces'], parent_if, _parent_port)
         else:
@@ -10215,7 +10261,7 @@ try:
                     _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
-            host_data['interfaces'] = {}
+            _yaml_set(host_data, 'interfaces', {})
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10252,6 +10298,9 @@ try:
         # branch (the old default converted the port to L2, stripping ip/vrf)
         print(json.dumps({'success': False, 'error': f'Unknown interface_type: {interface_type}'}))
         sys.exit(0)
+
+    if _behind:
+        _yaml_tail_give(host_data[_section], _edited, _behind)
 
     # Write back. The generated file is read back first: one that no YAML
     # parser reads is refused and the host file stays as it is.
@@ -10463,10 +10512,7 @@ try:
 
     # Create subinterface
     if 'interfaces' not in host_data:
-        host_data['interfaces'] = {}
-    
-    if parent_if not in host_data['interfaces']:
-        host_data['interfaces'][parent_if] = {'description': 'External BGP'}
+        _yaml_set(host_data, 'interfaces', {})
 
     # Add subinterface
     _new_sub = {
@@ -10474,15 +10520,17 @@ try:
         'vlan': int(sub_id),
         'vrf': vrf
     }
-    if host_data['interfaces'][parent_if] is None:
-        # A port written without a value (swp30:). _yaml_set: the lines that
-        # follow the port in the file stay behind its new key
-        _yaml_set(host_data['interfaces'], parent_if, {'subinterfaces': {int(sub_id): _new_sub}})
-    else:
+    # _yaml_set: the comment lines that introduce the next port stay in front of it
+    _port = host_data['interfaces'].get(parent_if)
+    if _port is None:
+        # A port that is not in the file, or one written without a value (swp30:)
+        _yaml_set(host_data['interfaces'], parent_if, dict({} if parent_if in host_data['interfaces'] else {'description': 'External BGP'},
+                                                           subinterfaces={int(sub_id): _new_sub}))
+    elif _port.get('subinterfaces') is None:
         # Also for a subinterfaces key that is written without a value
-        if host_data['interfaces'][parent_if].get('subinterfaces') is None:
-            host_data['interfaces'][parent_if]['subinterfaces'] = {}
-        host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _new_sub
+        _yaml_set(_port, 'subinterfaces', {int(sub_id): _new_sub})
+    else:
+        _yaml_set(_port['subinterfaces'], int(sub_id), _new_sub)
 
     # Save the peer on this device only. peer_group is always written:
     # without it the role attaches the peer to the first static peer group of
@@ -10618,7 +10666,7 @@ try:
                 # _yaml_del / _yaml_del_in / _yaml_keep leave those lines in
                 # the file, behind what is left.
                 if len(subifs) > 1:
-                    _yaml_del(subifs, _sub_key)
+                    _yaml_drop(_port, 'subinterfaces', [_sub_key])
                 elif len(_port) > 1:
                     # The emptied subinterfaces key goes
                     _yaml_del_in(_port, 'subinterfaces', _sub_key)
@@ -10675,7 +10723,7 @@ try:
         # The comment lines that follow the peers stay in the file: behind
         # what is left of the peers, or behind the key in front of a peers
         # key that goes. _yaml_keep is told which, so they are moved once
-        _yaml_keep(_vrf_bgp, 'peers', _left, _drop_key)
+        _yaml_drop(_vrf_bgp, 'peers', [_host_key], _drop_key)
         peer_removed = True
         _host_dirty = True
 
@@ -10725,7 +10773,7 @@ try:
                     _slots = external_pg.ca.items.get('peers')
                     if _slots and len(_slots) > 3 and _slots[3] == []:
                         _slots[3] = None
-                    _yaml_keep(external_pg, 'peers', [_k for _k in peers if _k != remote_peer])
+                    _yaml_drop(external_pg, 'peers', [remote_peer])
                     peers = external_pg['peers']
                     peer_removed = True
                 
@@ -11004,7 +11052,7 @@ try:
                     # in front of the next one.
                     _moved = _old_subs[_old_key]
                     if len(_old_subs) > 1:
-                        _yaml_del(_old_subs, _old_key)
+                        _yaml_drop(_old_pcfg, 'subinterfaces', [_old_key])
                     elif len(_old_pcfg) > 1:
                         _yaml_del_in(_old_pcfg, 'subinterfaces', _old_key)
                         del _old_pcfg['subinterfaces']
@@ -11028,16 +11076,14 @@ try:
 
         # Update subinterface
         if 'interfaces' not in host_data:
-            host_data['interfaces'] = {}
+            _yaml_set(host_data, 'interfaces', {})
 
         if parent_if not in host_data['interfaces']:
-            host_data['interfaces'][parent_if] = {'description': 'External BGP'}
+            _yaml_set(host_data['interfaces'], parent_if, {'description': 'External BGP'})
 
         # A port written without a value (swp30:) gets its mapping with the
         # sub-interface below
         _bare_parent = host_data['interfaces'][parent_if] is None
-        if not _bare_parent and host_data['interfaces'][parent_if].get('subinterfaces') is None:
-            host_data['interfaces'][parent_if]['subinterfaces'] = {}
 
         # Update subinterface config (staged; committed together with the
         # peer update below so an error in the BGP phase - e.g. peer not
@@ -11052,12 +11098,14 @@ try:
             # New, or moved here from the previous port with its other keys
             _sub = _moved if hasattr(_moved, 'get') else {}
             _sub.update({'ip': local_ip_norm, 'vlan': int(sub_id), 'vrf': vrf})
+            # _yaml_set: the lines that follow the port in the file stay
+            # behind its new key
             if _bare_parent:
-                # _yaml_set: the lines that follow the port in the file stay
-                # behind its new key
                 _yaml_set(host_data['interfaces'], parent_if, {'subinterfaces': {int(sub_id): _sub}})
+            elif host_data['interfaces'][parent_if].get('subinterfaces') is None:
+                _yaml_set(host_data['interfaces'][parent_if], 'subinterfaces', {int(sub_id): _sub})
             else:
-                host_data['interfaces'][parent_if]['subinterfaces'][int(sub_id)] = _sub
+                _yaml_set(host_data['interfaces'][parent_if]['subinterfaces'], int(sub_id), _sub)
 
     # 2. Update BGP profile - update peer in External group
     bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')

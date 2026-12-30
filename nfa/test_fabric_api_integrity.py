@@ -54,6 +54,7 @@ def _heredoc_body(marker, opener="python3 << PYTHON\n"):
         "NFA_ATOMIC_WRITE_DEF",
         "NFA_VALIDATORS_DEF",
         "NFA_REF_SCAN_DEF",
+        "NFA_VLAN_CHECK_DEF",
     ):
         body = body.replace("$" + var, _bash_single_quoted_var(var))
     if "$NFA" in body:

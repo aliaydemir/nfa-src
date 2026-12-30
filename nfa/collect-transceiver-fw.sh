@@ -90,9 +90,10 @@ fi
 
 # Models to skip (mlxlink can cause ASIC reset on these platforms).
 # SN2010, SN2100, SN2201, and SN2210 are always skipped.
-# Add more models in /etc/nfa.conf:
+# Add more models in /etc/nfa.conf, as 2410, SN2410 or MSN2410-CB2F:
 #   TRANSCEIVER_FW_SKIP_MODELS="2410"
-TRANSCEIVER_FW_SKIP_MODELS="2010 2100 2201 2210 ${TRANSCEIVER_FW_SKIP_MODELS:-}"
+TRANSCEIVER_FW_SKIP_MODELS="2010 2100 2201 2210 $(printf '%s' "${TRANSCEIVER_FW_SKIP_MODELS:-}" | tr -s ',[:space:]' ' ' |
+    sed -E 's/(^| )[Mm]?[Ss][Nn]([0-9][[:alnum:]]*)[^ ]*/\1\2/g')"
 TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY="${TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY:-skip}"
 case "$TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY" in
     run|skip) ;;

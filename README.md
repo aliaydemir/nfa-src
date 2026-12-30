@@ -3272,7 +3272,8 @@ What reports and messages say differently on a network that has not changed:
   message of its own. An established session that brings no prefixes any more is a
   warning, with the number it brought before.
 - **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
-  port or sensor stands near its limit. Critical values are told as before.
+  port or sensor stands near its limit. What comes and goes is told once, and that it is
+  over when it has stayed away for an hour. Critical values are told as before.
 - **Duplicate**: ten or more MACs of a VLAN that move between the same switches are one
   open issue and one message, a loop. They were red rows on that page only. Where
   duplicates are frozen, the loop stays open while FRR holds its addresses.

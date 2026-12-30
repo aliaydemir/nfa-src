@@ -560,23 +560,6 @@ def _vc_load_ro(_p, _yaml):
         with open(_p, "r") as _cf:
             return _yaml.load(_cf) or {}
 
-def _vc_group_keys(_ansible_dir, _yaml, _keys=("vrfs", "vrr_ip", "mlag", "evpn_mh", "vxlan_int")):
-    # Which of _keys appear at the top level of any group_vars file, with what
-    # they hold there: such a device fact cannot be judged from the host file alone
-    import glob as _cglob
-    import os as _cos
-    _gv_dir = _cos.path.join(_ansible_dir, "inventory", "group_vars")
-    _found = {}
-    for _p in _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yaml"), recursive=True) + _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yml"), recursive=True):
-        try:
-            _cfg = _vc_load_ro(_p, _yaml)
-        except Exception:
-            continue
-        for _k in _keys if hasattr(_cfg, "keys") else ():
-            if _k in _cfg:
-                _found.setdefault(_k, []).append(_cfg[_k])
-    return _found
-
 def _vc_vlan_defs(_profiles, _hosts):
     # Every VLAN definition the role can render: [(where, vlan id, config)]
     _defs = []
@@ -654,10 +637,26 @@ def _vc_address_problem(_single, _vip, _even, _odd):
         _seen.append((_label, _a))
     return None
 
-def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
+def _vc_half_pair(_even, _odd):
+    # Why an even IP without an odd one, or the other way round, is no pair:
+    # the role takes the address of a switch from the two together
+    if bool(_even) == bool(_odd):
+        return None
+    return "The {} IP is missing: each switch of a pair takes one of the two".format("odd" if _even else "even")
+
+def _vc_assign_problems(_device, _host, _names, _profiles, _inherited):
     # Why the profiles in _names cannot join the vlan_templates of _device:
     # the duplicate VLAN id and VRF reference asserts of preflight_asserts.yml
     # and the SVI address selection of svi_ports.j2. Empty list = assignable.
+    # _inherited is the result of _inherited_vars: what the file of the device
+    # does not set comes from its groups. What is not sure is not judged.
+    _unset = (None, "", True)
+    def _set(_k):
+        return _k in _host or _k in _inherited
+    def _var(_k):
+        return _host.get(_k) if _k in _host else _inherited.get(_k, _unset)[0]
+    def _sure(_k):
+        return _k in _host or _inherited.get(_k, _unset)[2]
     if not hasattr(_host, "get"):
         return ["host_vars of {} is not a mapping; NFA cannot assign a VLAN to it".format(_device)]
     _out = []
@@ -680,24 +679,20 @@ def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
             for _vid in _pv.keys():
                 _have.setdefault(str(_vid), "profile " + _pn)
     _known_vrfs = None
-    if "vrfs" in _host or "vrfs" not in _group_keys:
-        _hv = _host.get("vrfs")
+    _hv = _var("vrfs")
+    if _sure("vrfs"):
         _known_vrfs = set(str(_k) for _k in _hv.keys()) if hasattr(_hv, "keys") else set()
         _known_vrfs.update(("default", "mgmt"))
     # The VLANs of the L3VNIs: the role reads one mapping, that of the device or of a group
-    _l3_vlans = {}
-    _has = [str(_k) for _hv in ([_host.get("vrfs")] if "vrfs" in _host else _group_keys.get("vrfs", [])) if hasattr(_hv, "keys") for _k in _hv.keys()]
-    for _map in [_host.get("vxlan_int")] if "vxlan_int" in _host else _group_keys.get("vxlan_int", []):
-        for _vrf, _vid in _map.items() if hasattr(_map, "items") else ():
-            if str(_vrf) in _has:
-                _l3_vlans.setdefault(str(_vid), str(_vrf))
-    _pair_known = not any(_k in _group_keys and _k not in _host for _k in ("vrr_ip", "mlag", "evpn_mh"))
-    _paired = "mlag" in _host or "evpn_mh" in _host
+    _map = _var("vxlan_int") if _sure("vxlan_int") else None
+    _l3_vlans = dict((str(_vid), str(_vrf)) for _vrf, _vid in (_map.items() if hasattr(_map, "items") else ()) if str(_vrf) in (_known_vrfs or ()))
+    _pair_known = all(_sure(_k) for _k in ("vrr_ip", "mlag", "evpn_mh"))
+    _paired = _set("mlag") or _set("evpn_mh")
     _side = None
     _hint = None
-    _vi = _host.get("vrr_ip")
-    _ml = _host.get("mlag")
-    _mh = _host.get("evpn_mh")
+    _vi = _var("vrr_ip")
+    _ml = _var("mlag")
+    _mh = _var("evpn_mh")
     if _vi is not None:
         if _vi in ("even", "odd"):
             _side = _vi
@@ -783,7 +778,9 @@ def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
             with open(_p, "r") as _cf:
                 _host = _yaml.load(_cf) or {}
             break
-    return _vc_assign_problems(str(_device), _host, [_name], _profiles, _vc_group_keys(_ansible_dir, _yaml))'
+    _base = _cos.path.join(_ansible_dir, "inventory")
+    _taken = _inherited_problem(_base, _device, _host, "vlan_templates")
+    return [_taken] if _taken else _vc_assign_problems(str(_device), _host, [_name], _profiles, _inherited_vars(_base, _device))'
 # Shared in-use/rename scan helpers for the profile-mutating heredocs below:
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
@@ -1292,6 +1289,56 @@ def _inventory_host_names(_inventory_base, _candidates):
     _names.discard(None)
     return _names
 
+_NFA_INI = {}
+
+def _inventory_ini(_inventory_base):
+    # The INI inventory, read once for a request: ({host: groups}, [(range of
+    # hosts such as leaf[01:04], group)], {group: groups it is a child of},
+    # {group: ansible_group_priority}). None when it cannot be read for sure:
+    # no such file, a line that is no INI section header, a word that
+    # _inventory_host_name cannot read, a priority that is no whole number.
+    import os as _ros
+    _inv = next((_p for _p in (_ros.path.join(_inventory_base, _n) for _n in ("inventory.ini", "hosts")) if _ros.path.isfile(_p)), None)
+    if _inv in _NFA_INI:
+        return _NFA_INI[_inv]
+    _NFA_INI[_inv] = None
+    if _inv is None:
+        return None
+    _hosts, _ranges, _parents, _priority = {}, [], {}, {}
+    _section, _kind = "ungrouped", ""
+    try:
+        with open(_inv) as _gf:
+            for _ln in _gf:
+                _ln = _ln.strip()
+                if not _ln or _ln[0] in "#;":
+                    continue
+                if _ln[0] == "[":
+                    _sec = _ln[1:-1]
+                    _section, _sep, _kind = _sec.partition(":")
+                    if not _ln.endswith("]") or not _section or len(_section.split()) != 1 or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
+                        return None
+                elif _kind == "children":
+                    _parents.setdefault(_ln.split()[0], set()).add(_section)
+                elif _kind == "vars":
+                    _key, _eq, _value = _ln.partition("=")
+                    if _key.strip() == "ansible_group_priority":
+                        _priority[_section] = int(_value.strip().strip(chr(34) + chr(39)))
+                elif _kind == "":
+                    _word = _ln.split()[0]
+                    _name = _inventory_host_name(_word)
+                    if _name is not None:
+                        _hosts.setdefault(_name, set()).add(_section)
+                    elif "[" in _word and not any(_c in _word for _c in "#" + chr(34) + chr(39) + chr(92)):
+                        # leaf[01:04], with or without a port behind it
+                        _range, _sep, _port = _word.rpartition(":")
+                        _ranges.append((_range if _sep and _port.isdecimal() else _word, _section))
+                    else:
+                        return None
+    except (OSError, ValueError):
+        return None
+    _NFA_INI[_inv] = (_hosts, _ranges, _parents, _priority)
+    return _NFA_INI[_inv]
+
 def _inventory_host_groups(_inventory_base, _host):
     # {group: (depth, priority)} of the groups of the INI inventory _host is
     # in, with the groups they are children of and all. The two are what
@@ -1300,73 +1347,133 @@ def _inventory_host_groups(_inventory_base, _host):
     # ansible_group_priority of the [group:vars] of the inventory, 1 without
     # one (set in a group_vars file it orders nothing). A host is in
     # ungrouped exactly when it is in no group other than all. None when that
-    # cannot be told for sure (no such file, a line that is no INI section
-    # header, a host pattern such as leaf[01:04] or another word
-    # _inventory_host_name cannot read, groups that are children of each
-    # other, a priority that is no whole number): the host then counts as a
-    # member of every group.
-    import os as _ros
-    for _name in ("inventory.ini", "hosts"):
-        _inv = _ros.path.join(_inventory_base, _name)
-        if not _ros.path.isfile(_inv):
-            continue
-        _hosts = {}
-        _parents = {}
-        _priority = {}
-        _section, _kind = "ungrouped", ""
-        try:
-            with open(_inv) as _gf:
-                for _ln in _gf:
-                    _ln = _ln.strip()
-                    if not _ln or _ln[0] in "#;":
-                        continue
-                    if _ln[0] == "[":
-                        _sec = _ln[1:-1]
-                        _section, _sep, _kind = _sec.partition(":")
-                        if not _ln.endswith("]") or not _section or len(_section.split()) != 1 or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
-                            return None
-                    elif _kind == "children":
-                        _parents.setdefault(_ln.split()[0], set()).add(_section)
-                    elif _kind == "vars":
-                        _key, _eq, _value = _ln.partition("=")
-                        if _key.strip() == "ansible_group_priority":
-                            _priority[_section] = int(_value.strip().strip(chr(34) + chr(39)))
-                    elif _kind == "":
-                        _first = _inventory_host_name(_ln.split()[0])
-                        if _first is None:
-                            return None
-                        _hosts.setdefault(_first, set()).add(_section)
-        except (OSError, ValueError):
-            return None
-        _member = set(_hosts.get(str(_host), ()))
-        # Ansible has a host in ungrouped exactly when it is in no group
-        # other than all: one listed under [all] alone is in it, and one
-        # listed before the first section is not once a group lists it too
-        if _member - set(["all", "ungrouped"]):
-            _member.discard("ungrouped")
-        elif _member:
-            _member.add("ungrouped")
-        _todo = list(_member)
-        while _todo:
-            for _up in _parents.get(_todo.pop(), ()):
-                if _up not in _member:
-                    _member.add(_up)
-                    _todo.append(_up)
-        _member.add("all")
-        _depths = {"all": 0}
-        def _depth(_group, _below=()):
-            if _group in _depths:
-                return _depths[_group]
-            if _group in _below:
-                raise ValueError(_group)
-            _ups = [_depth(_up, _below + (_group,)) for _up in _parents.get(_group, ())]
-            _depths[_group] = 1 + max(_ups or [0])
+    # cannot be told for sure (_inventory_ini, or groups that are children of
+    # each other): the host then counts as a member of every group.
+    _ini = _inventory_ini(_inventory_base)
+    if _ini is None:
+        return None
+    _hosts, _ranges, _parents, _priority = _ini
+    _member = set(_hosts.get(str(_host), ()))
+    _member.update(_section for _range, _section in _ranges if _inventory_range_matches(_range, str(_host)))
+    # Ansible has a host in ungrouped exactly when it is in no group
+    # other than all: one listed under [all] alone is in it, and one
+    # listed before the first section is not once a group lists it too
+    if _member - set(["all", "ungrouped"]):
+        _member.discard("ungrouped")
+    elif _member:
+        _member.add("ungrouped")
+    _todo = list(_member)
+    while _todo:
+        for _up in _parents.get(_todo.pop(), ()):
+            if _up not in _member:
+                _member.add(_up)
+                _todo.append(_up)
+    _member.add("all")
+    _depths = {"all": 0}
+    def _depth(_group, _below=()):
+        if _group in _depths:
             return _depths[_group]
-        try:
-            return dict((_group, (_depth(_group), _priority.get(_group, 1))) for _group in _member)
-        except ValueError:
-            return None
-    return None
+        if _group in _below:
+            raise ValueError(_group)
+        _ups = [_depth(_up, _below + (_group,)) for _up in _parents.get(_group, ())]
+        _depths[_group] = 1 + max(_ups or [0])
+        return _depths[_group]
+    try:
+        return dict((_group, (_depth(_group), _priority.get(_group, 1))) for _group in _member)
+    except ValueError:
+        return None
+
+_NFA_GROUP_VARS = {}
+
+def _group_vars_by_group(_inventory_base):
+    # {group: {variable: (value, file)}} of the group_vars files, read once for
+    # a request, as Ansible reads them; one that cannot be read is skipped
+    import os as _ros
+    _dir = _ros.path.join(_inventory_base, "group_vars")
+    if _dir not in _NFA_GROUP_VARS:
+        _all = _NFA_GROUP_VARS[_dir] = {}
+        for _entry in sorted(_ros.listdir(_dir)) if _ros.path.isdir(_dir) else ():
+            _group = _group_var_name(["group_vars", _entry])
+            if _group in _all or _entry.startswith(".") or _entry.endswith("~"):
+                continue
+            _all[_group] = {}
+            for _p in _ansible_entity_files(_dir, _group):
+                try:
+                    _cfg = _load_inventory_yaml(_p)
+                except Exception:
+                    continue
+                for _key in _cfg if hasattr(_cfg, "keys") else ():
+                    _all[_group][str(_key)] = (_cfg[_key], _ros.path.relpath(_p, _inventory_base))
+    return _NFA_GROUP_VARS[_dir]
+
+def _inherited_vars(_inventory_base, _host):
+    # {variable: (value, file, sure)} that a device gets from its groups. Of the
+    # groups that set one Ansible takes the deepest, among equals the one with
+    # the highest ansible_group_priority and then the last by name. What the file
+    # of the device sets goes before it, as a whole. Not sure is a variable of
+    # some group when the groups of the device cannot be told.
+    _member = _inventory_host_groups(_inventory_base, _host)
+    _all = _group_vars_by_group(_inventory_base)
+    _vars = {}
+    for _group in sorted(_all, key=lambda _g: (_g != "all", _g)) if _member is None else sorted(_member, key=lambda _g: (_member[_g], _g)):
+        for _key, (_value, _file) in _all.get(_group, {}).items():
+            _vars[_key] = (_value, _file, _member is not None or _group == "all")
+    return _vars
+
+def _other_devices(_inventory_base, _known):
+    # [(name, variables)] of the devices that have no host_vars/<name>.yaml or
+    # .yml: a folder, a file of another kind, or only the variables of groups
+    import os as _ros
+    _dir = _ros.path.join(_inventory_base, "host_vars")
+    _names = _inventory_host_names(_inventory_base, ()) - set(["localhost"])
+    for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) else ():
+        if not _entry.startswith(".") and not _entry.endswith("~"):
+            _stem, _ext = _ros.path.splitext(_entry)
+            _folder = _ros.path.isdir(_ros.path.join(_dir, _entry))
+            if _folder or _ext in ("", ".json"):
+                _names.add(_entry if _folder else _stem)
+    _out = []
+    for _name in sorted(_names - set(_known)):
+        _vars = {}
+        for _p in _ansible_entity_files(_dir, _name):
+            try:
+                _vars.update(_load_inventory_yaml(_p))
+            except Exception:
+                continue
+        _out.append((_name, _vars))
+    return _out
+
+def _host_var(_inventory_base, _device, _host, _key):
+    # The value of a variable for a device, from its own file or from its groups;
+    # None when that cannot be told
+    if hasattr(_host, "keys") and _key in _host:
+        return _host.get(_key)
+    _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
+    return _value if _sure else None
+
+def _inherited_problem(_inventory_base, _device, _host, _key):
+    # Why _key cannot be added to the file of a device that has it from a group:
+    # it would replace that of the group as a whole. None when there is nothing
+    # to lose. A device whose groups cannot be told may be in each of them.
+    if hasattr(_host, "keys") and _key in _host:
+        return None
+    _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
+    if not _value or not hasattr(_value, "__iter__") or isinstance(_value, str) and "{{" not in _value:
+        return None
+    # What an expression ({{ ... }}) gives is not known here
+    _gone = [] if isinstance(_value, str) else [_v.get("vrf", "one entry") if hasattr(_v, "get") else _v for _v in _value]
+    return ("{} {} its {} from {}. {} in its own file would replace that as a whole{}. "
+            "Add it to {}, or copy {} from there to host_vars/{} first").format(
+        _device, "has" if _sure else "may have", _key, _file, _key,
+        _gone and ", and {} would be gone from the device".format(_ref_summary(_gone, 4, ", ")) or "", _file, _key, _device)
+
+def _new_host_mapping(_inventory_base, _device, _host, _key):
+    # An empty _key in the file of a device; an error where that would hide what
+    # its groups set. Needs NFA_VALIDATORS_DEF.
+    _taken = _inherited_problem(_inventory_base, _device, _host, _key)
+    if _taken:
+        raise ValueError(_taken + ". Nothing was changed")
+    _yaml_set(_host, _key, {})
 
 def _group_var_name(_parts):
     import os as _ros
@@ -1507,18 +1614,22 @@ def _l3vni_vlan_note(_owners, _ids):
     _used = ["VLAN {} (VRF {})".format(_id, _owners[2][str(_id)]) for _id in _ids if str(_id) in _owners[2]]
     return "On other devices the L3VNI of a VRF uses {}; they cannot get this profile".format(_ref_summary(_used, 8, ", ")) if _used else ""
 
-def _vrf_number_error(_owners, _l3vni, _vlan):
-    # Why a new VRF cannot have these numbers, or None
+def _vrf_number_error(_owners, _l3vni, _vlan, _group_vlan=None):
+    # Why a new VRF cannot have these numbers, or None. Without a VLAN it gets
+    # the one that the vxlan_int mapping of the groups has for its name.
+    _from = "" if _vlan is not None else " It comes from vxlan_int in group_vars; enter another one."
+    _vlan = _group_vlan if _vlan is None else _vlan
     if _vlan is not None and str(_vlan) in _owners[0]:
-        return "VLAN {} is a VLAN for servers (profile {}); the L3VNI of a VRF needs a VLAN of its own".format(_vlan, _owners[0][str(_vlan)])
+        return "VLAN {} is a VLAN for servers (profile {}); the L3VNI of a VRF needs a VLAN of its own.{}".format(_vlan, _owners[0][str(_vlan)], _from).rstrip(".")
     if str(_l3vni) in _owners[1]:
         return "VNI {} is the L2VNI of VLAN {}; pick another L3VNI".format(_l3vni, _owners[1][str(_l3vni)])
     return None
 
-def _device_vlan_ids(_inventory_base, _yaml, _host):
-    # The VLANs for servers of a device: those of its VLAN profiles and its own
+def _device_vlan_ids(_inventory_base, _yaml, _host, _device):
+    # The VLANs for servers of a device: those of its VLAN profiles, or of
+    # those of its groups, and its own
     _profiles = _load_group_all(_inventory_base, _yaml, "vlan_profiles.yaml", "vlan_profiles")
-    _names = _host.get("vlan_templates")
+    _names = _host_var(_inventory_base, _device, _host, "vlan_templates")
     _unique = _host.get("vlan_unique")
     _defined = set()
     for _set in [_profiles.get(_t) for _t in _names] if isinstance(_names, list) else []:
@@ -1566,6 +1677,15 @@ def _load_group_vxlan_int(_inventory_base):
             elif _gvlan is not None:
                 _agreed[_name] = _gvlan
     return _agreed, _unsure
+
+def _device_vxlan_int(_inventory_base, _device, _group):
+    # _group, the result of _load_group_vxlan_int, for one device: the mapping
+    # that it gets, where its groups can be told
+    _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(
+        "vxlan_int", (None, "", _inventory_host_groups(_inventory_base, _device) is not None))
+    if _group is None or not _sure:
+        return _group
+    return dict((str(_k), _v) for _k, _v in (_value.items() if hasattr(_value, "items") else ())), set()
 
 def _pin_l3vni_vlan(_host_data, _group, _vrf_name, _vlan, _or_else=", or create the VRF without a VLAN"):
     # The role renders the L3VNI VLAN of a VRF only from the top-level
@@ -2290,12 +2410,12 @@ def _link_peer_problem(_local, _peer, _typed, _groups):
 def _missing_vlan_note(_inventory_base, _yaml, _host, _device, _profile):
     # A port profile names a VLAN, and the bridge of the device has it only when
     # one of the VLAN profiles of the device defines it; VLAN 1 is there without
-    # one. Returns a sentence for the answer, or "". Not judged when the device
-    # takes its VLANs from a group.
+    # one. Returns a sentence for the answer, or "". Not judged when it cannot
+    # be told from which group the device takes its VLANs.
     _vid, _untagged = _port_profile_vlan(_load_group_all(_inventory_base, _yaml, "sw_port_profiles.yaml", "sw_port_profiles"), _profile) if _profile else (None, False)
-    if _vid in (None, 1) or "vlan_templates" not in _host and _vlan_templates_in_group_vars(_inventory_base):
+    if _vid in (None, 1) or "vlan_templates" not in _host and not _inherited_vars(_inventory_base, _device).get("vlan_templates", (None, "", True))[2]:
         return ""
-    if _vid in _device_vlan_ids(_inventory_base, _yaml, _host):
+    if _vid in _device_vlan_ids(_inventory_base, _yaml, _host, _device):
         return ""
     return "{} has no VLAN {}, which port profile {} needs{}. Assign that VLAN to {} as well.".format(
         _device, _vid, _profile, " as its untagged VLAN" if _untagged else "", _device)
@@ -3271,20 +3391,28 @@ if os.path.exists(host_file):
 
 # Initialize vrfs if not exists
 if 'vrfs' not in host_data:
-    _yaml_set(host_data, 'vrfs', {})
+    try:
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
+    except ValueError as e:
+        print(json.dumps({'success': False, 'error': str(e)}))
+        sys.exit(0)
 
 # Check if VRF already exists
 if vrf_name in host_data['vrfs']:
     print(json.dumps({'success': False, 'error': f'VRF {vrf_name} already exists on this device'}))
     sys.exit(0)
 
-_l3vni_error = (_l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
-                or _vrf_number_error(_vlan_vni_owners(os.path.join(ansible_dir, 'inventory')), l3vni, vxlan_int))
+_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+if not _l3vni_error:
+    _group_vxlan_int = _device_vxlan_int(os.path.join(ansible_dir, 'inventory'), device,
+                                         _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory')))
+    _l3vni_error = _vrf_number_error(_vlan_vni_owners(os.path.join(ansible_dir, 'inventory')), l3vni, vxlan_int,
+                                     _group_vxlan_int[0].get(str(vrf_name)))
 if _l3vni_error:
     print(json.dumps({'success': False, 'error': _l3vni_error}))
     sys.exit(0)
 
-_vlan_error = _pin_l3vni_vlan(host_data, _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory')), vrf_name, vxlan_int)
+_vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, vxlan_int)
 if _vlan_error:
     print(json.dumps({'success': False, 'error': _vlan_error}))
     sys.exit(0)
@@ -3478,8 +3606,11 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
 bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
 
-_l3vni_error = (_l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
-                or _vrf_number_error(_vlan_vni_owners(os.path.join(ansible_dir, 'inventory')), l3vni, vxlan_int))
+_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+if not _l3vni_error:
+    _group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
+    _owners = _vlan_vni_owners(os.path.join(ansible_dir, 'inventory'))
+    _l3vni_error = _vrf_number_error(_owners, l3vni, vxlan_int, _group_vxlan_int[0].get(str(vrf_name)))
 if _l3vni_error:
     print(json.dumps({'success': False, 'error': _l3vni_error}))
     sys.exit(0)
@@ -3542,7 +3673,6 @@ vrf_entry = {
 
 if vxlan_int is not None:
     vrf_entry['vxlan_int'] = vxlan_int
-_group_vxlan_int = _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory'))
 
 devices_created = []
 devices_skipped = []
@@ -3571,14 +3701,16 @@ for device in devices:
         # Initialize vrfs if not exists
         _new_vrfs = 'vrfs' not in host_data
         if _new_vrfs:
-            _yaml_set(host_data, 'vrfs', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
 
         # Skip devices where this VRF already exists (mirror single-device create_vrf)
         if vrf_name in host_data['vrfs']:
             devices_skipped.append(device)
             continue
 
-        _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, vxlan_int)
+        _its_vxlan_int = _device_vxlan_int(os.path.join(ansible_dir, 'inventory'), device, _group_vxlan_int)
+        _vlan_error = (_vrf_number_error(_owners, l3vni, vxlan_int, _its_vxlan_int[0].get(str(vrf_name)))
+                       or _pin_l3vni_vlan(host_data, _its_vxlan_int, vrf_name, vxlan_int))
         if _vlan_error:
             raise ValueError(_vlan_error)
 
@@ -3937,7 +4069,10 @@ def _assign(device):
 
     # Initialize vrfs if not exists
     if 'vrfs' not in host_data:
-        _yaml_set(host_data, 'vrfs', {})
+        try:
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
 
     _read_definitions()
 
@@ -4138,6 +4273,7 @@ def _assign(device):
     # does. All stanzas are in place first: a mapping that is new on this device
     # hides the group one, and carries over the entries of every VRF it has.
     _group_vxlan_int, _group_vxlan_error = _group_mappings()
+    _group_vxlan_int = _device_vxlan_int(os.path.join(ansible_dir, 'inventory'), device, _group_vxlan_int)
     _vlan_error = None
     # What helps when the VLAN cannot be recorded: there is no VLAN field to
     # leave empty here, as there is in Create VRF
@@ -4175,7 +4311,7 @@ def _assign(device):
                 break
     if added and not _vlan_error:
         _l3_map = host_data.get('vxlan_int') if 'vxlan_int' in host_data else (_group_vxlan_int or ({},))[0]
-        _server_vlans = _device_vlan_ids(os.path.join(ansible_dir, 'inventory'), yaml, host_data)
+        _server_vlans = _device_vlan_ids(os.path.join(ansible_dir, 'inventory'), yaml, host_data, device)
         for vrf_name in added if hasattr(_l3_map, 'get') else ():
             if _v_int_range(_l3_map.get(vrf_name), 1, 4094) in _server_vlans:
                 _vlan_error = f'VLAN {_l3_map.get(vrf_name)} is a VLAN for servers there'
@@ -4712,7 +4848,8 @@ PYTHON
 
 # Get VLAN report - VLANs with device assignments
 get_vlan_report() {
-    python3 << 'PYTHON'
+    python3 << PYTHON
+$NFA_REF_SCAN_DEF
 import json
 import hashlib
 import io
@@ -4764,6 +4901,48 @@ host_vlans = []
 parse_errors = {}
 seen_hosts = set()
 
+def _count_vlans(hostname, host_data):
+    # From its own file or from its groups
+    vlan_templates = _host_var(inventory_base, hostname, host_data, 'vlan_templates')
+    if not isinstance(vlan_templates, list):
+        vlan_templates = []
+
+    if vlan_templates:
+        unique_devices.add(hostname)
+
+    # Host-local VLANs (vlan_unique) are rendered by the role like
+    # profile VLANs but exist in this host file only
+    vlan_unique = host_data.get('vlan_unique')
+    if isinstance(vlan_unique, dict):
+        for group_name, group in vlan_unique.items():
+            group_vlans = group.get('vlans') if isinstance(group, dict) else None
+            if not isinstance(group_vlans, dict):
+                continue
+            for vid, vinfo in group_vlans.items():
+                if not isinstance(vinfo, dict):
+                    vinfo = {}
+                host_vlans.append({
+                    'device': hostname,
+                    'group': str(group_name),
+                    'vlan_id': str(vid),
+                    'description': vinfo.get('description'),
+                    'l2vni': vinfo.get('l2vni'),
+                    'vrf': vinfo.get('vrf'),
+                    'ip': vinfo.get('ip'),
+                    'vrr_vip': vinfo.get('vrr_vip'),
+                    'ip6': vinfo.get('ip6'),
+                    'vrr_vip6': vinfo.get('vrr_vip6')
+                })
+                unique_devices.add(hostname)
+                if vinfo.get('vrf'):
+                    vrfs.add(vinfo['vrf'])
+
+    for vlan_name in vlan_templates:
+        if vlan_name in vlan_device_map:
+            vlan_device_map[vlan_name].append(hostname)
+        else:
+            vlan_device_map[vlan_name] = [hostname]
+
 # Scan all host_vars files for vlan_templates
 # (host_vars may use either extension; .yaml wins when both exist)
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
@@ -4775,45 +4954,11 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     try:
         with open(host_file, 'r') as f:
             host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
-            vlan_templates = host_data.get('vlan_templates') or []
-            
-            if vlan_templates:
-                unique_devices.add(hostname)
-            
-            # Host-local VLANs (vlan_unique) are rendered by the role like
-            # profile VLANs but exist in this host file only
-            vlan_unique = host_data.get('vlan_unique')
-            if isinstance(vlan_unique, dict):
-                for group_name, group in vlan_unique.items():
-                    group_vlans = group.get('vlans') if isinstance(group, dict) else None
-                    if not isinstance(group_vlans, dict):
-                        continue
-                    for vid, vinfo in group_vlans.items():
-                        if not isinstance(vinfo, dict):
-                            vinfo = {}
-                        host_vlans.append({
-                            'device': hostname,
-                            'group': str(group_name),
-                            'vlan_id': str(vid),
-                            'description': vinfo.get('description'),
-                            'l2vni': vinfo.get('l2vni'),
-                            'vrf': vinfo.get('vrf'),
-                            'ip': vinfo.get('ip'),
-                            'vrr_vip': vinfo.get('vrr_vip'),
-                            'ip6': vinfo.get('ip6'),
-                            'vrr_vip6': vinfo.get('vrr_vip6')
-                        })
-                        unique_devices.add(hostname)
-                        if vinfo.get('vrf'):
-                            vrfs.add(vinfo['vrf'])
-            
-            for vlan_name in vlan_templates:
-                if vlan_name in vlan_device_map:
-                    vlan_device_map[vlan_name].append(hostname)
-                else:
-                    vlan_device_map[vlan_name] = [hostname]
+        _count_vlans(hostname, host_data)
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
+for hostname, host_data in _other_devices(inventory_base, seen_hosts):
+    _count_vlans(hostname, host_data)
 
 _resp = {
     'success': True,
@@ -6838,6 +6983,7 @@ $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
 $NFA_VLAN_CHECK_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -6912,8 +7058,8 @@ def _assign(device):
 
         if not all(_same_for_both_loaders(v) for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
             _vlan_profiles = _once('read for writing', _profiles_as_written)
-    _problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
-                                    _once('group keys', lambda: _vc_group_keys(ansible_dir, yaml)))
+    _taken = _inherited_problem(inventory_base, device, host_config, 'vlan_templates')
+    _problems = [_taken] if _taken else _vc_assign_problems(device, host_config, vlans, _vlan_profiles, _inherited_vars(inventory_base, device))
     if _problems:
         return {'success': False, 'error': '; '.join(_problems)}
 
@@ -7026,11 +7172,13 @@ if not isinstance(host_config.get('vlan_templates'), list) or vlan not in host_c
 # Refuse while the device still uses a VLAN that only this profile defines on
 # it: its access ports and DHCP entries would keep naming a VLAN / SVI the
 # bridge no longer has, and neither the role preflight nor nv-validate
-# reports that.
+# reports that. Its ports may be those of a group.
+_with_groups = {_k: _value for _k, (_value, _file, _sure) in _inherited_vars(inventory_base, device).items() if _sure}
+_with_groups.update(host_config)
 _orphaned = _vlans_orphaned_by_unassign(
-    host_config, _load_group_all(inventory_base, yaml, 'vlan_profiles.yaml', 'vlan_profiles'), vlan)
+    _with_groups, _load_group_all(inventory_base, yaml, 'vlan_profiles.yaml', 'vlan_profiles'), vlan)
 _ports, _services = _host_vlan_users(
-    host_config, _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles'), _orphaned)
+    _with_groups, _load_group_all(inventory_base, yaml, 'sw_port_profiles.yaml', 'sw_port_profiles'), _orphaned)
 if _ports or _services:
     _used = sorted(_v for _v in _orphaned
                    if any(_p['vlan'] == _v for _p in _ports)
@@ -7175,9 +7323,14 @@ try:
     existing = vlan_config['vlan_profiles'][original_name]
     _stored_profile = copy.deepcopy(existing)
     _all_hosts = _vc_hosts(ansible_dir, yaml)
-    # The devices this change reaches, whichever page it is made on
-    _users = [(_h, _hcfg) for _h, _hcfg in _all_hosts
-              if isinstance(_hcfg.get('vlan_templates'), list) and original_name in _hcfg['vlan_templates']]
+    _all_hosts += _other_devices(inventory_base, [_h for _h, _hcfg in _all_hosts])
+
+    # The devices this change reaches, whichever page it is made on, also those
+    # that have the VLAN from the list of a group
+    def _templates(_h, _hcfg):
+        _list = _host_var(inventory_base, _h, _hcfg, 'vlan_templates')
+        return _list if isinstance(_list, list) else []
+    _users = [(_h, _hcfg) for _h, _hcfg in _all_hosts if original_name in _templates(_h, _hcfg)]
     existing_vlans = existing.get('vlans', {}) or {}
     l3_lock = ''
     rename_only = False
@@ -7462,23 +7615,25 @@ try:
         # that has the profile: a VRF it does not define, or no address for its
         # side of a pair. One that could not take it before does not hold it up.
         if svi_enabled and not l3_lock:
-            _group_keys = _vc_group_keys(ansible_dir, yaml)
             _then = dict(vlan_config['vlan_profiles'].items())
             _then[original_name] = _stored_profile
 
             def _new_problems(_h, _hcfg, _names):
                 _alone = dict(_hcfg.items(), vlan_templates=[_t for _t in _names if _t != original_name])
-                return [] if _vc_assign_problems(_h, _alone, [original_name], _then, _group_keys) else _vc_assign_problems(
-                    _h, _alone, [original_name], vlan_config['vlan_profiles'], _group_keys)
+                _groups = _inherited_vars(inventory_base, _h)
+                return [] if _vc_assign_problems(_h, _alone, [original_name], _then, _groups) else _vc_assign_problems(
+                    _h, _alone, [original_name], vlan_config['vlan_profiles'], _groups)
 
-            _refused = [_p for _h, _hcfg in _users for _p in _new_problems(_h, _hcfg, _hcfg['vlan_templates'])]
+            _refused = [_p for _h, _hcfg in _users for _p in _new_problems(_h, _hcfg, _templates(_h, _hcfg))]
             if _refused:
                 print(json.dumps({'success': False, 'error': 'Nothing was saved. ' + _ref_summary(_refused, 3)}))
                 sys.exit(0)
             # A device without a list of its own can have the profile from that of a
-            # group. Which devices a group has is not known here, so this is only said
-            for _gf, _names in _group_vlan_template_lists(inventory_base, yaml, original_name):
-                _problems = [_p for _h, _hcfg in _all_hosts if 'vlan_templates' not in _hcfg for _p in _new_problems(_h, _hcfg, _names)]
+            # group. Where its groups cannot be told, this is only said
+            _unsure = [(_h, _hcfg) for _h, _hcfg in _all_hosts
+                       if 'vlan_templates' not in _hcfg and not _inherited_vars(inventory_base, _h).get('vlan_templates', (None, '', True))[2]]
+            for _gf, _names in _group_vlan_template_lists(inventory_base, yaml, original_name) if _unsure else ():
+                _problems = [_p for _h, _hcfg in _unsure for _p in _new_problems(_h, _hcfg, _names)]
                 if _problems:
                     _kept_note = ' '.join(filter(None, (_kept_note, f'{_gf} gives this VLAN to its group. If the device is in it: ' + _ref_summary(_problems, 3) + '.')))
 
@@ -8948,6 +9103,7 @@ PYTHON
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -9127,6 +9283,10 @@ try:
             _yaml_del(_old, 'giaddr')
     else:
         # Create new, in front of the comment lines that introduce what follows
+        _taken = _inherited_problem(os.path.join(ansible_dir, 'inventory'), device, host_data, 'dhcp_relay')
+        if _taken:
+            print(json.dumps({'success': False, 'error': _taken + '. Nothing was changed.'}))
+            sys.exit(0)
         _yaml_set(host_data, 'dhcp_relay', list(_relays) + [relay_entry])
     
     # Write back
@@ -9406,6 +9566,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -9458,7 +9619,7 @@ try:
     
     # Initialize bonds if not exists
     if 'bonds' not in host_data:
-        _yaml_set(host_data, 'bonds', {})
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
     
     # Check if bond already exists
     if bond_name in host_data['bonds']:
@@ -9896,7 +10057,7 @@ try:
     if interface_type == 'bond':
         # Update bond
         if 'bonds' not in host_data:
-            _yaml_set(host_data, 'bonds', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
         if interface_name not in host_data['bonds']:
             _name_err = _v_new_bond_name_error(interface_name, host_data)
             if _name_err:
@@ -10027,7 +10188,7 @@ try:
     elif interface_type == 'breakout':
         # Physical port with breakout config
         if 'interfaces' not in host_data:
-            _yaml_set(host_data, 'interfaces', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10105,7 +10266,7 @@ try:
         # Add to target bond
         if target_bond:
             if 'bonds' not in host_data:
-                _yaml_set(host_data, 'bonds', {})
+                _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
             if target_bond not in host_data['bonds']:
                 _name_err = _v_new_bond_name_error(target_bond, host_data)
                 if _name_err:
@@ -10120,7 +10281,7 @@ try:
         # Update description on interface; a bond slave must not carry its own
         # L2/L3 config, so drop sw_port_profile/ip/vrf from its interface entry.
         if 'interfaces' not in host_data:
-            _yaml_set(host_data, 'interfaces', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
 
@@ -10142,7 +10303,7 @@ try:
                     _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
-            _yaml_set(host_data, 'interfaces', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10186,7 +10347,7 @@ try:
             parent_if, sub_id = interface_name.rsplit('.', 1)
             
             if 'interfaces' not in host_data:
-                _yaml_set(host_data, 'interfaces', {})
+                _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
             if parent_if not in host_data['interfaces']:
                 _yaml_set(host_data['interfaces'], parent_if, {})
             _parent_port = _port_stanza(host_data['interfaces'], parent_if)
@@ -10302,7 +10463,7 @@ try:
                     _leave_bond(old_bond, interface_name)
         
         if 'interfaces' not in host_data:
-            _yaml_set(host_data, 'interfaces', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10553,7 +10714,7 @@ try:
 
     # Create subinterface
     if 'interfaces' not in host_data:
-        _yaml_set(host_data, 'interfaces', {})
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
 
     # Add subinterface
     _new_sub = {
@@ -11123,7 +11284,7 @@ try:
 
         # Update subinterface
         if 'interfaces' not in host_data:
-            _yaml_set(host_data, 'interfaces', {})
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
 
         if parent_if not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], parent_if, {'description': 'External BGP'})

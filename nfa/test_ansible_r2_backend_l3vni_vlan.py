@@ -304,7 +304,7 @@ class AssignWithGroupMappingTest(L3vniVlanTestBase):
 
 
 class GroupMappingForSomeGroupsTest(L3vniVlanTestBase):
-    """Mappings that do not reach every host: NFA cannot tell which applies."""
+    """Mappings that do not reach every host: without an INI inventory NFA cannot tell which applies."""
 
     def setUp(self):
         super().setUp()
@@ -312,6 +312,16 @@ class GroupMappingForSomeGroupsTest(L3vniVlanTestBase):
         group.mkdir()
         (group / "vlans.yaml").write_text("vxlan_int:\n  tenant2: 4777\n  blue: 3001\n")
         self.write("src", HOST % (1, 65001) + TENANT + "    vxlan_int: 4002\n")
+        self.ini = self.inventory / "inventory.ini"
+        self.ini.unlink()
+
+    def test_with_the_groups_of_the_device_it_is_known(self):
+        for ini, blue in (("[leaf]\ndst\nsrc\n", {"blue": 3001}), ("[leaf]\nsrc\n[border]\ndst\n", {})):
+            with self.subTest(ini):
+                self.ini.write_text(ini)
+                self.write("dst", HOST % (3, 65003))
+                self.assertEqual(self.assign(["tenant2"]), {"success": True, "added": ["tenant2"]})
+                self.assertEqual(self.host("dst")["vxlan_int"], dict(blue, tenant2=4002))
 
     def test_vlan_of_the_assigned_vrf_is_given_so_only_other_vrfs_can_be_unsure(self):
         # dst has blue, whose VLAN depends on which group mapping applies

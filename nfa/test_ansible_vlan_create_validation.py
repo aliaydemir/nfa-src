@@ -435,10 +435,14 @@ class CreateVlanTest(VlanInventoryTest):
             self.assertIs(run_action(ASSIGN_VLANS_BODY, {"device": device, "vlans": ["VLAN_4001"]}, self.ansible_dir)["success"], given)
         # The VRFs of a device and their VLANs may be those of its group
         (self.group_vars / "edge.yml").write_text("vrfs: {brown: {}}\nvxlan_int: {brown: 4001, gone: 310}\n")
-        (self.host_vars / "of-group.yaml").write_text("vrr_ip: even\n")
+        for name in ("of-group", "of-another"):
+            (self.host_vars / (name + ".yaml")).write_text("vrr_ip: even\n")
+        (self.group_vars.parent / "inventory.ini").write_text("[edge]\nof-group\n[storage]\nof-another\nsolo\nborder\n")
         refused = run_action(ASSIGN_VLANS_BODY, {"device": "of-group", "vlans": ["VLAN_4001"]}, self.ansible_dir)
         self.assertIn("VLAN of the L3VNI of VRF brown on of-group", refused["error"])
         self.assertNotIn("L3VNI", str(run_action(ASSIGN_VLANS_BODY, {"device": "of-group", "vlans": ["VLAN_GW"]}, self.ansible_dir)))
+        given = run_action(ASSIGN_VLANS_BODY, {"device": "of-another", "vlans": ["VLAN_4001"]}, self.ansible_dir)
+        self.assertTrue(given["success"], given)
 
     def test_addresses_that_do_not_fit_together_are_refused(self):
         svi = {"vlan_id": 640, "l2vni": 100640, "svi_enabled": True, "vrf": "default"}

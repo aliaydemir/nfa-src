@@ -3172,7 +3172,9 @@ first time.
 
 A save is refused in more cases than before, see
 [From a save to the switch](#from-a-save-to-the-switch). What the inventory holds
-already stays as it is.
+already stays as it is. Look once at the devices that have VRFs or VLANs from
+`group_vars`: the first one that a page gave to such a device put a list of its own into
+`host_vars`, which hides that of the group.
 
 A switch that gets another name in **Provision → Inventory** keeps its BMC mappings.
 
@@ -4805,15 +4807,23 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 |-------|-----------------|
 | VLAN | a VRF that one of its devices does not have; an even IP without an odd IP, or an odd one without an even one; addresses in different subnets, or without a prefix length; the VNI of an L3VNI; the VLAN ID of an L3VNI that its device has |
 | Delete or unassign a VLAN | when a port needs it as its access VLAN or as the untagged VLAN of its trunk |
-| VRF | a name of more than 15 characters; the VLAN ID or the VNI of a VLAN for servers; assigned, a VLAN of its L3VNI that the device has for servers |
+| VRF | a name of more than 15 characters; the VLAN ID or the VNI of a VLAN for servers, also a VLAN ID that `vxlan_int` in `group_vars` gives it; assigned, a VLAN of its L3VNI that the device has for servers |
 | Bond | a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
 | Port or subinterface | a VLAN profile on an uplink; an address of another port, or one in the subnet of a VLAN of the switch; a breakout that is taken away while its ports are configured, or given to a member of a bond |
 | Fabric Exit peer | an address outside the subnet of the local IP, unless its peer group has `multihop_ttl`. Without a prefix length the local IP is a /31, with IPv6 a /127 |
+| What a device has from `group_vars` | the first VRF, VLAN profile, port, bond or DHCP relay in its own file: that file would replace the list of the group as a whole. The answer names the file of the group, where it can be added |
 
 What is in the inventory already is not refused: an edit is checked for what it changes,
-the addresses of a VLAN as a whole. A device can have its VLANs from a `vlan_templates`
-list in `group_vars`. An edit that such a device cannot use is saved, and the answer
-says it.
+the addresses of a VLAN as a whole.
+
+VLANs, VRFs and ports in `group_vars` count for every device of the group. NFA reads the
+groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of Ansible: a
+child group over its parent, then `ansible_group_priority`, then the last by name. Without
+such an INI file it does not know which devices a group has. An edit that they may not be
+able to use is saved then, and the answer says it.
+
+Comments, anchors and merge keys (`<<`) stay in the files. A port that is written as
+another one (`*server`) is written out when it is edited alone.
 
 ### Playbook output NFA reads
 

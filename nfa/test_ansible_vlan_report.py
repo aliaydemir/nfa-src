@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "nfa"))
 
 from test_fabric_api_integrity import _heredoc_body, run_action  # noqa: E402
 
-GET_VLAN_REPORT_BODY = _heredoc_body("get_vlan_report() {", opener="python3 << 'PYTHON'\n")
+GET_VLAN_REPORT_BODY = _heredoc_body("get_vlan_report() {")
 
 VLAN_PROFILES = textwrap.dedent("""\
     vlan_profiles:

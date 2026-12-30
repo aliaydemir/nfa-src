@@ -652,7 +652,7 @@ class ReadTest(_Inventory):
         result = run_action(_body("get_vlan_profiles() {", QUOTED), None, self.ansible_dir)
         self.assertTrue(result["success"], result)
         self.assertEqual(result["vlan_profiles"]["V10"]["vlans"]["10"]["added"], "2024-01-02")
-        result = run_action(_body("get_vlan_report() {", QUOTED), None, self.ansible_dir)
+        result = run_action(_body("get_vlan_report() {"), None, self.ansible_dir)
         self.assertTrue(result["success"], result)
         self.assertEqual(result["vlan_profiles"]["V10"]["vlans"]["10"]["added"], "2024-01-02")
         result = run_action(_body("get_port_profiles() {", QUOTED), None, self.ansible_dir)

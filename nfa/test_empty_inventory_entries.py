@@ -110,7 +110,8 @@ class EmptyEntryTests(unittest.TestCase):
         return answer
 
     def function(self, name):
-        return self.run_shell(shell_function(API, name) + name)
+        shared = API[API.index("NFA_REF_SCAN_DEF='"):]
+        return self.run_shell(shared[:shared.index("'\n", len("NFA_REF_SCAN_DEF='")) + 2] + shell_function(API, name) + name)
 
     def action(self, name):
         start = API.index("    %s)\n" % name)

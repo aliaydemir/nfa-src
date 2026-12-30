@@ -51,7 +51,7 @@ def _body(marker, opener="python3 << PYTHON\n"):
 
 QUOTED = "python3 << 'PYTHON'\n"
 BODIES = {
-    "get-vlan-report": _body("get_vlan_report() {", QUOTED),
+    "get-vlan-report": _body("get_vlan_report() {"),
     "get-device": _body("get_device() {", QUOTED),
     "get-port-profiles": _body("get_port_profiles() {", QUOTED),
     "get-bgp-profiles": _body("get_bgp_profiles() {", QUOTED),

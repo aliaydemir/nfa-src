@@ -660,12 +660,16 @@ class InheritedVrfReferenceTest(_Inventory):
         result = self.remove()
         self.assertTrue(result.get("success"), result)
 
-    def test_a_host_pattern_makes_every_group_count(self):
-        ini = self.inventory / "inventory.ini"
-        ini.write_text(ini.read_text().replace("spine1 ansible_host=192.0.2.21", "spine[1:2]"))
-        self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
-        result = self.remove()
-        self.assertFalse(result.get("success"), result)
+    def test_a_line_that_cannot_be_read_makes_every_group_count(self):
+        before = (self.inventory / "inventory.ini").read_text()
+        # A range of hosts can be read: leaf1 is none of the spines, and in the last one it is
+        for line, removed in (('"spine1"', False), ("spine[1:2]:22", True), ("spine[1:2]\nleaf[1:4:3]", False)):
+            with self.subTest(line):
+                self.setUp()
+                self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")
+                (self.inventory / "inventory.ini").write_text(before.replace("spine1 ansible_host=192.0.2.21", line))
+                result = self.remove()
+                self.assertEqual(bool(result.get("success")), removed, result)
 
     def test_a_host_entry_with_a_port_is_the_host_without_the_port(self):
         # ansible-inventory: leaf1:2222 is the host leaf1 with ansible_port

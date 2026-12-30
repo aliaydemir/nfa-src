@@ -4982,6 +4982,7 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 | Bond | a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
 | Port or subinterface | a VLAN profile on an uplink; an address of another port, or one in the subnet of a VLAN of the switch; a breakout that is taken away while its ports are configured, or given to a member of a bond |
 | Fabric Exit peer | an address outside the subnet of the local IP, unless its peer group has `multihop_ttl`. Without a prefix length the local IP is a /31, with IPv6 a /127 |
+| The first VLAN, port profile or BGP profile of a project | while another file has the others, or `group_vars/all.yml` the variables of all devices: Ansible would read the new file instead |
 | What a device has from `group_vars` | the first VRF, VLAN profile, port, bond or DHCP relay in its own file: that file would replace the list of the group as a whole. The answer names the file of the group, where it can be added |
 
 What is in the inventory already is not refused: an edit is checked for what it changes,

@@ -9,6 +9,7 @@ does not exist: "VRF created", and Generate failed. The first BGP profile could 
 
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +19,13 @@ from ruamel.yaml import YAML
 import fabric_transactions
 from test_fabric_api_integrity import _heredoc_body, run_action
 
-BODIES = {name: _heredoc_body(name + "() {") for name in ("create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile")}
+BODIES = {name: _heredoc_body(name + "() {") for name in ("create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile", "create_vlan")}
+BODIES["get_bgp_profiles"] = _heredoc_body("get_bgp_profiles() {", opener="python3 << 'PYTHON'\n")
+FIRST = {   # what the first one of each kind is saved with, and where
+    "create_bgp_profile": ("bgp_profiles", {"profile_name": "EXIT", "peer_groups": {}}),
+    "create_port_profile": ("sw_port_profiles", {"profile_name": "ACCESS_101", "sw_port_mode": "access", "access_vlan": 101}),
+    "create_vlan": ("vlan_profiles", {"profile_name": "WEB", "vlan_id": 101, "description": "web", "l2vni": 10101}),
+}
 NOTE = "# leaf-01, rack 12, ordered for hall 3\n#\n# lo_ip and bgp_asn: ask the NOC before you enter them\n"
 
 
@@ -80,6 +87,60 @@ class NewProjectTests(unittest.TestCase):
         (self.inventory / "group_vars").mkdir()
         (self.inventory / "group_vars/leaf.yaml").write_text("bgp_profiles:\n  OVERLAY: {}\n")
         self.assertTrue(self.new_vrf()["success"])
+
+        (self.inventory / "group_vars/leaf.yaml").write_text("bgp_profiles:\n  EXIT: {}\n")
+        self.assertEqual(self.new_vrf()["error"], "BGP profile 'OVERLAY' is not defined in group_vars/leaf.yaml")
+        self.host.write_text(NOTE)
+        (self.inventory / "group_vars/leaf.yaml").write_text("bgp_profiles: '{{ profiles_of_hall_3 }}'\n")     # nobody knows here
+        self.assertTrue(self.new_vrf()["success"])
+
+    def test_the_first_one_of_each_kind(self):
+        """"No such file or directory" for the first VLAN and the first port profile."""
+        for action, (key, request) in FIRST.items():
+            with self.subTest(action):
+                self.assertTrue(self.act(action, **request)["success"])
+                written = YAML(typ="safe").load((self.profiles.parent / f"{key}.yaml").read_text())
+                self.assertEqual(list(written[key]), [request["profile_name"]])
+                shutil.rmtree(self.inventory / "group_vars")
+
+    def test_the_others_of_its_kind_stand_in_another_file(self):
+        """Ansible takes the file that comes last, as a whole: all profiles were gone, or the new one was never seen."""
+        for action, (key, request) in FIRST.items():
+            for name in ("leaf.yaml", "all/base.yml", "all/zone.yaml"):
+                with self.subTest(action, file=name):
+                    file = self.inventory / "group_vars" / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(f"{key}: {{OLD: {{}}}}\n")
+                    before = sorted(self.inventory.rglob("*"))
+                    self.assertEqual(self.act(action, **request)["error"], (
+                        f"group_vars/{name} has the {key} of this project, or cannot be read. Ansible takes those of one file only: "
+                        "add this one there, in Fabric Editor. Nothing was saved"))
+                    self.assertEqual(sorted(self.inventory.rglob("*")), before)
+                    shutil.rmtree(self.inventory / "group_vars")
+
+    def test_the_variables_of_all_devices_stand_in_a_file(self):
+        """The first profile made a folder group_vars/all, and Ansible read all.yml no more: NTP and DNS were gone from every switch."""
+        (self.inventory / "group_vars").mkdir()
+        for name in ("all", "all.yml", "all.yaml"):
+            everything = self.inventory / "group_vars" / name
+            everything.write_text("ntp_servers: [192.0.2.1]\n")
+            for action, (_key, request) in FIRST.items():
+                with self.subTest(action, file=name):
+                    refused = self.act(action, **request)
+                    self.assertIs(refused["success"], False)
+                    self.assertIn(f"This project has its variables in group_vars/{name}, which Ansible does not read any more once there is a folder", refused["error"])
+                    self.assertEqual([path.name for path in (self.inventory / "group_vars").iterdir()], [name])
+            everything.unlink()
+
+    def test_profiles_that_an_expression_puts_together(self):
+        self.profiles.parent.mkdir(parents=True)
+        for text in ('bgp_profiles: "{{ company_profiles | combine(site_profiles) }}"\n', "bgp_profiles: [OVERLAY]\n"):
+            with self.subTest(text):
+                self.profiles.write_text(text)
+                self.assertIn("is an expression or a list", self.act("create_bgp_profile", profile_name="EXIT", peer_groups={})["error"])
+                shown = self.act("get_bgp_profiles")        # each letter of the expression was a profile
+                self.assertEqual((shown["success"], shown["profiles"], shown["bgp_profiles"]), (True, [], {}))
+                self.assertEqual(self.profiles.read_text(), text)
 
     def test_every_file_that_begins(self):
         self.profiles.parent.mkdir(parents=True)

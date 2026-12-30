@@ -1819,6 +1819,36 @@ def _load_group_all(_inventory_base, _yaml, _fname, _key):
     _val = _data.get(_key) if hasattr(_data, "get") else None
     return _val if hasattr(_val, "get") else {}
 
+def _defined_elsewhere(_file, _key):
+    # [(file, value)] of the group_vars files that set _key, for a project in
+    # which the file of NFA is not there; no value from one that cannot be read
+    import os as _ros
+    _found = []
+    for _p in _ansible_var_files(_ros.path.dirname(_ros.path.dirname(_file)), True):
+        try:
+            _cfg = _load_inventory_yaml(_p)
+            if _key in _cfg:
+                _found.append((_p, _cfg[_key]))
+        except Exception:
+            _found.append((_p, None))
+    return _found
+
+def _begin_file(_file, _key):
+    # The folder for the first entry of a file in group_vars/all; an error where
+    # the new file would hide something. Of two files that set _key Ansible takes
+    # one as a whole, and beside a folder group_vars/all it does not read all.yml.
+    import os as _ros
+    _dir = _ros.path.dirname(_file)
+    _groups = _ros.path.dirname(_dir)
+    for _p, _value in _defined_elsewhere(_file, _key):
+        raise ValueError("group_vars/{} has the {} of this project, or cannot be read. Ansible takes those of one file only: "
+                         "add this one there, in Fabric Editor. Nothing was saved".format(_ros.path.relpath(_p, _groups), _key))
+    if not _ros.path.isdir(_dir):
+        for _p in _ansible_entity_files(_groups, "all"):
+            raise ValueError("This project has its variables in group_vars/{}, which Ansible does not read any more once there is a folder "
+                             "group_vars/all, where the {} belong. Move the file into that folder first. Nothing was saved".format(_ros.path.basename(_p), _key))
+        _ros.makedirs(_dir, exist_ok=True)
+
 def _profile_missing(_bgp_file, _yaml, _name):
     # Why a VRF cannot have the BGP profile _name, None when it can. Without the
     # file the profiles can stand in another group_vars file, or nowhere yet.
@@ -1831,13 +1861,13 @@ def _profile_missing(_bgp_file, _yaml, _name):
         if isinstance(_name, str) and hasattr(_known, "get") and _name in _known:
             return None
         return "BGP profile " + _quoted + " is not defined in bgp_profiles.yaml"
-    for _p in _ansible_var_files(_ros.path.dirname(_ros.path.dirname(_bgp_file)), True):
-        try:
-            if "bgp_profiles" in _load_inventory_yaml(_p):
-                return None
-        except Exception:
-            return None
-    return "BGP profile " + _quoted + " is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first"
+    _others = _defined_elsewhere(_bgp_file, "bgp_profiles")
+    if not _others:
+        return "BGP profile " + _quoted + " is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first"
+    if any(not hasattr(_known, "keys") or _name in _known for _p, _known in _others):
+        return None
+    _base = _ros.path.dirname(_ros.path.dirname(_ros.path.dirname(_bgp_file)))
+    return "BGP profile " + _quoted + " is not defined in " + _ref_summary([_ros.path.relpath(_p, _base) for _p, _known in _others], 3, ", ")
 
 def _ref_summary(_items, _limit=8, _sep="; "):
     # Join labels for one error line; a long list ends in "and N more"
@@ -5192,8 +5222,9 @@ PYTHON
 get_port_profiles() {
     local port_file="$ANSIBLE_DIR/inventory/group_vars/all/sw_port_profiles.yaml"
     
-    if [[ ! -f "$port_file" ]]; then
-        echo '{"success": false, "error": "Port profiles file not found"}'
+    # A project that has only just begun: the first profile writes the file
+    if [[ ! -e "$port_file" ]]; then
+        echo '{"success": true, "port_profiles": {}, "port_profiles_revision": ""}'
         return
     fi
     
@@ -5300,7 +5331,9 @@ try:
     bgp_stream.name = bgp_file
     config = filled(yaml.load(bgp_stream) or {})
 
-    bgp_profiles = config.get('bgp_profiles', {})
+    bgp_profiles = config.get('bgp_profiles')
+    if not hasattr(bgp_profiles, 'items'):
+        bgp_profiles = {}    # an expression, which Ansible computes
     # Filtered name list for dropdowns (exclude names containing UNDERLAY;
     # YAML reads a name of digits as a number, which no form can use)
     profiles = [{'name': name} for name in sorted(name for name in bgp_profiles if isinstance(name, str))
@@ -5330,6 +5363,7 @@ create_bgp_profile() {
     python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import os
 import re
@@ -5383,9 +5417,13 @@ try:
     if os.path.exists(bgp_file):
         with open(bgp_file, 'r') as f:
             config = yaml.load(f) or {}
-    os.makedirs(os.path.dirname(bgp_file), exist_ok=True)
+        if config.get('bgp_profiles') is not None and not hasattr(config['bgp_profiles'], 'items'):
+            # An expression that puts them together stays
+            raise ValueError('bgp_profiles in group_vars/all/bgp_profiles.yaml is an expression or a list, which a new profile would replace. Add the profile there, in Fabric Editor. Nothing was saved')
+    else:
+        _begin_file(bgp_file, 'bgp_profiles')
     
-    if not hasattr(config.get('bgp_profiles'), 'items'):
+    if config.get('bgp_profiles') is None:
         config['bgp_profiles'] = {}
     
     if profile_name in config['bgp_profiles']:
@@ -6098,6 +6136,7 @@ create_port_profile() {
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -6180,6 +6219,13 @@ elif sw_port_mode == 'trunk':
         profile_entry['trunk_allowed_vlan_list'] = trunk_allowed_vlans
 
 _yaml_set(config['sw_port_profiles'], profile_name, profile_entry)
+
+if not os.path.exists(port_file):
+    try:
+        _begin_file(port_file, 'sw_port_profiles')
+    except ValueError as e:
+        print(json.dumps({'success': False, 'error': str(e)}))
+        sys.exit(0)
 
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(port_file), suffix='.tmp')
 _nfa_mode_floor(_tmp_fd, port_file)
@@ -6745,6 +6791,9 @@ try:
             'stp_bpduguard': stp_bpduguard
         })
         _writes.append((port_config, port_profiles_file))
+    for _config, _file in _writes:
+        if not os.path.exists(_file):
+            _begin_file(_file, 'vlan_profiles' if _file == vlan_profiles_file else 'sw_port_profiles')
 
     # Two-phase commit: both files are staged first, renamed only after both
     # dumps succeeded

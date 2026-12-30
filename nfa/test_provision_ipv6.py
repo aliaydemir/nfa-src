@@ -75,13 +75,17 @@ class ManagementInventoryTests(ApiFixture):
             self.assertEqual(result['error_code'], 'inventory_conflict')
             self.assertEqual(len(json.loads(self.inventory.read_text())['bindings']), 2)
 
-    def test_placeholder_serial_is_missing_but_actual_serial_is_case_sensitive(self):
+    def test_placeholder_serial_is_missing_and_case_makes_no_other_device(self):
         for token in ('NA', 'N/A', 'none', ' Not Specified ', '-'):
             row = self.api['normalize_inventory_bindings']([binding(serial=token, mac='aa:bb:cc:dd:ee:11')])[0]
             self.assertEqual(row['serial'], '')
             self.assertTrue(self.api['evaluate_device_identity'](row, row['mac'], 'SN11')[0])
-        self.assertFalse(self.api['evaluate_device_identity'](
-            dict(row, serial='sn11'), row['mac'], 'SN11')[0])
+        # ZTP finds a switch by its serial number without looking at the case. Base Config
+        # and Upgrade called the same switch another device.
+        typed = dict(row, serial='sn11')
+        self.assertEqual(self.api['evaluate_device_identity'](typed, row['mac'], 'SN11'), (True, 'Verified by MAC and serial'))
+        self.assertEqual(self.api['evaluate_device_identity'](dict(typed, mac='-'), '', 'SN11'), (True, 'Verified by serial'))
+        self.assertFalse(self.api['evaluate_device_identity'](typed, row['mac'], 'SN12')[0])
 
     def test_inventory_reassignment_checks_both_ztp_mapping_endpoints_before_commit(self):
         rows = [binding(f'192.168.100.{i}', f'leaf-{i}', serial=f'LAB1000{i}') for i in (1, 2)]

@@ -1310,7 +1310,8 @@ def evaluate_device_identity(binding, observed_mac='', observed_serial=''):
                 f'MAC expected {expected_mac}, observed {observed_mac}'
             )
     if expected_serial and observed_serial:
-        if expected_serial == observed_serial:
+        # As in the ZTP mapping, case makes no other device.
+        if expected_serial.casefold() == observed_serial.casefold():
             matches.append('serial')
         else:
             mismatches.append(
@@ -1345,7 +1346,8 @@ if [ -n "$EXPECTED_MAC" ] && [ -n "$ACTUAL_MAC" ]; then
   IDENTITY_MATCHES=$((IDENTITY_MATCHES + 1))
 fi
 if [ -n "$EXPECTED_SERIAL" ] && [ -n "$ACTUAL_SERIAL" ]; then
-  if [ "$EXPECTED_SERIAL" != "$ACTUAL_SERIAL" ]; then
+  if [ "$(printf '%s' "$EXPECTED_SERIAL" | tr '[:upper:]' '[:lower:]')" != \
+       "$(printf '%s' "$ACTUAL_SERIAL" | tr '[:upper:]' '[:lower:]')" ]; then
     echo "Device identity mismatch: expected serial $EXPECTED_SERIAL, observed $ACTUAL_SERIAL" >&2
     exit 42
   fi
@@ -1578,7 +1580,7 @@ def canonicalize_inventory_target(device, bindings=None):
     if requested_mac != current_mac and \
             str(device.get('expected_mac') or '').strip() not in ('', '-'):
         raise ValueError('Inventory MAC changed after target selection')
-    if requested_serial and requested_serial != current_serial:
+    if requested_serial and requested_serial.casefold() != current_serial.casefold():
         raise ValueError('Inventory serial changed after target selection')
     canonical = dict(device)
     _resolver = globals().get('resolve_device_ssh_username')
@@ -2279,7 +2281,8 @@ def _action_save_bindings_locked():
         # the pools that are live right now, exactly as DHCP Config Save judges
         # a new pool set against the inventory that is live right now.
         if change_dhcp or new_claims:
-            live_pools, live_pools_error = read_live_dhcp_pools()
+            # Inventory never writes that file: what the DHCP page could not write again may stand in it.
+            live_pools, live_pools_error = read_live_dhcp_pools(editable=False)
             if live_pools_error:
                 result_json({'success': False, 'error': live_pools_error,
                              'rollback_performed': False})
@@ -5123,6 +5126,55 @@ def parse_dhcp_pools(content):
     return pools, ''
 
 
+def read_dhcp_networks(content):
+    """The pools of a dhcpd.conf for whoever does not write it.  Returns (pools, error).
+
+    A second DNS server, a class or a rule of somebody's own stops the DHCP page,
+    which could not write it again.  Inventory only asks which subnet serves an
+    address and who else gets it, so there just a subnet or a range that cannot be
+    read is a reason to refuse.
+    """
+    pools, refused = parse_dhcp_pools(content)
+    if not refused:
+        return pools, ''
+    scan, plain = _mask_dhcp_comments(content)
+    if scan.count('{') != scan.count('}') or any(
+            path.strip() != f'"{get_dhcp_hosts_path()}"'
+            for path in re.findall(r'(?:^|[;{}])\s*include\s+([^;]+)', scan, re.M | re.I)):
+        return [], refused
+
+    def subnets(start, end):
+        for block in _iter_dhcp_blocks(scan, start, end):
+            if _dhcp_block_keyword(block[1]) == 'subnet':
+                yield block
+            else:
+                yield from subnets(*block[2:])
+
+    pools, networks, reserved = [], [], {}
+    for span_start, header, body_start, body_end in subnets(0, len(scan)):
+        pool = _read_dhcp_subnet_block(plain, header, body_start, body_end)
+        try:
+            networks.append(ipaddress.IPv4Network(f'{pool["subnet"]}/{pool["netmask"]}', strict=False))
+        except (TypeError, ValueError):
+            return [], f'This subnet in dhcpd.conf could not be read: "{" ".join(header.split())}". Fix it by hand first.'
+        pool.update(name=_read_dhcp_pool_name_marker(content, span_start, body_start) or f'Pool-{len(pools) + 1}',
+                    ranges=[], reserved=reserved)
+        pools.append(pool)
+    # One subnet may have several ranges, also inside a "pool" of it or of its shared-network.
+    for text in re.findall(r'(?:^|[;{}])\s*range\s+([^;{}]*)', scan, re.M):
+        ends = [word for word in text.split() if word != 'dynamic-bootp']
+        try:
+            first, last = ipaddress.IPv4Address(ends[0]), ipaddress.IPv4Address(ends[-1])
+            owner, = [pool for pool, network in zip(pools, networks) if first in network and last in network]
+        except (IndexError, ValueError):
+            return [], f'This range in dhcpd.conf could not be read: "{" ".join(text.split())}". Fix it by hand first.'
+        owner['ranges'].append((first, last))
+    for name, body in DHCP_HOST_PATTERN.findall(scan):
+        for text in re.findall(r'\bfixed-address\s+([^;]*)', body, re.I):
+            reserved.update(dict.fromkeys(re.findall(r'[\d.]+', text), name))
+    return pools, ''
+
+
 def read_dhcp_conf_text():
     conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
     try:
@@ -5141,9 +5193,9 @@ def read_dhcp_conf_text():
         return result.stdout
 
 
-def read_dhcp_pools_from_live_config():
+def read_dhcp_pools_from_live_config(editable=True):
     try:
-        return parse_dhcp_pools(read_dhcp_conf_text())
+        return (parse_dhcp_pools if editable else read_dhcp_networks)(read_dhcp_conf_text())
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return [], f'Could not read dhcpd.conf. Nothing was saved. {exc}'
 
@@ -5187,12 +5239,14 @@ def dhcp_pools_from_parsed(parsed):
             'provision_url': entry.get('provision_url', ''),
             'range_start': range_start,
             'range_end': range_end,
+            'ranges': entry.get('ranges', ()),
+            'reserved': entry.get('reserved', {}),
         })
     return pools
 
 
-def read_live_dhcp_pools():
-    parsed, error = read_dhcp_pools_from_live_config()
+def read_live_dhcp_pools(editable=True):
+    parsed, error = read_dhcp_pools_from_live_config(editable)
     if error:
         return [], error
     return dhcp_pools_from_parsed(parsed), ''
@@ -5200,7 +5254,7 @@ def read_live_dhcp_pools():
 
 def annotate_bindings_with_pool(bindings):
     """Label each reservation with the pool whose subnet contains its address."""
-    pools, _ = read_dhcp_pools_from_live_config()
+    pools, _ = read_dhcp_pools_from_live_config(editable=False)
     networks = []
     for pool in pools:
         try:
@@ -5585,6 +5639,10 @@ def validate_bindings_against_pools(bindings, pools):
         elif pool['range_start'] is not None and \
                 int(pool['range_start']) <= int(address) <= int(pool['range_end']):
             reason = 'is inside the dynamic range of'
+        elif any(first <= address <= last for first, last in pool.get('ranges', ())):
+            reason = 'is inside a dynamic range of'
+        elif str(address) in pool.get('reserved', {}):
+            reason = f'is reserved in dhcpd.conf for {pool["reserved"][str(address)]} in'
         if reason:
             conflicts.append(
                 f'{hostname or "(unnamed)"} ({address}) {reason} '
@@ -6217,7 +6275,7 @@ def require_selected_identity(device):
     for key, normalize in (('mac', normalize_identity_mac), ('serial', normalize_identity_serial)):
         if key in device:
             expected = device.setdefault('expected_' + key, device[key])
-            if normalize(expected) != normalize(device[key]):
+            if normalize(expected).casefold() != normalize(device[key]).casefold():
                 raise ValueError(f'Conflicting {key} evidence at selection')
     if not (normalize_identity_mac(device.get('expected_mac')) or
             normalize_identity_serial(device.get('expected_serial'))):
@@ -7674,7 +7732,7 @@ def upgrade_job_holds_provision_resources(job, now=None):
 
 
 def same_upgrade_target(target, device):
-    return any(device.get(key) and device[key] == target.get(key)
+    return any(device.get(key) and device[key].casefold() == str(target.get(key) or '').casefold()
                for key in ('ip', 'expected_mac', 'expected_serial'))
 
 
@@ -10748,6 +10806,28 @@ def action_upload_generated_config():
 
     result_json({"success": True, "message": f"Uploaded {filename}"})
 
+def action_delete_generated_config():
+    """Take one switch configuration out of what ZTP serves."""
+    try:
+        filename = json.loads(POST_DATA).get('filename')
+    except Exception:
+        error_json("Invalid JSON data")
+    if not valid_generated_config_name(filename):
+        error_json("Invalid filename")
+
+    with upgrade_coordinator_lock(), inventory_shared_lock():
+        reject_provision_source_change_during_upgrade([filename.rsplit('.', 1)[0]])
+        try:
+            ensure_managed_directory(GENERATED_CONFIGS_DIR, 0o775)
+            os.unlink(os.path.join(GENERATED_CONFIGS_DIR, filename))
+        except FileNotFoundError:
+            error_json(f'{filename} is not there any more')
+        except Exception as exc:
+            error_json(f'{filename} was not deleted: {exc}')
+        fsync_directory(GENERATED_CONFIGS_DIR)
+
+    result_json({"success": True, "message": f"Deleted {filename}"})
+
 # ======================== DEPLOY GENERATED CONFIG ========================
 
 def deploy_config_to_device(device, server_ip="", config_bytes=None):
@@ -12040,6 +12120,8 @@ elif ACTION == 'sync-generated-configs':
     action_sync_generated_configs()
 elif ACTION == 'upload-generated-config':
     action_upload_generated_config()
+elif ACTION == 'delete-generated-config':
+    action_delete_generated_config()
 elif ACTION == 'deploy-generated-config':
     action_deploy_generated_config()
 elif ACTION == 'config-deploy-start':

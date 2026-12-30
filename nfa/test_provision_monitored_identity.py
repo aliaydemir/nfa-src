@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -151,6 +153,27 @@ class MonitoredIdentityTest(unittest.TestCase):
                                                         binding["serial"])
         self.assertIn("EXPECTED_SERIAL=''", guard)
         self.assertIn("aa:bb:cc:dd:ee:01", guard)
+
+    def test_the_guard_on_the_switch_ignores_the_case_of_a_serial_number(self):
+        tools = Path(self._tmp.name) / "bin"
+        tools.mkdir()
+        for name, script in (("sudo", 'exec "$@"'), ("dmidecode", "echo MT2210X90210"), ("cat", "exit 1")):
+            (tools / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+            (tools / name).chmod(0o755)
+        environment = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")
+        for serial, code in (("mt2210x90210", 0), ("MT2210X90210", 0), ("mt2210x90211", 42)):
+            guard = self.api["remote_identity_guard_shell"]("", serial)
+            for shell in ("bash", "sh"):
+                run = subprocess.run([shell, "-c", guard], env=environment, capture_output=True, text=True)
+                self.assertEqual((run.returncode, "NFA_IDENTITY_OK" in run.stdout), (code, not code), run.stderr)
+
+    def test_a_target_chosen_with_another_case_is_the_same_switch(self):
+        self.write_inventory([{"hostname": "OOB-LF-10", "ip": "192.168.100.39", "mac": "-",
+                               "serial": "mt2210x90210", "dhcp": False}])
+        chosen = {"hostname": "OOB-LF-10", "ip": "192.168.100.39", "expected_serial": "MT2210X90210"}
+        self.assertEqual(self.api["canonicalize_inventory_target"](chosen, self.load())["expected_serial"], "mt2210x90210")
+        with self.assertRaises(ValueError):
+            self.api["canonicalize_inventory_target"](dict(chosen, expected_serial="MT2210X90211"), self.load())
 
     def test_guard_stays_fail_closed_without_identity(self):
         guard = self.api["remote_identity_guard_shell"]("", "")

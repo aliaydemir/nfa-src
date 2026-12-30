@@ -353,6 +353,25 @@ class DeploymentTests(unittest.TestCase):
                 self.assertFalse(self.action('action_config_deploy_start', self.devices[1])['success'])
                 path.write_bytes(original)
 
+    def test_one_configuration_can_be_deleted(self):
+        # A file of a switch that is gone went to the next switch with its name, and only a shell could remove it.
+        delete = lambda name: self.action('action_delete_generated_config', {'filename': name})
+        names = lambda: sorted(path.name for path in self.generated.iterdir())
+        self.assertEqual(delete('leaf-v4.yaml'), {'success': True, 'message': 'Deleted leaf-v4.yaml'})
+        self.assertEqual(names(), ['leaf-link.yaml', 'leaf-v6.yaml'])
+        self.assertFalse(self.action('action_config_deploy_start', self.devices[1])['success'])
+        for name in ('leaf-v4.yaml', '../inventory.json', 'leaf-v6', '', None, ['leaf-v6.yaml']):
+            reply = delete(name)
+            self.assertFalse(reply['success'], name)
+        self.assertTrue(self.inventory.exists())
+        self.assertEqual(names(), ['leaf-link.yaml', 'leaf-v6.yaml'])
+        # Not while an upgrade reads these files.
+        refuse = mock.Mock(side_effect=lambda changed: self.api['error_json']('An upgrade runs'))
+        with mock.patch.dict(self.api, reject_provision_source_change_during_upgrade=refuse):
+            self.assertEqual(delete('leaf-v6.yaml')['error'], 'An upgrade runs')
+        refuse.assert_called_once_with(['leaf-v6'])
+        self.assertEqual(names(), ['leaf-link.yaml', 'leaf-v6.yaml'])
+
     def test_config_crlf_is_byte_exact_and_failed_stage_leaves_previous_file(self):
         path = self.generated / 'leaf-v4.yaml'
         raw = 'set: [new]\r\n'

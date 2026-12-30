@@ -427,6 +427,88 @@ test('IPv4 modal save and DHCP controls retain IPv4 behavior but never enable IP
     assert.equal(h.state()[0].dhcp, false);
 });
 
+test('a switch with a fixed address and no known MAC can be told apart from one that waits for DHCP', async () => {
+    // Save said "turn DHCP off for them", and such a row had no box to do it with.
+    const h = harness([{ hostname: 'wired', ip: '192.0.2.9', mac: 'aa:bb:cc:dd:ee:09', dhcp: true, inv_status: 'active' }]);
+    h.edit({ Hostname: 'static', IP: '192.0.2.10' });
+    const row = name => h.state().find(b => b.hostname === name);
+    const box = name => h.element('bindingsBody').innerHTML.split('</tr>').find(line => line.includes(`<strong>${name}</strong>`))
+        .match(/<input type="checkbox" (checked)? onchange="toggleDhcp\('([^']+)'[^>]*title="([^"]*)"/);
+    h.context.renderBindings();
+    assert.deepEqual([...box('static')].slice(1, 3), ['checked', 'static']);
+    assert.equal(row('static').inv_status, 'planned');
+    assert.match(box('static')[3], /Planned until its MAC is known/);
+    assert.equal(box('wired')[3], 'DHCP binding');
+    h.context.toggleDhcp('static', false);
+    assert.equal(box('static')[1], undefined);
+    assert.equal(row('static').inv_status, 'active');
+    // The box in the header stays with the rows that have a reservation: it must not take
+    // switches with a fixed address out of the monitoring.
+    h.context.toggleAllDhcp(true);
+    assert.equal(row('static').dhcp, false);
+    await h.context.saveBindings();
+    assert.equal(h.requests.at(-1).payload.bindings.find(b => b.hostname === 'static').dhcp, false);
+    h.context.toggleDhcp('static', true);
+    assert.equal(row('static').inv_status, 'planned');
+    h.context.toggleDhcp('wired', false);
+    assert.equal(row('wired').inv_status, 'active');
+});
+
+test('the list of differences says how a row without a MAC becomes active', () => {
+    const h = harness();
+    h.context.showInventorySaveError({ error: 'x', differences: [{ hostname: 'leaf', inventory: 'not active', devices_yaml: '192.0.2.10' }] });
+    assert.match(h.confirmations.at(-1).message, /active once its DHCP box is cleared/);
+    h.context.showInventorySaveError({ error: 'x', differences: [{ hostname: 'leaf', inventory: '192.0.2.11', devices_yaml: '192.0.2.10' }] });
+    assert.doesNotMatch(h.confirmations.at(-1).message, /DHCP box/);
+});
+
+test('the case of a serial number makes no other switch', () => {
+    const h = harness([{ hostname: 'leaf1', ip: '192.0.2.1', mac: '-', serial: 'mt1234x1', dhcp: false },
+                       { hostname: 'leaf2', ip: '192.0.2.2', mac: '-', serial: '', dhcp: false }]);
+    const found = { ip: '192.0.2.1', hostname: 'leaf1', serial: 'MT1234X1', discovered_mac: 'aa:bb:cc:dd:ee:01',
+        device_type: 'provisioned', identity_verified: true, mac_status: 'unknown' };
+    h.setDiscovered([found, { ...found, ip: '192.0.2.2', hostname: 'cumulus', serial: 'MT1234X2', discovered_mac: 'aa:bb:cc:dd:ee:02' }]);
+    assert.equal(h.context.sameDiscoveredDevice(h.state()[0], found, true), true);
+    assert.equal(h.context.sameDiscoveredDevice({ ...h.state()[0], serial: 'mt1234x9' }, found, true), false);
+    h.context.fillFromDiscovery('leaf1', 'mac', 'aa:bb:cc:dd:ee:01');
+    assert.equal(h.state()[0].mac, 'aa:bb:cc:dd:ee:01');
+    // A number that a row holds in lower case is not offered to another row.
+    h.context.renderBindings();
+    const second = h.element('bindingsBody').innerHTML.split('</tr>')[1];
+    assert.match(second, /MT1234X2/);
+    assert.doesNotMatch(second, /MT1234X1/);
+    h.element('modalMAC').value = '';
+    h.element('modalSerial').value = 'mt1234x2';
+    h.context.onModalSerialSelect();
+    assert.equal(h.element('modalMAC').value, 'aa:bb:cc:dd:ee:02');
+    h.element('modalMAC').value = 'aa:bb:cc:dd:ee:07';
+    h.element('modalSerial').value = '-';
+    h.context.onModalSerialSelect();
+    assert.equal(h.element('modalMAC').value, 'aa:bb:cc:dd:ee:07');
+});
+
+test('a switch configuration can be deleted in the list', async () => {
+    const h = harness();
+    h.run(`generatedConfigs = [{ filename: 'leaf1.yaml', hostname: 'leaf1', size: 10, mtime: 0 }]; serialMappings = [];`);
+    h.context.renderGeneratedConfigsBadges();
+    assert.match(h.element('generatedConfigsList').innerHTML, /onclick="deleteGeneratedConfig\('leaf1\.yaml'\)"[^>]*>Del</);
+    h.context.deleteGeneratedConfig('leaf1.yaml');
+    assert.equal(h.requests.length, 0);
+    assert.match(h.confirmations.at(-1).message, /leaf1\.yaml/);
+    h.context.apiCall = async (action, payload) => {
+        h.requests.push({ action, payload });
+        return action === 'delete-generated-config' ? { success: true, message: 'Deleted leaf1.yaml' } : { success: true, configs: [] };
+    };
+    await h.confirmations.at(-1).callback();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.requests)), [{ action: 'delete-generated-config', payload: { filename: 'leaf1.yaml' } },
+        { action: 'list-generated-configs' }]);
+    assert.match(h.element('generatedConfigsList').innerHTML, /No configs found/);
+    assert.equal(h.events.at(-1).message, 'Deleted leaf1.yaml');
+    h.context.apiCall = async action => (action === 'delete-generated-config' ? { success: false, error: 'An upgrade runs' } : { success: true, configs: [] });
+    await h.confirmations.at(-1).callback();
+    assert.equal(h.events.at(-1).message, 'Delete failed: An upgrade runs');
+});
+
 test('save sends IPv6 management data without prompting for an unchanged DHCP service', async () => {
     const h = harness();
     h.edit({ Hostname: 'leaf', IP: '2001:db8::1', MAC: 'aa:bb:cc:dd:ee:01' });
@@ -559,7 +641,8 @@ test('Inventory derives Base Config from current, matching hardware for both sca
     for (const placeholder of ['N/A', 'NA', 'Not Specified', '-']) {
         assert.equal(h.context.sameDiscoveredDevice({...row, serial:placeholder}, entry, true), true);
     }
-    assert.equal(h.context.sameDiscoveredDevice({...row, serial:'sn11'}, entry), false);
+    assert.equal(h.context.sameDiscoveredDevice({...row, serial:'sn11'}, entry), true);
+    assert.equal(h.context.sameDiscoveredDevice({...row, serial:'SN12'}, entry), false);
     h.context.applyDiscoveryResult({entries:[{...entry, post_provision:'failed'}]}, false);
     assert.equal(badge(), false);
     h.context.apiCall = async () => ({success:true, entries:[{...entry,post_provision:'deployed'}]});

@@ -220,7 +220,7 @@ API_NAMES = (
     'inventory_revision',
     '_mask_dhcp_comments', '_iter_dhcp_blocks', '_dhcp_block_keyword',
     '_read_dhcp_pool_name_marker', '_read_dhcp_subnet_block', 'is_packaged_dhcp_sample', 'parse_dhcp_pools',
-    'read_dhcp_conf_text', 'read_dhcp_pools_from_live_config',
+    'read_dhcp_networks', 'read_dhcp_conf_text', 'read_dhcp_pools_from_live_config',
     'dhcp_pools_from_parsed', 'read_live_dhcp_pools',
     'annotate_bindings_with_pool', 'read_isc_dhcp_interface',
     'render_isc_dhcp_defaults', 'interface_ipv4_addresses',
@@ -1162,8 +1162,8 @@ class DhcpConfigSaveTests(ApiFixture):
         dynamic = 'range 192.168.100.210 192.168.100.249;'
         for rule in ('pool { deny unknown-clients; ' + dynamic + ' }',
                      'include "/custom/ranges.conf";',
-                     'option routers 192.168.100.1, 192.168.100.2;',
-                     'option domain-name-servers 192.168.100.1, 192.168.100.2;'):
+                     dynamic + ' option routers 192.168.100.1, 192.168.100.2;',
+                     dynamic + ' option domain-name-servers 192.168.100.1, 192.168.100.2;'):
             with self.subTest(rule=rule):
                 original = self.render(self.primary()).replace(dynamic, rule)
                 self.conf.write_text(original)
@@ -1172,6 +1172,80 @@ class DhcpConfigSaveTests(ApiFixture):
                                                           mac='00:11:22:33:44:55')])['success'])
                 self.assertFalse(self.calls['transactions'])
                 self.assertEqual(self.conf.read_text(), original)
+
+    # Inventory never writes dhcpd.conf. A second DNS server that somebody added there
+    # by hand stopped every change of a switch with DHCP, also a deletion.
+    def bindings_beside(self, conf, *rows):
+        self.write_inventory([])
+        self.hosts.write_text('')
+        self.conf.write_text(conf)
+        reply = self.save_bindings([dict(hostname=name, ip=ip, mac=f'00:11:22:33:44:{number:02x}')
+                                    for number, (name, ip) in enumerate(rows, 1)])
+        self.assertEqual(self.conf.read_text(), conf)
+        return reply
+
+    def test_inventory_saves_beside_rules_that_the_dhcp_page_cannot_write(self):
+        conf = self.render(self.primary(), self.relayed())
+        dynamic = 'range 192.168.100.210 192.168.100.249;'
+        for old, new in (('option domain-name-servers 192.168.100.1;', 'option domain-name-servers 192.168.100.1, 192.168.100.2;'),
+                         ('option routers 192.168.100.1;', 'option routers 192.168.100.1; option ntp-servers 192.168.100.3;'),
+                         ('max-lease-time     345600;', 'max-lease-time 700000;'),
+                         (dynamic, 'pool { deny unknown-clients; ' + dynamic + ' }'),
+                         ('authoritative;', 'authoritative; deny unknown-clients; class "own" { match if known; }')):
+            with self.subTest(rule=new):
+                own = conf.replace(old, new)
+                self.assertNotEqual(own, conf)
+                self.assertTrue(self.api['parse_dhcp_pools'](own)[1])
+                reply = self.bindings_beside(own, ('leaf1', '192.168.100.11'), ('leaf2', '10.20.30.11'))
+                self.assertTrue(reply['success'], reply)
+                self.assertIn('host leaf2 {', self.hosts.read_text())
+                self.assertTrue(self.save_bindings([])['success'])
+                self.assertNotIn('host leaf', self.hosts.read_text())
+                for name, ip in (('taken', '192.168.100.215'), ('router', '192.168.100.1'), ('outside', '10.9.9.9')):
+                    reply = self.bindings_beside(own, (name, ip))
+                    self.assertFalse(reply['success'], (ip, reply))
+                    self.assertIn(name, reply['error'])
+
+    def test_every_range_and_reservation_of_that_file_counts_as_taken(self):
+        conf = self.render(self.primary(), self.relayed()).replace(
+            'range 192.168.100.210 192.168.100.249;',
+            'range 192.168.100.210 192.168.100.249; range dynamic-bootp 192.168.100.60 192.168.100.69; range 192.168.100.80;')
+        conf += 'host "console-1" { hardware ethernet aa:bb:cc:dd:ee:77; fixed-address 192.168.100.5, 10.20.30.5; }\n'
+        for ip, reason in (('192.168.100.220', 'range'), ('192.168.100.60', 'range'), ('192.168.100.80', 'range'),
+                           ('192.168.100.5', 'reserved in dhcpd.conf for "console-1"'), ('10.20.30.5', 'console-1')):
+            reply = self.bindings_beside(conf, ('leaf1', ip))
+            self.assertFalse(reply['success'], ip)
+            self.assertIn(reason, reply['error'])
+        self.assertTrue(self.bindings_beside(conf, ('leaf1', '192.168.100.70'), ('leaf2', '192.168.100.81'),
+                                             ('leaf3', '10.20.30.6'))['success'])
+
+    def test_subnets_that_share_a_wire_are_all_read(self):
+        inner = self.render(self.primary(), self.relayed()).split('subnet ', 1)
+        body, include = inner[1].rsplit('include ', 1)
+        conf = inner[0] + 'shared-network OOB { option ntp-servers 10.20.30.9;\nsubnet ' + body \
+            + 'pool { range 10.20.30.210 10.20.30.219; }\n}\ninclude ' + include
+        self.assertIn('shared-network', self.api['parse_dhcp_pools'](conf)[1])
+        self.assertTrue(self.bindings_beside(conf, ('leaf1', '192.168.100.11'), ('leaf2', '10.20.30.11'))['success'])
+        rows = self.api['annotate_bindings_with_pool']([{'ip': '192.168.100.11'}, {'ip': '10.20.30.11'}, {'ip': '10.9.9.9'}])
+        self.assertEqual([row['pool'] for row in rows], ['Pool-1', 'Pool-2', ''])
+        for ip in ('10.20.30.150', '10.20.30.212'):
+            self.assertIn('range', self.bindings_beside(conf, ('leaf1', ip))['error'])
+
+    def test_a_subnet_or_range_that_cannot_be_read_still_stops_inventory(self):
+        conf = self.render(self.primary())
+        subnet = 'subnet 192.168.100.0 netmask 255.255.255.0 {'
+        for old, new, said in (
+                ('range 192.168.100.210 192.168.100.249;', 'range first.example 192.168.100.249;', 'first.example'),
+                ('authoritative;', 'authoritative; pool { range 192.168.101.210 192.168.101.249; }', '192.168.101.210'),
+                (subnet, 'subnet mgmt netmask 255.255.255.0 {', 'subnet mgmt'),
+                (subnet, 'pool { } subnet 192.168.100.0 netmask 255.0.255.0 {', '255.0.255.0'),
+                ('authoritative;', 'authoritative; include "/etc/dhcp/more.conf";', 'include'),
+                ('authoritative;', 'authoritative; class "own" {', 'braces')):
+            with self.subTest(rule=new):
+                reply = self.bindings_beside(conf.replace(old, new), ('leaf1', '192.168.100.11'))
+                self.assertFalse(reply['success'])
+                self.assertIn(said, reply['error'])
+                self.assertFalse(self.calls['transactions'])
 
     def test_local_address_read_failure_blocks_reservations_and_ranges(self):
         self.conf.write_text(self.render(self.primary(provision_url='')))
@@ -1485,19 +1559,19 @@ class InventorySaveBindingTests(ApiFixture):
         self.assertTrue(payload["success"], payload)
         self.assertEqual(payload["written"], 1)
 
-    def test_an_unsafe_legacy_wrapper_blocks_the_inventory_save_too(self):
+    def test_the_subnets_of_a_wrapper_that_the_dhcp_page_refuses_count_for_inventory(self):
         self.conf.write_text(
             "shared-network OOB {\n"
             "  subnet 10.1.0.0 netmask 255.255.255.0 { }\n"
             "  subnet 10.2.0.0 netmask 255.255.255.0 { }\n"
             "}\n", encoding="utf-8"
         )
-        payload = self.save_bindings([
-            {"hostname": "leaf01", "mac": "aa:bb:cc:dd:ee:01",
-             "ip": "192.168.100.11", "dhcp": True},
-        ])
+        self.assertIn("shared-network", self.api["read_dhcp_pools_from_live_config"]()[1])
+        row = {"hostname": "leaf01", "mac": "aa:bb:cc:dd:ee:01", "ip": "192.168.100.11", "dhcp": True}
+        payload = self.save_bindings([row])
         self.assertFalse(payload["success"])
-        self.assertIn("shared-network", payload["error"])
+        self.assertIn("outside every configured pool", payload["error"])
+        self.assertTrue(self.save_bindings([dict(row, ip="10.2.0.11")])["success"])
 
     def test_both_save_paths_produce_the_same_reservation_file(self):
         bindings = [
@@ -1722,7 +1796,7 @@ class InventorySaveBindingTests(ApiFixture):
                      "_action_save_dhcp_config_locked"):
             source = extract_source(name)
             self.assertIn("validate_bindings_against_pools", source, name)
-            self.assertIn("read_live_dhcp_pools()", source, name)
+            self.assertIn("read_live_dhcp_pools(", source, name)
 
 
 class ListenInterfaceKeyTests(ApiFixture):

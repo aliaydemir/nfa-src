@@ -4432,7 +4432,17 @@ Placeholder MAC values can be used until the physical device is known. Saving
 DHCP selections writes the guarded desired state; service activation remains
 an explicit DHCP Server action. A save is refused when a DHCP-enabled row falls
 outside every configured pool or inside a pool's dynamic range; rows with DHCP
-turned off are exempt.
+turned off are exempt. A row without a MAC stays **Planned** while its **DHCP** box
+is ticked. Clear the box for a switch with a fixed address: NFA monitors it from
+that save on.
+
+Inventory never writes `dhcpd.conf`. A second DNS server, an option or a rule that
+you added there by hand stops a save in the **DHCP Server** tab, not here. Here it
+is a subnet or a range that cannot be read. Every range and every `host` of that
+file counts as taken.
+
+The case of a serial number does not matter, neither in the ZTP mapping nor when
+Base Config, Upgrade or a deployment checks that a switch is the one in Inventory.
 
 ### Handover Tab
 
@@ -4561,7 +4571,7 @@ Manage the Zero Touch Provisioning script (`cumulus-ztp.sh`):
 - **Apply to Script**: auto-generates full ZTP template or updates existing script via regex
 - **OS Image**: upload/delete Cumulus Linux `.bin`, `.img`, or `.iso` images for ZTP OS upgrades. When an OS upgrade is started, generic ONIE serving aliases (`onie-installer-x86_64`, `onie-installer-x86_64-mlnx`, `onie-installer`) are auto-created/refreshed in the web root pointing at the selected image, so ONIE's HTTP waterfall discovery finds it across Spectrum platforms
 - **Serial Mapping**: map device serial numbers to inventory identity for ZTP
-- **Generated Configs**: upload and synchronize generated per-switch NVUE YAML configurations
+- **Generated Configs**: upload, synchronize and delete generated per-switch NVUE YAML configurations. A file stays when its switch is removed from Inventory, and ZTP gives it to the next switch with that name; **Del** beside its name removes it
 - **Script Editor**: collapsible Monaco-style editor with Reload/Save
 
 Serial Mapping opens for editing after it loads successfully. If another

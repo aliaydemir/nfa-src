@@ -3027,6 +3027,10 @@ function inventorySerial(value) {
     return /^(?:-|na|n\/a|not specified|none)$/i.test(serial) ? '' : serial;
 }
 
+function serialKey(value) {
+    return inventorySerial(value).toLowerCase();
+}
+
 function parseBulkText(text) {
     // Do not trim the complete payload: a line may end with empty columns.
     const lines = String(text || '').split(/\r?\n/);
@@ -3421,8 +3425,8 @@ function renderBindings() {
                 serialHtml = `<span onclick="fillFromDiscovery('${escAttr(b.hostname)}','serial','${escAttr(discForIp.serial)}')" style="cursor:pointer;padding:2px 6px;border-radius:3px;font-size:10px;background:rgba(66,165,245,0.15);color:#42a5f5;font-family:'Cascadia Code','Consolas',monospace;" title="Fill from discovery">${escHtml(discForIp.serial)}</span>`;
             } else {
                 // Option 2: dropdown of unbound serials from other discovered devices
-                const boundSerials = new Set(allBindings.map(x => x.serial).filter(Boolean));
-                const availSerials = (allDiscovered || []).filter(d => d.serial && !boundSerials.has(d.serial)
+                const boundSerials = new Set(allBindings.map(x => serialKey(x.serial)).filter(Boolean));
+                const availSerials = (allDiscovered || []).filter(d => d.serial && !boundSerials.has(serialKey(d.serial))
                     && sameDiscoveredDevice(b, d, 'manual'));
                 if (availSerials.length > 0) {
                     const serialOpts = availSerials.map(d => `<option value="${escHtml(d.serial)}" data-mac="${escHtml(d.discovered_mac || '')}">${escHtml(d.serial)} (${escHtml(d.hostname || d.ip)})</option>`).join('');
@@ -3433,14 +3437,14 @@ function renderBindings() {
             }
         }
 
-        // DHCP checkbox — disabled for entries without valid MAC (DHCP not applicable)
+        // DHCP checkbox. Without a MAC it decides whether the switch waits for one or is monitored now.
         const hasValidMac = b.mac && b.mac !== '-' && !b.mac.includes('x');
         const dhcpChecked = b.dhcp !== false ? 'checked' : '';
+        const dhcpHint = hasValidMac ? 'DHCP binding'
+            : 'Planned until its MAC is known. Clear this for a switch with a fixed address: it is monitored from the next save on.';
         const dhcpHtml = NFAIP.isIPv6(b.ip)
             ? '<span style="color:#444;font-size:11px;" title="DHCPv6 is not configured for IPv6 devices">—</span>'
-            : hasValidMac
-            ? `<input type="checkbox" ${dhcpChecked} onchange="toggleDhcp('${escAttr(b.hostname)}', this.checked)" style="cursor:pointer;" title="DHCP binding">`
-            : `<span style="color:#444;font-size:11px;" title="No MAC — DHCP not applicable">—</span>`;
+            : `<input type="checkbox" ${dhcpChecked} onchange="toggleDhcp('${escAttr(b.hostname)}', this.checked)" style="cursor:pointer;" title="${dhcpHint}">`;
 
         // Base Config badge
         let baseHtml;
@@ -3526,10 +3530,18 @@ function fillFromDiscovery(hostname, field, value) {
     renderBindings();
 }
 
+// What the next save makes of a row: without a MAC, one that waits for DHCP is planned.
+function updateInventoryStatus(row) {
+    const missingMac = !row.mac || row.mac === '-' || /x/i.test(row.mac);
+    if (row.commented || !row.ip || (row.dhcp !== false && missingMac)) row.inv_status = 'planned';
+    else if (row.inv_status !== 'discovered') row.inv_status = 'active';
+}
+
 function toggleDhcp(hostname, checked) {
     const b = allBindings.find(x => x.hostname === hostname);
     if (b) {
         b.dhcp = NFAIP.isIPv6(b.ip) ? false : checked;
+        updateInventoryStatus(b);
         bindingsModified = true;
         document.getElementById('btnSaveBindings').style.display = '';
         document.getElementById('btnDiscardBindings').style.display = '';
@@ -3684,12 +3696,12 @@ function editRole(hostname, ip, el) {
 function editSerial(hostname, ip, el) {
     // Build dropdown from discovered devices that have serial but no binding, plus current serial
     const currentSerial = el.textContent.trim();
-    const boundSerials = new Set(allBindings.map(b => b.serial).filter(Boolean));
+    const boundSerials = new Set(allBindings.map(b => serialKey(b.serial)).filter(Boolean));
     // Unbound serials from discovered data
     const binding = allBindings.find(b => b.hostname === hostname);
     if (!binding) return;
     const available = (allDiscovered || [])
-        .filter(d => d.serial && (!boundSerials.has(d.serial) || d.serial === currentSerial)
+        .filter(d => d.serial && (!boundSerials.has(serialKey(d.serial)) || serialKey(d.serial) === serialKey(currentSerial))
             && sameDiscoveredDevice(binding, d, 'manual'))
         .map(d => ({ serial: d.serial, hostname: d.hostname, ip: d.ip, mac: d.discovered_mac }));
 
@@ -3710,7 +3722,7 @@ function editSerial(hostname, ip, el) {
         opt.textContent = `${d.serial} (${d.hostname || d.ip})`;
         opt.dataset.mac = d.mac || '';
         opt.dataset.discHostname = d.hostname || '';
-        if (d.serial === currentSerial) opt.selected = true;
+        if (serialKey(d.serial) === serialKey(currentSerial)) opt.selected = true;
         select.appendChild(opt);
     });
 
@@ -3796,9 +3808,9 @@ function populateModalSerialDropdown(currentSerial) {
     const list = document.getElementById('modalSerialList');
     if (!list) return;
     list.innerHTML = '';
-    const boundSerials = new Set(allBindings.map(b => b.serial).filter(Boolean));
+    const boundSerials = new Set(allBindings.map(b => serialKey(b.serial)).filter(Boolean));
     (allDiscovered || [])
-        .filter(d => d.serial && (!boundSerials.has(d.serial) || d.serial === currentSerial))
+        .filter(d => d.serial && (!boundSerials.has(serialKey(d.serial)) || serialKey(d.serial) === serialKey(currentSerial)))
         .forEach(d => {
             const opt = document.createElement('option');
             opt.value = d.serial;
@@ -3819,10 +3831,10 @@ function populateModalRoleDropdown(currentRole) {
 }
 
 function onModalSerialSelect() {
-    const serial = document.getElementById('modalSerial').value;
+    const serial = serialKey(document.getElementById('modalSerial').value);
     if (!serial) return;
     // The MAC belongs to the hardware with this serial: a replaced switch kept the old one.
-    const disc = (allDiscovered || []).find(d => d.serial === serial);
+    const disc = (allDiscovered || []).find(d => serialKey(d.serial) === serial);
     if (disc && disc.discovered_mac) document.getElementById('modalMAC').value = disc.discovered_mac;
 }
 
@@ -3906,6 +3918,7 @@ function saveBinding() {
         allBindings.push({ hostname, mac, ip, serial, role, commented: false, ...(address.version === 6 ? { dhcp: false } : {}) });
     }
 
+    updateInventoryStatus(allBindings.find(x => x.hostname === hostname));
     // Role is saved to devices.yaml when user clicks Save (via sync_devices),
     // not immediately — avoids writing to disk for unsaved changes
     if (role && !knownRoles.includes(role)) knownRoles.push(role);
@@ -3943,6 +3956,7 @@ function showInventorySaveError(data) {
         '<div style="max-height:240px;overflow:auto;margin:8px 0;text-align:left;font-size:13px;">' + differences.map(row =>
             escHtml(`${row.hostname}: ${row.inventory} → ${row.devices_yaml || 'missing'}`)).join('<br>') + '</div>' +
         'Give these rows the values of devices.yaml, or delete a row that is not there, and save again. ' +
+        (differences.some(row => row.inventory === 'not active') ? 'A row without a MAC is active once its DHCP box is cleared. ' : '') +
         'To keep the Inventory values, cancel your edits and use Rebuild devices.yaml.', null, '', 'Close');
 }
 
@@ -3985,11 +3999,7 @@ async function saveBindings() {
         const savedRows = sentRows.map(({ renamed_from, ...row }) => row);
         bindingsModified = pendingRemovals.length > 0 || rowsOf(savedRows) !== rowsOf(allBindings);
         if (!bindingsModified) {
-            for (const row of allBindings) {
-                const missingMac = !row.mac || row.mac === '-' || /x/i.test(row.mac);
-                if (row.commented || !row.ip || (row.dhcp !== false && missingMac)) row.inv_status = 'planned';
-                else if (row.inv_status !== 'discovered') row.inv_status = 'active';
-            }
+            allBindings.forEach(updateInventoryStatus);
             renderBindings();
         }
         btn.style.display = bindingsModified ? '' : 'none';
@@ -4619,7 +4629,8 @@ function sameDiscoveredDevice(binding, device, verifyIdentity = false) {
     // Keep one management address per device when a dual-stack switch is seen
     // at both addresses. Never replace the operator's saved address on export.
     const savedMac = discoveryMac(binding.mac), liveMac = discoveryMac(device.discovered_mac);
-    const savedSerial = inventorySerial(binding.serial), liveSerial = inventorySerial(device.serial);
+    // As in the ZTP mapping, the case of a serial number makes no other device.
+    const savedSerial = serialKey(binding.serial), liveSerial = serialKey(device.serial);
     // Factory hostnames are not unique. Contradictory physical identities must
     // surface as a conflict instead of silently dropping a discovered device.
     if ((savedMac && liveMac && savedMac !== liveMac) || (savedSerial && liveSerial && savedSerial !== liveSerial)) return false;
@@ -5176,7 +5187,8 @@ function renderGeneratedConfigsBadges() {
             const style = mapped
                 ? 'background:#1a2e00;border:1px solid #76b900;color:#76b900;'
                 : 'background:#252526;border:1px solid #404040;color:#999;';
-            return `<span style="${style}padding:3px 8px;border-radius:4px;font-size:11px;cursor:default;" title="${c.filename} (${size}, ${date})${mapped ? ' — serial mapped' : ' — no serial mapping'}">${c.hostname} ${mapped ? '&#10004;' : ''}</span>`;
+            return `<span style="${style}padding:3px 8px;border-radius:4px;font-size:11px;cursor:default;" title="${c.filename} (${size}, ${date})${mapped ? ' — serial mapped' : ' — no serial mapping'}">${c.hostname} ${mapped ? '&#10004;' : ''}` +
+                ` <button type="button" onclick="deleteGeneratedConfig('${escAttr(c.filename)}')" aria-label="Delete ${c.filename}" style="background:none;border:0;padding:0 0 0 4px;color:#e57373;font-size:11px;cursor:pointer;">Del</button></span>`;
         }).join('') +
         `</div>`;
     document.getElementById('generatedConfigsStatus').textContent =
@@ -5216,6 +5228,17 @@ async function uploadGeneratedConfigs(input) {
         showConfirmModal('Upload', `${ok} config(s) uploaded, ${failed.length} not:` +
             `<div style="max-height:180px;overflow:auto;">${failed.map(escHtml).join('<br>')}</div>`, null, undefined, 'Close');
     } else showToast(`Uploaded ${ok} config(s)`, 'success');
+}
+
+function deleteGeneratedConfig(filename) {
+    showConfirmModal('Delete Config',
+        `Delete <strong>${escHtml(filename)}</strong> from this server? A switch with this name gets no configuration from ZTP then. ` +
+        'If the Ansible project has the file, <strong>Sync from Ansible</strong> brings it back.',
+        async () => {
+            const data = await apiCall('delete-generated-config', { filename });
+            await loadGeneratedConfigs();
+            showToast(data.success ? data.message : 'Delete failed: ' + (data.error || 'Unknown error'), data.success ? 'success' : 'error');
+        }, 'Delete');
 }
 
 async function syncGeneratedConfigs() {

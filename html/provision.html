@@ -1968,7 +1968,9 @@ function filteredTrackingDevices(scope = trackingScope()) {
     return trackingDevices.filter(device => {
         if (!window.NFAAnalysisScope.matches(device, scope)) return false;
         if (role !== 'all' && device.role !== role) return false;
+        // A scope by display name fills the box: one letter more still means that name
         return !search || device.hostname.toLowerCase().includes(search) ||
+            window.NFAAnalysisScope.matches(device, { ...scope, name: search }) ||
             device.ip.toLowerCase().includes(search) || device.role.toLowerCase().includes(search);
     }).sort(compareTrackingDevices);
 }

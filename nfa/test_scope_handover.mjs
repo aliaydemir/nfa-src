@@ -140,6 +140,20 @@ test('the name of a scope stays in the box and means the hostname', async () => 
     }
 });
 
+// The scope "pod2" stood in the box and listed two switches; one letter more, and there was none
+test('a display name is found while it is typed on', async () => {
+    const h = harness({search: '?tab=handover&fabric=all&plane=all&state=all&name=pod2'});
+    h.ctx.fetch = async () => ({ok: true, json: async () => ({devices: {'leaf-1': 'POD2-A', 'leaf-2': 'POD2-B', other: 'pod1'}})});
+    await h.init();
+    await settle();
+    const box = h.el('trackingSearch');
+    assert.deepEqual([box.value, h.names()], ['pod2', ['leaf-1', 'leaf-2']]);
+    for (const [typed, found] of [['pod2-', ['leaf-1', 'leaf-2']], ['POD2-b', ['leaf-2']], ['pod', ['leaf-1', 'leaf-2', 'other']], ['leaf-3', ['leaf-3']], ['pod3', []]]) {
+        box.value = typed;
+        assert.deepEqual(h.names(), found, typed);
+    }
+});
+
 test('missing scope script cannot open an unfiltered Handover table', async () => {
     const h = harness();
     delete h.ctx.window.NFAAnalysisScope;

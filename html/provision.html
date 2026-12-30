@@ -3980,8 +3980,10 @@ async function saveBindings() {
             pendingRemovals.splice(0, sentRemovals.length);
         }
         pendingRemovals = pendingRemovals.map(name => savedNames.get(name) || name);
+        // base_config is what the discovery found, and can arrive in the meantime.
+        const rowsOf = rows => JSON.stringify(rows.map(({ base_config, ...row }) => row));
         const savedRows = sentRows.map(({ renamed_from, ...row }) => row);
-        bindingsModified = pendingRemovals.length > 0 || JSON.stringify(savedRows) !== JSON.stringify(allBindings);
+        bindingsModified = pendingRemovals.length > 0 || rowsOf(savedRows) !== rowsOf(allBindings);
         if (!bindingsModified) {
             for (const row of allBindings) {
                 const missingMac = !row.mac || row.mac === '-' || /x/i.test(row.mac);

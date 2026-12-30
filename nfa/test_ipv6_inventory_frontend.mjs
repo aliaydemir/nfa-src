@@ -946,6 +946,17 @@ test('Base Config goes to every ticked device, also to one that the search hides
     assert.equal(h.element('bcSelectedCount').textContent, '0 selected');
 });
 
+test('a found base configuration that arrives during a save is no unsaved change', async () => {
+    const h = harness([{hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: '', role: 'leaf', dhcp: true}]);
+    for (const [during, said] of [["allBindings[0].base_config = true", false], ["allBindings[0].role = 'spine'", true]]) {
+        h.events.length = 0;
+        h.context.apiCall = async () => { h.run(during); return {success: true, revision: 'r', message: 'ok'}; };
+        h.run('bindingsModified = true');
+        await h.context.saveBindings();
+        assert.equal(h.events.some(event => /still unsaved/.test(event.message)), said, during);
+    }
+});
+
 test('an edit in the serial mappings counts while it is typed', () => {
     const h = harness();
     h.run("serialMappings = [{serial: 'SN1', hostname: 'leaf'}]");

@@ -293,6 +293,32 @@ class InventoryMoveTests(ApiFixture):
         self.assertEqual(self.devices_file.read_bytes(), before)
         self.assertFalse(self.calls['transactions'])
 
+    def test_a_renamed_switch_keeps_its_handover_state(self):
+        """It was back in Commissioning, and nobody who had taken it over saw it any more."""
+        tracking = self.nfa_dir / 'tracking.yaml'
+        def states(**switches):
+            tracking.write_text(yaml.safe_dump({'version': 1, 'default_state': 'commissioning', 'switches': {
+                name: {'state': state, 'changed_by': 'ops'} for name, state in switches.items()}}))
+        def saved():
+            return {name: row['state'] for name, row in yaml.safe_load(tracking.read_text())['switches'].items()}
+        row = lambda i, name=None: dict(self.binding(i, f'10.0.0.{i}', name), role='old-role',
+                                        **({'renamed_from': f'leaf{i}'} if name else {}))
+        for names, expected in ((('border1', None, None), {'leaf2': 'commissioning', 'gone': 'handed_over', 'border1': 'handed_over'}),
+                                (('leaf2', 'leaf1', None), {'gone': 'handed_over', 'leaf2': 'handed_over', 'leaf1': 'commissioning'}),
+                                (('Leaf1', None, None), {'leaf2': 'commissioning', 'gone': 'handed_over', 'Leaf1': 'handed_over'}),
+                                ((None, None, 'gone'), {'leaf1': 'handed_over', 'leaf2': 'commissioning'})):
+            with self.subTest(names=names):
+                self.original(3)
+                states(leaf1='handed_over', leaf2='commissioning', gone='handed_over')
+                self.assert_saved([row(i, name) for i, name in enumerate(names, 1)])
+                self.assertEqual(saved(), expected)
+        # No rename, or a file that Handover itself refuses: it stays as it is, and the save goes on.
+        self.original(3)
+        for text in (tracking.read_text(), 'switches: [broken'):
+            tracking.write_text(text)
+            self.assert_saved([row(1, 'border1' if 'broken' in text else None), row(2), row(3)])
+            self.assertEqual(tracking.read_text(), text)
+
     def test_a_spare_takes_the_name_of_a_deleted_switch_in_one_save(self):
         """The deletion was looked up by the new owner of the name: "Duplicate hostname"."""
         for address in ('10.0.0.2', '10.0.0.1'):

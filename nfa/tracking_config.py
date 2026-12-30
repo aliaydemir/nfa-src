@@ -446,6 +446,24 @@ def _serialize_tracking(switches: Mapping[str, Mapping[str, str]]) -> str:
     return content
 
 
+def rename_switches(tracking_path: str, renames: Mapping[str, str]) -> Optional[str]:
+    """tracking.yaml with the entries of renamed switches under their new names.
+
+    None when nothing in it changes. ``renames`` is old name -> new name, all of
+    one save, so that two switches can exchange their names. An entry that an
+    earlier owner of a new name left behind does not pass to the switch.
+    """
+    switches = _parse_tracking(_read_bytes(Path(tracking_path), missing_ok=True))["switches"]
+    new_names = {_host_key(old): new for old, new in renames.items()}
+    touched = new_names.keys() | {_host_key(new) for new in renames.values()}
+    if not any(_host_key(host) in touched for host in switches):
+        return None
+    result = {host: entry for host, entry in switches.items() if _host_key(host) not in touched}
+    result.update((new_names[_host_key(host)], entry) for host, entry in switches.items()
+                  if _host_key(host) in new_names)
+    return _serialize_tracking(result)
+
+
 def _resolve_tracking_write_target(path: Path) -> Path:
     """Resolve Docker's managed config symlink without leaving NFA_DIR."""
     logical = Path(os.path.abspath(path))

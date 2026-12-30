@@ -879,6 +879,7 @@ def _transaction_allowed_paths():
         os.path.abspath(INVENTORY_FILE),
         os.path.abspath(get_dhcp_hosts_path()),
         os.path.abspath(os.path.join(NFA_DIR, 'devices.yaml')),
+        os.path.abspath(os.path.join(NFA_DIR, 'tracking.yaml')),
         os.path.abspath(os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')),
         os.path.abspath(ISC_DHCP_DEFAULT_FILE),
     }
@@ -2227,6 +2228,23 @@ def _action_save_bindings_locked():
             else:
                 error_json('devices.yaml not found; inventory was not changed')
 
+        # A renamed switch keeps its handover state. It was back in Commissioning,
+        # and out of the reports of those who had taken it over.
+        tracking_file = os.path.join(NFA_DIR, 'tracking.yaml')
+        tracking_content = None
+        known_names = {row.get('hostname') for row in previous_bindings}
+        renames = {raw['renamed_from']: row['hostname']
+                   for raw, row in zip(data.get('bindings', []), bindings)
+                   if isinstance(raw.get('renamed_from'), str)
+                   and raw['renamed_from'] in known_names - {row['hostname']}}
+        if renames:
+            try:
+                from tracking_config import TrackingConfigError, rename_switches
+                tracking_content = rename_switches(tracking_file, renames)
+            except (ImportError, TrackingConfigError, OSError):
+                # Handover shows its own error. It is no reason to refuse this save.
+                tracking_content = None
+
         restart_ok = None
         restart_msg = ''
         rollback_performed = False
@@ -2289,6 +2307,8 @@ def _action_save_bindings_locked():
             candidates.append((filepath, content, 0o664))
         if devices_content is not None:
             candidates.append((devices_file, devices_content, 0o664))
+        if tracking_content is not None:
+            candidates.append((tracking_file, tracking_content, 0o664))
         journal = None
         try:
             journal = begin_provision_transaction(
@@ -2301,6 +2321,8 @@ def _action_save_bindings_locked():
                 atomic_write_text(filepath, content, 0o664)
             if devices_content is not None:
                 atomic_write_text(devices_file, devices_content, 0o664)
+            if tracking_content is not None:
+                atomic_write_text(tracking_file, tracking_content, 0o664)
             sync_provision_transaction_targets(journal)
             if do_restart:
                 restart_ok, restart_msg = restart_dhcp()

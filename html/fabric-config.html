@@ -4120,12 +4120,18 @@
             }
         }
 
+        let filledVlanId = '';  // the VLAN ID that filled the two fields below
         function updateL2VNI() {
             const vlanId = document.getElementById('vlan-id').value;
-            if (vlanId && !isNaN(vlanId)) {
-                document.getElementById('vlan-l2vni').value = 100000 + parseInt(vlanId);
-                document.getElementById('vlan-profile-name').value = 'VLAN_' + vlanId;
-            }
+            if (!vlanId || isNaN(vlanId)) return;
+            const fill = (id, value) => {
+                const field = document.getElementById(id);
+                // What was typed by hand stays
+                if (!field.value || field.value === value(filledVlanId)) field.value = value(vlanId);
+            };
+            fill('vlan-l2vni', id => String(100000 + parseInt(id)));
+            fill('vlan-profile-name', id => 'VLAN_' + id);
+            filledVlanId = vlanId;
         }
         
         function toggleSviFields() {

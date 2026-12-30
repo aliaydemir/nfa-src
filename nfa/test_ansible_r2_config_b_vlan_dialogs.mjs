@@ -146,6 +146,22 @@ test('edit: an L2-only VLAN opens with SVI off and an unchanged save posts no SV
         l2vni: 100602, svi_enabled: false, vrr_enabled: false }]);
 });
 
+test('create: the VLAN ID fills the name and the L2VNI, and leaves what was typed by hand', () => {
+    const p = open(), type = (id, text) => { p.element(id).value = text; if (id === 'vlan-id') p.run('updateL2VNI()'); };
+    const shown = () => [p.element('vlan-profile-name').value, p.element('vlan-l2vni').value];
+    for (const text of ['3', '30', '301']) type('vlan-id', text);
+    assert.deepEqual(shown(), ['VLAN_301', '100301']);
+    type('vlan-profile-name', 'STORAGE');
+    type('vlan-id', '302');
+    assert.deepEqual(shown(), ['STORAGE', '100302']);
+    type('vlan-l2vni', '20302');
+    type('vlan-id', '303');
+    assert.deepEqual(shown(), ['STORAGE', '20302']);
+    // The form is emptied when it opens again
+    type('vlan-profile-name', ''); type('vlan-l2vni', ''); type('vlan-id', '9');
+    assert.deepEqual(shown(), ['VLAN_9', '100009']);
+});
+
 test('edit: the form and the answer name every device with the VLAN, not only the one it was opened on', async () => {
     const leaves = ['leaf-1', 'leaf-2', 'leaf-3', 'leaf-4'];
     for (const [devices, named] of [[leaves, 'leaf-1, leaf-2, leaf-3, leaf-4'], [[...Array(12).keys()].map(n => `leaf-${n}`), 'leaf-7 and 4 more'], [['leaf-1'], '']]) {

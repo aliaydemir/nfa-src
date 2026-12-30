@@ -346,8 +346,10 @@
                 })
                 .then(data => {
                     if (token !== compareToken) return;
-                    document.getElementById('diffTitle').textContent = `${formatFileLabel(currentFileName)} vs ${formatFileLabel(compareFile)}`;
-                    displayDiff(data, currentFileText);
+                    // Green is new and red is gone, whichever of the two was chosen first
+                    const [older, newer] = compareFile > currentFileName ? [currentFileName, compareFile] : [compareFile, currentFileName];
+                    document.getElementById('diffTitle').textContent = `${formatFileLabel(newer)} vs ${formatFileLabel(older)}`;
+                    displayDiff(...(newer === compareFile ? [currentFileText, data] : [data, currentFileText]));
                     diffContainer.classList.add('show');
                 })
                 .catch(error => {

@@ -89,6 +89,8 @@ class TimelineTests(unittest.TestCase):
                 at = (self.minute + 10) * 60
                 self.assertCountEqual(self.scan(**fault), [(at, *event) for event in began])
                 self.assertEqual(self.scan(**fault), [])
+                for _calm in range(2 * ("lost" in fault)):
+                    self.assertEqual(self.scan(), [])
                 at = (self.minute + 10) * 60
                 self.assertCountEqual(self.scan(), [(at, *event) for event in ended])
 
@@ -105,7 +107,32 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(self.scan(pair=("critical", "peer is not alive"), read=("leaf-01",), cables=silent), [])
         down = {("leaf-02", "swp1"): ("Fail", ("None", "None"), "DOWN")}
         self.assertEqual({event[4] for event in self.scan(cables=down, optics={"leaf-02": ("down", "")}, lost={"leaf-02": None})}, {"mlag-recovered"})
-        self.assertEqual({event[4] for event in self.scan()}, {"cable-right", "optics-recovered", "discards-ended"})
+        self.assertEqual({event[4] for _scan in range(3) for event in self.scan()}, {"cable-right", "optics-recovered", "discards-ended"})
+
+    def test_a_port_that_drops_a_packet_now_and_then_discards_all_day(self):
+        """It was an event in every scan, half of them critical."""
+        self.scan()
+        kinds = [event[4] for scan in range(100) for event in self.scan(lost={"leaf-01": scan % 2 + scan % 3})]
+        self.assertEqual(kinds, ["discards"])
+        self.assertEqual([[event[4] for event in self.scan()] for _scan in range(4)], [[], [], ["discards-ended"], []])
+
+    def test_the_ports_that_a_switch_holds_back_after_its_start(self):
+        """FRR does so for 180 seconds with EVPN multihoming, clagd with MLAG. A planned reboot was 64 events."""
+        held = {("leaf-01", f"swp{port}"): "FRR" for port in (1, 2, 9)}
+        self.scan()
+        self.assertEqual([self.scan(shut=held), self.scan(), self.scan(shut=held)], [[], [], []])
+        self.assertEqual([event[4:] for event in self.scan(shut=held)], [("port-shut", f"swp{port} was shut by the switch: FRR") for port in (1, 2, 9)])
+        self.assertEqual(self.scan(shut=held), [])
+        self.assertEqual([event[4] for event in self.scan()], ["port-open"] * 3)
+
+    def test_many_ports_of_one_switch_are_one_event(self):
+        part = lambda number: (f"cable swp{number}", "warning", f"swp{number} goes to nothing, the design says server-{number} eth0")
+        events = problem_events._events("leaf-01", "cable-wrong", "cable-right", "{port}", 60.5, [part(number) for number in range(1, 7)]
+                                        + [(f"cable swp{number}", "", "is all right again") for number in range(11, 16)])
+        self.assertEqual([(event["object"], event["kind"], event["detail"]) for event in events], [
+            ("6 ports", "cable-wrong", "swp1 goes to nothing, the design says server-1 eth0; swp2 goes to nothing, the design says server-2 eth0; "
+                                       "swp3 goes to nothing, the design says server-3 eth0 (+3 more)"),
+            *((f"swp{number}", "cable-right", f"swp{number} is all right again") for number in range(11, 16))])
 
     def test_a_cable_where_the_design_has_none(self):
         self.scan()

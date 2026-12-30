@@ -41,6 +41,21 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual(self.run_all(bad, bad), ([[], []], {"fan 1": {"severity": "critical", "text": "x", "now": "critical"}}))
         self.assertEqual(self.run_all(bad, ({}, {"fan 1"}, {"fan"}))[0], [[], [("fan 1", "")]])
 
+    def test_a_kind_that_this_version_looks_at_for_the_first_time(self):
+        """nvued stopped weeks ago; the first scan after the update said that it had stopped now."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "open-problems.json"
+            path.write_text(json.dumps({"version": 1, "hosts": {"leaf-01": {"fan 1": {"severity": "critical", "text": "x", "now": "critical"}}, "leaf-02": {}}}))
+            stopped = {"service nvued": ("warning", "nvued is not running")}
+            sample = lambda found: {"leaf-01": (found, {"fan 1"}, {"fan", "service"}), "leaf-02": ({}, {"service nvued"}, {"fan", "service"})}
+            self.assertEqual(open_problems.update(sample(stopped), ["leaf-01", "leaf-02"], path), {"leaf-01": [("fan 1", "", "is all right again")]})
+            self.assertEqual(json.loads(path.read_text())["kinds"], ["fan", "service"])
+            other = {**sample(stopped), "leaf-02": (stopped, set(), {"fan", "service"})}
+            self.assertEqual(open_problems.update(other, ["leaf-01", "leaf-02"], path), {"leaf-02": [("service nvued", "warning", "nvued is not running")]})
+            # Another kind of the next version
+            other["leaf-01"][0]["ntp 1"] = ("warning", "x")
+            self.assertEqual(open_problems.update(other, ["leaf-01", "leaf-02"], path), {})
+
     def test_each_part_begins_worsens_and_ends_once(self):
         warm, hot = ({"temperature CPU": (level, "x")} for level in ("warning", "critical"))
         told, left = self.run_all((warm, set(), set()), (warm, set(), set()), (hot, set(), set()), (hot, set(), set()),

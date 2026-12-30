@@ -9,6 +9,9 @@ A part that is not in a sample is neither repaired nor broken: its problem
 stays open until the part is seen again. After three complete samples without
 it, as in the alerts, there is no such part any more. A problem begins once,
 gets critical once and ends once, however often a value crosses its limit.
+
+What a version looks at for the first time began at an unknown time as well: the
+file names the kinds of parts that it knows.
 """
 
 import json
@@ -19,9 +22,11 @@ import analysis_events
 STATE_FILE = "monitor-results/open-problems.json"
 SAMPLES_WITHOUT_A_PART = 3
 _RANK = {"warning": 1, "critical": 2}
+# Kinds that a file does not know which names none: it is of 0.1.85 or before
+_LATER_KINDS = {"service"}
 
 
-def changes(before, found, good, complete, unread=()):
+def changes(before, found, good, complete, unread=(), calm=1, unknown=()):
     """The open problems of one switch after a sample, and what changed.
 
     ``before`` and the result are {part: {"severity", "text", "absent"}}, None
@@ -30,7 +35,9 @@ def changes(before, found, good, complete, unread=()):
     that of this sample. ``found`` is {part: (severity, text)}, ``good``
     the parts the sample shows to be all right, ``complete`` the kinds (the
     first word of a part) of which it lists every part, ``unread`` the parts
-    it lists without a reading. Changes are (part, severity or "", text).
+    it lists without a reading. A problem ends after ``calm`` good samples in a
+    row. The kinds in ``unknown`` were not looked at before. Changes are
+    (part, severity or "", text).
     """
     first = before is None
     kept, changed = {}, []
@@ -38,14 +45,18 @@ def changes(before, found, good, complete, unread=()):
         told = (before or {}).get(part, {}).get("severity")
         if _RANK[severity] > _RANK.get(told, 0):
             told = severity
-            if not first:
+            if not first and part.partition(" ")[0] not in unknown:
                 changed.append((part, severity, text))
         kept[part] = {"severity": told, "text": text, "now": severity}
     for part, was in (before or {}).items():
         if part in found:
             continue
         if part in good:
-            changed.append((part, "", "is all right again"))
+            quiet = int(was.get("quiet") or 0) + 1
+            if quiet >= calm:
+                changed.append((part, "", "is all right again"))
+            else:
+                kept[part] = {**was, "quiet": quiet, "now": None}
             continue
         absent = int(was.get("absent") or 0) + (part.partition(" ")[0] in complete and part not in unread)
         if absent >= SAMPLES_WITHOUT_A_PART:
@@ -56,27 +67,32 @@ def changes(before, found, good, complete, unread=()):
 
 
 def _read(path):
+    """The hosts of the file and the kinds it knows; None for one that names no kinds."""
     try:
         with open(path, encoding="utf-8") as handle:
-            hosts = json.load(handle)["hosts"]
-        return {host: parts for host, parts in hosts.items()
-                if isinstance(parts, dict) and all(isinstance(was, dict) for was in parts.values())}
+            stored = json.load(handle)
+        kinds = stored.get("kinds")
+        return {host: parts for host, parts in stored["hosts"].items()
+                if isinstance(parts, dict) and all(isinstance(was, dict) for was in parts.values())}, None if kinds is None else set(kinds)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+        return {}, set()
 
 
-def update(samples, expected_hosts, path=STATE_FILE):
+def update(samples, expected_hosts, path=STATE_FILE, calm=1):
     """Take the samples of this run into the file; returns the changes per switch.
 
     ``samples`` is {switch: (found, good, complete, unread)}. A switch that was
     not looked at keeps what is open, one that left the inventory is forgotten.
     """
-    hosts = _read(path)
+    hosts, kinds = _read(path)
     changed = {}
+    seen = {part.partition(" ")[0] for found, good, complete, *_unread in samples.values() for part in (*found, *good, *complete)}
+    unknown = _LATER_KINDS if kinds is None else seen - kinds
     for host in {**hosts, **samples}:
-        hosts[host], changed[host] = changes(hosts.get(host), *samples.get(host, ({}, (), ())))
+        hosts[host], changed[host] = changes(hosts.get(host), *samples.get(host, ({}, (), ())), calm=calm, unknown=unknown)
     expected = set(expected_hosts or ())
     if expected:
         hosts = {host: parts for host, parts in hosts.items() if host in expected}
-    analysis_events._atomic_write(path, json.dumps({"version": 1, "hosts": hosts}, separators=(",", ":")) + "\n")
+    analysis_events._atomic_write(path, json.dumps(
+        {"version": 1, "kinds": sorted(seen | (kinds or set())), "hosts": hosts}, separators=(",", ":")) + "\n")
     return {host: found for host, found in changed.items() if found}

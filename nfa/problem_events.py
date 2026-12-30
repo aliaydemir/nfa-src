@@ -70,15 +70,33 @@ def cables(_results, lldp):
     return _by_switch(((row.local_device, row.local_port, row) for row in report.rows), "cable", judge), report.created_at.timestamp()
 
 
-def shut_ports(_results, lldp):
+# These hold ports back after a start of the switch (startup-delay, init-delay): 180 seconds as a rule
+STARTING, STARTING_SECONDS = ("FRR", "MLAG", "link tracking"), 300
+
+
+def shut_ports(results, lldp):
     report = _load(lldp / "lldp_neighbors.json")
-    judge = lambda port, row: ("critical", f"{port} was shut by the switch: {row['shut_by']}") if row.get("shut_by") else True
     try:
         at = os.path.getmtime(lldp / "lldp_neighbors.json")
     except OSError:
-        at = None
-    return _by_switch(((device, port, row) for device, ports in (report.get("ports") or {}).items() for port, row in ports.items()),
-                      "port", judge), at
+        return {}, None
+    path = results / "open-port-shut-starting.json"
+    before, held = _load(path), {}
+
+    def judge(port, row):
+        device, port = port
+        if row.get("shut_by") in STARTING:
+            first = held.setdefault(device, {})[port] = (before.get(device) or {}).get(port, at)
+            if at - first < STARTING_SECONDS:
+                return None
+        return ("critical", f"{port} was shut by the switch: {row['shut_by']}") if row.get("shut_by") else True
+
+    samples = {}
+    for device, ports in (report.get("ports") or {}).items():
+        samples.update(_by_switch(((device, port, row) for port, row in ports.items()), "port",
+                                  lambda port, row, device=device: judge((device, port), row)))
+    analysis_events._atomic_write(path, json.dumps(held, separators=(",", ":")) + "\n")
+    return samples, at
 
 
 def _export(results, name):
@@ -114,6 +132,23 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("cables", shut_ports, ("port-shut", "port-open"), "{port}"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
+# A port that drops a packet now and then discards all the time
+CALM = {"discards": 3}
+TOGETHER = 5
+
+
+def _events(device, began, ended, name, at, changed):
+    """One event for each part, and one for all of a switch when they are more than five."""
+    events, texts = [], {}
+    for part, severity, text in changed:
+        port = part.partition(" ")[2]
+        texts.setdefault(severity, []).append((port, text if severity else f"{name.format(port=port)} {text}"))
+    for severity, parts in texts.items():
+        if len(parts) > TOGETHER:
+            parts = [(f"{len(parts)} ports", "; ".join(text for _port, text in parts[:3]) + f" (+{len(parts) - 3} more)")]
+        events += [{"ts": int(at), "severity": severity or "info", "device": device, "object": port,
+                    "kind": began if severity else ended, "detail": text} for port, text in parts]
+    return events
 
 
 def run(results, lldp, expected):
@@ -123,12 +158,8 @@ def run(results, lldp, expected):
         if at is None:
             continue    # there is no such report
         events = []
-        for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json").items():
-            for part, severity, text in changed:
-                port = part.partition(" ")[2]
-                events.append({"ts": int(at), "severity": severity or "info", "device": device, "object": port,
-                               "kind": began if severity else ended,
-                               "detail": text if severity else f"{name.format(port=port)} {text}"})
+        for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json", CALM.get(began, 1)).items():
+            events += _events(device, began, ended, name, at, changed)
         analysis_events.publish_events(results, domain, events)
 
 

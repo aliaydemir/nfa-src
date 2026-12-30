@@ -3250,7 +3250,8 @@ What reports and messages say differently on a network that has not changed:
   healthy lossless fabric has.
 - **Timeline**: a broken MLAG pair, a cable in the wrong port, a port that the switch has
   shut, an optic that got worse and discards are events, when they begin and when they
-  end. What was wrong before the update began at a time nobody knows and has none.
+  end. More than five ports of one switch are one event. What was wrong before the
+  update began at a time nobody knows and has none.
 - **Details**: what the reports say about the switch stands above its tabs.
 - **Analysis Scope** takes a part of the switch name. Timeline, Routes, Config-Drift,
   Fabric-Check and LLDP Problems follow the scope now, with their files.

@@ -279,6 +279,24 @@ class PasswordChangeSessionTests(unittest.TestCase):
         self.assertIsNone(login(OLD_PASSWORD))
         self.assertTrue(login(NEW_PASSWORD))
 
+    @unittest.skipUnless(shutil.which("flock"), "login needs util-linux flock")
+    def test_a_name_in_another_spelling_signs_nobody_in(self):
+        """awk reads escapes in a -v value. The session kept the spelling, and neither a new password nor the
+        deletion of the account found it."""
+        for name in ("operator\\", "op\\145rator", "op\\x65rator", "\\operator", "operator ", " operator", "Operator",
+                     "operator:", "", "\\", "op.rator", "o*"):
+            self.assertFalse(self.call("login", username=name, password="operator-password")[1]["success"], repr(name))
+        self.assertEqual(list(self.sessions.glob("*[0-9a-f]")), [])
+        self.assertTrue(self.call("login", username="operator", password="operator-password")[1]["success"])
+
+    @unittest.skipUnless(shutil.which("flock"), "login needs util-linux flock")
+    def test_names_that_awk_takes_for_the_same_number(self):
+        with self.users.open("a", encoding="utf-8") as handle:
+            handle.write(f"infinity:{password_hash('one')}:operator\nnan:{password_hash('two')}:operator\n")
+        for name, password in (("inf", "one"), ("INFINITY", "one"), ("NaN", "two")):
+            self.assertFalse(self.call("login", username=name, password=password)[1]["success"], name)
+        self.assertTrue(self.call("login", username="infinity", password="one")[1]["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

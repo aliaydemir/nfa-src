@@ -244,8 +244,10 @@ open_cable_session() {
 }
 
 get_user_record() {
-    local username="$1"
-    awk -F: -v u="$username" '$1 == u { print; exit }' "$USERS_FILE" 2>/dev/null
+    # From the environment: in a -v value awk reads "\145" as the letter e. A
+    # name written that way signed in, and the session under it was not found
+    # when the password was changed or the account deleted.
+    NFA_WANTED_USER="$1" awk -F: '$1 "" == ENVIRON["NFA_WANTED_USER"] { print; exit }' "$USERS_FILE" 2>/dev/null
 }
 
 acquire_users_read_lock() {

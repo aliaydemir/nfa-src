@@ -591,7 +591,7 @@ test('the interface list of the relay dialog is escaped before a VRF is chosen',
 test('Leak To shows every VRF that imports through the route-map of the leak', async () => {
     const profiles = { P_X: { vlan_id: '101', vlan_count: 1, vrf: 'RED', ip: '198.51.100.1/24',
         vlans: { 101: { vrf: 'RED', ip: '198.51.100.1/24' } } } };
-    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {} } };
+    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {}, BLUE: {}, [BREAK]: {} } };
     const leaked = entry => ({ 'get-all-leaked-subnets': { success: true, leaked_subnets: { '198.51.100.0/24': entry } } });
 
     let p = await open(reply(config, { vlan_profiles: profiles }),
@@ -610,12 +610,18 @@ test('Leak To shows every VRF that imports through the route-map of the leak', a
         assert.equal([...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].some(m => m[1] === 'BLUE'), here);
         assert.equal(content(p).includes('title="Other devices leak this subnet to BLUE. The prefix-list IMPORT_X of this one has no entry for it.">not on this device</span>'), !here);
     }
+
+    // A device without the VRF leaks nothing to it, whatever the others do
+    for (const not_on of [undefined, [p.run('selectedDevice')]]) {
+        p = await open(reply({ ...config, vrfs: { RED: {} } }, { vlan_profiles: profiles }), leaked({ target_vrf: 'BLUE', route_map: 'IMPORT_X', not_on }));
+        assert.doesNotMatch(content(p), />BLUE<|not on this device/);
+    }
 });
 
 test('Leak To names only the VRFs that import from the VRF of the VLAN', async () => {
     const profiles = { P_X: { vlan_id: '101', vlan_count: 1, vrf: 'RED', ip: '198.51.100.1/24',
         vlans: { 101: { vrf: 'RED', ip: '198.51.100.1/24' } } } };
-    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {} } };
+    const config = { lo_ip: '10.0.0.31/32', vlan_templates: ['P_X'], vrfs: { RED: {}, BLUE: {}, GREEN: {} } };
     const names = p => [...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].map(m => m[1]);
     const leaked = sources => ({ 'get-all-leaked-subnets': { success: true, leaked_subnets: { '198.51.100.0/24': {
         target_vrf: 'GREEN', target_vrfs: ['BLUE', 'GREEN'], route_map: 'IMPORT_X', target_sources: sources } } } });

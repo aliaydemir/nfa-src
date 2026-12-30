@@ -64,6 +64,12 @@ class DeleteVlanTest(GuardTestBase):
                          [{"device": "leaf1", "ports": [], "services": ["dhcp_relay[0] (vlan20)"]}])
         self.assertEqual(self.inventory_bytes(), before)
 
+    def test_a_dhcp_entry_of_the_group_blocks(self):
+        (self.host_vars.parent / "inventory.ini").write_text("[leaf]\nleaf1\n")
+        (self.host_vars.parent / "group_vars/leaf.yaml").write_text("dhcp_relay:\n  - vrf: RED\n    interfaces: [vlan20]\n")
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
+        self.assertIn("leaf1 (dhcp_relay[0] (vlan20)). Take the SVI out of the DHCP entries first.", self.delete()["error"])
+
     def test_ports_and_dhcp_entries_are_both_named(self):
         self.host("leaf1.yaml", ON_SERVERS)
         self.host("leaf2.yml", "vlan_templates:\n  - VLAN_20\ndhcp_server:\n  - interface: vlan20\n")

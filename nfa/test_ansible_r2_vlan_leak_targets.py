@@ -154,6 +154,32 @@ class LeakTargetsTest(unittest.TestCase):
         (self.host_vars / "edge-1.yaml").write_text(host + entry)
         self.assertNotIn("not_on", self.leaked()["10.99.100.0/29"])
 
+    def test_the_lists_that_a_device_has_from_its_group(self):
+        """edge-2 has the entry from group_vars, and the page of edge-2 said that its prefix-list has none."""
+        vrfs = "vrfs:\n  infra:\n    bgp:\n      bgp_profile: SHARED\n"
+        lists = "  prefix_list:\n    IMPORT_X:\n      10:\n        match: 10.99.100.0/29\n"
+        inventory = self.ansible_dir / "inventory"
+        (inventory / "inventory.ini").write_text("[edge]\nedge-1\nedge-2\nedge-3\n")
+        (self.host_vars / "edge-1.yaml").write_text(vrfs + "policies:\n" + lists)
+        empty = "  prefix_list:\n    IMPORT_X: {type: ipv4}\n"
+        for group, own, missing in (
+                ("common_policies:\n" + lists, "", None), ("policies:\n" + lists, "", None), ("", "", ["edge-2"]),
+                # by name what the device has itself goes before the common ones; its variable goes before that of the group
+                ("common_policies:\n" + lists, "policies:\n" + empty, ["edge-2"]), ("policies:\n" + lists, "policies: {}\n", ["edge-2"]),
+                ("common_policies:\n" + lists, "policies:\n  prefix_list:\n    OTHER: {type: ipv4}\n", None),
+                # what an expression holds is not known here
+                ("common_policies: '{{ policies_of_hall_3 }}'\n", "", None), ("common_policies:\n  prefix_list: '{{ lists }}'\n", "", None),
+                ("common_policies:\n  prefix_list:\n    IMPORT_X: '{{ list }}'\n", "", None)):
+            with self.subTest(group=group, own=own):
+                (inventory / "group_vars/edge.yaml").write_text(group)
+                (self.host_vars / "edge-2.yaml").write_text(vrfs + own)
+                self.assertEqual(self.leaked()["10.99.100.0/29"].get("not_on"), missing)
+        # All of it in the file of the group
+        (inventory / "group_vars/edge.yaml").write_text(vrfs + "common_policies:\n" + lists)
+        for name in ("edge-1", "edge-2"):
+            (self.host_vars / f"{name}.yaml").write_text("lo_ip: 10.0.0.1/32\n")
+        self.assertEqual(self.leaked()["10.99.100.0/29"]["target_vrfs"], ["infra"])
+
     def test_prefix_list_no_vrf_imports_through_is_not_a_leak(self):
         (self.host_vars / "edge-1.yaml").write_text(
             "policies:\n  prefix_list:\n    IMPORT_X:\n      10:\n        match: 10.99.100.0/29\n")

@@ -1528,6 +1528,14 @@ def _host_var(_inventory_base, _device, _host, _key):
     _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
     return _value if _sure else None
 
+def _with_group_relays(_inventory_base, _device, _host):
+    # The variables of a device for _host_vlan_users, with the DHCP entries it
+    # has from its groups. Its own go before those, as a whole.
+    _vars = dict((_key, _value) for _key, (_value, _file, _sure) in _inherited_vars(_inventory_base, _device).items()
+                 if _sure and _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"))
+    _vars.update(_host if hasattr(_host, "keys") else {})
+    return _vars
+
 def _inherited_problem(_inventory_base, _device, _host, _key):
     # Why _key cannot be added to the file of a device that has it from a group:
     # it would replace that of the group as a whole. None when there is nothing
@@ -3130,7 +3138,7 @@ found = {}
 for key, (value, path, sure) in _inherited_vars(inventory, hostname).items():
     if key in ('vrfs', 'vlan_templates', 'dhcp_relay', 'interfaces', 'bonds') and key not in own and value:
         # A list, a mapping, or an expression that Ansible computes. A relay has the name of its VRF
-        names = [str(name.get('vrf') if isinstance(name, dict) else name) for name in value] if hasattr(value, '__iter__') and not isinstance(value, str) else []
+        names = [str(name.get('vrf') or 'default' if isinstance(name, dict) else name) for name in value] if hasattr(value, '__iter__') and not isinstance(value, str) else []
         found[key] = {'names': names, 'text': '' if names else str(value), 'file': path, 'sure': sure}
 print(json.dumps({'success': True, 'inherited': found}))
 PYTHON
@@ -7041,13 +7049,13 @@ for _hv in _host_files:
     else:
         _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], profile_name, _group_lists)
         _orphaned = set(_via)
-    _ports, _services = _host_vlan_users(_hcfg, _port_profiles, _orphaned)
+    _device = os.path.basename(_hv).rsplit('.', 1)[0]
+    _ports, _services = _host_vlan_users(_with_group_relays(inventory_base, _device, _hcfg), _port_profiles, _orphaned)
     for _gfile, _gsect in _group_ports:
         _inherited = {_s: _c for _s, _c in _gsect.items() if not hasattr(_hcfg, 'get') or _s not in _hcfg}
         _ports += [dict(_p, file=_gfile) for _p in _host_vlan_users(_inherited, _port_profiles, _orphaned)[0]]
     if _ports or _services:
-        _still_used.append({'device': os.path.basename(_hv).rsplit('.', 1)[0],
-                            'ports': _ports, 'services': _services})
+        _still_used.append({'device': _device, 'ports': _ports, 'services': _services})
         if _via:
             _still_used[-1]['group_files'] = sorted(set(_gf for _gfs in _via.values() for _gf in _gfs))
 if _still_used:
@@ -7754,7 +7762,7 @@ try:
                     _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], original_name, _group_lists).get(vlan_id)
                     if not _via:
                         continue
-                _svc = _host_vlan_users(_hcfg, {}, {vlan_id}, _new_vrf)[1]
+                _svc = _host_vlan_users(_with_group_relays(inventory_base, _h, _hcfg), {}, {vlan_id}, _new_vrf)[1]
                 if _svc:
                     _svi_users.append({'device': _h, 'services': _svc})
                     if _via:
@@ -8786,7 +8794,9 @@ case "$ACTION" in
         ;;
     "get-all-leaked-subnets")
         # Get all leaked subnets with their target VRFs
-        python3 << 'PYTHON'
+        python3 << PYTHON
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import yaml  # PyYAML - faster for read-only operations
 import os
@@ -8807,6 +8817,7 @@ try:
     leaked_subnets = {}
     leaking_hosts = {}  # prefix-list -> {subnet: the devices whose list has it}, for the second pass
     route_map_hosts = {}  # route_map -> the devices with a VRF that imports through it
+    unknown_hosts = set()  # the devices whose prefix-lists cannot be told here
     
     # Single pass: collect both route_map mapping AND prefix_lists
     # (host_vars may use either extension; .yaml wins when both exist)
@@ -8819,8 +8830,11 @@ try:
         try:
             with open(yaml_file, 'r') as f:
                 device_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
-            if not device_data:
-                continue
+            # With what the device has from its groups; its own variables go before those
+            _from_groups = _inherited_vars(f"{ansible_dir}/inventory", _stem)
+            if any(_key not in (device_data or {}) and not _from_groups.get(_key, (None, '', True))[2] for _key in ('common_policies', 'policies')):
+                unknown_hosts.add(_stem)
+            device_data = {**{_key: _value for _key, (_value, _file, _sure) in _from_groups.items() if _sure}, **(device_data or {})}
             
             # Collect route_map -> target_vrf mapping from VRFs
             vrfs = device_data.get('vrfs') or {}
@@ -8846,11 +8860,21 @@ try:
                                 if str(_src) not in _sources:
                                     _sources.append(str(_src))
             
-            # Collect prefix_lists from policies: each device has its own.
+            # Collect the prefix-lists of the device as the role takes them:
+            # common_policies, as a rule of a group, and over them, by name,
+            # those of policies. An expression says nothing here.
             # Tolerate empty prefix-lists and non-dict bookkeeping entries
             # such as 'type' (ipv6 lists), as check-subnet-leak does.
-            prefix_lists = (device_data.get('policies') or {}).get('prefix_list') or {}
+            prefix_lists = {}
+            for _policies in (device_data.get('common_policies'), device_data.get('policies')):
+                _lists = _policies.get('prefix_list') if isinstance(_policies, dict) else _policies
+                if isinstance(_lists, dict):
+                    prefix_lists.update(_lists)
+                elif _lists:
+                    unknown_hosts.add(_stem)
             for pl_name, pl_entries in prefix_lists.items():
+                if isinstance(pl_entries, str):
+                    unknown_hosts.add(_stem)
                 for entry in pl_entries.values() if isinstance(pl_entries, dict) else ():
                     if isinstance(entry, dict) and entry.get('match'):
                         leaking_hosts.setdefault(pl_name, {}).setdefault(entry['match'], set()).add(_stem)
@@ -8875,10 +8899,10 @@ try:
                         'target_sources': {_t: sorted(_s) for _t, _s in sorted((route_map_sources.get(pl_name) or {}).items())},
                         'route_map': pl_name
                     }
-                    # The devices that import through it and whose own
+                    # The devices that import through it and whose
                     # prefix-list does not have the subnet
-                    if route_map_hosts[pl_name] - hosts:
-                        leaked_subnets[subnet]['not_on'] = sorted(route_map_hosts[pl_name] - hosts)
+                    if route_map_hosts[pl_name] - hosts - unknown_hosts:
+                        leaked_subnets[subnet]['not_on'] = sorted(route_map_hosts[pl_name] - hosts - unknown_hosts)
     
     print(json.dumps({'success': True, 'leaked_subnets': leaked_subnets}))
 except Exception as e:

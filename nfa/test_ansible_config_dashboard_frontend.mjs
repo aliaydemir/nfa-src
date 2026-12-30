@@ -390,7 +390,8 @@ test('VLANs, ports and bonds of a group are shown with their file', async () => 
 test('a long list, an expression and no answer', async () => {
     const many = Array.from({ length: 100 }, (_, i) => 'V' + i);
     let p = await open(reply({ vrr_ip: 'even' }), { 'get-inherited': { success: true, inherited: { vlan_templates: FROM(many, 'all/vlans.yaml'),
-        bonds: FROM([], 'all/bonds.yaml', { text: '{{ <b> }}' }) } } });
+        vrfs: FROM([], 'all/vrfs.yaml', { text: '{{ vrfs_of_hall_3 }}' }), bonds: FROM([], 'all/bonds.yaml', { text: '{{ <b> }}' }) } } });
+    assert.match(section(content(p), 'VRFs ('), /^VRFs \(\?\).*\{\{ vrfs_of_hall_3 \}\} From group_vars\/all\/vrfs\.yaml/);
     assert.match(section(content(p), 'VLAN Profiles ('), /\(100\).*V79and 20 more/);
     assert.match(content(p), /Bonds \/ LAG \(\?\)[\s\S]*<code>\{\{ &lt;b&gt; \}\}<\/code>/);
     for (const answer of [{ success: false, error: 'x' }, null]) {

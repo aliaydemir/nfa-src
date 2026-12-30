@@ -154,6 +154,10 @@ class GroupsTest(unittest.TestCase):
         web = {"original_name": "WEB", "profile_name": "WEB", "vlan_id": 101, "description": "web", "l2vni": 100101, "svi_enabled": True, "vrr_enabled": True,
                "vrf": "BLUE", "vrr_vip": "10.1.0.1/24", "even_ip": "10.1.0.2/24", "odd_ip": "10.1.0.3/24", "vrr_vmac": "", "gateway_ip": ""}
         self.assertEqual(self.ask(UPDATE_VLAN, **dict(web, description="shop"))["devices"], ["dc1-leaf01", "dc1-leaf02"])
+        # Its relay in VRF BLUE uses the SVI
+        refused = self.ask(UPDATE_VLAN, **dict(web, vrf="GREEN"))
+        self.assertIn("interface vlan101 is still used by dc1-leaf01 (via group_vars/dc1/vlans.yaml) dhcp_relay[0] (vlan101); dc1-leaf02", refused["error"])
+        self.put("group_vars/dc1/ports.yaml", GROUP["dc1/ports.yaml"].partition("dhcp_relay:")[0])
         refused = self.ask(UPDATE_VLAN, **dict(web, vrf="GREEN"))
         self.assertIn("uses VRF GREEN, which is not defined on dc1-leaf01; assign the VRF to the device first; "
                       "VLAN 101 (profile WEB) uses VRF GREEN, which is not defined on dc1-leaf02", refused["error"])
@@ -182,6 +186,10 @@ class GroupsTest(unittest.TestCase):
         vrfs = dict(vlans, names=["default", "BLUE"], file="group_vars/dc1/vrfs.yaml")
         self.assertEqual(shown("dc1-leaf01"), {"vlan_templates": vlans, "interfaces": ports, "bonds": dict(ports, names=["bond1"]),
                                                "vrfs": vrfs, "dhcp_relay": dict(ports, names=["BLUE"])})
+        # A relay without a VRF is one of the default VRF
+        self.put("group_vars/dc2/relay.yaml", "dhcp_relay:\n  - interfaces: [vlan101]\n")
+        self.assertEqual(shown("dc2-leaf01")["dhcp_relay"]["names"], ["default"])
+        (self.inventory / "group_vars/dc2/relay.yaml").unlink()
         self.assertEqual(shown("dc2-leaf01"), {})
         # Its own list goes before that of the group, an empty one as well, in whatever file it is
         self.put("host_vars/dc1-leaf01.yaml", "vlan_templates: [BACKUP]\nbonds: {}\nvrfs:\ndhcp_relay: []\n")

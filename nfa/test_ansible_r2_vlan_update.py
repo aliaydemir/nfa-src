@@ -114,6 +114,20 @@ class SviOffDhcpUsersTest(UpdateVlanTest):
         self.assertTrue(self.post("V4_VNI", vlan_id, **fields)["success"])
         self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610]["vrf"], "blue")
 
+    def test_a_relay_of_the_group_counts_for_its_devices(self):
+        """It stood in group_vars/tor.yaml, and the VLAN could move away from it on every leaf."""
+        (self.host_vars.parent / "inventory.ini").write_text("[tor]\ntor1\ntor2\n[spine]\nspine1\n")
+        (self.host_vars.parent / "group_vars/tor.yaml").write_text(RELAY)
+        vrfs = "vlan_templates:\n  - V4_VNI\nvrfs:\n  mgt: {l3vni: 104060}\n  blue: {l3vni: 104061}\n"
+        self.host("tor1.yaml", vrfs)
+        self.host("tor2.yaml", vrfs + "dhcp_relay: []\n")       # its own list goes before that of the group
+        self.host("spine1.yaml", vrfs)
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        for change, said in (({"vrf": "blue"}, "Cannot move VLAN 610 (profile V4_VNI) to VRF blue"), (SVI_OFF, "Cannot turn off the SVI of VLAN 610 (profile V4_VNI)")):
+            result = self.post("V4_VNI", vlan_id, **{**fields, **change})
+            self.assertEqual((result["success"], result["error"]), (
+                False, said + ": interface vlan610 is still used by tor1 dhcp_relay[0] (vlan610). Take the SVI out of the DHCP entries first."))
+
     def test_device_without_the_profile_does_not_count(self):
         self.host("tor1.yaml", "vlan_templates:\n  - L2_ONLY\n" + RELAY)
         result = self.post("V4_VNI", 610, **SVI_OFF)

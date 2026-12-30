@@ -4914,14 +4914,15 @@ def build_device_list(devices, device_health):
             for device_name, stats in _current_bgp_stats(bgp).items():
                 if isinstance(stats, dict):
                     neighbors = _bgp_neighbor_rows(stats)
-                    down_count = _nonnegative_int(
-                        stats.get('down_neighbors'),
-                        sum(
-                            1 for neighbor in neighbors
-                            if isinstance(neighbor, dict)
-                            and not _bgp_state_established(neighbor.get('state'))
-                        ),
-                    )
+                    # A session has one row per address family. BGP ISSUES names
+                    # each session once: this is the number of those names.
+                    down_count = len({
+                        (neighbor.get('vrf') or 'default',
+                         neighbor.get('neighbor_name') or neighbor.get('neighbor_ip') or '?')
+                        for neighbor in neighbors
+                        if isinstance(neighbor, dict)
+                        and not _bgp_state_established(neighbor.get('state'))
+                    }) or _nonnegative_int(stats.get('down_neighbors'))
                     if down_count > 0:
                         # Find this device in our list
                         dev_entry = next((f"  {d['hostname']} ({ip})" for ip, d in devices.items() if d['hostname'] == device_name), None)

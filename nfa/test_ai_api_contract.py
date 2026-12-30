@@ -1101,6 +1101,13 @@ class AskAiApiContractTest(unittest.TestCase):
         )
         self.assertIn("STATUS:down", leaf10_line)
         self.assertIn("BGP_DOWN:3_sessions", leaf10_line)
+
+        # A session with two address families is one, as in BGP ISSUES
+        ns["_bgp_neighbor_rows"], ns["_bgp_state_established"] = lambda stats: stats["neighbors"], lambda state: state == "Established"
+        ns["_current_bgp_stats"] = lambda _bgp: {"leaf-1": {"down_neighbors": 5, "neighbors": [
+            {"neighbor_name": "spine-1", "vrf": vrf, "state": state} for vrf, state in (
+                ("default", "Idle"), ("default", "Idle"), (None, "Idle"), ("red", "Active"), ("blue", "Established"))]}}
+        self.assertIn("leaf-1 (10.0.0.1) role=leaf BGP_DOWN:2_sessions", ns["build_device_list"](devices, device_health))
         self.assertIn("\nRESPONDING, NO REBOOT, NO BGP SESSION DOWN: 1/2 devices (1 leaf)", text)
 
     def test_shared_state_files_force_group_rw_after_create(self):

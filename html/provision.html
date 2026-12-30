@@ -2734,6 +2734,8 @@ async function loadDHCPConfig() {
 
         renderDHCPPoolCards(pools);
         applyDhcpConfigError();
+    } else {
+        document.getElementById('dhcpPoolList').textContent = data.error || 'Could not load the DHCP configuration.';
     }
 }
 

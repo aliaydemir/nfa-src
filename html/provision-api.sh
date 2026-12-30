@@ -630,7 +630,8 @@ def atomic_write_text(path, content, mode=0o664):
         except KeyError as exc:
             raise OSError(f'Could not resolve NFA config ownership: {exc}') from exc
     directory = os.path.dirname(path) or '.'
-    encoded = content.encode('utf-8')
+    # A file that is put back may have a comment in another encoding.
+    encoded = content if isinstance(content, bytes) else content.encode('utf-8')
 
     # A file bind mount is itself a mountpoint, so rename(2) cannot replace it.
     # Provision may update several inventory/DHCP files in one durable
@@ -640,10 +641,10 @@ def atomic_write_text(path, content, mode=0o664):
     # journaled compatibility path for service-owned app configuration.
     if is_direct_file_mount(normalized_path):
         try:
-            current = _read_text_with_privileged_fallback(normalized_path)
-        except OSError:
-            current = None
-        if current == content:
+            current = snapshot_file(normalized_path)
+        except (OSError, subprocess.SubprocessError):
+            current = {}
+        if current.get('exists') and current['content'] == encoded:
             return
         raise direct_file_mount_error(logical_path)
 
@@ -762,7 +763,7 @@ def atomic_write_text(path, content, mode=0o664):
                 parent_synced.stderr.strip() or
                 f'Could not sync parent directory for {path}'
             )
-        if _read_text_with_privileged_fallback(logical_path) != content:
+        if snapshot_file(logical_path)['content'] != encoded:
             raise OSError(f'Atomic replacement readback mismatch for {path}')
         if expected_owner is not None:
             installed = os.stat(logical_path, follow_symlinks=False)
@@ -853,8 +854,7 @@ def snapshot_file(path):
 
 def restore_file_snapshot(path, snapshot):
     if snapshot.get('exists'):
-        atomic_write_text(path, snapshot.get('content', b'').decode('utf-8'),
-                          snapshot.get('mode', 0o664))
+        atomic_write_text(path, snapshot.get('content', b''), snapshot.get('mode', 0o664))
         return
     if not os.path.exists(path):
         return
@@ -1594,7 +1594,8 @@ def parse_dhcp_hosts(filepath, *, strict=True, names=None):
     if not os.path.exists(filepath):
         return bindings
 
-    with open(filepath, 'r') as f:
+    # A comment in another encoding stops a save, not a look at the list.
+    with open(filepath, 'r', encoding='utf-8', errors='strict' if strict else 'replace') as f:
         content = f.read()
 
     # ISC allows the two declarations in either order. Never combine fields
@@ -1795,7 +1796,7 @@ def get_server_ip(device_ips=()):
     configured = ''
     for path in (os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf'), get_dhcp_hosts_path()):
         if not configured and os.path.exists(path):
-            with open(path, 'r') as f:
+            with open(path, 'r', encoding='utf-8', errors='replace') as f:
                 m = re.search(r'cumulus-provision-url\s+"https?://([^/]+)/', f.read())
             configured = m.group(1) if m else ''
 
@@ -5079,7 +5080,8 @@ def parse_dhcp_pools(content):
 def read_dhcp_conf_text():
     conf_path = os.environ.get('DHCP_CONF_FILE', '/etc/dhcp/dhcpd.conf')
     try:
-        with open(conf_path, 'r') as handle:
+        # dhcpd takes a comment in any encoding.
+        with open(conf_path, 'r', encoding='utf-8', errors='replace') as handle:
             return handle.read()
     except FileNotFoundError:
         if os.path.islink(conf_path):
@@ -5087,7 +5089,7 @@ def read_dhcp_conf_text():
         return ''
     except PermissionError:
         result = subprocess.run(['sudo', 'cat', conf_path], capture_output=True,
-                                text=True, timeout=5)
+                                text=True, errors='replace', timeout=5)
         if result.returncode:
             raise OSError('Could not read dhcpd.conf')
         return result.stdout

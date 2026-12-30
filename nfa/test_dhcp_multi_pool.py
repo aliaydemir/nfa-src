@@ -1675,6 +1675,21 @@ class InventorySaveBindingTests(ApiFixture):
         self.assertTrue(saved["success"], saved)
         self.assertTrue(self.hosts.exists())       # dhcpd.conf includes it
 
+    def test_a_comment_in_another_encoding(self):
+        """dhcpd takes "Schaltschränke" in Latin-1. The DHCP page stayed at "Loading"."""
+        row = {"hostname": "leaf01", "mac": "aa:bb:cc:dd:ee:01", "ip": "192.168.100.11", "dhcp": True}
+        self.conf.write_bytes("# Schaltschränke\n".encode("latin-1") + self.render(self.primary()).encode())
+        self.assertTrue(self.save_bindings([row])["success"])
+        self.assertTrue(self.save_config([self.primary()])["success"])
+        self.hosts.write_bytes("# Schaltschränke\n".encode("latin-1") + self.hosts.read_bytes())
+        self.assertEqual([r["hostname"] for r in self.api["parse_dhcp_hosts"](str(self.hosts), strict=False)], ["leaf01"])
+        before = self.hosts.read_bytes(), self.inventory.read_bytes()
+        for saved in (self.save_bindings([row, {**row, "hostname": "leaf02", "mac": "aa:bb:cc:dd:ee:02", "ip": "192.168.100.12"}]),
+                      self.save_config([self.primary()])):
+            self.assertFalse(saved["success"])
+            self.assertIn("codec can't decode", saved["error"])
+        self.assertEqual((self.hosts.read_bytes(), self.inventory.read_bytes()), before)
+
     def test_the_sample_of_the_package_stands_for_no_pools(self):
         """A new container has it as dhcpd.conf: no switch could be added, "Unsupported global DHCP rule"."""
         sample = ('# Sample configuration file for ISC dhcpd\noption domain-name "example.org";\n'

@@ -1587,7 +1587,8 @@ def rewrite(source, destination):
     a config where every pool has provisioning off is valid and must not have
     options synthesised into it.
     """
-    text = source.read_text(encoding="utf-8")
+    # dhcpd takes a comment in any encoding.
+    text = source.read_text(encoding="utf-8", errors="surrogateescape")
     searchable, quoted = without_comments(text)
     output = []
     cursor = 0
@@ -1631,7 +1632,7 @@ def rewrite(source, destination):
         output.append(replacement)
         cursor = value_end
     output.append(text[cursor:])
-    destination.write_text("".join(output), encoding="utf-8")
+    destination.write_text("".join(output), encoding="utf-8", errors="surrogateescape")
 
 rewrite(config_source, config_destination)
 rewrite(hosts_source, hosts_destination)
@@ -1692,10 +1693,10 @@ def replace(match):
     count += 1
     return match.group(1) + staged_hosts + match.group(3)
 
-rendered = pattern.sub(replace, source.read_text(encoding="utf-8"))
+rendered = pattern.sub(replace, source.read_text(encoding="utf-8", errors="surrogateescape"))
 if count != 1:
     raise SystemExit(f"managed hosts include count invalid: {count}")
-destination.write_text(rendered, encoding="utf-8")
+destination.write_text(rendered, encoding="utf-8", errors="surrogateescape")
 PYTHON
     then
         rm -f "$candidate" "$hosts_candidate" "$validation_candidate" \
@@ -2271,7 +2272,8 @@ try:
     # pool has it empty carries none of these options and is still valid. Every
     # option that IS present must point at this server.
     for path in paths:
-        text = path.read_text(encoding='utf-8')
+        # dhcpd takes a comment in any encoding.
+        text = path.read_text(encoding='utf-8', errors='replace')
         searchable, quoted = without_comments(text)
         for match in directive.finditer(searchable):
             if quoted[match.start()]:

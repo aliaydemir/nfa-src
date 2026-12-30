@@ -1877,6 +1877,13 @@ test('Discover exports a switch outside every pool as a static one and names tho
     assert.deepEqual([h.confirmations[0].callback, h.requests.length, h.events.length], [null, 0, 0]);
 });
 
+test('a DHCP configuration that cannot be read says why', async () => {
+    const h = harness();
+    h.context.apiCall = async () => ({success: false, error: 'Could not load DHCP configuration. No such file'});
+    await h.context.loadDHCPConfig();
+    assert.match(h.element('dhcpPoolList').textContent, /No such file/);
+});
+
 test('no restart is offered while the DHCP server is stopped: it would start it', () => {
     for (const [running, offers] of [[true, 1], [null, 1], [false, 0]]) {
         const h = harness();

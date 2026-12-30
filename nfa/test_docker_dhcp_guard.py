@@ -325,6 +325,25 @@ class DockerDhcpGuardFunctionalTests(unittest.TestCase):
             [f"<-t><-cf><{fixture.runtime_config}>"],
         )
 
+    def test_a_comment_in_another_encoding_neither_stops_dhcp_nor_changes(self):
+        fixture = GuardFixture(self)
+        comment = "# Schaltschränke\n".encode("latin-1")
+        for path in (fixture.config, fixture.hosts):
+            path.write_bytes(comment + path.read_bytes())
+
+        result = fixture.run("-d", "-cf", str(fixture.config), fixture.interface)
+
+        self.assertEqual(result.returncode, 0, result.stderr[:300])
+
+        # The program that follows a changed server address, run as it is.
+        program = ENTRYPOINT.split('"$hosts_candidate" "$server_ip" <<\'PYTHON\'\n', 1)[1].split("\nPYTHON\n", 1)[0]
+        before = {path: path.read_bytes() for path in (fixture.config, fixture.hosts)}
+        after = [fixture.root / name for name in ("new.conf", "new.hosts")]
+        subprocess.run(["python3", "-c", program, fixture.config, after[0], fixture.hosts, after[1], "192.0.2.77"], check=True, timeout=30)
+        for source, target in zip(before, after):
+            self.assertEqual(target.read_bytes(), before[source].replace(b"192.0.2.10", b"192.0.2.77"))
+            self.assertTrue(target.read_bytes().startswith(comment))
+
     def test_symlinked_sources_are_copied_to_regular_runtime_snapshots(self):
         fixture = GuardFixture(self)
         source_config = (

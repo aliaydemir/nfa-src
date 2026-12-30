@@ -121,7 +121,7 @@ class ComesAndGoesTests(Site):
         old, lost = SummarySaysWhatIsNewTests.LINK, SummarySaysWhatIsNewTests.LOST
         for every, begin, more, line in ((2, 10, {"reports": {**old, **lost}}, "[CRITICAL] Routes: 1 VRF without its BGP routes (leaf-04 infra)"),
                                          (3, 20, {"unreachable": ["leaf-07"]}, "[CRITICAL] Assets: 1 devices unreachable (leaf-07)"),
-                                         (3, 10, {"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_names": ["leaf-02 swp7"]}}},
+                                         (3, 10, {"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_grades": {"leaf-02/swp7": 2}}}},
                                           "[CRITICAL] 🔗 LLDP Topology: 1 failed connections")):
             with self.subTest(line):
                 self.sent.clear()

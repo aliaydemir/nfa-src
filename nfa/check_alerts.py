@@ -3380,7 +3380,7 @@ class NFAAlerts:
             items["lldp empty"] = 1
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
-            items.update(dict.fromkeys(lldp_stats.get("issue_names") or [], 1))
+            items.update(lldp_stats.get("issue_grades") or {})
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
@@ -3657,6 +3657,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if stats.get("issue_signature"):
             state += ":" + stats["issue_signature"]
         previous_state = self.get_alert_state("_fabric", "lldp_topology")
+        items = stats.get("issue_grades") or {}
+        news, told_now = self._news("_fabric", "lldp_topology", items, items if state == previous_state else None)
         if severity == "OK" and previous_state == "UNKNOWN":
             return self.record_state_without_delivery(
                 "_fabric", "lldp_topology", state
@@ -3666,17 +3668,21 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return self.record_state_without_delivery(
                 "_fabric", "lldp_topology", state
             )
-        if not self.should_send_alert("_fabric", "lldp_topology", state):
+        if items and not news and self._state_severity_rank(previous_state):
+            # The same, or some of those that were told are well again: the end is told with the last one
+            return self.set_alert_state("_fabric", "lldp_topology", state)
+        if not self.should_send_alert("_fabric", "lldp_topology", state, news=bool(news)):
             return True
         message = (
             f"Failed connections: {failed}; warning connections: {warnings}; "
             f"connections without current information: {no_info}."
         )
-        if stats.get("issue_ports"):
-            message += " Affected ports: " + stats["issue_ports"]
+        if items:
+            # What nobody was told of stands first
+            message += " Affected ports: " + self._names_text(sorted(items, key=lambda port: (port not in news, port)))
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
-            "lldp_topology", state,
+            "lldp_topology", state, after=told_now,
         )
 
     @staticmethod
@@ -5570,7 +5576,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if issues:
                 stats["issue_signature"] = hashlib.sha256(
                     json.dumps(issues).encode()).hexdigest()
-                stats["issue_names"] = [hashlib.sha256(json.dumps(issue).encode()).hexdigest()[:16] for issue in issues]
+                # By its port, whatever stands at the other end: 2 for one that is down
+                stats["issue_grades"] = {f"{host}/{port}": 1 if status == "No-Info" or state != "DOWN" and port.strip().lower() not in {"", "none", "n/a"} else 2
+                                         for host, port, status, *_, state in issues}
                 stats["issue_ports"] = ", ".join(
                     f"{host}/{port}" for host, port, *_ in issues[:3])
                 if len(issues) > 3:

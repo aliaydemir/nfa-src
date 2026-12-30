@@ -310,6 +310,31 @@ class EventIdentityTests(AlertSiteTestCase):
         self.assertEqual(poll(2, [2, 1]), [])
         self.assertEqual(poll(None, [1, 2])[0][0], "RECOVERED")
 
+    def test_an_lldp_port_that_comes_and_goes_is_told_once(self):
+        """A cable with a bad contact was a message every half an hour, and the new one stood behind "(+2 more)"."""
+        path, start = self.root / "lldp-results" / "lldp_results.ini", time.time()
+        path.parent.mkdir()
+
+        def poll(minute, *down, state="DOWN"):
+            now = start + 60 * minute
+            path.write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n", time.localtime(now)) + "===== leaf-a =====\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
+                            + "".join(f"swp{port} Fail gpu-{port} eth1 None None {state}\n" if port in down else f"swp{port} Pass gpu-{port} eth1 gpu-{port} eth1 UP\n" for port in range(1, 7)))
+            os.utime(path, (now, now))
+            with mock.patch("time.time", return_value=now):
+                alerts = self.checker(min_interval=30)
+                self.assertTrue(alerts.check_lldp_alerts())
+            self.told = alerts.delivered
+            return [entry[0] for entry in self.told]
+
+        self.assertEqual([poll(minute, *down) for minute, down in (
+            (10, ()), (20, (3,)), (30, ()), (40, (3,)), (50, ()), (60, (3,)), (70, (3, 4)), (80, (4,)), (110, ()), (130, ()))],
+            [[], ["CRITICAL"], [], [], [], [], ["CRITICAL"], [], [], ["RECOVERED"]])
+        # Wrong is not down: worse is news, and so is another port, which stands first
+        self.assertEqual([poll(minute, *down, state=state) for minute, down, state in ((300, (1, 2, 3), "UP"), (340, (1, 2, 3), "UP"), (380, (1, 2, 3), "DOWN"))],
+                         [["WARNING"], [], ["CRITICAL"]])
+        poll(420, 1, 2, 3, 6)
+        self.assertIn("Affected ports: leaf-a/swp6, leaf-a/swp1, leaf-a/swp2 (+1 more)", self.told[0][2])
+
     def test_corrected_or_withdrawn_route_drop_does_not_repeat_a_delivery(self):
         from test_new_analysis_pages import RoutesAnalyzerTests
         test = RoutesAnalyzerTests()

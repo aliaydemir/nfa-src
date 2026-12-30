@@ -57,6 +57,8 @@
         'html[data-theme="light"]:not([data-theme-own]) img:not([src^="/png/nfa-"]),\n' +
         'html[data-theme="light"]:not([data-theme-own]) video,\n' +
         'html[data-theme="light"]:not([data-theme-own]) .theme-keep { filter: ' + TURN + '; }\n' +
+        // The browser draws an empty box white, which the filter makes a black one: every "off" looked on.
+        'html[data-theme="light"]:not([data-theme-own]) input:is([type="checkbox"], [type="radio"], [type="file"]) { color-scheme: dark; }\n' +
         PROBLEMS + ' { border-left-color: #76b900 !important; }\n' +
         PROBLEMS + ' :is(.card-value, .metric) { color: #76b900 !important; }\n';
     (document.head || document.documentElement).appendChild(style);

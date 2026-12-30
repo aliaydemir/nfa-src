@@ -106,6 +106,8 @@ test('only the top document turns the page over', () => {
     assert.match(rules, /html\[data-theme="light"\]\[data-theme-framed\]\[data-theme-own\] \{ filter: invert\(1\) hue-rotate\(180deg\); \}/);
     // Pictures are turned back, the NFA marks drawn for the dark page are not.
     assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-own\]\) img:not\(\[src\^="\/png\/nfa-"\]\)/);
+    // The browser draws an empty box white, and the filter made it black: every "off" looked on.
+    assert.match(rules, /html\[data-theme="light"\]:not\(\[data-theme-own\]\) input:is\(\[type="checkbox"\], \[type="radio"\], \[type="file"\]\) \{ color-scheme: dark; \}/);
 });
 
 test('none of a problem is drawn like an excellent number, on every page and while it is open', () => {

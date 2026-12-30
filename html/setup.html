@@ -13,7 +13,7 @@
     <style>
         * { box-sizing: border-box; }
         html, body { height: 100%; margin: 0; }
-        body { background:#1e1e1e; color:#d4d4d4; font-family:'Segoe UI',Roboto,sans-serif; font-size:14px; }
+        body { background:#1e1e1e; color:#d4d4d4; font-family:'Segoe UI',Roboto,sans-serif; font-size:14px; display:flex; flex-direction:column; }
 
         /* keep dark theme through browser autofill */
         input:-webkit-autofill,
@@ -29,7 +29,7 @@
         .su-title svg { width:22px; height:22px; fill:#76b900; }
         .su-sub { color:#9a9a9a; font-size:13px; margin-top:4px; }
 
-        .su-wrap { display:flex; gap:0; height:calc(100vh - 75px); }
+        .su-wrap { display:flex; gap:0; flex:1; min-height:0; }
 
         /* ---- left: steps rail ---- */
         .su-steps { width:280px; min-width:280px; background:#252526; border-right:1px solid #333; padding:18px 12px; overflow-y:auto; }
@@ -89,7 +89,7 @@
 
         .status { font-size:12.5px; margin-top:10px; min-height:18px; }
         .status.ok { color:#76b900; }
-        .status.err { color:#f44336; }
+        .status.err { color:#ff8a80; }
         .status.info { color:#9a9a9a; }
 
         .key-input { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0 4px; }

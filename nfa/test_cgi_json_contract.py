@@ -118,6 +118,31 @@ class FabricApiJsonContractTests(CgiJsonContractCase):
         self.assert_json_error(result)
 
 
+class BodyThatIsNoObjectTests(CgiJsonContractCase):
+    """5, [] and null were a traceback in the log and an empty answer, from 24 actions."""
+
+    BODIES = ("5", "[]", " null", '"text"', "[1, {}]")
+
+    def test_provision_refuses_it_before_any_action(self):
+        for action in ("dhcp-service-control", "upgrade-status", "upload-generated-config"):
+            for body in self.BODIES:
+                with self.subTest(action=action, body=body):
+                    environment = cgi_environment(
+                        NFA_AUTH_ROLE="admin", NFA_AUTH_USER="pytest", REQUEST_METHOD="POST", QUERY_STRING=f"action={action}",
+                        CONTENT_TYPE="application/json", CONTENT_LENGTH=str(len(body)), NFA_DIR=str(self.tmp), WEB_ROOT=str(self.tmp))
+                    self.assertEqual(self.assert_json_error(self.run_cgi("provision-api.sh", environment, body))["error"], "JSON body must be an object")
+
+    def test_fabric_refuses_it_where_it_reads_the_body(self):
+        source = (HTML_DIR / "fabric-api.sh").read_text(encoding="utf-8")
+        start = source.index("read_post_body() {\n")
+        function = source[start:source.index("\n}\n", start) + 3]
+        for body, taken in (*((body, False) for body in self.BODIES), ("{broken", False), ('{"device": "leaf-01"}', True), ("", True)):
+            with self.subTest(body=body):
+                result = subprocess.run(["bash", "-c", function + 'read_post_body; echo "taken: $POST_DATA"'], input=body, capture_output=True, text=True,
+                                        timeout=15, env=cgi_environment(CONTENT_LENGTH=str(len(body))))
+                self.assertEqual(result.stdout, f"taken: {body}\n" if taken else '{"success": false, "error": "Invalid JSON body"}\n', result.stderr)
+
+
 class AnsibleApiJsonContractTests(CgiJsonContractCase):
     def environment(self, query):
         ansible_dir = self.tmp / "ansible"

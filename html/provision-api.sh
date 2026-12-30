@@ -6759,7 +6759,7 @@ def image_version_from_name(name):
 
 
 def valid_os_image_name(name):
-    return bool(re.fullmatch(r'[A-Za-z0-9_.-]+\.(?:bin|img|iso)', name or ''))
+    return isinstance(name, str) and bool(re.fullmatch(r'[A-Za-z0-9_.-]+\.(?:bin|img|iso)', name))
 
 
 def resolve_os_image_path(name):
@@ -11862,6 +11862,10 @@ def action_load_ztp_tab():
     result_json(result)
 
 # ======================== ROUTER ========================
+
+# Every action takes an object. Anything else was a traceback and an empty answer.
+if POST_DATA.strip() and not POST_DATA.lstrip().startswith('{'):
+    error_json('JSON body must be an object')
 
 # Any process entering Provision waits behind an active inventory transaction.
 # If the previous writer was killed after publishing its durable marker, finish

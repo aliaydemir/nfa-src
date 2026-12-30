@@ -2114,7 +2114,7 @@ read_post_body() {
         POST_DATA=$(head -c "$max_body")
     fi
     if [[ -n "$POST_DATA" ]] && \
-       ! printf '%s' "$POST_DATA" | python3 -c 'import sys, json; json.load(sys.stdin)' 2>/dev/null; then
+       ! printf '%s' "$POST_DATA" | python3 -c 'import sys, json; sys.exit(not isinstance(json.load(sys.stdin), dict))' 2>/dev/null; then
         echo '{"success": false, "error": "Invalid JSON body"}'
         exit 0
     fi
@@ -12457,7 +12457,7 @@ except:
 
 devices = data.get('devices', [])
 
-if not devices:
+if not devices or not isinstance(devices, list):
     print(json.dumps({'success': False, 'error': 'Devices required'}))
     sys.exit()
 

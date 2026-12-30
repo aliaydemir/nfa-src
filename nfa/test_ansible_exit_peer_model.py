@@ -248,9 +248,36 @@ class AddExternalPeerTest(PeerModelCase):
         self.assertEqual(self._add(device="edge-b", vrf="app").get("error"), "BGP profile GONE not found")
         self.assertEqual(self._bytes(), before)
 
+    def test_a_peer_that_is_not_on_the_link_is_refused(self):
+        """A local IP without its mask became /31, which does not hold the peer, and all of it was "configured successfully"."""
+        before = self._bytes()
+        for local, peer, problem in (
+                ("203.0.113.9", "203.0.113.10", "The peer 203.0.113.10 is not in the subnet of the local IP, 203.0.113.8/31. 203.0.113.9 was entered without a prefix length "
+                                                "and taken as 203.0.113.9/31; write it, such as 203.0.113.9/30"),
+                ("203.0.113.5/30", "203.0.113.12", "The peer 203.0.113.12 is not in the subnet of the local IP, 203.0.113.4/30"),
+                ("203.0.113.13/30", "203.0.113.13", "The peer 203.0.113.13 is the local IP itself"),
+                ("2001:db8::9", "2001:db8::a", "taken as 2001:db8::9/127")):
+            with self.subTest(local):
+                self.assertIn(problem, self._add(local_ip=local, remote_peer=peer)["error"])
+        self.assertEqual(self._bytes(), before)
+        self.assertTrue(self._add(local_ip="203.0.113.9/30", remote_peer="203.0.113.10")["success"])
+        # The same link once more, on another port
+        self.assertIn("203.0.113.10/30 overlaps 203.0.113.9/30 of swp25.", self._add(interface="swp26.3102", local_ip="203.0.113.10/30", remote_peer="203.0.113.9")["error"])
+
+    def test_a_peer_group_with_multihop_has_peers_behind_the_link(self):
+        link = {"interface": "swp26.3105", "local_ip": "203.0.113.17/30", "remote_peer": "198.51.100.77"}
+        self.assertIn("is not in the subnet", self._add(**link)["error"])
+        profiles = self.bgp_file.read_text()
+        self.assertEqual(profiles.count("      External:\n"), profiles.count("      External:\n        "))
+        self.bgp_file.write_text(profiles.replace("      External:\n", "      External:\n        multihop_ttl: 2\n"))
+        self.assertTrue(self._add(**link)["success"])
+        self.assertTrue(self._update(original_peer="198.51.100.77", remote_peer="198.51.100.78", weight=None, interface="swp26.3105",
+                                     original_interface="swp26.3105", local_ip="203.0.113.17/30")["success"])
+        self.assertIn("is the local IP itself", self._add(**dict(link, interface="swp26.3106", local_ip="203.0.113.21/30", remote_peer="203.0.113.21"))["error"])
+
     def test_one_neighbor_cannot_be_added_under_two_spellings(self):
         # the role renders every key of vrfs.<vrf>.bgp.peers as its own neighbor
-        result = self._add(remote_peer="2001:DB8::1", local_ip="2001:db8:1::/127")
+        result = self._add(remote_peer="2001:DB8::1", local_ip="2001:db8::/127")
         self.assertTrue(result.get("success"), result)
         self.assertIn("2001:db8::1", self._host("edge-a")["vrfs"]["svc"]["bgp"]["peers"])
         before = self._bytes()
@@ -619,6 +646,8 @@ class UpdateExternalPeerTest(PeerModelCase):
         self.assertEqual(self._host("edge-a"), before)
         # a new local IP changes the address and nothing else
         link["local_ip"] = "198.51.100.4/31"
+        self.assertEqual(self._update(**link).get("error"), "The peer 198.51.100.1 is not in the subnet of the local IP, 198.51.100.4/31. Nothing was changed.")
+        link.update(original_peer="198.51.100.1", remote_peer="198.51.100.5")
         self.assertTrue(self._update(**link).get("success"))
         self.assertEqual(dict(self._host("edge-a")["interfaces"]["swp25"]["subinterfaces"][3101]),
                          dict(HAND_WRITTEN_SUBIF, ip="198.51.100.4/31"))

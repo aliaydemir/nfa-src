@@ -2195,6 +2195,22 @@ def _port_address_problem(_host, _vlan_profiles, _name, _ip, _vrf):
             return "{} overlaps {} of {} in VRF {}".format(_text, _other, _where, _vrf)
     return None
 
+def _link_peer_problem(_local, _peer, _typed, _groups):
+    # Why _peer cannot be the BGP neighbor behind a sub-interface with the
+    # address _local (_typed is what was entered for it), or None: it is another
+    # address of the subnet. A peer group among _groups with multihop_ttl has
+    # neighbors that are further away.
+    import ipaddress as _cip
+    _mine, _far = _cip.ip_interface(str(_local).strip()), _cip.ip_address(str(_peer).strip())
+    if _far == _mine.ip:
+        return "The peer {} is the local IP itself".format(_far)
+    if any(hasattr(_g, "get") and _g.get("multihop_ttl") for _g in _groups):
+        return None
+    if _far.version != _mine.version or _far not in _mine.network:
+        return "The peer {} is not in the subnet of the local IP, {}".format(_far, _mine.network) + (
+            "" if "/" in str(_typed) else ". {} was entered without a prefix length and taken as {}; write it, such as {}/30".format(_typed, _mine, _typed))
+    return None
+
 def _missing_vlan_note(_inventory_base, _yaml, _host, _device, _profile):
     # A port profile names a VLAN, and the bridge of the device has it only when
     # one of the VLAN profiles of the device defines it; VLAN 1 is there without
@@ -10334,7 +10350,7 @@ try:
         except ValueError:
             print(json.dumps({'success': False, 'error': f'Invalid local IP: {local_ip}'}))
             exit(0)
-        local_ip_norm = f'{local_ip}/31'
+        local_ip_norm = f"{local_ip}/{127 if ':' in str(local_ip) else 31}"
 
     # Build the peer_config the same way update-external-peer does
     peer_config = {}
@@ -10437,6 +10453,12 @@ try:
     # remove every discovered neighbor
     if host_peers is None and _vrf_autodiscovery_active(host_data, vrf, profile):
         print(json.dumps({'success': False, 'error': f'VRF {vrf} on {device} takes its BGP neighbors from 10.254.0.0/16 auto-discovery, which an explicit peer would switch off. List those neighbors under vrfs.{vrf}.bgp.peers in host_vars first. Nothing was changed.'}))
+        exit(0)
+
+    _why = _link_peer_problem(local_ip_norm, remote_peer, local_ip, [profile['peer_groups'][external_pg_name]]) or _port_address_problem(
+        host_data, _load_group_all(os.path.join(ansible_dir, 'inventory'), yaml, 'vlan_profiles.yaml', 'vlan_profiles'), interface, local_ip_norm, vrf)
+    if _why:
+        print(json.dumps({'success': False, 'error': _why + '. Nothing was changed.'}))
         exit(0)
 
     # Create subinterface
@@ -10884,7 +10906,7 @@ try:
         except ValueError:
             print(json.dumps({'success': False, 'error': f'Invalid local IP: {local_ip}'}))
             sys.exit(0)
-        local_ip_norm = f'{local_ip}/31'
+        local_ip_norm = f"{local_ip}/{127 if ':' in str(local_ip) else 31}"
 
     # Subinterface rewrite only applies to swpX.VLAN peers. lo/multihop and bare
     # direct-interface peers have no subinterface to rewrite.
@@ -10988,6 +11010,21 @@ try:
                         del _old_pcfg['subinterfaces']
                     else:
                         _yaml_keep(_ifaces, _old_parent, [])
+
+        # Only what this save changes: a link that is written another way stays editable
+        _stored = _cur if hasattr(_cur, 'get') else _moved if hasattr(_moved, 'get') else {}
+        _new_ip = str(_stored.get('ip') or '') != local_ip_norm
+        _why = None
+        if _new_ip or _peer_canon(remote_peer) != _peer_canon(original_peer or remote_peer):
+            _profile = _load_group_all(os.path.join(ansible_dir, 'inventory'), yaml, 'bgp_profiles.yaml', 'bgp_profiles').get(bgp_profile)
+            _groups = _profile.get('peer_groups') if hasattr(_profile, 'get') else None
+            _why = _link_peer_problem(local_ip_norm, remote_peer, local_ip, _groups.values() if hasattr(_groups, 'values') else [])
+        if _new_ip and not _why:
+            _why = _port_address_problem(host_data, _load_group_all(os.path.join(ansible_dir, 'inventory'), yaml, 'vlan_profiles.yaml', 'vlan_profiles'),
+                                         interface, local_ip_norm, vrf)
+        if _why:
+            print(json.dumps({'success': False, 'error': _why + '. Nothing was changed.'}))
+            sys.exit(0)
 
         # Update subinterface
         if 'interfaces' not in host_data:

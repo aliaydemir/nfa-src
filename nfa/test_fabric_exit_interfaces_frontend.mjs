@@ -373,3 +373,14 @@ test('deleting from the edit dialog targets the saved interface, not an unsaved 
     assert.equal(del.body.interface, 'swp1.1002');
     assert.equal(del.body.remote_peer, '192.0.2.2');
 });
+
+test('a local IP goes to the server as it was typed', () => {
+    // The page made 2001:db8:70::1 a /31, "configured successfully", and the next IPv6 peer
+    // was refused as overlapping. What it becomes is said by the server: /31, or /127 with IPv6.
+    const context = vm.createContext({});
+    vm.runInContext(page.slice(page.indexOf('        function isValidIPv4('), page.indexOf('        // Show result modal (success/error)')), context);
+    for (const [typed, value] of [['2001:db8:70::1', '2001:db8:70::1'], [' 192.0.2.3 ', '192.0.2.3'], ['192.0.2.3/30', '192.0.2.3/30'], ['2001:db8::1/64', '2001:db8::1/64']]) {
+        assert.deepEqual({ ...context.normalizeLocalIp(typed) }, { ok: true, value });
+    }
+    for (const wrong of ['', '192.0.2.300', '192.0.2.3/33', '192.0.2.3/x', '2001:db8::1/129']) assert.equal(context.normalizeLocalIp(wrong).ok, false, wrong);
+});

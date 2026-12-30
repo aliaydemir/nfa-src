@@ -590,7 +590,7 @@ class NameTest(_Inventory):
         self.assertEqual(self.files(), before)
         # The same neighbor with a zero group is stored in its short spelling
         result = run_action(_body("    add-external-peer)"),
-                            dict(request, remote_peer="2001:10:20:30:0:0:0:4"), self.ansible_dir)
+                            dict(request, remote_peer="2001:10:20:30:0:0:0:4", local_ip="2001:10:20:30::5/127"), self.ansible_dir)
         self.assertTrue(result["success"], result)
         self.assertIn("        2001:10:20:30::4:\n", self.host.read_text())
 

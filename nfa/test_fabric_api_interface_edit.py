@@ -222,13 +222,13 @@ class UpdateExternalPeerMaskTest(unittest.TestCase):
             "vrf": "extvrf",
             "original_peer": "192.0.2.2",
             "interface": "swp1.1002",
-            "local_ip": "192.0.2.1",
+            "local_ip": "192.0.2.3",
             "remote_peer": "192.0.2.2",
             "weight": 100,
         }, self.ansible_dir)
         self.assertTrue(result.get("success"), result)
         subifs = self._load(self.host_file)["interfaces"]["swp1"]["subinterfaces"]
-        self.assertEqual(subifs[1002]["ip"], "192.0.2.1/31")
+        self.assertEqual(subifs[1002]["ip"], "192.0.2.3/31")
 
 
 class ExternalPeerCidrContractTest(unittest.TestCase):

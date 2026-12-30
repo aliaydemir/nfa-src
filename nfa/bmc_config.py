@@ -288,6 +288,54 @@ def _atomic_write(path, content, file_group):
             os.unlink(temporary)
 
 
+_renaming = {}      # the lock of a rename by its file, until the process that saves it ends
+
+
+def _with_other_names(raw, names):
+    """The text of bmc.yaml with other switch names in its rows; comments and order stay."""
+    text = raw.decode("utf-8")
+    places = {value.start_mark.index: value
+              for part, rows in yaml.compose(text, Loader=yaml.SafeLoader).value if part.value == "mappings"
+              for row in rows.value for key, value in row.value
+              if key.value == "switch" and switch_key(value.value) in names}
+    for start, value in sorted(places.items(), reverse=True):
+        # In quotes where YAML would read something else than a name
+        name = yaml.safe_dump([names[switch_key(value.value)]], default_flow_style=True, allow_unicode=True, width=1000)[1:-2]
+        text = text[:start] + name + text[value.end_mark.index:]
+    return text
+
+
+def rename_switches(bmc_path, renames):
+    """bmc.yaml with the rows of renamed switches under their new names, or None when nothing changes.
+
+    ``renames`` is old name -> new name, all of one save, so that two switches can exchange
+    their names. Rows that stand under a new name already stay: a spare that takes the name
+    of a dead switch takes over its cables. Where both have rows for one port this raises.
+    The lock stays with this process: the editor cannot save in between.
+    """
+    if str(bmc_path) not in _renaming:
+        lock = config_lock(bmc_path)
+        lock.__enter__()
+        _renaming[str(bmc_path)] = lock
+    target = _write_target(bmc_path)
+    raw = _read(target, missing_ok=True)
+    document = validate_document(_load(raw, "bmc.yaml"))
+    names = {switch_key(old): new for old, new in renames.items()}
+    if not any(switch_key(row["switch"]) in names for row in document["mappings"]):
+        return None
+    document["mappings"] = [{**row, "switch": names.get(switch_key(row["switch"]), row["switch"])} for row in document["mappings"]]
+    try:
+        text = _with_other_names(raw, names)
+        same = validate_document(_load(text.encode("utf-8"), "bmc.yaml")) == validate_document(document)
+    except Exception:
+        same = False
+    if not same:
+        # A name that stands behind an anchor, for example
+        text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+        validate_document(_load(text.encode("utf-8"), "bmc.yaml"))
+    return text
+
+
 def save_config(devices_path, bmc_path, mappings, expected_revision, *, file_group=None):
     if not isinstance(expected_revision, str) or not expected_revision:
         raise BMCValidationError("revision is required")

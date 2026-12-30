@@ -319,6 +319,52 @@ class InventoryMoveTests(ApiFixture):
             self.assert_saved([row(1, 'border1' if 'broken' in text else None), row(2), row(3)])
             self.assertEqual(tracking.read_text(), text)
 
+    def test_a_renamed_switch_keeps_its_bmc_mappings(self):
+        bmc = self.nfa_dir / 'bmc.yaml'
+        def rows(*switches):
+            return [{'switch': name, 'port': 'swp1', 'expected_mac': f'02:00:00:00:00:{number:02x}', 'hostname': f'server{number}', 'note': 'rack 5'}
+                    for number, name in enumerate(switches, 1)]
+        def saved():
+            return {row['hostname']: row['switch'] for row in yaml.safe_load(bmc.read_text())['mappings'] if row['note'] == 'rack 5'}
+        row = lambda i, name=None: dict(self.binding(i, f'10.0.0.{i}', name), role='old-role', **({'renamed_from': f'leaf{i}'} if name else {}))
+        for names, before, expected in ((('border1', None), ('leaf1', 'leaf2'), ['border1', 'leaf2']), (('leaf2', 'leaf1'), ('leaf1', 'leaf2'), ['leaf2', 'leaf1']),
+                                        # A spare that takes the name of a dead switch takes over its cables
+                                        ((None, 'gone'), ('leaf1', 'gone'), ['leaf1', 'gone'])):
+            with self.subTest(names=names):
+                self.original(2)
+                bmc.write_text(yaml.safe_dump({'version': 1, 'mappings': rows(*before)}))
+                self.assert_saved([row(i, name) for i, name in enumerate(names, 1)])
+                self.assertEqual(list(saved().values()), expected)
+        # Only the names change in a file with comments, however a name is written
+        text = """# rack 7 is wired crosswise since the move
+version: 1
+mappings:
+  # --- rack 7 ---
+  - switch: %s   # top
+    port: swp1
+    expected_mac: "02:00:00:00:00:01"   # label on the chassis
+    hostname: server1
+  - {switch: %s, port: swp1, expected_mac: "02:00:00:00:00:02", hostname: server2}
+  # --- rack 8 ---
+  - {hostname: leaf1, port: swp2, expected_mac: "02:00:00:00:00:03", switch: %s}
+"""
+        for names, before, after in ((('leaf2', 'leaf1'), ("'LEAF1'", 'leaf2', '"leaf1"'), ('leaf2', 'leaf1', 'leaf2')), (('0123', None), ('leaf1', 'leaf2', 'leaf2'), ("'0123'", 'leaf2', 'leaf2'))):
+            with self.subTest(names=names):
+                self.original(2)
+                bmc.write_text(text % before)
+                self.assert_saved([row(i, name) for i, name in enumerate(names, 1)])
+                self.assertEqual(bmc.read_text(), text % after)
+        self.original(2)
+        bmc.write_text((text % ('&top leaf1', 'leaf2', '*top')))
+        self.assert_saved([row(1, 'border1'), row(2)])
+        self.assertEqual([entry['switch'] for entry in yaml.safe_load(bmc.read_text())['mappings']], ['border1', 'leaf2', 'border1'])
+        # Both have a row for one port, or a file that its own page refuses: it stays, and the save goes on
+        for text in (yaml.safe_dump({'version': 1, 'mappings': rows('leaf1', 'gone')}), 'mappings: {broken'):
+            self.original(2)
+            bmc.write_text(text)
+            self.assert_saved([row(1, 'gone'), row(2)])
+            self.assertEqual(bmc.read_text(), text)
+
     def test_a_spare_takes_the_name_of_a_deleted_switch_in_one_save(self):
         """The deletion was looked up by the new owner of the name: "Duplicate hostname"."""
         for address in ('10.0.0.2', '10.0.0.1'):

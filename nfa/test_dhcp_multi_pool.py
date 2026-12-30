@@ -340,7 +340,7 @@ class ApiFixture(unittest.TestCase):
             test.calls["validated"].append((conf_content, hosts_content))
 
         namespace = {
-            "os": os, "re": re, "json": json, "time": time, "fcntl": fcntl,
+            "os": os, "sys": sys, "re": re, "json": json, "time": time, "fcntl": fcntl,
             "hashlib": hashlib, "ipaddress": ipaddress, "socket": socket,
             "subprocess": subprocess, "shutil": shutil, "urlparse": urlparse,
             "DHCP_CONF_FILE": str(self.conf),

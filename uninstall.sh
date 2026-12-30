@@ -3023,9 +3023,9 @@ if [[ -L /etc/nginx/sites-enabled/nfa ]] || [[ -f /etc/nginx/sites-enabled/nfa ]
     run_required "Enabled nginx NFA site could not be removed" \
         "sudo rm -f /etc/nginx/sites-enabled/nfa" && echo "  removed sites-enabled/nfa"
 fi
-if [[ -e /etc/nginx/sites-available/nfa || -L /etc/nginx/sites-available/nfa ]]; then
+if [[ -e /etc/nginx/sites-available/nfa || -L /etc/nginx/sites-available/nfa || -e /etc/nginx/sites-available/nfa.before-update ]]; then
     run_required "Available nginx NFA site could not be removed" \
-        "sudo rm -f /etc/nginx/sites-available/nfa" && echo "  removed sites-available/nfa"
+        "sudo rm -f /etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa.before-update" && echo "  removed sites-available/nfa"
 fi
 # install.sh unconditionally disabled the stock default site when it enabled
 # the NFA route. Re-enable it only when nginx is kept, the default vhost is
@@ -3045,7 +3045,7 @@ if command -v nginx >/dev/null 2>&1; then
     fi
 fi
 verify_absent "nginx NFA site" \
-    /etc/nginx/sites-enabled/nfa /etc/nginx/sites-available/nfa || true
+    /etc/nginx/sites-enabled/nfa /etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa.before-update || true
 
 # ─── 8. Web content ───────────────────────────────────────────────────
 step "Removing web content under $WEB_ROOT..."

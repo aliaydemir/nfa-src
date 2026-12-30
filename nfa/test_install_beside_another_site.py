@@ -12,6 +12,7 @@ and the files of another website in /var/www/html were overwritten.
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -66,6 +67,58 @@ class InstallBesideAnotherSiteTests(unittest.TestCase):
         result = subprocess.run(["bash", "-ec", script], cwd=ROOT, input=answer, capture_output=True, text=True, timeout=10)
         sites = {path.name: os.readlink(path) for path in self.enabled.iterdir()} if self.enabled.exists() else {}
         return result, sites
+
+    def test_an_update_keeps_a_changed_site_and_names_it(self):
+        """The guide lets an operator close the exports there: every update opened them again without a word."""
+        site, shipped = self.available / "nfa", (ROOT / "etc/nginx/sites-available/nfa").read_text()
+        note, copy = self.nginx / "nginx-site.sha256", self.available / "nfa.before-update"
+        for before, noted, kept in (
+                (shipped, False, False), (shipped + "# TLS\n", False, True), (shipped + "# TLS\n", True, True),
+                ("an older version", True, False), ("an older version", False, True), (None, False, False)):
+            with self.subTest(before=(before or "none")[-20:], noted=noted):
+                for path in (site, note, copy):
+                    path.unlink(missing_ok=True)
+                left = before.replace("# TLS\n", "") if before else ""
+                if noted:
+                    note.write_text(f"{hashlib.sha256(left.encode()).hexdigest()}  {site}\n")
+                if before is not None:
+                    site.write_text(before)
+                script = f"""sudo() {{ "$@"; }}
+                    {function("keep_changed_nginx_site")}
+                    _changed_nginx_site=""
+                    keep_changed_nginx_site
+                    echo "named: $_changed_nginx_site" """.replace("/etc/nginx", str(self.nginx)).replace(
+                        "/var/lib/nfa", str(self.nginx)).replace(f"cmp -s etc/nginx", "cmp -s etc/nginx")
+                result = subprocess.run(["bash", "-ec", script], cwd=ROOT, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (0, f"named: {copy if kept else ''}\n"), result.stderr)
+                self.assertEqual(copy.read_text() if copy.exists() else None, before if kept else None)
+        # What is noted is the file as it is after the last change of the installer
+        self.assertLess(INSTALL.rindex("sed -i '/listen \\[::]/d' /etc/nginx/sites-available/nfa"),
+                        INSTALL.index("sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256"))
+        self.assertLess(INSTALL.index('|| keep_changed_nginx_site'), INSTALL.index("sudo cp -r etc/* /etc/"))
+
+    def test_the_site_of_an_older_version_is_not_a_changed_one(self):
+        """Versions before 0.1.85 left no note: every first update from them would name a file that nobody changed."""
+        site, copy = self.available / "nfa", self.available / "nfa.before-update"
+        source = self.nginx / "source"
+        (source / "etc/nginx/sites-available").mkdir(parents=True)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "init", "-q"], cwd=source, check=True)
+        for text in ("server {} # old\n", "server {} # new\n"):
+            (source / "etc/nginx/sites-available/nfa").write_text(text)
+            subprocess.run([*git, "add", "."], cwd=source, check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=source, check=True)
+        script = f"""sudo() {{ "$@"; }}
+            {function("keep_changed_nginx_site")}
+            keep_changed_nginx_site""".replace("/etc/nginx", str(self.nginx)).replace("/var/lib/nfa", str(self.nginx))
+        for with_git in (True, False):      # an archive has no history: rather one message too many
+            for text, kept in (("server {} # old\n", not with_git), ("server {} # old, changed\n", True)):
+                with self.subTest(text, with_git=with_git):
+                    site.write_text(text)
+                    copy.unlink(missing_ok=True)
+                    subprocess.run(["bash", "-ec", script], cwd=source, check=True, timeout=10)
+                    self.assertEqual(copy.exists(), kept)
+            shutil.rmtree(source / ".git", ignore_errors=True)
 
     def test_nginx_is_asked_before_nfa_is_installed_and_everything_is_as_before(self):
         for accepted in (True, False):

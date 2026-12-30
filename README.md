@@ -857,8 +857,11 @@ systems; no browser session is required.
 > unauthenticated. Exports can contain device names, neighbors, addresses,
 > interfaces, serial numbers, log messages and AI-generated operational
 > analysis. Restrict the NFA web service with network ACLs/TLS, or remove the
-> export nginx locations if this disclosure is not acceptable. No CORS headers
-> are added, so cross-origin browser JavaScript is not enabled by default.
+> export nginx locations if this disclosure is not acceptable. An update writes
+> `/etc/nginx/sites-available/nfa` again and so opens them again: it names the
+> copy it kept of your file (`nfa.before-update` beside it), and the change has to
+> be repeated. No CORS headers are added, so cross-origin browser JavaScript is
+> not enabled by default.
 
 The exports of this section are public. Everything under `/configs/`,
 `/hstr/` and `/monitor-results/` needs a login (see
@@ -3106,6 +3109,11 @@ What reports and messages say differently on a network that has not changed:
   network where nothing happens the old text can stay for six hours after the
   update.
 
+If you changed `/etc/nginx/sites-available/nfa`, to close the public exports or to
+add TLS: every update until now wrote that file again and did not say so. Look
+whether your lines are still there. From this version on an update keeps a file
+that you changed as `nfa.before-update` beside the new one and names it at the end.
+
 Predictive reads the histories of a large fabric with up to eight processors of
 the server. With 570 switches and RoCE traffic that part of a scan took seven
 minutes, with four processors it takes three.
@@ -3774,7 +3782,8 @@ A login that arrives over TLS gets the session cookie with the `Secure` flag,
 and the client then sends it to `https://` addresses only; a login over plain
 HTTP is unchanged. The Docker image has a TLS listener when `NFA_HTTPS_PORT`
 is set (see [HTTPS](DOCKER.md#https)); a native installation has one only
-where the operator added it to nginx.
+where the operator added it to nginx, best as a site of its own that passes the
+requests on to port 80: an update writes the site of NFA again.
 
 The session cookie is named after the installation: `nfa_session_` and eight
 characters that its first login chooses. A browser keeps cookies per host

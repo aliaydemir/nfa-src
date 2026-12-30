@@ -5494,6 +5494,20 @@ ask_about_another_website() {
     _another_website_accepted=true
 }
 
+keep_changed_nginx_site() {
+    # The guide lets an operator close the exports or add TLS in the site of
+    # NFA, and an update writes that file again. One that is not as NFA left it
+    # stays beside the new one and is named at the end: until its lines are in
+    # there again, what was closed is open.
+    local site=/etc/nginx/sites-available/nfa
+    [[ -f "$site" ]] || return 0
+    ! sha256sum --status -c /var/lib/nfa/nginx-site.sha256 2>/dev/null || return 0
+    ! cmp -s etc/nginx/sites-available/nfa "$site" || return 0
+    # Versions before 0.1.85 noted nothing: a file git knows is one of theirs
+    ! git cat-file -e "$(git hash-object --no-filters "$site" 2>/dev/null)" 2>/dev/null || return 0
+    sudo cp -p "$site" "$site.before-update" && _changed_nginx_site="$site.before-update"
+}
+
 nginx_takes_nfa_site() {
     # Tried before NFA is installed, and taken back: with a site it refuses,
     # nginx would not start any more, and the sites of this host with it.
@@ -6122,6 +6136,8 @@ fi
 # ============================================================================
 step "Copying files to system directories..."
 
+_changed_nginx_site=""
+[[ "$INSTALL_MODE" != "update" ]] || keep_changed_nginx_site
 echo "  - Copying etc/* to /etc/"
 # Preserve an operator-customized system tmux configuration before the copy
 # below overwrites it (uninstall restores this backup).
@@ -7455,6 +7471,8 @@ else
     exit 1
 fi
 sudo systemctl restart fcgiwrap
+# How NFA left the file (keep_changed_nginx_site)
+sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256 > /dev/null
 if [[ "$INSTALL_MODE" == "update" ]]; then
     # Keep nginx stopped until preserved reports are restored and rollback can
     # no longer be needed. The EXIT transaction handler performs the start.
@@ -7998,6 +8016,13 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     fi
     echo ""
     echo "  For detailed configuration examples, see README.md"
+fi
+
+if [[ -n "${_changed_nginx_site:-}" ]]; then
+    echo "  [!] This update wrote /etc/nginx/sites-available/nfa again. If you had changed it"
+    echo "      (closed exports, TLS, another port), put your lines in again. They are in"
+    echo "      $_changed_nginx_site"
+    echo ""
 fi
 
 if [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then

@@ -785,11 +785,12 @@ with the preview filters. Following the link leaves the applied scope,
 device selections and lifecycle states unchanged.
 
 Scope filtering applies to LLDP Results and Matrix, BMC results, BGP,
-Duplicate, Link Flap, Optical, BER, PFC/ECN, EVPN-MH, Hardware, Logs,
+Duplicate, Link Flap, Optical, BER, PFC/ECN, EVPN-MH, MLAG, Hardware, Logs,
 Assets, Transceiver and Predictive views. LLDP uses the switch reporting
 each port. A neighbor can appear in that record even when the neighbor
-is outside the scope. Fabric, LLDP Problems, Archive and the passwordless
-Cable Check view remain global. Collection still runs across the fabric.
+is outside the scope. Fabric, Timeline, Routes, Config-Drift, Fabric-Check,
+LLDP Problems, Archive and the passwordless Cable Check view remain global,
+and so do their files. Collection still runs across the fabric.
 On the Transceiver view the scoped **Total Modules** figure counts each
 physical module once and the port figure beside it counts the visible rows.
 On the BER view the scoped **Not Graded** figure counts the ports of the

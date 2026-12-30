@@ -567,7 +567,7 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
   <div class="summary-card sev-bypass"><div class="metric{found(counts['single'])}" id="mlag-single">{counts['single']}</div><div class="metric-label">Single Connected</div></div>
 </div>
 <div class="dashboard-section">
-  <div class="section-header">MLAG Pair Health ({counts['pairs']} total)</div>
+  <div class="section-header">MLAG Pair Health (<span id="table-pairs">{counts['pairs']}</span> total)</div>
   <div class="table-wrap">
   <table id="mlag-table">
     <thead><tr>
@@ -673,6 +673,7 @@ function recountMlagCards(){{
   const interfaces=rows.flatMap(row=>row.interfaces);
   const set=(id,n)=>{{const el=document.getElementById(id);if(el&&el.textContent!==String(n))el.textContent=n;}};
   set('mlag-pairs',rows.length);
+  set('table-pairs',rows.length);
   ['healthy','warning','critical'].forEach(level=>set('mlag-'+level,rows.filter(row=>row.severity===level).length));
   set('mlag-interfaces',interfaces.length);
   set('mlag-single',interfaces.filter(i=>i.sides.some(s=>String(s.status||'').toLowerCase()==='single')).length);

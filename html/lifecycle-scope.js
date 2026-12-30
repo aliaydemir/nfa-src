@@ -315,6 +315,7 @@
         });
         metric('#total-devices', uniqueDevices(rows));
         metric('#total-neighbors', rows.length);
+        metric('#table-neighbors', rows.length);
         metric('#established-neighbors', established);
         metric('#down-neighbors', problems);
         metric('#health-ratio', rows.length ? (100 * healthy / rows.length).toFixed(1) + '%' : 'N/A');
@@ -333,6 +334,7 @@
         var stable = rows.filter(function (row) { return row.dataset.flapStatus === 'ok'; }).length;
         metric('#total-devices', uniqueDevices(rows));
         metric('#total-ports', rows.length);
+        metric('#table-ports', rows.length);
         metric('#stable-ports', stable);
         metric('#problematic-ports', rows.length - stable);
         // Never 100.0% while a port in scope is not stable, as the page
@@ -351,6 +353,7 @@
             if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
         });
         metric('#total-' + unit, rows.length);
+        metric('#table-' + unit, rows.length);
         statuses.forEach(function (status) { metric('#' + status + '-' + unit, counts[status]); });
     }
 
@@ -422,6 +425,7 @@
             return rows.filter(predicate).length;
         }
         metric('#total-es', rows.length);
+        metric('#table-es', rows.length);
         metric('#healthy-es', count(function (row) { return row.dataset.status === 'healthy'; }));
         metric('#warning-es', count(function (row) { return row.dataset.status === 'warning'; }));
         metric('#critical-es', count(function (row) { return row.dataset.status === 'critical'; }));

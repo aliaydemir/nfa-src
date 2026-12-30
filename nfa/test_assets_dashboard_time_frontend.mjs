@@ -173,7 +173,7 @@ test('a current report and a missing one read as before', () => {
 });
 
 test('log errors count as open issues and look like the Logs page', () => {
-    assert.match(start, /'Log Error': logData\.error \|\| 0,/);
+    assert.match(start, /'Log Error': logData\.issues\?\.error \?\? logData\.error \?\? 0,/);
     assert.match(start, /<div class="card-value status-warning" id="log-errors">/);
 });
 

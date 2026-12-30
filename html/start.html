@@ -2207,6 +2207,9 @@
                         summaryData.warning = logSummaryData.totals?.warning || 0;
                         summaryData.error = logSummaryData.totals?.error || 0;
                         summaryData.info = logSummaryData.totals?.info || 0;
+                        // One line of many switches is one issue
+                        summaryData.issues = logSummaryData.issues || {};
+                        summaryData.sharedLines = Array.isArray(logSummaryData.shared_lines) ? logSummaryData.shared_lines : [];
                         const coverage = logSummaryData.coverage || {};
                         const coverageCount = value => Array.isArray(value) ? value.length : Number(value);
                         summaryData.coverageExpected = coverageCount(coverage.expected_devices);
@@ -2606,11 +2609,11 @@
                 'Link Flap Warning': flapData.warning || 0,
                 'Hardware Critical': hardwareData.critical || 0,
                 'Hardware Warning': hardwareData.warning || 0,
-                'Log Critical': logData.critical || 0,
+                'Log Critical': logData.issues?.critical ?? logData.critical ?? 0,
                 // The log analysis ranks an error above a warning; leaving
                 // it out made the total smaller than its own Warning row.
-                'Log Error': logData.error || 0,
-                'Log Warning': logData.warning || 0,
+                'Log Error': logData.issues?.error ?? logData.error ?? 0,
+                'Log Warning': logData.issues?.warning ?? logData.warning ?? 0,
                 'Active IP Duplicates': dupData.confirmedIpActive || 0,
                 'Quiesced IP Duplicates': dupData.quiescedIp || 0,
                 'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
@@ -2637,13 +2640,18 @@
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];
             const few = names => names.slice(0, 5).concat(names.length > 5 ? `and ${names.length - 5} more` : []);
+            const shared = severity => few((logData.sharedLines || []).filter(line => line.severity === severity)
+                .map(line => `${line.devices} switches: ${line.message.length > 80 ? line.message.slice(0, 80) + '…' : line.message}`));
             const named = {
                 'Partial Analyses': partialDomainNames,
                 'Unavailable Analyses': unavailableDomainNames,
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
                 'Assets No Information': few(neverSeen),
                 'Route Anomalies': few(routesData.lostRoutes || []),
-                'Possible Loops': few(dupData.loops || [])
+                'Possible Loops': few(dupData.loops || []),
+                'Log Critical': shared('critical'),
+                'Log Error': shared('error'),
+                'Log Warning': shared('warning')
             };
             return Object.entries(criticalBreakdown).map(([source, count]) => ({
                 source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],

@@ -263,7 +263,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   What three or more devices report in the same collection is **one row**
   (same event, at most two minutes between two of them, ten minutes in all):
   a stalled control plane or a deploy shows up as "BGP session flap, 42
-  devices" instead of 80 rows, and a click lists the events. The **Grouped**
+  devices" instead of 80 rows, and a click lists the events. A row of log
+  lines shows the line that most of the devices wrote. The **Grouped**
   button switches this off, and so does the filter of the Device or Object
   column; a device filter lists every event of the device. **Download CSV** has
   every event of a group.
@@ -1673,7 +1674,8 @@ it adds up, and every line leads to its page:
 - MLAG: pairs that are critical or have a warning
 - Optical: critical, warning, down, unplugged and unknown ports
 - PFC/ECN: ports without a usable sample yet, and discarding ports
-- Logs: critical, error and warning
+- Logs: critical, error and warning lines; a line that more than five switches
+  wrote is one issue, named with its text
 - Duplicates: active and quiesced IP duplicates, confirmed MAC conflicts, and
   possible loops: ten or more MACs of a VLAN that move between the same switches
   are one issue

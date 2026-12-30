@@ -454,6 +454,23 @@ function eventRow(event, times, extraClass){
     "<td class='mono'>" + esc(event.detail) + "</td></tr>";
 }
 
+// What most devices of an incident wrote into their logs, without the time, the
+// name of the switch and the numbers that change; '' when they say different things.
+function commonLine(events){
+  var said = {};
+  events.forEach(function(event){
+    var text = event.detail.replace(/^(?:\d{4}-\d\d-\d\d[T ]\S+|\w{3}\s+\d+\s+[\d:]+)\s+\S+\s+/, '');
+    var key = text.replace(/\d+/g, '#');
+    said[key] = said[key] || { text: text, devices: new Set() };
+    said[key].devices.add(event.device);
+  });
+  var lines = Object.keys(said).map(function(key){ return said[key]; })
+    .sort(function(a, b){ return b.devices.size - a.devices.size; });
+  if (lines[0].devices.size < INCIDENT_MIN_DEVICES) return '';
+  var text = lines[0].text.length > 200 ? lines[0].text.slice(0, 200) + '…' : lines[0].text;
+  return text + (lines.length > 1 ? ' (and ' + (lines.length - 1) + ' other line' + (lines.length > 2 ? 's' : '') + ')' : '');
+}
+
 function incidentRow(incident, index, times){
   var events = incident.events, newest = events[0];
   var kind = KIND_LABELS[newest.kind] || newest.kind;
@@ -465,6 +482,7 @@ function incidentRow(incident, index, times){
     .map(function(e){ return e.device; }));
   var names = incident.devices.slice(0, 4).join(', ') +
     (incident.devices.length > 4 ? ' and ' + (incident.devices.length - 4) + ' more' : '');
+  var line = newest.domain === 'log' ? commonLine(events) : '';
   return "<tr class='incident' data-incident='" + index + "' data-devices='" + esc(incident.devices.join(' ').toLowerCase()) + "'>" +
     "<td class='mono' data-sort='" + newest.ts + "' data-filter='" + esc(fmtTime(newest.ts)) + "'>" + esc(fmtTime(newest.ts)) + "</td>" +
     "<td>" + domainBadge(newest.domain) + "</td>" +
@@ -475,7 +493,7 @@ function incidentRow(incident, index, times){
     "<td data-filter='" + esc(kind) + "'>" + esc(kind) +
       deployTag(after.length ? Math.max.apply(null, after) : 0, deployedDevices.size) + "</td>" +
     "<td class='mono'>" + events.length + " events on " + incident.devices.length + " devices in one collection: " +
-      esc(names) + ". Click to list them.</td></tr>";
+      esc(names) + ". " + (line ? '<br>' + esc(line) + '<br>' : '') + "Click to list them.</td></tr>";
 }
 
 function toggleIncident(row){

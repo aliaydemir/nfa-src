@@ -102,6 +102,17 @@ test('routes that are back are no open issue, and the card stays yellow for the 
     assert.match(page, /'routes-anomalies', routesData, routesData\.openLosses, routesData\.anomalies24h/);
 });
 
+test('a line that many switches wrote is one issue with its text', () => {
+    const { context } = shell(), line = 'rsyslogd[1]: remote server at 192.0.2.50:514 seems to have closed connection. ' + 'x'.repeat(90);
+    const logData = { critical: 2, error: 110, warning: 3, issues: { critical: 2, error: 2, warning: 3 },
+        sharedLines: [{ severity: 'error', devices: 55, message: line }] };
+    const issues = context.openIssues(reports([], { logData }));
+    const row = source => { const { count, names } = issues.find(row => row.source === source); return [count, [...names]]; };
+    assert.deepEqual([row('Log Critical'), row('Log Error'), row('Log Warning')], [[2, []], [2, [`55 switches: ${line.slice(0, 80)}…`]], [3, []]]);
+    // Written by an earlier version
+    assert.deepEqual(count(reports([], { logData: { critical: 0, error: 7, warning: 1 } })), { 'Log Error': 7, 'Log Warning': 1 });
+});
+
 test('a loop is one issue with its VLANs and switches', () => {
     const { context } = shell(), reader = vm.createContext({});
     vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);

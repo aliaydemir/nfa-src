@@ -119,6 +119,21 @@ test('the table shows one row for the incident', async () => {
     assert.equal(context.incidentsShown.length, 1);
 });
 
+test('what many switches wrote into their logs stands in the row', async () => {
+    const { context, body } = await load();
+    const says = (device, second, text) => flap(device, T + second, 'JOURNALCTL_PRIORITY_LOGS', { kind: 'log-error', domain: 'log', detail: text });
+    const closed = (device, second) => says(device, second, `2026-12-30T10:28:${10 + second}.123+00:00 ${device} rsyslogd[${900 + second}]: <remote> server seems to have closed connection`);
+    const row = events => { context.renderTable(newestFirst(events)); return body.innerHTML; };
+    const all = ['leaf-1', 'leaf-2', 'border-1', 'spine-1'].map(closed);
+    assert.match(row(all), /4 events on 4 devices in one collection: border-1, leaf-1, leaf-2, spine-1\. <br>rsyslogd\[90\d\]: &lt;remote&gt; server seems to have closed connection<br>Click to list them/);
+    // The same from a switch that writes the time in the old way, and another line beside it
+    assert.match(row([...all.slice(0, 2), says('leaf-9', 4, 'Dec 30 10:28:14 leaf-9 rsyslogd[7]: <remote> server seems to have closed connection'),
+        says('leaf-1', 5, 'Dec 30 10:28:15 leaf-1 kernel: something else')]), /closed connection \(and 1 other line\)<br>/);
+    // Nothing that three of them say, and events that are no lines of a log
+    assert.doesNotMatch(row(['a', 'b', 'c'].map((device, n) => says(device, n, `Dec 30 10:28:1${n} ${device} app: ${device} says so`))), /<br>/);
+    assert.doesNotMatch(row(['a', 'b', 'c'].map((device, n) => flap(device, T + n))), /<br>/);
+});
+
 test('what a device reports after its deploy is marked', async () => {
     const { context } = await load();
     const deploy = (device, ts) => ({ ts, severity: 'info', device, object: 'run', kind: 'config-deploy',

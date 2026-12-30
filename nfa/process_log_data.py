@@ -508,6 +508,26 @@ class LogAnalyzer:
 
         return cls._LOG_TOKEN.sub(substitute, line)
 
+    # As one alert on more than five switches is one message
+    MANY_DEVICES = 5
+
+    def shared_lines(self):
+        """The lines that more than five switches wrote: [(severity, text, {device: how often})].
+
+        A log server that restarts makes every switch write the same two lines.
+        The time, the name of the switch and the numbers that change do not count.
+        """
+        groups = {}
+        for device, categories in self.log_analysis.items():
+            for severity in ("critical", "error", "warning"):
+                for entry in categories.get(severity, []):
+                    text = re.sub(r'^(?:\d{4}-\d{2}-\d{2}[T ]\S+|\w{3}\s+\d+\s+[\d:]+)\s+\S+\s+', '', entry['message'])
+                    said, devices = groups.setdefault((severity, self._repeat_key(text)), (text, defaultdict(int)))
+                    devices[device] += 1
+        shared = [(severity, text, dict(devices)) for (severity, _key), (text, devices) in groups.items()
+                  if len(devices) > self.MANY_DEVICES]
+        return sorted(shared, key=lambda item: (-len(item[2]), item[1]))
+
     @staticmethod
     def _section_marker(line):
         """Recognize only an exact collector section heading.
@@ -1874,6 +1894,9 @@ class LogAnalyzer:
             if msgs:
                 recent_messages[device] = msgs
         
+        totals = {severity: sum(device[severity] for device in self.log_counts.values())
+                  for severity in ("critical", "warning", "error", "info")}
+        shared = self.shared_lines()
         generated_at = datetime.now(timezone.utc)
         summary_data = {
             "timestamp": generated_at.isoformat(),
@@ -1890,12 +1913,12 @@ class LogAnalyzer:
             # of the sample.
             "device_repeats": self.device_repeats(),
             "total_devices": len(self.log_counts),
-            "totals": {
-                "critical": sum(device["critical"] for device in self.log_counts.values()),
-                "warning": sum(device["warning"] for device in self.log_counts.values()),
-                "error": sum(device["error"] for device in self.log_counts.values()),
-                "info": sum(device["info"] for device in self.log_counts.values())
-            },
+            "totals": totals,
+            # For the open issues: a line that many switches wrote is one of them
+            "issues": {severity: totals[severity] + sum(1 - sum(devices.values()) for level, _text, devices in shared if level == severity)
+                       for severity in ("critical", "warning", "error")},
+            "shared_lines": [{"severity": severity, "devices": len(devices), "message": text[:200]}
+                             for severity, text, devices in shared[:20]],
             "device_counts": dict(self.log_counts),
             "clock_off": clock_off,
             "recent_messages": recent_messages

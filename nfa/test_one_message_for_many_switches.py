@@ -84,8 +84,9 @@ class ManySwitchesTests(unittest.TestCase):
             for path in (self.root / "alert-states").glob(f"*.{marker}"):
                 path.write_text(str(time.time() - 3600))
         for path in (self.root / "alert-states").glob("*.known") if named else ():
-            last, known = json.loads(path.read_text())
-            path.write_text(json.dumps([last - 3600 * named, {peer: [grade, at - 3600 * named] for peer, (grade, at) in known.items()}]))
+            last, said, rows = json.loads(path.read_text())
+            path.write_text(json.dumps([last - 3600 * named, said, [[*key, at - 3600 * named, back and back - 3600 * named]
+                                                                    for *key, at, back in rows]]))
 
     def later(self, minutes):
         """All that is kept of the messages is older by so much."""
@@ -93,8 +94,9 @@ class ManySwitchesTests(unittest.TestCase):
             if path.suffix in (".timestamp", ".attempt", ".again", ".rearmed"):
                 path.write_text(str(float(path.read_text()) - 60 * minutes))
             elif path.suffix == ".known":
-                last, known = json.loads(path.read_text())
-                path.write_text(json.dumps([last - 60 * minutes, {peer: [grade, at - 60 * minutes] for peer, (grade, at) in known.items()}]))
+                last, said, rows = json.loads(path.read_text())
+                path.write_text(json.dumps([last - 60 * minutes, said, [[*key, at - 60 * minutes, back and back - 60 * minutes]
+                                                                        for *key, at, back in rows]]))
 
     def states(self, alert="bgp_neighbors"):
         return {path.read_text() for path in (self.root / "alert-states").glob(f"leaf-*_{alert}.state")}

@@ -96,6 +96,24 @@ class ImmediateModeTests(MlagSite):
                                    "border-02 is inactive. See the MLAG page."))
         self.assertEqual(self.scan(SPLIT), [BROKEN])
 
+    def test_the_warning_that_stays_takes_the_place_of_the_break(self):
+        """The last word was "MLAG Pair Broken" for as long as its backup link was missing. And a later break was not told."""
+        warning = ("WARNING", "MLAG Pair Warning", "border-01 / border-02: backup link of border-02 is inactive. See the MLAG page.")
+        self.assertEqual([self.scan(switches) for switches in (SPLIT, NO_BACKUP, NO_BACKUP, SPLIT)], [[BROKEN], [warning], [], [BROKEN]])
+        # It comes and goes: the warning waits until the pair has been one for an hour
+        self.assertEqual([self.scan(switches) for switches in (NO_BACKUP, SPLIT, NO_BACKUP)], [[], [], []])
+        self.pass_time("_fabric", "mlag", 61)
+        self.assertEqual([self.scan(switches) for switches in (NO_BACKUP, HEALTHY)], [[warning], [RECOVERED]])
+
+    def test_a_break_that_the_last_message_called_a_warning(self):
+        """The message about another pair gave it a lower grade. It broke again, and that was told to nobody."""
+        everything = ("border-01", "border-02", "leaf-01", "leaf-02")
+        self.assertEqual(self.scan(SPLIT, everything), [BROKEN])
+        self.assertIn("backup link of border-02 is inactive", self.scan({**NO_BACKUP, **ANOTHER}, everything)[0][2])
+        self.assertIn("border-01 does not see its peer alive", self.scan({**SPLIT, **ANOTHER}, everything)[0][2])
+        # One that goes on like that is told once, and once more when it stays
+        self.assertEqual([self.scan({**pair, **ANOTHER}, everything) for pair in (NO_BACKUP, SPLIT, NO_BACKUP, SPLIT)], [[], [], [], []])
+
     def test_one_switch_that_is_not_read_is_no_second_message(self):
         self.assertEqual(self.scan(SPLIT), [BROKEN])
         self.assertEqual(self.scan({"border-02": SPLIT["border-02"]}), [])

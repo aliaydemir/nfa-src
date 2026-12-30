@@ -62,8 +62,17 @@ class AlertSite(unittest.TestCase):
     def age_known(self, device, alert_type, minutes):
         """What was told by name was seen so much earlier, and looked at the last time."""
         marker = self.root / "alert-states" / f"{device}_{alert_type}.known"
-        last, known = json.loads(marker.read_text())
-        marker.write_text(json.dumps([last - 60 * minutes, {name: [grade, seen - 60 * minutes] for name, (grade, seen) in known.items()}]))
+        last, said, rows = json.loads(marker.read_text())
+        marker.write_text(json.dumps([last - 60 * minutes, said, [[*key, seen - 60 * minutes, back and back - 60 * minutes]
+                                                                   for *key, seen, back in rows]]))
+
+    def pass_time(self, device, alert_type, minutes):
+        """All that is kept of its messages is older by so much."""
+        self.age_known(device, alert_type, minutes)
+        for name in ("again", "rearmed", "timestamp"):
+            marker = self.root / "alert-states" / f"{device}_{alert_type}.{name}"
+            if marker.is_file():
+                marker.write_text(str(float(marker.read_text()) - 60 * minutes))
 
     def bgp_history(self, neighbors, **stats):
         payload = {"current_bgp_stats": {HOST: {

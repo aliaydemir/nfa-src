@@ -76,7 +76,7 @@ class Site(unittest.TestCase):
                 checker.get_asset_stats = lambda *_: defaultdict(int, successful=8 - len(unreachable), failed=len(unreachable), unreachable=len(unreachable),
                                                                  statuses=dict.fromkeys(unreachable, "unreachable"))
                 with mock.patch.object(check_alerts, "read_stable_pipeline_file", lambda path, manifest=None: path.read_text()):
-                    self.assertTrue(checker.send_summary_alert(list(LEAVES), include_schedule=False))
+                    self.assertTrue(checker.send_summary_alert(list(LEAVES), include_schedule=False, evaluate_change_thresholds=mode == "change_only"))
         return self.sent[before:]
 
 
@@ -166,6 +166,80 @@ class ComesAndGoesTests(Site):
                 self.assertEqual([len(self.scan(minute, isolated(*names), mode)) for minute, names in (
                     (10, ["leaf-03", "leaf-05"]), (500, ["leaf-03", "leaf-05"]), (1000, ["leaf-05"]), (1070, ["leaf-03", "leaf-05"]))],
                     [1, 0, int(mode == "summary"), 1])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_one_that_was_away_when_the_others_were_told(self):
+        """The message about leaf-05 did not name leaf-03, so that was over for its reader. It came back, and stayed."""
+        both, first, second = ["leaf-03", "leaf-05"], ["leaf-03"], ["leaf-05"]
+        for story, told in (
+                ([(10, first), (20, []), (40, second), (50, both), (60, second), (70, both), (80, both), (300, both)], [1, 0, 1, 0, 0, 1, 0, 0]),
+                # One that came and went before is told when it has stayed for an hour
+                ([(10, first), (20, []), (30, first), (40, []), (50, second), (60, both), (70, second), (80, both), (130, both), (140, both), (150, both)],
+                 [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])):
+            with self.subTest(story):
+                self.scan(0, mode="immediate")
+                self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in story], told)
+                self.assertIn("leaf-03", self.sent[-1][2])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_summary_names_what_comes_and_goes(self):
+        """It went out in a scan in which the routes were there, and said "no open issue" until the evening."""
+        link, lost = SummarySaysWhatIsNewTests.LINK, SummarySaysWhatIsNewTests.LOST
+        routes, mtu = "[CRITICAL] Routes: 1 VRF without its BGP routes (leaf-04 infra)", "[CRITICAL] Fabric Check: 1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"
+        for later, told in (([(150, {**link, **lost})], {150: [routes, mtu]}),       # there for an hour: that is something else
+                            ([(130, link)], {130: [mtu]})):                             # and so is that it is gone for one
+            with self.subTest(told):
+                self.sent.clear()
+                for minute, reports in ((0, {}), (10, lost), (20, {}), (30, lost), (40, {}), (50, lost), (60, link), (70, {**link, **lost}), *(
+                        [(80, link), (90, {**link, **lost}), (140, {**link, **lost})] if 150 in told else [(80, link), (120, link)]), *later):
+                    self.scan(minute, reports)
+                self.assertEqual({minute: lines for minute, _severity, lines in self.sent if minute > 50}, {
+                    60: [mtu, "[WARNING] Comes and goes, not there in this scan: routes of leaf-04 infra"], **told})
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_the_names_of_what_comes_and_goes(self):
+        ends = [["leaf-01", "swp1"], ["spine-01", "swp3"]]
+        for more, name in (
+                ({"reports": isolated("leaf-03")}, "isolated VNIs leaf-03 100102"), ({"unreachable": ["leaf-07"]}, "leaf-07 unreachable"),
+                ({"stopped": {"leaf-05": {"frr": services.STOPPED}}}, "frr is not running on leaf-05"),
+                ({"reports": {"fabric-check": {"open_checks": [["mtu-mismatch", ends]]}}}, "mtu mismatch leaf-01/swp1 ↔ spine-01/swp3"),
+                ({"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_grades": {"leaf-02/swp7": 2}}}}, "LLDP leaf-02/swp7"),
+                ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "mlag_open": [{"switches": ["leaf-01", "leaf-02"], "severity": "critical", "cause": "x"}]}}}, "MLAG leaf-01/leaf-02")):
+            with self.subTest(name):
+                self.sent.clear()
+                for minute in range(0, 60, 10):
+                    self.scan(minute, **(more if minute // 10 % 2 else {}))
+                self.scan(60, stats={"log": {"critical": 1}})
+                self.assertEqual(self.sent[-1][2][-1], f"[WARNING] Comes and goes, not there in this scan: {name}")
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_switch_that_comes_and_goes_with_change_only(self):
+        """"Online devices changed: 12 -> 11" in every second scan: 49 summaries a day."""
+        for minute in range(0, 1440, 10):
+            self.scan(minute, mode="change_only", unreachable=["leaf-07"] if minute // 10 % 2 else [])
+        self.assertLessEqual(len(self.sent), 4)
+
+    def test_the_warning_that_stays_takes_the_place_of_what_was_critical(self):
+        check = lambda *kinds: {"fabric-check": {"open_checks": [[kind, [[f"leaf-0{number}", "swp1"], ["spine-01", "swp3"]]] for number, kind in enumerate(kinds, 1)],
+                                                 "autoneg_mismatches": 1, "mtu_mismatches": int("mtu-mismatch" in kinds)}}
+        both, one = check("autoneg-mismatch", "mtu-mismatch"), check("autoneg-mismatch")
+        self.assertEqual([[severity for _minute, severity, _text in self.scan(minute, reports, "fabric")] for minute, reports in (
+            (0, one), (40, both), (75, one), (85, both), (120, one), (125, both), (135, one), (175, one), (190, one), (200, one), (270, {}))],
+            [["WARNING"], ["CRITICAL"], ["WARNING"], ["CRITICAL"], [], [], [], [], ["WARNING"], [], ["RECOVERED"]])
+
+    def test_a_port_that_loses_more_of_its_vlans(self):
+        """It lacked VLAN 102, and a day later its whole trunk: nobody was told."""
+        port = lambda lacks: {"fabric-check": {"open_checks": [["vlan-missing", [["leaf-02", "swp21"]]]], "vlans_missing": 1, "vlans_lacking": {"leaf-02 swp21": lacks}}}
+        for mode in ("fabric", "summary"):
+            with self.subTest(mode):
+                self.assertEqual([len(self.scan(60 * hour, port(lacks), mode)) for hour, lacks in enumerate(
+                    ("102", "102", "102-103", "102-104", "102-150", "102-150,200,210,220,230,240 (+30 more)", "102-150,200,210,220,230,240 (+60 more)"))],
+                    [1, 0, 1, 0, 1, 1, 0])
+                self.assertIn("leaf-02/swp21 VLANs 102-150,200,", str(self.sent[-1][2]))
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 

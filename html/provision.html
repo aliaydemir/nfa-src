@@ -3414,6 +3414,7 @@ function renderBindings() {
     const discByIp = {};
     (allDiscovered || []).forEach(d => { if (d.ip) discByIp[NFAIP.key(d.ip)] = d; });
 
+    const unbound = unboundSerials();
     document.getElementById('bindingsBody').innerHTML = filtered.map((b, i) => {
         const disc = discByIp[NFAIP.key(b.ip)] || {};
         const isAlive = disc.device_type && disc.device_type !== 'unreachable';
@@ -3454,13 +3455,10 @@ function renderBindings() {
             if (discForIp.serial && sameDiscoveredDevice(b, discForIp, true)) {
                 serialHtml = `<span onclick="fillFromDiscovery('${escAttr(b.hostname)}','serial','${escAttr(discForIp.serial)}')" style="cursor:pointer;padding:2px 6px;border-radius:3px;font-size:10px;background:rgba(66,165,245,0.15);color:#42a5f5;font-family:'Cascadia Code','Consolas',monospace;" title="Fill from discovery">${escHtml(discForIp.serial)}</span>`;
             } else {
-                // Option 2: dropdown of unbound serials from other discovered devices
-                const boundSerials = new Set(allBindings.map(x => serialKey(x.serial)).filter(Boolean));
-                const availSerials = (allDiscovered || []).filter(d => d.serial && !boundSerials.has(serialKey(d.serial))
-                    && sameDiscoveredDevice(b, d, 'manual'));
-                if (availSerials.length > 0) {
-                    const serialOpts = availSerials.map(d => `<option value="${escHtml(d.serial)}" data-mac="${escHtml(d.discovered_mac || '')}">${escHtml(d.serial)} (${escHtml(d.hostname || d.ip)})</option>`).join('');
-                    serialHtml = `<select class="inline-select" onchange="inlineSerialSave('${escAttr(b.hostname)}','${escAttr(b.ip)}',this)" style="background:#1a1a1a;color:#888;border:1px solid #3c3c3c;border-radius:3px;padding:1px 4px;font-size:11px;outline:none;max-width:140px;cursor:pointer;font-family:'Cascadia Code','Consolas',monospace;"><option value="">—</option>${serialOpts}</select>`;
+                // Option 2: dropdown of unbound serials from other discovered devices, filled when it is opened
+                if (unbound.some(d => sameDiscoveredDevice(b, d, 'manual'))) {
+                    const offer = `offerSerials('${escAttr(b.hostname)}',this)`;
+                    serialHtml = `<select class="inline-select" onmousedown="${offer}" onfocus="${offer}" onchange="inlineSerialSave('${escAttr(b.hostname)}','${escAttr(b.ip)}',this)" style="background:#1a1a1a;color:#888;border:1px solid #3c3c3c;border-radius:3px;padding:1px 4px;font-size:11px;outline:none;max-width:140px;cursor:pointer;font-family:'Cascadia Code','Consolas',monospace;"><option value="">—</option></select>`;
                 } else {
                     serialHtml = '-';
                 }
@@ -3611,6 +3609,19 @@ function inlineRoleSave(hostname, ip, newRole) {
     document.getElementById('btnDiscardBindings').style.display = '';
     showToast(`Role: ${hostname} → ${newRole} (unsaved)`, 'info');
     renderBindings();
+}
+
+function unboundSerials() {
+    const bound = new Set(allBindings.map(b => serialKey(b.serial)).filter(Boolean));
+    return (allDiscovered || []).filter(d => d.serial && !bound.has(serialKey(d.serial)));
+}
+
+// 550 rows with the serial numbers of 550 switches each are 303,050 options, drawn at every letter of the filter.
+function offerSerials(hostname, selectEl) {
+    const binding = allBindings.find(b => b.hostname === hostname);
+    if (!binding || selectEl.options.length > 1) return;
+    selectEl.insertAdjacentHTML('beforeend', unboundSerials().filter(d => sameDiscoveredDevice(binding, d, 'manual'))
+        .map(d => `<option value="${escHtml(d.serial)}" data-mac="${escHtml(d.discovered_mac || '')}">${escHtml(d.serial)} (${escHtml(d.hostname || d.ip)})</option>`).join(''));
 }
 
 function inlineSerialSave(hostname, ip, selectEl) {
@@ -4695,7 +4706,7 @@ function planDiscoveryExport(bindings, discovered, monitored) {
     const seen = new Set(), choices = [];
     const byIp = new Map(), byHost = new Map(), byMac = new Map(), bySerial = new Map();
     function index(binding) {
-        const mac = discoveryMac(binding.mac), serial = inventorySerial(binding.serial);
+        const mac = discoveryMac(binding.mac), serial = serialKey(binding.serial);
         if (binding.ip) byIp.set(NFAIP.key(binding.ip), binding);
         if (binding.hostname) byHost.set(hostKey(binding.hostname), binding);
         if (mac) byMac.set(mac, binding);
@@ -4706,7 +4717,7 @@ function planDiscoveryExport(bindings, discovered, monitored) {
         const ip = NFAIP.key(device.ip);
         const matches = new Set([
             byIp.get(ip), byHost.get(hostKey(device.hostname)),
-            byMac.get(discoveryMac(device.discovered_mac)), bySerial.get(inventorySerial(device.serial)),
+            byMac.get(discoveryMac(device.discovered_mac)), bySerial.get(serialKey(device.serial)),
         ]);
         matches.delete(undefined);
         if (matches.size > 1) {

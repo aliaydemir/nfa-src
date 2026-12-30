@@ -474,9 +474,10 @@ test('the case of a serial number makes no other switch', () => {
     assert.equal(h.state()[0].mac, 'aa:bb:cc:dd:ee:01');
     // A number that a row holds in lower case is not offered to another row.
     h.context.renderBindings();
-    const second = h.element('bindingsBody').innerHTML.split('</tr>')[1];
-    assert.match(second, /MT1234X2/);
-    assert.doesNotMatch(second, /MT1234X1/);
+    assert.match(h.element('bindingsBody').innerHTML.split('</tr>')[1], /<select [^>]*onmousedown="offerSerials\('leaf2',this\)" onfocus="offerSerials\('leaf2',this\)"/);
+    const list = { options: ['none'], insertAdjacentHTML(_where, html) { this.options.push(...html.split('</option>').filter(Boolean)); } };
+    for (let opened = 0; opened < 2; opened++) h.context.offerSerials('leaf2', list);
+    assert.deepEqual(list.options, ['none', '<option value="MT1234X2" data-mac="aa:bb:cc:dd:ee:02">MT1234X2 (cumulus)']);
     h.element('modalMAC').value = '';
     h.element('modalSerial').value = 'mt1234x2';
     h.context.onModalSerialSelect();
@@ -485,6 +486,10 @@ test('the case of a serial number makes no other switch', () => {
     h.element('modalSerial').value = '-';
     h.context.onModalSerialSelect();
     assert.equal(h.element('modalMAC').value, 'aa:bb:cc:dd:ee:07');
+    // Discover finds it at another address: Export adds no second one
+    const plan = h.context.planDiscoveryExport([{ hostname: 'leaf1', ip: '192.0.2.1', mac: '-', serial: 'mt1234x1' }],
+        [{ ...found, ip: '192.0.2.200', hostname: 'cumulus' }], []);
+    assert.deepEqual([plan.error, plan.candidateBindings.length], [undefined, 1]);
 });
 
 test('a switch configuration can be deleted in the list', async () => {

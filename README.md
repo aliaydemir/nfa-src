@@ -585,7 +585,7 @@ fabricated from the VLAN number.
 | **MAC DAD finding** | A current/latched FRR MAC DAD flag or recent FRR DAD event; a flag alone does not prove simultaneous owners |
 | **Active MAC mobility** | A per-observer sequence delta meets the switch's configured DAD moves/window policy; the fallback policy is 5 moves / 180 seconds |
 | **Historical mobility** | Below-threshold movement or an extreme but currently flat mobility sequence; shown separately and not counted as a confirmed MAC conflict |
-| **Possible loop** | A MAC that is not a confirmed MAC conflict and does not participate in a current authoritative IP-DAD finding is classified as a loop candidate when it spans at least two endpoints and ten active-mobility, recent-DAD-event or confirmed-conflict signals share that VLAN and endpoint set. A MAC with an old DAD flag that no longer moves is none. While ten or more of them move, the start page counts one open issue for these switches, and one message names the VLANs and the switches |
+| **Possible loop** | A MAC that is not a confirmed MAC conflict and does not participate in a current authoritative IP-DAD finding is classified as a loop candidate when it spans at least two endpoints and ten active-mobility, recent-DAD-event or confirmed-conflict signals of that VLAN are between switches that overlap; an MLAG pair is one endpoint and both of its switches are named. A MAC with an old DAD flag that no longer moves is none. While ten or more of them move, the start page counts one open issue for these switches, and one message names the VLANs and the switches. Where the switches freeze duplicates (`freeze` in the EVPN configuration), FRR pins the addresses of a loop after some moves: they are cut off, and the loop stays open until FRR does not list them any more |
 | **APIPA / DHCP-failed** | IPv4 link-local (`169.254.0.0/16`) endpoints; the headline counts unique IPs fabric-wide while the table shows EVPN-synchronized sightings per switch/VLAN; 50 or more sightings in one switch/VLAN is critical; the `169.254.0.1` next hop that FRR pins on BGP unnumbered ports is not an endpoint and is not counted |
 
 ### edge and transit ports
@@ -3243,7 +3243,8 @@ What reports and messages say differently on a network that has not changed:
 - **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
   port or sensor stands near its limit. Critical values are told as before.
 - **Duplicate**: ten or more MACs of a VLAN that move between the same switches are one
-  open issue and one message, a loop. They were red rows on that page only.
+  open issue and one message, a loop. They were red rows on that page only. Where
+  duplicates are frozen, the loop stays open while FRR holds its addresses.
 - **Open issues**: a log line that more than five switches wrote is one, not one each.
 - **Predictive**: pause frames count from 100 a second on. Below that they are what a
   healthy lossless fabric has.

@@ -535,6 +535,7 @@ class DuplicateAnalyzer:
         mac_dad_current = set()
         mac_mobility_current = set()
         fdb_current = set()
+        loop_current = set()
         failures = []
         ip_required = ("ARP_DUPLICATES",)
         mac_required = ("MAC_DUPLICATES", "MAC_MOBILITY", "FDB_LOCAL")
@@ -612,6 +613,10 @@ class DuplicateAnalyzer:
                 fdb_current.add(host)
             if mac_ok:
                 mac_current.add(host)
+            if base_ok and all(sources.get(source) in ("OK", "TRUNCATED") for source in mac_required):
+                # A table that was cut at its 800 rows was read as well: what moves
+                # in a loop is among them, and after it the table stays as long
+                loop_current.add(host)
 
         # Inventory is the authority for expected devices.  Without a valid
         # snapshot we may parse rows for diagnostics, but must not publish a
@@ -623,6 +628,7 @@ class DuplicateAnalyzer:
             mac_dad_current.clear()
             mac_mobility_current.clear()
             fdb_current.clear()
+            loop_current.clear()
 
         failures = sorted(set(failures))
         self.coverage = {
@@ -632,6 +638,7 @@ class DuplicateAnalyzer:
             "mac_dad_current": mac_dad_current,
             "mac_mobility_current": mac_mobility_current,
             "fdb_current": fdb_current,
+            "loop_current": loop_current,
             "failures": failures,
             "partial": bool(
                 failures or current != expected or mac_current != expected
@@ -691,16 +698,17 @@ class DuplicateAnalyzer:
         self.vlan_to_vni = {vlan: vni for vlan, vni in rev.items() if vni}
 
     def _parse_config(self, host, lines):
-        enabled, max_moves, t = None, None, None
+        enabled, max_moves, t, freeze = None, None, None, False
         for line in lines:
             low = line.lower()
             if "duplicate address detection" in low:
                 enabled = "enable" in low
+            freeze = freeze or bool(re.search(r'\bfreeze\s+(permanent|\d+)', low))
             m = re.search(r'max-moves\s+(\d+),?\s+time\s+(\d+)', line, re.I)
             if m:
                 max_moves, t = int(m.group(1)), int(m.group(2))
         if enabled is not None or max_moves is not None:
-            self.dup_config[host] = {"enabled": bool(enabled), "max_moves": max_moves, "time": t}
+            self.dup_config[host] = {"enabled": bool(enabled), "max_moves": max_moves, "time": t, "freeze": freeze}
 
     def _parse_self(self, host, lines):
         """This switch's own EVPN VTEP IP(s) -> lets us resolve a remote VTEP back to a switch name."""
@@ -1916,26 +1924,44 @@ class DuplicateAnalyzer:
             for m in irec.get("authoritative_macs", set()):
                 dup_ip_macs.setdefault(irec["vni"], set()).add(m)
 
-        def _endpoints(rec):
-            hosts = set(rec["local"].keys())
-            for v in rec["vteps"]:
-                h = self.vtep2host.get(v)
-                if h:
-                    hosts.add(h)
-            return tuple(sorted(hosts))
+        # The switches of an MLAG pair have one VTEP address: both, whichever of them was seen
+        siblings = {}
+        for host, ips in self.self_vteps.items():
+            for ip in ips:
+                siblings.setdefault(ip, set()).add(host)
 
-        pair_count, ep_by_mac = {}, {}
+        def _endpoints(rec):
+            hosts = set(rec["local"]).union(*(siblings.get(v, ()) for v in rec["vteps"]))
+            return hosts.union(*(siblings[ip] for host in hosts for ip in self.self_vteps.get(host, ())))
+
+        # Of three switches in a loop one address is seen on two and the next on the other two:
+        # what moves in a VLAN between switches that overlap is one loop
+        ends, groups = {}, {}
         for key, rec in self.mac_dups.items():
-            ep = _endpoints(rec)
-            ep_by_mac[key] = ep
-            if len(ep) >= 2 and (rec.get("sequence_active") or rec.get("confirmed_conflict")
-                                 or rec.get("dad_event")):
-                pair_key = (rec["vni"], ep)
-                pair_count[pair_key] = pair_count.get(pair_key, 0) + 1
+            ends[key] = _endpoints(rec)
+            if len(ends[key]) >= 2 and (rec.get("sequence_active") or rec.get("confirmed_conflict")
+                                        or rec.get("dad_event")):
+                joined = {"switches": set(ends[key]), "macs": 1}
+                rest = []
+                for group in groups.get(rec["vni"], []):
+                    if group["switches"] & joined["switches"]:
+                        joined = {"switches": group["switches"] | joined["switches"], "macs": group["macs"] + joined["macs"]}
+                    else:
+                        rest.append(group)
+                groups[rec["vni"]] = rest + [joined]
+        # Where duplicates are frozen, FRR pins the addresses of a loop after some moves. It
+        # turns on, and they stay cut off until somebody clears them
+        frozen, still = self.prev_state.get("loop-macs") or {}, {}
+        for key, rec in self.mac_dups.items():
+            between = frozen.get("|".join(key))
+            if (between and rec.get("dad_flagged") and not rec.get("sequence_active")
+                    and any(self.dup_config.get(host, {}).get("freeze") for host in rec["flagged_hosts"])):
+                still[rec["vni"], tuple(between)] = still.get((rec["vni"], tuple(between)), 0) + 1
 
         for key, rec in self.mac_dups.items():
             has_dup_ip = rec["mac"] in dup_ip_macs.get(rec["vni"], set())
-            ep = ep_by_mac[key]
+            ep = ends[key]
+            group = next((group for group in groups.get(rec["vni"], ()) if ep and ep <= group["switches"]), None)
             if has_dup_ip:
                 rec["participates_in_ip_conflict"] = True
                 rec["classification"] = "ip-conflict-participant"
@@ -1943,11 +1969,19 @@ class DuplicateAnalyzer:
             # only an old flag of a MAC that stands still is something else.
             elif (not rec.get("confirmed_conflict")
                   and (rec.get("dad_event") or rec.get("sequence_active") or not rec.get("dad_flagged"))
-                  and len(ep) >= 2
-                  and pair_count.get((rec["vni"], ep), 0) >= LOOP_MIN_MACS):
+                  and len(ep) >= 2 and group and group["macs"] >= LOOP_MIN_MACS):
                 rec["classification"] = "loop"
-                rec["loop_count"] = pair_count[(rec["vni"], ep)]
-                rec["loop_between"] = ep
+                rec["loop_count"] = group["macs"]
+                rec["loop_between"] = tuple(sorted(group["switches"]))
+        for (vni, between), known in still.items():
+            if known >= LOOP_MIN_MACS:
+                # Also those of which the loop showed one end only
+                recs = [rec for key, rec in self.mac_dups.items() if rec["vni"] == vni and rec.get("dad_flagged")
+                        and not rec.get("sequence_active") and ends[key] <= set(between)]
+                for rec in recs:
+                    rec.update(classification="loop", loop_count=len(recs), loop_between=between, loop_frozen=True)
+        self.new_state["loop-macs"] = {
+            "|".join(key): list(rec["loop_between"]) for key, rec in self.mac_dups.items() if rec.get("loop_between")}
 
         # Age-out: a quiesced (WARNING) duplicate whose EVPN sequence has not moved for a long time
         # AND has no recent log event is "stale" -- still real, just historical (e.g. storage VIPs
@@ -2012,19 +2046,26 @@ class DuplicateAnalyzer:
 
     def open_loops(self):
         """The loops that turn now, one for the switches between which many MACs of a VLAN move:
-        [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30}]."""
+        [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30, "frozen": 0}]."""
         moving = {}
         for rec in self.mac_dups.values():
-            if rec.get("loop_between") and self._mac_sev(rec) == "CRITICAL":
+            if rec.get("loop_between") and (rec.get("loop_frozen") or self._mac_sev(rec) == "CRITICAL"):
                 vlan = f"VLAN {rec['vlan']}" if rec["vni"] in self.vni_to_vlan else f"VNI {rec['vni']}"
-                moving[rec["loop_between"], vlan] = moving.get((rec["loop_between"], vlan), 0) + 1
-        loops = {}
-        for (switches, vlan), macs in sorted(moving.items(), key=lambda item: (item[0][0], len(item[0][1]), item[0][1])):
+                counts = moving.setdefault((rec["loop_between"], vlan), [0, 0])
+                counts[0] += 1
+                counts[1] += bool(rec.get("loop_frozen"))
+        loops = []
+        # The widest first: in another VLAN fewer of its switches may have been seen
+        for (switches, vlan), (macs, frozen) in sorted(moving.items(), key=lambda item: (-len(item[0][0]), item[0][0], len(item[0][1]), item[0][1])):
             if macs >= LOOP_MIN_MACS:
-                loop = loops.setdefault(switches, {"switches": list(switches), "vlans": [], "macs": 0})
+                loop = next((loop for loop in loops if set(switches) <= set(loop["switches"])), None)
+                if not loop:
+                    loop = {"switches": list(switches), "vlans": [], "macs": 0, "frozen": 0}
+                    loops.append(loop)
                 loop["vlans"].append(vlan)
                 loop["macs"] += macs
-        return list(loops.values())
+                loop["frozen"] += frozen
+        return loops
 
     def _is_confirmed_ip(self, rec):
         """Current authoritative FRR rows only; mobility/logs are context."""
@@ -2623,7 +2664,7 @@ class DuplicateAnalyzer:
             vteps = self._vtep_cell(r["vteps"], set(r["local"].keys()), cport)
             vlanvni = self._vlan_vni_cell(r)
             if r.get("classification") == "loop":
-                note = "Possible loop (%d MACs)" % r.get("loop_count", 0)
+                note = "Possible loop (%d MACs%s)" % (r.get("loop_count", 0), ", frozen" if r.get("loop_frozen") else "")
             elif r.get("confirmed_conflict"):
                 proven = r.get("physical_local_count", len(r["local"]))
                 note = "Confirmed MAC conflict: LOCAL on edge ports of %d switches" % proven
@@ -2963,7 +3004,7 @@ class DuplicateAnalyzer:
             **summary_counts,
             # For the alerts: a loop is over when its switches were read without it
             "open_loops": self.open_loops(),
-            "loops_read": sorted(self._mac_current_hosts()),
+            "loops_read": sorted(self.coverage.get("loop_current", self._mac_current_hosts())),
         }) + "\n")
 
         # Public machine export: the same rows the tables above rendered, the

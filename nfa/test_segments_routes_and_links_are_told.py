@@ -149,6 +149,17 @@ class LoopTests(Site):
         self.assertEqual(text, "Possible loop in VLAN 101, VLAN 102, VLAN 103 (+47 more): 1500 MACs move between leaf-07 and leaf-08 and leaf-09; "
                                "the VLANs of leaf-05 and leaf-06: not read completely in this scan. See the Duplicates page.")
 
+    def test_fewer_of_its_switches_in_a_scan_are_the_same_loop(self):
+        four = ["leaf-05", "leaf-06", "leaf-07", "leaf-08"]
+        self.scan({**self.LOOP, "switches": four[1:3]}, read=four, inventory=four)
+        self.assertEqual([self.scan({**self.LOOP, "switches": switches}, read=four, inventory=four) for switches in (four, four[:2], four[1:])], [[], [], []])
+        # Frozen by FRR: nothing moves, and nothing is well
+        self.assertEqual(self.scan({**self.LOOP, "switches": four, "frozen": 30}, read=four, inventory=four), [])
+        self.assertEqual(len(self.scan(read=four, inventory=four)), 1)
+        ((_severity, _title, text),) = self.scan({**self.LOOP, "switches": four + ["leaf-09"], "frozen": 30}, read=four, inventory=four)
+        self.assertEqual(text, "Possible loop in VLAN 100: 30 MACs that moved between leaf-05 and leaf-06 and leaf-07 and leaf-08 (+1 more) "
+                               "are frozen as duplicates. See the Duplicates page.")
+
     def test_where_duplicates_are_not_checked(self):
         self.assertEqual(self.scan(self.LOOP, skipped=["duplicate"]), [])
 

@@ -74,7 +74,7 @@ class LoopTests(unittest.TestCase):
     def test_thirty_macs_are_one_loop(self):
         """Thirty red rows on this page, and nothing among the open issues of the start page or in Slack."""
         self.notes(30)
-        loop = {"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30}
+        loop = {"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30, "frozen": 0}
         self.assertEqual(self.last.open_loops(), [loop])
         folder = self.folder
         summary = json.loads((folder / "summary/duplicate-summary.json").read_text())
@@ -96,7 +96,65 @@ class LoopTests(unittest.TestCase):
                 self.last.mac_dups[(vni, key[1])] = {**rec, "vni": vni, "vlan": vlan or vni}
                 if vlan:
                     self.last.vni_to_vlan[vni] = vlan
-        self.assertEqual(self.last.open_loops(), [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100", "VLAN 200", "VNI 100900"], "macs": 90}])
+        self.assertEqual(self.last.open_loops(), [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100", "VLAN 200", "VNI 100900"], "macs": 90, "frozen": 0}])
+
+    def loop(self, macs, switches, vteps, before=None, moves=400, frozen=None):
+        """A loop in which each address is seen on some of the switches; vteps: an MLAG pair has one."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        analyzer, chance = DuplicateAnalyzer(folder.name), random.Random(macs)
+        analyzer.coverage = {"expected": set(switches), "current": set(switches), "failures": [], "partial": False}
+        analyzer.vni_to_vlan["100100"] = "100"
+        if before is not None:
+            analyzer.prev_state = json.loads(json.dumps(before.new_state))
+        rows = {host: list(HEAD) for host in switches}
+        for number in range(macs):
+            for host in switches:
+                other = chance.choice([name for name in switches if vteps[name] != vteps[host]])
+                here = chance.random() < .4
+                rows[host].append(f"02:00:00:00:00:{number:02x} {'local ' if here else 'remote'}       "
+                                  f"{'swp10' if here else vteps[other]:<30} {'100' if here else '   '}   {moves}/{moves + 1}")
+        for host in switches:
+            analyzer.self_vteps[host] = {vteps[host]}
+            analyzer._parse_mac_mobility(host, rows[host])
+            if frozen is not None:
+                analyzer._parse_config(host, ["Duplicate address detection: Enable", "  Detection max-moves 5, time 180"] + ["  Detection " + frozen] * bool(frozen))
+                analyzer._parse_mac_dup(host, rows[host])
+        analyzer._finalize()
+        return analyzer
+
+    def test_two_mlag_pairs_or_three_switches_are_one_loop(self):
+        """Each address is seen on some of the four: seven loops, others in every scan, and up to seven messages in three hours."""
+        four = [f"leaf-0{number}" for number in range(1, 5)]
+        for switches, vteps in ((four, dict(zip(four, ("10.0.0.12", "10.0.0.12", "10.0.0.34", "10.0.0.34")))),
+                                (four[:3], dict(zip(four, ("10.0.0.1", "10.0.0.2", "10.0.0.3"))))):
+            for macs in (20, 30, 200):
+                with self.subTest(switches=len(switches), macs=macs):
+                    first = self.loop(macs, switches, vteps, moves=20)
+                    loops = self.loop(macs, switches, vteps, before=first, moves=4000).open_loops()
+                    self.assertEqual([(loop["switches"], loop["vlans"]) for loop in loops], [(switches, ["VLAN 100"])])
+                    self.assertGreater(loops[0]["macs"], macs * .75)        # of some only one end was seen
+
+    def test_loops_at_two_places_are_two(self):
+        one, two = (self.loop(30, names, {name: f"10.0.0.{name[-1]}" for name in names}, before=self.loop(
+            30, names, {name: f"10.0.0.{name[-1]}" for name in names}, moves=20), moves=4000) for names in (["leaf-01", "leaf-02"], ["leaf-07", "leaf-08"]))
+        one.mac_dups.update({(vni, mac.replace("02:", "06:", 1)): rec for (vni, mac), rec in two.mac_dups.items()})
+        self.assertEqual([loop["switches"] for loop in one.open_loops()], [["leaf-01", "leaf-02"], ["leaf-07", "leaf-08"]])
+
+    def test_frozen_addresses_are_cut_off_until_somebody_clears_them(self):
+        """FRR pins them after some moves: nothing moves any more, and the loop had "ended"."""
+        names = ["leaf-01", "leaf-02"]
+        vteps = {name: f"10.0.0.{name[-1]}" for name in names}
+        for config, open_later in (("freeze permanent", True), ("freeze 1800", True), ("", False)):
+            with self.subTest(config):
+                scans = [self.loop(30, names, vteps, moves=20, frozen=config)]
+                scans.append(self.loop(30, names, vteps, before=scans[-1], moves=400, frozen=config))
+                self.assertEqual([loop["frozen"] for loop in scans[-1].open_loops()], [0])
+                for _scan in range(3):
+                    scans.append(self.loop(30, names, vteps, before=scans[-1], moves=400, frozen=config))
+                    self.assertEqual(scans[-1].open_loops(), [{"switches": names, "vlans": ["VLAN 100"], "macs": 30, "frozen": 30}] * open_later)
+                # Cleared: FRR does not list them any more
+                self.assertEqual(self.loop(30, names, vteps, before=scans[-1], moves=400).open_loops(), [])
 
     def test_a_loop_of_yesterday_that_still_turns_is_one(self):
         self.notes(30)

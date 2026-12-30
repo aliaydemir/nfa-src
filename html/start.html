@@ -1762,7 +1762,7 @@
                     quiescedIp,
                     confirmedMacConflicts,
                     possibleLoops: number(payload.possible_loops) || 0,
-                    loops: loops.map(loop => `${loop.vlans.slice(0, 3).join(', ')} between ${loop.switches.join(' and ')}`),
+                    loops: loops.map(loop => `${loop.vlans.slice(0, 3).join(', ')} between ${loop.switches.slice(0, 4).join(' and ')}${loop.switches.length > 4 ? ` (+${loop.switches.length - 4} more)` : ''}`),
                     coverageExpected,
                     coverageCurrent,
                     answeredIp: number(payload.coverage_ip_current),

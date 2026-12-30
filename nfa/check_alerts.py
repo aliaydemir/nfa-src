@@ -3639,10 +3639,16 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if isinstance(run_manifest, dict) and "duplicate" in run_manifest.get("skipped", []):
             return [], "OK", False, ""
         stats = self._load_domain_summary("duplicate-summary.json") or {}
-        return self._open_by_name("loop", {" and ".join(loop["switches"]): {
-            "switches": loop["switches"],
-            "text": f"{self._names_text(loop['vlans'])}: {loop['macs']} MACs move between {' and '.join(loop['switches'])}",
-        } for loop in stats.get("open_loops") or []}, stats.get("loops_read"), "the VLANs of {name}")
+        told = [item.partition("=")[0] for item in self.get_alert_state("_fabric", "loop").partition(":")[2].split(",") if "=" in item]
+        found = {}
+        for loop in stats.get("open_loops") or []:
+            switches = loop["switches"]
+            # Fewer of its switches, or one more, in this scan: still the loop that was told
+            name = next((name for name in told if name not in found and set(name.split(" and ")) & set(switches)), " and ".join(switches))
+            between = " and ".join(switches[:4]) + (f" (+{len(switches) - 4} more)" if len(switches) > 4 else "")
+            found[name] = {"switches": switches, "text": f"{self._names_text(loop['vlans'])}: {loop['macs']} MACs " + (
+                f"that moved between {between} are frozen as duplicates" if loop.get("frozen", 0) >= loop["macs"] else f"move between {between}")}
+        return self._open_by_name("loop", found, stats.get("loops_read"), "the VLANs of {name}")
 
     def _open_vnis(self):
         """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""

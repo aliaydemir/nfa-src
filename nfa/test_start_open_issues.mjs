@@ -126,6 +126,20 @@ test('a loop is one issue with its VLANs and switches', () => {
     assert.equal(issue({}).count, 0);           // written by an earlier version
 });
 
+test('a switch with VNIs that reach no other switch is one issue, however many it lost', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const summary = { collection_status: 'current', coverage_expected: 10, coverage_current: 10, route_coverage: 'complete',
+        total_vnis: 6, l2_vnis: 5, l3_vnis: 1, type2_routes: 4, type5_routes: 4 };
+    const issue = more => context.openIssues(reports([], { evpnData: reader.summaryDataFromDomainJson('evpn', { ...summary, ...more }) }))
+        .find(row => row.source === 'Switches with Isolated VNIs');
+    const found = issue({ isolated_vnis: [100102, 100103].map(vni => ({ device: 'leaf-3', vni })).concat({ device: 'leaf-4', vni: 100102 }) });
+    assert.deepEqual([found.count, found.critical, [...found.names], found.page],
+        [2, true, ['leaf-3: 2 VNIs', 'leaf-4: 1 VNI'], 'monitor-results/bgp-analysis.html']);
+    assert.equal(issue({}).count, 0);           // written by an earlier version
+    assert.equal(context.openIssues(reports()).find(row => row.source === 'Switches with Isolated VNIs').count, 0);
+});
+
 test('every line leads to its page', () => {
     const { context, tooltip } = shell();
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));

@@ -159,8 +159,9 @@ class SummaryTests(Site):
     LOST = [{"device": "leaf-04", "vrf": "infra", "kind": "bgp-lost"}]
     MTU = ["mtu-mismatch", [["leaf-01", "swp1"], ["spine-01", "swp3"]]]
 
-    def summary(self, losses=(), checks=(), switches=None, analyses=("routes", "fabric-check"), sent=True, loops=()):
+    def summary(self, losses=(), checks=(), switches=None, analyses=("routes", "fabric-check"), sent=True, loops=(), vnis=()):
         self.report(switches or pair())
+        (self.root / "monitor-results/summary/evpn-summary.json").write_text(json.dumps({"isolated_vnis": vnis, "vnis_read": PAIR}))
         (self.root / "monitor-results/summary/duplicate-summary.json").write_text(json.dumps({"open_loops": loops, "loops_read": PAIR}))
         for name, more in (("routes", {"open_losses": list(losses)}), ("fabric-check", {"open_checks": list(checks)})):
             path = self.root / f"monitor-results/summary/{name}-summary.json"
@@ -181,6 +182,8 @@ class SummaryTests(Site):
         self.assertEqual(self.summary(), [("INFO", [])])
         for change, line in (({"losses": self.LOST}, "Routes: 1 VRF without its BGP routes (leaf-04 infra)"),
                              ({"loops": [LoopTests.LOOP]}, "Possible loop in VLAN 100: 30 MACs move between leaf-05 and leaf-06"),
+                             ({"vnis": [{"device": "leaf-05", "vni": 100102, "vlan": None, "others": ["leaf-06"]}]},
+                              "EVPN: 1 switch with isolated VNIs (leaf-05: VNI 100102 reaches no other switch (leaf-06 carries it too))"),
                              ({"checks": [self.MTU]}, "Fabric Check: 1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"),
                              ({"switches": pair(False)}, "EVPN Multihoming: 1 critical segment (leaf-05 / leaf-06 bond_1_14_18: no active PE is DF)")):
             with self.subTest(line):

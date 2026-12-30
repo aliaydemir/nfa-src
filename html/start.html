@@ -1786,6 +1786,10 @@
                 summaryData.l3Vnis = number(payload.l3_vnis);
                 summaryData.type2Routes = number(payload.type2_routes);
                 summaryData.type5Routes = number(payload.type5_routes);
+                const isolated = (payload.isolated_vnis || []).reduce((counts, { device }) =>
+                    counts.set(device, (counts.get(device) || 0) + 1), new Map());
+                summaryData.isolatedSwitches = isolated.size;
+                summaryData.isolatedVnis = [...isolated].map(([device, count]) => `${device}: ${count} VNI${count > 1 ? 's' : ''}`);
                 if ([summaryData.totalVnis, summaryData.l2Vnis, summaryData.l3Vnis,
                      summaryData.type2Routes, summaryData.type5Routes].some(value => value === null)) {
                     summaryData.unavailable = true;
@@ -2540,7 +2544,7 @@
             'config-drift': 'monitor-results/config-drift-analysis.html', 'routes': 'monitor-results/routes-analysis.html',
             'fabric-check': 'monitor-results/fabric-check-analysis.html'
         };
-        const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
+        const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP|Isolated VNIs/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
             [/^MLAG/, 'mlag'], [/^Optical/, 'optical'], [/^BER/, 'ber'], [/^PFC/, 'pfc-ecn'], [/^Link Flap/, 'flap'],
             [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts|Loops/, 'duplicate'], [/^Route/, 'routes'],
             [/Mismatches|MTU/, 'fabric-check']];
@@ -2569,7 +2573,7 @@
         // well as critical failures. A switch that does not answer is one issue.
         // What its ports would have said, and the reports that are incomplete
         // because of it alone, are not counted again.
-        function openIssues({ assetsData, lldpData, bgpData, evpnMhData, opticalData, berData, pfcData, flapData,
+        function openIssues({ assetsData, lldpData, bgpData, evpnData, evpnMhData, opticalData, berData, pfcData, flapData,
             hardwareData, logData, dupData, routesData, fabricCheckData, otherReports, unavailableDomainNames, pipelineNotCurrent }) {
             const silent = new Set(assetsData.silent || []);
             const incomplete = (name, data) => {
@@ -2618,6 +2622,7 @@
                 'Quiesced IP Duplicates': dupData.quiescedIp || 0,
                 'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
                 'Possible Loops': dupData.possibleLoops || 0,
+                'Switches with Isolated VNIs': evpnData?.isolatedSwitches || 0,
                 'Duplicate Coverage Partial': incomplete('duplicate', dupData) ? 1 : 0,
                 'Route Anomalies': routesData.openLosses || 0,
                 'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
@@ -2634,7 +2639,7 @@
                 'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
-                'Confirmed MAC Conflicts', 'Possible Loops',
+                'Confirmed MAC Conflicts', 'Possible Loops', 'Switches with Isolated VNIs',
                 'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches'
             ]);
             // Which reports or switches stand behind a number that names none
@@ -2649,6 +2654,7 @@
                 'Assets No Information': few(neverSeen),
                 'Route Anomalies': few(routesData.lostRoutes || []),
                 'Possible Loops': few(dupData.loops || []),
+                'Switches with Isolated VNIs': few(evpnData?.isolatedVnis || []),
                 'Log Critical': shared('critical'),
                 'Log Error': shared('error'),
                 'Log Warning': shared('warning')
@@ -3032,7 +3038,7 @@
                     : null;
                 
             const { criticalIssues, criticalOnlyCount } = drawOpenIssues(openIssues({
-                assetsData, lldpData, bgpData, evpnMhData, opticalData, berData, pfcData,
+                assetsData, lldpData, bgpData, evpnData, evpnMhData, opticalData, berData, pfcData,
                 flapData, hardwareData, logData, dupData, routesData, fabricCheckData,
                 otherReports: Object.fromEntries(nonDuplicateReportNames.map((name, i) => [name, nonDuplicateReports[i]])),
                 unavailableDomainNames, pipelineNotCurrent

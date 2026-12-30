@@ -210,6 +210,19 @@ def evpn_output_is_valid(evpn_data):
         and "=== EVPN TYPE COUNTS ===" in evpn_data
     )
 
+def read_vtep_ips(result_dir, hosts):
+    """{switch: its own VTEP addresses}, which the scan reads for the duplicate analysis."""
+    found = {}
+    for host in hosts:
+        try:
+            with open(os.path.join(result_dir, "dup-data", f"{host}_dup.txt"), encoding="utf-8", errors="replace") as handle:
+                section = handle.read().partition("=== DUP SELF ===")[2].partition("\n===")[0]
+        except OSError:
+            continue
+        found[host] = set(re.findall(r"(?i)local vtep ip:\s*([0-9a-f.:]+)", section)) - {"0.0.0.0"}
+    return found
+
+
 def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
     """Process BGP data files and update BGP analyzer"""
     data_dir = os.path.abspath(data_dir)
@@ -395,6 +408,8 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
         evpn_processed_hosts,
     )
     
+    bgp_analyzer.find_isolated_vnis(read_vtep_ips(result_dir, bgp_analyzer.current_evpn_stats))
+
     # Save updated BGP history
     bgp_analyzer.save_bgp_history()
     

@@ -2902,6 +2902,8 @@ class NFAAlerts:
             self.had_error = True
         if not self.check_evpn_mh_alerts():
             self.had_error = True
+        if not self.check_vni_alerts():
+            self.had_error = True
         if not self.check_loop_alerts():
             self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
@@ -3039,6 +3041,10 @@ class NFAAlerts:
         self.record_state_without_delivery("_fabric", "evpn_mh", segment_state)
         if segments:
             critical_issues.append(f"EVPN Multihoming: {len(segments)} critical segment{'s'[:len(segments) > 1]} ({self._pairs_text(segments)})")
+        isolated, vni_state, _closed, _told = self._open_vnis()
+        self.record_state_without_delivery("_fabric", "evpn_vni", vni_state)
+        if isolated:
+            critical_issues.append(f"EVPN: {len(isolated)} switch{'es'[:2 * (len(isolated) > 1)]} with isolated VNIs ({self._pairs_text(isolated)})")
         loops, loop_state, _closed, _told = self._open_loops()
         self.record_state_without_delivery("_fabric", "loop", loop_state)
         if loops:
@@ -3223,7 +3229,7 @@ class NFAAlerts:
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
         # Which VRFs, segments and links, not only how many
-        for name, opened in (("segments", segment_state if segments else ""), ("loops", loop_state if loops else ""),
+        for name, opened in (("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")),
                              ("links", self._open_links(link_stats))):
             if opened:
@@ -3571,6 +3577,29 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "text": f"{self._names_text(loop['vlans'])}: {loop['macs']} MACs move between {' and '.join(loop['switches'])}",
         } for loop in stats.get("open_loops") or []}, stats.get("loops_read"), "the VLANs of {name}")
 
+    def _open_vnis(self):
+        """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "bgp" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        stats = self._load_domain_summary("evpn-summary.json") or {}
+        opened, state, closed, told = self._open_by_name("evpn_vni", {f"{row['device']} {row['vni']}": {
+            "switches": [row["device"]], "vni": f"{row['vni']}" + (f" (VLAN {row['vlan']})" if row.get("vlan") else ""), "others": row["others"],
+        } for row in stats.get("isolated_vnis") or []}, stats.get("vnis_read"), "{name}")
+        switches = {}
+        for item in opened:
+            switches.setdefault(item["switches"][0], []).append(item)
+        return [{"switches": [name], "unread": all(item.get("unread") for item in items), "text": self._vnis_text(name, items)}
+                for name, items in switches.items()], state, closed, told
+
+    def _vnis_text(self, name, items):
+        seen = [item for item in items if not item.get("unread")]
+        if not seen:
+            return f"{name}: not read completely in this scan"
+        one, others = len(seen) == 1, seen[0]["others"]
+        return (f"{name}: {'VNI' if one else 'VNIs'} {self._names_text([item['vni'] for item in seen])} {'reaches' if one else 'reach'} no other switch "
+                f"({others[0]}{f' and {len(others) - 1} more carry' if len(others) > 1 else ' carries'} {'it' if one else 'them'} too)")
+
     def _open_by_name(self, key, found, read, words, partial=None):
         """(open, state, closed, told) of what has a name and switches; ``words`` name one that was
         not read this time, and those of ``partial`` were seen and not read completely."""
@@ -3626,6 +3655,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "CRITICAL": ("Possible Loop", "Possible loop in "),
             "OK": ("Loops Ended", "No loop is seen any more"),
         }, "Duplicates")
+
+    def check_vni_alerts(self):
+        return self._tell_pairs("evpn_vni", self._open_vnis(), {
+            "CRITICAL": ("VXLAN VNI Isolated", ""),
+            "OK": ("VXLAN VNIs Recovered", "No VNI is isolated any more"),
+        }, "BGP")
 
     def check_evpn_mh_alerts(self):
         return self._tell_pairs("evpn_mh", self._open_segments(), {

@@ -189,6 +189,12 @@ is now in the group `www-data`, and a shell that was open before is not.
 
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
+- **isolated VNIs**: an L2 VNI for which a switch has no remote VTEP, though other
+  switches carry it, is critical. A VXLAN interface that is down looks like that: the
+  BGP sessions stay up, and the hosts of the VLAN reach nobody behind the other
+  switches. An MLAG pair with one VTEP address counts as one switch, and the same number
+  in another fabric does not count. When only two switches have the VNI, both are named,
+  once they have reached each other before
 - **evpn multi-homing**: ESI correlation across PEs, DF/non-DF election,
   bond/LACP member state and LACP rate (fast or slow, of the switch and of
   what the far end asked for), bypass activity, VNI consistency and BGP ES
@@ -936,7 +942,7 @@ publish; use the index when that state is expected.
 | `/export_json` | JSON | Generated on request | Discovery/freshness index; no CSV form |
 | `/lldp_results/export_json` | JSON | Generated on request from published `lldp_results.ini` | Counts and classified wiring rows |
 | `/lldp_results/export_csv` | CSV | Generated on request | The rows of the LLDP page's default problems-first Download CSV, except that the P2P design columns of a three-part breakout port can name another design line (see [03a]); optional `?p2p=1` renders the display-alias labels |
-| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary |
+| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary, with the VNIs that reach no other switch in `isolated_vnis` |
 | `/evpn-mh/export_json`, `/evpn-mh/export_csv` | JSON / CSV | Atomic monitor artifact | Ethernet Segment/PE/LACP/DF findings |
 | `/duplicate/export_json`, `/duplicate/export_csv` | JSON / CSV | Atomic monitor artifact | IP, MAC and APIPA findings |
 | `/flap/export_json`, `/flap/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port carrier-transition windows |
@@ -1672,6 +1678,7 @@ it adds up, and every line leads to its page:
 - BGP, BER, Link Flap and Hardware: critical and warning
 - EVPN-MH: critical, warning, bypass active, inactive or down
 - MLAG: pairs that are critical or have a warning
+- EVPN: switches with a VNI that reaches no other switch
 - Optical: critical, warning, down, unplugged and unknown ports
 - PFC/ECN: ports without a usable sample yet, and discarding ports
 - Logs: critical, error and warning lines; a line that more than five switches
@@ -3965,7 +3972,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
-- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, possible loops, excessive link flaps, optical health, and BER
+- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
 - **fabric check**: the two ends of a link with different MTU, speed or FEC
 - **system**: normalized 5-minute CPU load per core, disk usage, and a clock that is not synchronized
@@ -3977,7 +3984,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)
-- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, the MACs of a VLAN begin to move between two switches (a possible loop) or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics and BER only none or some counts, because on a large fabric a few ports are always near a limit: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out at once.
+- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, the MACs of a VLAN begin to move between two switches (a possible loop) or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics and BER only none or some counts, because on a large fabric a few ports are always near a limit: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out at once.
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **a few symbol errors**: a port with new PHY symbol errors has a warning on the Link Error page for that scan. When that is all, it sends no message in any mode and is no issue in the summary, which counts it in the BER block (`Warnings: 3 (2 for symbol errors alone)`). From 1,000 in ten minutes on they are critical and are told.
 - **immediate mode, optical**: a link-down, unplugged or unreadable port does not hide a degrading one on the same switch. A warning that appears next to such a port is sent at once as `Optical Warning` (`a warning condition; a monitored optical link is also down`, `...; an expected optical module is also unplugged` or `...; current diagnostics are also incomplete or unknown`). When it clears, `Optical Warning Cleared` (after a critical: `Optical Critical Cleared`) reports that the other condition is still there. This recovery is sent only when every port that was degraded is healthy again and no other port failed; if the degraded port itself went down, stopped answering or was pulled, the normal warning for that condition is sent instead. A port that keeps going down, unreadable or unplugged next to a lasting warning raises this `Optical Warning` again when it reappears, at most once per minimum repeat interval. A critical condition still outranks everything.

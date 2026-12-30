@@ -235,6 +235,8 @@ class BGPAnalyzer:
         self.bgp_history = {}  # hostname -> BGP historical data
         self.current_bgp_stats = {}  # hostname -> current BGP neighbors
         self.cycle_events = []  # down-count transitions THIS run (Timeline)
+        self.reached_vnis = {}  # hostname -> L2 VNIs that have had a remote VTEP
+        self.isolated_vnis = {}  # hostname -> {VNI: since when it has none}
         # Session-flap tracking (slim: 3 ints per peer, sparse events only).
         self.flap_baselines = {}  # hostname -> {"vrf|neighbor": {dropped, established, ts}}
         self.flap_events = {}  # hostname -> [{ts, vrf, neighbor, count, estimated?}]
@@ -320,6 +322,9 @@ class BGPAnalyzer:
                 update_storms = data.get("update_storms")
                 if isinstance(update_storms, dict):
                     self.update_storms = update_storms
+                for name in ("reached_vnis", "isolated_vnis"):
+                    if isinstance(data.get(name), dict):
+                        setattr(self, name, data[name])
 
                 # One-time trim of the legacy schema, which embedded the full
                 # neighbor list in every history snapshot: drop it so the next
@@ -345,6 +350,8 @@ class BGPAnalyzer:
                 "flap_baselines": self.flap_baselines,
                 "flap_events": self.flap_events,
                 "update_storms": self.update_storms,
+                "reached_vnis": self.reached_vnis,
+                "isolated_vnis": self.isolated_vnis,
                 "last_update": time.time()
             }
             # Atomic write: a mid-write kill must never truncate the history
@@ -1845,7 +1852,7 @@ class BGPAnalyzer:
             #         2303002    L3   vxlan99               7        7        n/a             compute         3702       br_l3vni
             if current_section == "vni_summary":
                 # Match VNI lines (starts with number) - Remote VTEPs can be number or n/a
-                vni_match = re.match(r'^(\d+)\s+(L2|L3)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)', line)
+                vni_match = re.match(r'^(\d+)\s+(L2|L3)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)(?:\s+(\d+)\s)?', line)
                 if vni_match:
                     vni_type = vni_match.group(2)
                     if vni_type == "L2":
@@ -1865,7 +1872,8 @@ class BGPAnalyzer:
                         'macs': int(vni_match.group(4)),
                         'arps': int(vni_match.group(5)),
                         'remote_vteps': remote_vteps,
-                        'vrf': vni_match.group(7) or 'default'
+                        'vrf': vni_match.group(7) or 'default',
+                        'vlan': int(vni_match.group(8) or 0) or None  # not up to Cumulus 5.10
                     })
             
             # Parse type counts section
@@ -1922,6 +1930,102 @@ class BGPAnalyzer:
             "last_update": datetime.now(timezone.utc).isoformat()
         }
     
+    def find_isolated_vnis(self, vtep_ips=None):
+        """Note the L2 VNIs of a switch that reach no other switch, though others carry them.
+
+        A VXLAN interface that is down leaves the BGP sessions and the number of VNIs as they
+        are; what the switch has lost are its remote VTEPs. Two fabrics can use one number, so a
+        VNI counts where it has had a remote VTEP before, or beside a switch of the same fabric
+        that has one now. Switches with one VTEP address (*vtep_ips*, an MLAG pair) are no other
+        switch for each other.
+        """
+        vtep_ips = vtep_ips or {}
+        now = int(time.time())
+        carriers = {}
+        for device, stats in self.current_evpn_stats.items():
+            for detail in stats.get("vni_details", []):
+                if detail.get("type") == "L2":
+                    carriers.setdefault(detail["vni"], {})[device] = detail
+        fabric = self._fabrics()
+        before, self.isolated_vnis = self.isolated_vnis, {}
+        for device in set(self.reached_vnis) | set(before) | set(self.current_evpn_stats):
+            if device not in self.current_evpn_stats:
+                # Not read this time: what was known of it stays, for a switch of the inventory
+                if device in self.current_bgp_stats:
+                    if device in before:
+                        self.isolated_vnis[device] = before[device]
+                else:
+                    self.reached_vnis.pop(device, None)
+                continue
+            known, reached, isolated = set(self.reached_vnis.get(device) or ()), [], {}
+            for vni in sorted(vni for vni, by in carriers.items() if device in by):
+                by, own = carriers[vni], set(vtep_ips.get(device) or ())
+                others = [name for name in by if name != device and not own.intersection(vtep_ips.get(name) or ())]
+                if by[device].get("remote_vteps"):
+                    reached.append(vni)
+                    continue
+                if vni in known:
+                    reached.append(vni)
+                if others and (vni in known or any(
+                        by[name].get("remote_vteps") and fabric.get(name) == fabric.get(device) for name in others)):
+                    isolated[str(vni)] = {
+                        "since": ((before.get(device) or {}).get(str(vni)) or {}).get("since", now),
+                        "vlan": by[device].get("vlan"), "others": sorted(others)}
+            self.reached_vnis[device] = reached
+            if isolated:
+                self.isolated_vnis[device] = isolated
+            for lost, vnis in ((True, set(isolated) - set(before.get(device) or ())),
+                               (False, set(before.get(device) or ()) - set(isolated))):
+                if vnis:
+                    names = ", ".join(sorted(vnis, key=int)[:5]) + (f" (+{len(vnis) - 5} more)" if len(vnis) > 5 else "")
+                    self.cycle_events.append({
+                        "ts": now, "severity": "critical" if lost else "info", "device": device, "object": "evpn",
+                        "kind": "vni-isolated" if lost else "vni-recovered",
+                        "detail": f"VNI {names} {'has no remote VTEP any more' if lost else 'is no longer isolated'}",
+                    })
+
+    def _fabrics(self):
+        """{switch: a name for all that BGP sessions connect it with, over any number of switches}"""
+        root = {}
+
+        def find(name):
+            while root.setdefault(name, name) != name:
+                name = root[name]
+            return name
+
+        names = {host.lower(): host for host in self.current_bgp_stats}
+        for host, stats in self.current_bgp_stats.items():
+            for row in stats.get("neighbors") or []:
+                shown = re.match(r"([^()\s]+)\(", str(row.get("neighbor_name") or ""))
+                peer = str(row.get("peer_hostname") or (shown.group(1) if shown else "")).lower()
+                if peer:
+                    root[find(names.get(peer, peer))] = find(host)
+        return {host: find(host) for host in self.current_bgp_stats}
+
+    def isolated_vni_table(self):
+        rows = self.isolated_vni_rows()
+        if not rows:
+            return ""
+        names = lambda others: html.escape(", ".join(others[:4]) + (f" (+{len(others) - 4} more)" if len(others) > 4 else ""))
+        body = "".join(
+            f'<tr><td>{html.escape(row["device"])}</td><td>{row["vni"]}</td><td>{row["vlan"] or "-"}</td>'
+            f'<td class="bgp-critical">none</td><td>{names(row["others"])}</td><td>{local_time(row["since"])}</td></tr>\n'
+            for row in rows)
+        return (
+            f'            <div id="isolated-vnis" data-switches="{len(self.isolated_vnis)}" style="margin-top: 16px;">\n'
+            f'                <h4 class="bgp-critical">VNIs that reach no other switch ({len(rows)})</h4>\n'
+            '                <p style="font-size: 13px; color: #888; margin: 4px 0 8px;">The switch has no remote VTEP for the VNI, '
+            "though others carry it: its hosts are cut off from those behind the other switches. Look at the VXLAN interface "
+            "of the switch and at its EVPN sessions.</p>\n"
+            '                <table class="evpn-table"><thead><tr><th>Switch</th><th>VNI</th><th>VLAN</th><th>Remote VTEPs</th>'
+            f"<th>Also on</th><th>Since</th></tr></thead><tbody>\n{body}</tbody></table>\n            </div>\n")
+
+    def isolated_vni_rows(self):
+        """One row for each VNI of a switch that reaches no other switch"""
+        return [{"device": device, "vni": int(vni), **item}
+                for device, vnis in sorted(self.isolated_vnis.items())
+                for vni, item in sorted(vnis.items(), key=lambda pair: int(pair[0]))]
+
     def get_evpn_summary(self) -> Dict[str, Any]:
         """Get network-wide EVPN summary"""
         total_devices = len(self.current_evpn_stats)
@@ -2332,9 +2436,13 @@ class BGPAnalyzer:
         evpn_per_device_json = json.dumps(evpn_summary.get('per_device', {})).replace(
             "<", "\\u003c"
         )
-        evpn_unique_vnis_json = json.dumps(
-            evpn_summary.get("unique_vni_details", [])
-        ).replace("<", "\\u003c")
+        isolated_on = {}
+        for row in self.isolated_vni_rows():
+            isolated_on.setdefault((row["vni"], "L2"), []).append(row["device"])
+        evpn_unique_vnis_json = json.dumps([
+            {**vni, "isolated": isolated_on.get((vni.get("vni"), vni.get("type")), [])}
+            for vni in evpn_summary.get("unique_vni_details", [])
+        ]).replace("<", "\\u003c")
         coverage = summary.get("collection_coverage", {})
         expected_devices = int(coverage.get("expected_devices", 0) or 0)
         current_bgp_devices = int(coverage.get("current_bgp_devices", 0) or 0)
@@ -2881,7 +2989,7 @@ class BGPAnalyzer:
                     <div class="metric-label">Type-5 Routes (IP Prefix)</div>
                 </div>
             </div>
-        </div>
+{self.isolated_vni_table()}        </div>
     </div>
 """
         
@@ -3561,7 +3669,9 @@ class BGPAnalyzer:
                         '</td><td data-sort-value="' + (vni.macs || 0) + '">' + (vni.macs || 0) +
                         '</td><td data-sort-value="' + (vni.arps || 0) + '">' + (vni.arps || 0) +
                         '</td><td data-sort-value="' + (vni.remote_vteps || 0) + '">' +
-                        (vni.remote_vteps || 0) + '</td></tr>';
+                        (vni.remote_vteps || 0) + (vni.isolated.length ? ' <span class="bgp-critical">none on ' +
+                            vni.isolated.slice(0, 4).join(', ') + (vni.isolated.length > 4 ? ' (+' + (vni.isolated.length - 4) + ' more)' : '') + '</span>' : '') +
+                        '</td></tr>';
                 });
                 
                 html += '</tbody></table>';
@@ -4343,6 +4453,8 @@ class BGPAnalyzer:
             "type2_routes": evpn_summary["type2_routes"],
             "type5_routes": evpn_summary["type5_routes"],
             "route_coverage": route_coverage,
+            "isolated_switches": len(self.isolated_vnis),
+            "isolated_vnis": self.isolated_vni_rows(),
         }
         _atomic_write(
             os.path.join(summary_dir, "bgp-summary.json"),
@@ -4350,7 +4462,7 @@ class BGPAnalyzer:
         )
         _atomic_write(
             os.path.join(summary_dir, "evpn-summary.json"),
-            json.dumps(evpn_summary_payload) + "\n",
+            json.dumps({**evpn_summary_payload, "vnis_read": sorted(self.current_evpn_stats)}) + "\n",
         )
 
         # Public machine-readable export: same rows the HTML table embeds

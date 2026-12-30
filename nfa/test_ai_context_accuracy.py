@@ -187,7 +187,7 @@ class FabricSummaryTests(unittest.TestCase):
         ns = load_symbols(
             "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
-            "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_log_message_key",
+            "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_ports_in_log_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
             "LOG_SAMPLE_LISTED_NAMES", "LOG_SAMPLE_KEY_CHARS", "_LOG_SAMPLE_LEVEL_RE",
             "_LOG_SAMPLE_CLOCK_RE", "_LOG_SAMPLE_VOLATILE_RE")
@@ -329,6 +329,21 @@ border-01 → spine-1(swp52): Active
             "zulu: [ERROR] zulu other",
             "zulu: [ERROR] zulu routine",
         ])
+
+    def test_a_port_in_a_log_line_has_its_state_of_now(self):
+        counts = {"alpha": {"critical": 1, "error": 1}, "zulu": {"critical": 1}}
+        recent = {"alpha": ["[ERROR] nic.c:412 port: swp2s0: no carrier", "[CRITICAL] kernel: peerlink: (slave swp31): link status definitely down"],
+                  "zulu": ["[CRITICAL] kernel: bond1: (slave swp9): link status definitely down, swp9 and swp90 of vlan10 at eth0"]}
+        told = lambda: self.samples(counts, recent)[-1]
+        self.assertEqual(told(), "alpha: " + recent["alpha"][0])
+        (self.root / "nfa" / "lldp-results").mkdir()
+        neighbors = self.root / "nfa" / "lldp-results" / "lldp_neighbors.json"
+        neighbors.write_text(json.dumps({"ports": {
+            "alpha": {"swp31": {"oper": "UP"}, "swp2s0": {"oper": "DOWN"}, "swp1": {"oper": "DOWN"}}, "zulu": {"swp9": {"oper": "UP"}, "swp90": {}}}}))
+        self.assertEqual(told(), "Ports named in these lines, as the last scan saw them: alpha swp2s0 DOWN, alpha swp31 UP, zulu swp9 UP")
+        for damage in ("{", "[]", '{"ports": {"alpha": 5}}'):
+            neighbors.write_text(damage)
+            self.assertEqual(told(), "alpha: " + recent["alpha"][0])
 
     def test_a_message_of_every_device_is_one_line_whichever_device_has_the_most_errors(self):
         names = ["leaf%02d" % index for index in range(1, 13)]

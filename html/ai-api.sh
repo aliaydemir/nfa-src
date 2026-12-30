@@ -1820,6 +1820,21 @@ def _log_sample_lines(recent, counts_by_device, total_devices=0):
     return out
 
 
+def _ports_in_log_lines(recent, shown, limit=30):
+    """The ports that these log lines name, as the last scan saw them. A line
+    says that a link went down; that it is up again is said nowhere."""
+    with open(os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), encoding='utf-8') as f:
+        ports = json.load(f)['ports']
+    now = []
+    for device, lines in recent.items():
+        for port in re.findall(r'\bswp\d+(?:s\d+)?\b', ' '.join(line for line in lines if line in shown)):
+            state = ports.get(device, {}).get(port, {}).get('oper')
+            if state and f"{device} {port} {state}" not in now:
+                now.append(f"{device} {port} {state}")
+    more = f" and {len(now) - limit} more" if len(now) > limit else ''
+    return [f"  Ports named in these lines, as the last scan saw them: {', '.join(now[:limit])}{more}"] if now else []
+
+
 def _cable_problem_lines(limit=40):
     """The rows of the LLDP page's Problems, one line each. A port that is down
     comes first, then a wrong neighbor; a switch that could not be read is one
@@ -2124,6 +2139,10 @@ def build_fabric_summary():
             if isinstance(recent, dict) and recent:
                 log_lines = _log_sample_lines(
                     recent, logs.get('device_counts', {}), logs.get('total_devices'))
+                try:
+                    log_lines += _ports_in_log_lines(recent, '\n'.join(log_lines))
+                except Exception:
+                    pass
                 if log_lines:
                     summary.append(
                         "LOG SAMPLES (the newest critical, error and warning lines of every device; "

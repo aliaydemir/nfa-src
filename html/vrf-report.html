@@ -575,7 +575,7 @@
                 <button class="modal-close" onclick="closeCreateBgpProfileModal()">×</button>
             </div>
             <div class="modal-body">
-                <form id="create-bgp-form">
+                <form id="create-bgp-form" onsubmit="event.preventDefault(); createBgpProfile();">
                     <div class="form-group">
                         <label>Profile Name *</label>
                         <input type="text" id="bgp-profile-name" placeholder="e.g., OVERLAY_LEAF" required>
@@ -655,7 +655,7 @@
                 <button class="modal-close" onclick="closeEditBgpProfileModal()">×</button>
             </div>
             <div class="modal-body">
-                <form id="edit-bgp-form">
+                <form id="edit-bgp-form" onsubmit="event.preventDefault(); saveBgpProfile();">
                     <input type="hidden" id="edit-bgp-original-name">
                     <div class="form-group">
                         <label>Profile Name *</label>
@@ -1912,6 +1912,20 @@ html += `
             container.appendChild(entry);
         }
         
+        // Why the peer groups of a dialog cannot be saved as they stand, '' when they can
+        function peerGroupsProblem(containerId) {
+            const names = new Set();
+            for (const entry of document.getElementById(containerId).querySelectorAll('.peer-group-entry')) {
+                const field = box => entry.querySelector(box).value.trim();
+                const name = field('.pg-name'), stored = (entry.dataset || {}).stored;
+                if (!name && stored) return `The peer group ${stored} has no name now. Give it one, or delete it with its \u00d7.`;
+                if (!name && (field('.pg-peers') || field('.pg-description'))) return 'A peer group with peers or a description has no name.';
+                if (names.has(name)) return `Two peer groups are called ${name}.`;
+                if (name) names.add(name);
+            }
+            return '';
+        }
+
         function getPeerGroupsFromContainer(containerId) {
             const container = document.getElementById(containerId);
             const entries = container.querySelectorAll('.peer-group-entry');
@@ -1925,7 +1939,9 @@ html += `
                 const enableBfd = entry.querySelector('.pg-bfd').checked;
                 const enableEvpn = entry.querySelector('.pg-evpn').checked;
                 const description = entry.querySelector('.pg-description').value.trim();
-                const peersText = entry.querySelector('.pg-peers').value.trim();
+                // An expression of the file, which this form does not change, is shown and not sent
+                const peersBox = entry.querySelector('.pg-peers');
+                const peersText = peersBox.disabled ? '' : peersBox.value.trim();
                 
                 // A stored group without peer_type that keeps "(not set)"
                 // sends no peer_type, so the save adds none
@@ -1939,7 +1955,7 @@ html += `
                 
                 // Parse peers - could be interfaces (swpX) or IPs (IPv4/IPv6)
                 if (peersText) {
-                    const peers = peersText.split('\n').map(p => p.trim()).filter(Boolean);
+                    const peers = peersText.split(/[\s,;]+/).filter(Boolean);
                     const looksLikeIp = (p) => {
                         const s = p.split('/')[0].trim();
                         return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s) ||
@@ -1999,8 +2015,9 @@ html += `
             if (bgpSubmitting) return;
 
             const name = document.getElementById('bgp-profile-name').value.trim();
-            if (!name) {
-                alert('Profile name is required');
+            const problem = name ? peerGroupsProblem('bgp-peer-groups-container') : 'Profile name is required';
+            if (problem) {
+                alert(problem);
                 return;
             }
 
@@ -2064,13 +2081,17 @@ html += `
             for (const [pgName, pg] of Object.entries(peerGroups)) {
                 const entry = document.createElement('div');
                 entry.className = 'peer-group-entry';
+                (entry.dataset || {}).stored = pgName;       // another name in the box renames this one
                 entry.style.cssText = 'background: #1e1e1e; padding: 15px; border-radius: 4px; margin-bottom: 10px;';
                 
                 // Format peers
                 let peersText = '';
+                const expression = typeof pg.peers === 'string' && pg.peers.trim() !== '';
                 
                 if (pg.peers) {
-                    if (Array.isArray(pg.peers)) {
+                    if (expression) {
+                        peersText = pg.peers;
+                    } else if (Array.isArray(pg.peers)) {
                         peersText = pg.peers.join('\n');
                     } else {
                         peersText = Object.keys(pg.peers).join('\n');
@@ -2098,7 +2119,7 @@ html += `
                         </label>
                     </div>
                     <input type="text" class="pg-description" value="${escapeHtml(pg.description || '')}" placeholder="Description (optional)" style="width: 100%; padding: 8px; background: #2d2d2d; border: 1px solid #404040; border-radius: 4px; color: #fff; margin-bottom: 10px;">
-                    <textarea class="pg-peers" placeholder="Peers (one per line)" style="width: 100%; padding: 8px; background: #2d2d2d; border: 1px solid #404040; border-radius: 4px; color: #fff; min-height: 60px; font-family: monospace;">${escapeHtml(peersText)}</textarea>
+                    <textarea class="pg-peers" ${expression ? 'disabled title="An expression in bgp_profiles.yaml. Change it there (Fabric Editor)."' : ''} placeholder="Peers (one per line)" style="width: 100%; padding: 8px; background: #2d2d2d; border: 1px solid #404040; border-radius: 4px; color: #fff; min-height: 60px; font-family: monospace;">${escapeHtml(peersText)}</textarea>
                 `;
                 container.appendChild(entry);
             }
@@ -2111,11 +2132,13 @@ html += `
         }
         
         async function saveBgpProfile() {
+            if (bgpSubmitting) return;
+
             const originalName = document.getElementById('edit-bgp-original-name').value;
             const name = document.getElementById('edit-bgp-profile-name').value.trim();
-            
-            if (!name) {
-                alert('Profile name is required');
+            const problem = name ? peerGroupsProblem('edit-bgp-peer-groups-container') : 'Profile name is required';
+            if (problem) {
+                alert(problem);
                 return;
             }
             
@@ -2129,14 +2152,21 @@ html += `
                 peer_groups: getPeerGroupsFromContainer('edit-bgp-peer-groups-container')
             };
 
-            // Tell the backend which peer groups were removed in the modal
+            // Tell the backend which peer groups were removed in the modal, and which have
+            // another name: such a group keeps what the form does not show, its password for one
             const originalPeerGroups = (bgpProfiles[originalName] || {}).peer_groups || {};
-            data.removed_peer_groups = Object.keys(originalPeerGroups).filter(g => !(g in data.peer_groups));
+            const storedAs = {};
+            document.getElementById('edit-bgp-peer-groups-container').querySelectorAll('.peer-group-entry').forEach(entry => {
+                const group = entry.querySelector('.pg-name').value.trim();
+                if (group) storedAs[group] = (entry.dataset || {}).stored || group;
+            });
+            data.renamed_peer_groups = Object.fromEntries(Object.entries(storedAs).filter(([group, stored]) => group !== stored).map(([group, stored]) => [stored, group]));
+            data.removed_peer_groups = Object.keys(originalPeerGroups).filter(g => !Object.values(storedAs).includes(g));
             // An emptied Peers or Description box of a group that has one
             // stored is sent as an empty value so the backend removes it; a
             // box that the dialog opened empty stays out of the request
             for (const [g, pg] of Object.entries(data.peer_groups)) {
-                const stored = originalPeerGroups[g];
+                const stored = originalPeerGroups[storedAs[g]];
                 if (!stored || typeof stored !== 'object') continue;
                 if (!('description' in pg) && stored.description && String(stored.description).trim()) pg.description = '';
                 const storedPeers = stored.peers;
@@ -2147,6 +2177,7 @@ html += `
             }
             if (typeof editBgpProfileRevision === 'string') data.expected_revision = editBgpProfileRevision;
 
+            bgpSubmitting = true;
             try {
                 const response = await fetch('/fabric-api.sh?action=update-bgp-profile', {
                     method: 'POST',
@@ -2170,6 +2201,8 @@ html += `
                 }
             } catch (e) {
                 alert('Error: ' + e.message);
+            } finally {
+                bgpSubmitting = false;
             }
         }
         
@@ -2257,7 +2290,9 @@ html += `
                 for (const [pgName, pg] of Object.entries(peerGroups)) {
                     let peersHtml = '';
                     if (pg.peers) {
-                        if (Array.isArray(pg.peers)) {
+                        if (typeof pg.peers === 'string') {
+                            peersHtml = `<code>${escapeHtml(pg.peers)}</code>`;
+                        } else if (Array.isArray(pg.peers)) {
                             peersHtml = pg.peers.map(p => `<span class="badge badge-gray" style="margin: 2px;">${escapeHtml(p)}</span>`).join('');
                         } else {
                             peersHtml = Object.keys(pg.peers).map(p => `<span class="badge badge-blue" style="margin: 2px;">${escapeHtml(p)}</span>`).join('');

@@ -65,13 +65,14 @@ def _nfa_yaml11_peer_groups_error(_groups, _stored=None):
         _old = _stored.get(_pg) if hasattr(_stored, "get") else None
         _old_peers = _old.get("peers") if hasattr(_old, "get") else None
         _peers = _val.get("peers") if hasattr(_val, "get") else None
-        _new = [] if hasattr(_stored, "get") and _pg in _stored else [_pg]
-        for _peer in (_peers if isinstance(_peers, (dict, list)) else ()):
-            if not isinstance(_old_peers, (dict, list)) or _peer not in _old_peers:
-                _new.append(_peer)
-        for _name in _new:
+        _new = [_peer for _peer in (_peers if isinstance(_peers, (dict, list)) else ())
+                if not isinstance(_old_peers, (dict, list)) or _peer not in _old_peers]
+        for _name in ([] if hasattr(_stored, "get") and _pg in _stored else [_pg]) + _new:
             if _nfa_yaml11_name_error(_name):
                 return _nfa_yaml11_name_error(_name)
+        for _peer in _new:
+            if set(str(_peer)) & set(" ,;\t{}"):
+                return f"\"{_peer}\" is no port and no address. Name one neighbor per line."
     return None
 
 def _nfa_yaml11_ref(_yaml, _kind, _name):
@@ -5409,6 +5410,23 @@ def _drop_key(_map, _key):
         pass
     _map.pop(_key, None)
 
+def _rename_key(_map, _old, _new, _value):
+    # The entry keeps its place in the file. The comment lines that introduce
+    # the one after it are held behind this one, and at the end of the file
+    # they would stand under the wrong name.
+    _own = _yaml_own_keys(_map)
+    _behind = _own[_own.index(_old) + 1:] if _old in _own else []
+    del _map[_old]
+    _map[_new] = _value
+    try:
+        for _k in _behind:
+            _map.move_to_end(_k)
+        # A comment on the line of the name stays on that line
+        if _old in _map.ca.items:
+            _map.ca.items[_new] = _map.ca.items.pop(_old)
+    except Exception:
+        pass
+
 try:
     data = json.loads(os.environ.get('POST_DATA') or '{}')
 except:
@@ -5422,6 +5440,7 @@ export_to_evpn_type5 = data.get('export_to_evpn_type5', False)
 enable_evpn = data.get('enable_evpn', False)
 peer_groups = data.get('peer_groups', {})
 removed_peer_groups = data.get('removed_peer_groups', []) or []
+renamed_peer_groups = data.get('renamed_peer_groups') or {}
 
 if not original_name or not profile_name:
     print(json.dumps({'success': False, 'error': 'Profile names are required'}))
@@ -5442,6 +5461,10 @@ if profile_name != original_name and 'UNDERLAY' in profile_name.upper():
 # object here would pass the check as no list and still be iterated
 if not isinstance(removed_peer_groups, list):
     print(json.dumps({'success': False, 'error': 'removed_peer_groups must be a list of peer group names'}))
+    sys.exit(0)
+if (not isinstance(renamed_peer_groups, dict) or len(set(map(str, renamed_peer_groups.values()))) < len(renamed_peer_groups)
+        or any(name not in peer_groups for name in renamed_peer_groups.values())):
+    print(json.dumps({'success': False, 'error': 'renamed_peer_groups must have a name in peer_groups for each group'}))
     sys.exit(0)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
@@ -5464,14 +5487,21 @@ try:
         print(json.dumps({'success': False, 'error': f'Profile {profile_name} already exists'}))
         sys.exit(0)
 
-    # A peer group that leaves the profile (removed, or renamed: the form
-    # sends a rename as remove + add) must not still be named by a host-level
-    # peer. Fabric Exit stores its peers that way, and the role refuses to
-    # render a device whose peer names a group its profile does not have.
+    # A peer group that leaves the profile (removed, or renamed) must not still
+    # be named by a host-level peer. Fabric Exit stores its peers that way, and
+    # the role refuses to render a device whose peer names a group its profile
+    # does not have.
     _cur_entry = config['bgp_profiles'].get(original_name)
     _cur_pgs = _cur_entry.get('peer_groups') if hasattr(_cur_entry, 'get') else None
+    if not hasattr(_cur_pgs, 'get'):
+        _cur_pgs = {}
+    _renamed = {g: new for g, new in renamed_peer_groups.items() if g != new and g in _cur_pgs}
     _leaving = [g for g in removed_peer_groups
-                if g not in peer_groups and hasattr(_cur_pgs, 'get') and g in _cur_pgs]
+                if (g not in peer_groups or g in _renamed.values()) and g in _cur_pgs] + list(_renamed)
+    for _new_name in _renamed.values():
+        if _new_name in _cur_pgs and _new_name not in _leaving:
+            print(json.dumps({'success': False, 'error': f'BGP profile {original_name} already has a peer group {_new_name}. Nothing was changed.'}))
+            sys.exit(0)
     if _leaving:
         _pg_refs = _scan_peer_group_refs(os.path.join(ansible_dir, 'inventory'), yaml, original_name, _leaving)
         if _pg_refs:
@@ -5532,6 +5562,25 @@ try:
             evpn['enable_evpn'] = True
         else:
             _drop_key(profile_entry, 'l2vpn_evpn_af')
+
+    # A group that gets another name keeps all that the form does not show: its
+    # password, multihop_ttl, policies, and the settings and comments of its
+    # peers. By way of a name that no group has, so that two can swap theirs.
+    if _renamed:
+        for _new_name in _renamed.values():
+            if _nfa_yaml11_name_error(_new_name):
+                print(json.dumps({'success': False, 'error': _nfa_yaml11_name_error(_new_name)}))
+                sys.exit(0)
+        if not set(_renamed) <= set(_yaml_own_keys(_cur_pgs)) or hasattr(_cur_pgs, 'yaml_anchor') and _yaml_anchored(_cur_pgs):
+            print(json.dumps({'success': False, 'error': f'BGP profile {original_name} shares its peer groups with another place of bgp_profiles.yaml through a YAML anchor, so a new name would count there as well. Rename the group in the file itself (Fabric Editor). Nothing was changed.'}))
+            sys.exit(0)
+        for g in removed_peer_groups:
+            if g in _renamed.values():
+                _drop_key(_cur_pgs, g)
+        for g in _renamed:
+            _rename_key(_cur_pgs, g, '\0' + g, _cur_pgs[g])
+        for g, _new_name in _renamed.items():
+            _rename_key(_cur_pgs, '\0' + g, _new_name, _cur_pgs['\0' + g])
 
     # Merge peer_groups so existing per-peer dict attributes survive. Only the
     # peer groups the modal sends are touched; others are left intact.
@@ -5724,22 +5773,7 @@ try:
                         profile_entry['peer_groups'] = {}
 
     if original_name != profile_name:
-        # A renamed profile keeps its place in the file. The comment lines
-        # that introduce the profile after it are held behind this one, and
-        # at the end of the file they would stand under the wrong profile.
-        _profiles = config['bgp_profiles']
-        _own = _yaml_own_keys(_profiles)
-        _behind = _own[_own.index(original_name) + 1:] if original_name in _own else []
-        del _profiles[original_name]
-        _profiles[profile_name] = profile_entry
-        try:
-            for _k in _behind:
-                _profiles.move_to_end(_k)
-            # A comment on the line of the name stays on that line
-            if original_name in _profiles.ca.items:
-                _profiles.ca.items[profile_name] = _profiles.ca.items.pop(original_name)
-        except Exception:
-            pass
+        _rename_key(config['bgp_profiles'], original_name, profile_name, profile_entry)
     else:
         config['bgp_profiles'][profile_name] = profile_entry
 

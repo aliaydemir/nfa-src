@@ -253,7 +253,7 @@ test('Edit BGP Profile posts the revision of the file the form was filled from',
     await p.context.saveBgpProfile();
     assert.deepEqual(p.posts('update-bgp-profile'), [{ original_name: 'EXIT', profile_name: 'EXIT',
         redistribute_connected: true, redistribute_static: true, export_to_evpn_type5: false, enable_evpn: false,
-        peer_groups: {}, removed_peer_groups: [], expected_revision: 'b1' }]);
+        peer_groups: {}, renamed_peer_groups: {}, removed_peer_groups: [], expected_revision: 'b1' }]);
     assert.deepEqual(p.alerts, [conflict('bgp_profiles.yaml').error + '\n\n' + HINT]);
     assert.equal(p.visible('edit-bgp-modal'), true);
     assert.equal(p.element('edit-bgp-redistribute-static').checked, true);

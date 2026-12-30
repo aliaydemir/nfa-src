@@ -15,23 +15,23 @@ const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 class Element {
     constructor() {
         this.value = ''; this.checked = false; this.textContent = ''; this.innerHTML = '';
-        this.style = {}; this.children = []; this.classList = { add() {}, remove() {} };
+        this.style = {}; this.children = []; this.classList = { add() {}, remove() {} }; this.dataset = {};
     }
     appendChild(child) { this.children.push(child); }
 }
 
 // One peer group entry of the dialog, as its inputs read when Save is clicked
-const entry = (name, { description = '', peers = '' } = {}) => {
+const entry = (name, { description = '', peers = '', stored, disabled } = {}) => {
     const fields = {
         '.pg-name': { value: name }, '.pg-type': { value: 'external' },
         '.pg-bfd': { checked: false }, '.pg-evpn': { checked: false },
-        '.pg-description': { value: description }, '.pg-peers': { value: peers },
+        '.pg-description': { value: description }, '.pg-peers': { value: peers, disabled },
     };
-    return { querySelector: selector => fields[selector] };
+    return { dataset: { stored }, querySelector: selector => fields[selector] };
 };
 
 // Opens the dialog on profile P and saves it with the given entries
-async function save(peerGroups, entries) {
+async function save(peerGroups, entries, said = []) {
     const elements = new Map(), posts = [];
     const element = id => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -43,15 +43,16 @@ async function save(peerGroups, entries) {
             posts.push(JSON.parse(request.body));
             return { json: async () => ({ success: true }) };
         },
-        alert() {},
+        alert(text) { said.push(text); },
     });
     vm.runInContext(script, context);
     vm.runInContext(`bgpProfiles = ${JSON.stringify({ P: { peer_groups: peerGroups } })};` +
         'closeEditBgpProfileModal = () => {}; loadData = () => {};', context);
     context.openEditBgpProfileModal('P');
     element('edit-bgp-peer-groups-container').querySelectorAll = () => entries;
-    await context.saveBgpProfile();
-    assert.equal(posts.length, 1);
+    // Two clicks are one save
+    await Promise.all([context.saveBgpProfile(), context.saveBgpProfile()]);
+    assert.ok(posts.length < 2);
     return posts[0];
 }
 
@@ -96,8 +97,48 @@ test('a box that showed nothing sends nothing', async () => {
     assert.deepEqual(post.peer_groups, { EMPTY_MAP: BASE, EMPTY_LIST: BASE, BLANK: BASE });
 });
 
-test('a renamed group is a new group and sends no empty value', async () => {
+test('a group added under another name is a new one and sends no empty value', async () => {
     const post = await save(STORED, [entry('FW2'), entry('UPLINKS', { peers: 'swp1\nswp2' }), entry('AUTO')]);
     assert.deepEqual(post.peer_groups.FW2, BASE);
-    assert.deepEqual(post.removed_peer_groups, ['FW']);
+    assert.deepEqual([post.removed_peer_groups, post.renamed_peer_groups], [['FW'], {}]);
+});
+
+// Another name in the box wrote the group anew, without its password and its policies
+test('another name in the box of a stored group renames it', async () => {
+    const group = (name, stored, more) => entry(name, { stored, ...more });
+    let post = await save(STORED, [group('PAIR', 'FW', { peers: ' ' }), group('UPLINKS', 'UPLINKS', { peers: 'swp1' }), group('AUTO', 'AUTO')]);
+    assert.deepEqual([post.renamed_peer_groups, post.removed_peer_groups], [{ FW: 'PAIR' }, []]);
+    assert.deepEqual(post.peer_groups.PAIR, { ...BASE, description: '', peers: {} });      // the emptied boxes of FW
+    // The first one is deleted, and the second takes its name
+    post = await save(STORED, [group('FW', 'UPLINKS'), group('AUTO', 'AUTO')]);
+    assert.deepEqual([post.renamed_peer_groups, post.removed_peer_groups], [{ UPLINKS: 'FW' }, ['FW']]);
+});
+
+test('what would be lost without a word is not saved', async () => {
+    for (const [entries, text] of [
+        [[entry('FW'), entry('UPLINKS'), entry('FW')], 'Two peer groups are called FW.'],
+        [[entry('FW'), entry('', { peers: 'swp9' })], 'A peer group with peers or a description has no name.'],
+        [[entry('', { stored: 'FW' })], 'The peer group FW has no name now. Give it one, or delete it with its \u00d7.'],
+    ]) {
+        const said = [];
+        assert.equal(await save(STORED, entries, said), undefined);
+        assert.deepEqual([...new Set(said)], [text]);
+    }
+    // One that was added and left empty is nothing
+    assert.deepEqual(Object.keys((await save(STORED, [entry('FW'), entry('')])).peer_groups), ['FW']);
+});
+
+test('several neighbors on one line are several', async () => {
+    const post = await save({}, [entry('A', { peers: 'swp1, swp2\nswp3 swp4;swp5' }), entry('B', { peers: '10.0.0.1, 2001:db8::1' })]);
+    assert.deepEqual(post.peer_groups.A.peers, ['swp1', 'swp2', 'swp3', 'swp4', 'swp5']);
+    assert.deepEqual(post.peer_groups.B.peers, { '10.0.0.1': {}, '2001:db8::1': {} });
+});
+
+test('an expression in the file is shown and not sent', async () => {
+    const post = await save({ LAB: { peer_type: 'external', peers: '{{ lab_peers }}' } }, [entry('LAB', { stored: 'LAB', peers: '{{ lab_peers }}', disabled: true })]);
+    assert.deepEqual(post.peer_groups.LAB, BASE);
+    assert.match(page, /typeof pg\.peers === 'string'\) \{\s*peersHtml = `<code>/);
+    // Enter in a box saves the form; without a handler the browser loads the page anew
+    for (const [form, handler] of [['create-bgp-form', 'createBgpProfile'], ['edit-bgp-form', 'saveBgpProfile']])
+        assert.ok(page.includes(`<form id="${form}" onsubmit="event.preventDefault(); ${handler}();">`));
 });

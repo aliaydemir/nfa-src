@@ -260,7 +260,7 @@ class ScoringTests(unittest.TestCase):
                      "effective_ber": 1e-200, "symbol_errors": 5 * index, "status": "excellent"}
                     for index in range(13)]
                 ber_now[key] = dict(ber[key][-1], delta_rx_errors=0, delta_packets=1000)
-                pause = 40.0 if (device, port) == ("leaf02", "swp3") else 0.0
+                pause = 4000.0 if (device, port) == ("leaf02", "swp3") else 0.0
                 pfc[key] = [
                     {"timestamp": NOW - (143 - index) * STEP + 60.0, "sample_duration_seconds": 600.0,
                      "sample_status": "collection_error" if index in (7, 90) else "analyzed",

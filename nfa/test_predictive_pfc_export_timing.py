@@ -17,7 +17,7 @@ from predictive_engine import FeatureExtractor, NFASnapshotLoader, PredictiveRis
 from test_pfc_ecn_priority import payload_for
 
 NOW = 1_800_000_000
-ECN = dict(tx_frames=1_000_000, ecn_marked_frames=200_000, rx_pause_frames=6000, tx_pause_frames=6000)
+ECN = dict(tx_frames=1_000_000, ecn_marked_frames=200_000, rx_pause_frames=240_000, tx_pause_frames=240_000)
 
 
 class ExportTimingTests(unittest.TestCase):

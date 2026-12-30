@@ -1511,6 +1511,10 @@ the Python standard library alone; nothing leaves the host.
   evenly over the interval. The last hour is counted the same way from
   intervals shorter than an hour, so a fabric collected every ten minutes
   reads the same last hour in both.
+- **Pause frames:** a lossless fabric with traffic has them all day. One holds a port
+  of 400 Gb/s for 84 microseconds at most, a hundred a second for one percent of the
+  time. Up to 100 a second they do not count, and neither does their rise; above that
+  only what is more counts. A discard counts at once.
 - **Early precursors:** the `EARLY` badge marks a row that is `WARNING` or
   `CRITICAL` while the analyzers of that port or device (optical, BER, flap,
   fabric check, hardware, BGP, EVPN-MH, routes, duplicate, logs) still report

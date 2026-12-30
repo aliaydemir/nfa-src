@@ -46,8 +46,8 @@ NOW = 1_796_616_000.0
 QUIET_AGES = [76000.0, 70800.0, 67500.0, 45000.0, 37600.0, 36700.0, 30960.0]
 NIGHT = 30964.0          # 8.6 hours of counters
 MINUTES = 523.0          # the collection nine minutes after the one before
-LOAD = {"rx_pause_rate": 12.65, "tx_pause_rate": 0.93, "ecn_marked_rate": 1550.0,
-        "ecn_share_percent": 11.54, "rx_pause_delta": 391676, "tx_pause_delta": 28740,
+LOAD = {"rx_pause_rate": 120.0, "tx_pause_rate": 9.0, "ecn_marked_rate": 1550.0,
+        "ecn_share_percent": 11.54, "rx_pause_delta": 3715680, "tx_pause_delta": 278676,
         "ecn_marked_delta": 47985090, "signal": "combined"}
 NOT_NOW = "an average over that time, not what the port does now"
 
@@ -98,7 +98,7 @@ class LongSampleTests(unittest.TestCase):
     def test_the_same_counts_over_ten_minutes_are_a_finding(self):
         signals, _feats = self.switch(loaded_ports=12, loaded_span=600.0)
         self.assertEqual({signal.severity for signal in signals.values()}, {"WARNING"})
-        self.assertTrue(any("elevated RX PFC pause rate (12.7 frames/s" in r
+        self.assertTrue(any("elevated RX PFC pause rate (120.0 frames/s" in r
                             for r in signals["swp1"].top_reasons))
 
     def test_ports_read_a_collection_late_do_not_stand_out_against_quiet_ones(self):

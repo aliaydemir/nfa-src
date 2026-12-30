@@ -536,6 +536,16 @@ def _plain_quiet_samples(stored: tuple[str, str, Sequence[float], Sequence[float
 
 _PFC_RATE_FIELDS = ("rx_pause", "tx_pause", "ecn_marked")
 
+# Pause frames a second that a port may have all day. One frame holds a port of
+# 400 Gb/s for 84 microseconds at most, a hundred of them for 1 % of the time: a
+# lossless fabric with traffic does that, and 17 of its 640 ports were a warning.
+HEALTHY_PAUSE_RATE = 100.0
+
+
+def _pauses(*rates: float) -> float:
+    """log1p of the pause frames a second above what a healthy port has."""
+    return math.log1p(sum(max(0.0, rate - HEALTHY_PAUSE_RATE) for rate in rates))
+
 
 def _rate_span_seconds(row: Mapping[str, Any]) -> float:
     """The time the rates of a PFC/ECN export row were measured over.
@@ -3011,8 +3021,8 @@ class FeatureExtractor:
             if not _usable_congestion(latest):
                 continue
             intensity = (
-                math.log1p(max(0.0, latest.tx_pause_rate))
-                + math.log1p(max(0.0, latest.rx_pause_rate))
+                _pauses(latest.tx_pause_rate)
+                + _pauses(latest.rx_pause_rate)
                 + 0.25 * max(0.0, latest.ecn_share_percent)
                 + 2.0 * math.log1p(max(0.0, latest.egress_hoq_rate + latest.egress_hoq_stall_rate))
                 + 2.0 * math.log1p(max(0, latest.loss_delta))
@@ -3067,16 +3077,14 @@ class FeatureExtractor:
 
             # The oldest samples of a port may be put away unbuilt: plain
             # quiet readings, every one of which counts. When none of the
-            # others carried a pause frame or a marked packet either, every
+            # others has pauses that count or a marked packet either, every
             # series a trend is fitted to is zeros and every trend is none.
             plain = getattr(series, "plain", 0)
             flat = False
             if plain:
                 others = [s for s in series.rest() if _usable_congestion(s)]
                 flat = all(
-                    max(0.0, s.rx_pause_rate) == 0.0
-                    and max(0.0, s.tx_pause_rate) == 0.0
-                    and max(0.0, s.rx_pause_rate + s.tx_pause_rate) == 0.0
+                    _pauses(s.rx_pause_rate, s.tx_pause_rate) == 0.0
                     and max(0.0, s.ecn_share_percent) == 0.0
                     for s in others
                 )
@@ -3087,9 +3095,9 @@ class FeatureExtractor:
                 valid_series = [s for s in series if _usable_congestion(s)] or [latest]
                 valid_count = len(valid_series)
                 ts_all = [s.timestamp for s in valid_series]
-                rx_p_series = [math.log1p(max(0.0, s.rx_pause_rate)) for s in valid_series]
-                tx_p_series = [math.log1p(max(0.0, s.tx_pause_rate)) for s in valid_series]
-                tot_p_series = [math.log1p(max(0.0, s.rx_pause_rate + s.tx_pause_rate)) for s in valid_series]
+                rx_p_series = [_pauses(s.rx_pause_rate) for s in valid_series]
+                tx_p_series = [_pauses(s.tx_pause_rate) for s in valid_series]
+                tot_p_series = [_pauses(s.rx_pause_rate, s.tx_pause_rate) for s in valid_series]
                 ecn_series = [max(0.0, s.ecn_share_percent) for s in valid_series]
 
                 rx_p_slope_1h = linear_slope(ts_all, rx_p_series, unit_seconds=3600.0)
@@ -3097,8 +3105,8 @@ class FeatureExtractor:
                 _, _, _, pfc_accel = windowed_slopes(ts_all, tot_p_series, unit_seconds=3600.0)
                 ecn_slope_1h = linear_slope(ts_all, ecn_series, unit_seconds=3600.0)
 
-            rx_p_log = math.log1p(max(0.0, latest.rx_pause_rate))
-            tx_p_log = math.log1p(max(0.0, latest.tx_pause_rate))
+            rx_p_log = _pauses(latest.rx_pause_rate)
+            tx_p_log = _pauses(latest.tx_pause_rate)
             ecn_rate_log = math.log1p(max(0.0, latest.ecn_marked_rate))
             ecn_share = max(0.0, latest.ecn_share_percent)
             loss_log = math.log1p(max(0, latest.loss_delta))

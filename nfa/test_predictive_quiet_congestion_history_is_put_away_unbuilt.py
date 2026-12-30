@@ -242,7 +242,7 @@ class ScoringTests(unittest.TestCase):
         if kind == "error":
             rec.update(sample_status="collection_error", signal="collection_error")
         elif kind == "pause":
-            rec.update(signal="pfc", deltas={"rx_pause_frames": 600 * (index - 90), "tx_pause_frames": 0})
+            rec.update(signal="pfc", deltas={"rx_pause_frames": 60_000 * (index - 90), "tx_pause_frames": 0})
         elif kind == "marked":
             rec.update(signal="ecn", deltas={"ecn_marked_frames": 5000}, ecn_share_percent=1.5)
         elif kind == "close":

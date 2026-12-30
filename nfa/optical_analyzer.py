@@ -3654,7 +3654,7 @@ class OpticalAnalyzer:
         device_list_json = json.dumps(
             sorted(device_names.items()), separators=(',', ':'),
             ensure_ascii=True
-        ).replace('</', '<\\/')
+        ).replace("<", "\\u003c")
         html_content += f"""
     <script>window.__opticalDeviceList = {device_list_json};</script>
 """

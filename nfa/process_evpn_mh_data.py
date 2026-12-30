@@ -829,9 +829,7 @@ def render_report(
         str(row["esi"]): row["attachments"]
         for row in rows
     }
-    details_json = json.dumps(details, separators=(",", ":"), ensure_ascii=True).replace(
-        "</", "<\\/"
-    )
+    details_json = json.dumps(details, separators=(",", ":"), ensure_ascii=True).replace("<", "\\u003c")
     options = "".join(
         f'<option value="{_h(device)}">{_h(device)}</option>'
         for device in device_names

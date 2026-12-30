@@ -2376,7 +2376,7 @@ async function loadDHCPHosts() {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#666;padding:20px;">Loading...</td></tr>';
     const data = await apiCall('get-dhcp-hosts');
     if (!data.success) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#f44336;padding:20px;">' + (data.error || 'Failed to load') + '</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#f44336;padding:20px;">' + escHtml(data.error || 'Failed to load') + '</td></tr>';
         return;
     }
     document.getElementById('dhcp-hosts-file').textContent = data.file || '';
@@ -4309,7 +4309,7 @@ async function runSubnetScan() {
         trackDiscoveryJob(data.job.id, true);
         return;
     } else {
-        document.getElementById('discoveredBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Scan failed: ${data.error}</td></tr>`;
+        document.getElementById('discoveredBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Scan failed: ${escHtml(data.error)}</td></tr>`;
         showToast('Scan failed: ' + (data.error || ''), 'error');
     }
     resetDiscoveryButton();

@@ -1273,7 +1273,7 @@ class LinkFlapAnalyzer:
             }
         details_json = json.dumps(
             flap_details, separators=(",", ":"), ensure_ascii=True
-        ).replace("</", "<\\/")
+        ).replace("<", "\\u003c")
 
         # Interface flapping table (sorted by problems first, like BGP)
         html_content += f"""
@@ -2248,7 +2248,7 @@ class LinkFlapAnalyzer:
             json.dumps(
                 sorted(device_names.items()), separators=(",", ":"),
                 ensure_ascii=True
-            ).replace("</", "<\\/"),
+            ).replace("<", "\\u003c"),
         )
 
         self._atomic_text_write(output_file, html_content)

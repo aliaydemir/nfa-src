@@ -1361,7 +1361,7 @@ def render_report(
     device_list_json = json.dumps(
         sorted({str(row["hostname"]) for row in records}),
         separators=(",", ":"), ensure_ascii=True,
-    ).replace("</", "<\\/")
+    ).replace("<", "\\u003c")
     return f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><script src="/css/theme.js"></script><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>PFC/ECN Analysis</title>

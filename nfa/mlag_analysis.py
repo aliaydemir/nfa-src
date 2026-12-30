@@ -547,7 +547,7 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
     if not body:
         body = ('<tr class="empty-row"><td colspan="9">No MLAG pair was found in the current '
                 "collection.</td></tr>")
-    details = json.dumps(list(rows), separators=(",", ":"), ensure_ascii=True).replace("</", "<\\/")
+    details = json.dumps(list(rows), separators=(",", ":"), ensure_ascii=True).replace("<", "\\u003c")
     return f"""
 <div class="page-header">
   <div><div class="page-title">MLAG Analysis</div><div class="last-updated">Last Updated: {updated}</div></div>

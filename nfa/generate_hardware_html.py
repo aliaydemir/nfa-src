@@ -1975,7 +1975,7 @@ def generate_hardware_html(collection_unavailable=False):
     threshold_rows = threshold_reference_rows()
     hw_details_json = json.dumps(
         device_details, separators=(",", ":"), ensure_ascii=True
-    ).replace("</", "<\\/")
+    ).replace("<", "\\u003c")
     html_content += f"""
                 </tbody>
             </table>

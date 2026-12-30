@@ -9,6 +9,7 @@ in the second one stopped the map and the cable check of the whole fabric.
 
 import html
 import json
+import os
 import re
 import subprocess
 import sys
@@ -104,7 +105,8 @@ class PortNameTests(unittest.TestCase):
             Path(root, "lldp-results").mkdir()
             Path(root, "lldp-results/lldp_neighbors.json").write_text(json.dumps({"neighbors": {"leaf-01": neighbors or {}}}))
             done = subprocess.run([sys.executable, "-B", "-c", f"import {module}; {module}.{function}()"], cwd=root,
-                                  env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+                                  env={**os.environ, "PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)},
+                                  capture_output=True, text=True)
             pages = [path.read_text() for path in Path(root, "monitor-results").glob("*.html")]
             self.assertEqual(len(pages), 1, done.stdout + done.stderr)
             return pages[0]
@@ -135,6 +137,16 @@ class PortNameTests(unittest.TestCase):
         }, neighbors={"swp1": {"device": self.NAME, "port": "eth0"}, "swp2": {"device": "srv-01", "port": self.NAME}})
         self.assertEqual(page.count(f"<td>{html.escape(self.NAME)}</td>"), 2)
         self.assertNotIn("<img", re.sub(r"<script>.*?</script>", "", page, flags=re.S))
+
+    def test_a_name_does_not_open_a_script_in_the_script_of_a_page(self):
+        """After "<!--<script>" a browser reads past the next end of a script: the page had no filters and no details."""
+        name = "swp9<!--<script>"
+        page = self.page("process_flap_data", "process_carrier_transition_files", "flap-data", {
+            "leaf-01_carrier_transitions.txt": f"=== CARRIER TRANSITIONS ===\n{name}:7\n"})
+        self.assertNotIn(name, page)
+        for file in sorted(ROOT.glob("*.py")):
+            if not file.name.startswith("test_"):
+                self.assertNotRegex(file.read_text(encoding="utf-8"), r"""\.replace\(\s*(["'])</\1""", file.name)
 
 
 if __name__ == "__main__":

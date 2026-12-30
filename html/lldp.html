@@ -1350,7 +1350,7 @@
             } else if (portStatus === 'DOWN') {
                 portBadgeClass = 'badge badge-red';
             }
-            portStatusCell.innerHTML = `<span class="${portBadgeClass}">${portStatus}</span>`;
+            portStatusCell.innerHTML = `<span class="${portBadgeClass}">${escHtml(portStatus)}</span>`;
             if (shutBySwitch(connection)) {
                 const why = document.createElement('div');
                 why.className = 'port-shut';

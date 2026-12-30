@@ -1348,7 +1348,7 @@ class LinkFlapAnalyzer:
             (table_rows if dashboard_status != "ok" else deferred_rows).append(f"""
         <tr class="flap-row" data-device-key="{device_key}" data-status="{dashboard_status}" data-flap-status="{status_val}" data-port-key="{port_key}" onclick="toggleFlapDetails(this)">
             <td>{canonical(port['device'])}</td>
-            <td>{port['interface']}</td>
+            <td>{html.escape(str(port['interface']))}</td>
             <td><span class="{badge_class}">{status_val.upper()}</span></td>
             <td data-value="{port['flaps_30s']}">{_short_window_cell(port['flaps_30s'])}</td>
             <td data-value="{port['flaps_1m']}">{_short_window_cell(port['flaps_1m'])}</td>

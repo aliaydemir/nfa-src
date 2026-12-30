@@ -7,9 +7,12 @@ run a script in the browser of an administrator. A digit like the two in "m²"
 in the second one stopped the map and the cable check of the whole fabric.
 """
 
+import html
 import re
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -82,6 +85,43 @@ class MapTests(unittest.TestCase):
             names = [{"name": name} for name in ("srv-10", "leaf-1²", "srv-9", "①", "srv-٣", "Leaf-2", "leaf-1", "x²y3")]
             self.assertEqual([row["name"] for row in sorted(names, key=eval(rule, {"re": re}))][:3],
                              ["leaf-1", "leaf-1²", "Leaf-2"])
+
+
+class PortNameTests(unittest.TestCase):
+    """The name of a port is what the switch sends, too."""
+    NAME = "swp9<img/src=x/onerror=alert(1)>"
+
+    def page(self, module, function, folder, text):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root, "monitor-results", folder)
+            data.mkdir(parents=True)
+            Path(root, "assets.ini").write_text(
+                time.strftime("Created on %Y-%m-%d %H-%M-%S\n") +
+                "DEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\nleaf-01 192.0.2.1 aa S M R 2d OK now\n")
+            for name, content in text.items():
+                (data / name).write_text(content)
+            done = subprocess.run([sys.executable, "-B", "-c", f"import {module}; {module}.{function}()"], cwd=root,
+                                  env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+            pages = [path.read_text() for path in Path(root, "monitor-results").glob("*.html")]
+            self.assertEqual(len(pages), 1, done.stdout + done.stderr)
+            return pages[0]
+
+    def test_link_flap_page(self):
+        page = self.page("process_flap_data", "process_carrier_transition_files", "flap-data", {
+            "leaf-01_carrier_transitions.txt": f"=== CARRIER TRANSITIONS ===\nswp1:2\n{self.NAME}:7\n"})
+        self.assertIn(f"<td>{html.escape(self.NAME)}</td>", page)
+        # In the data of its script "<img" is a string
+        self.assertNotIn("<img", re.sub(r"<script>.*?</script>", "", page, flags=re.S))
+
+    def test_optical_page(self):
+        page = self.page("process_optical_data", "process_optical_data_files", "optical-data", {
+            "leaf-01_optical.txt": "=== OPTICAL DIAGNOSTICS ===\n" + "".join(
+                f"--- Interface: {name}\n__NFA_OPTICAL_LINK__:up\nIdentifier : 0x18 (QSFP-DD)\n"
+                "Module temperature : 91.00 degrees C / 195.80 degrees F\nModule temperature high alarm threshold : 80.00 degrees C\n"
+                for name in ("swp1", self.NAME))})
+        self.assertIn(f"<td>{html.escape(self.NAME)}</td>", page)
+        # In the data of its script "<img" is a string
+        self.assertNotIn("<img", re.sub(r"<script>.*?</script>", "", page, flags=re.S))
 
 
 if __name__ == "__main__":

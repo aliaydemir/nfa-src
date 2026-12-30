@@ -3511,7 +3511,7 @@ class OpticalAnalyzer:
             row_html = f"""
                 <tr class="detail-parent" data-device-key="{device_key}" data-health="{port['health']}" data-port="{port_key}" onclick="toggleDetails(this)">
                     <td>{canonical(device_name)}</td>
-                    <td>{interface_name}</td>
+                    <td>{html.escape(interface_name)}</td>
                     <td><span class="{badge_class}">{port['health'].upper()}</span></td>
                     <td>{rx_power}</td>
                     <td>{tx_power}</td>

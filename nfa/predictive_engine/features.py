@@ -1663,6 +1663,8 @@ class NFASnapshotLoader:
             if not isinstance(row, dict):
                 continue
             check = str(row.get("check") or "").strip().lower()
+            if check == "vlan-missing":
+                continue    # no sign of a port that fails; it can be a bond
             endpoints = [
                 (str(row.get("device_a") or "").strip(), str(row.get("port_a") or "").strip()),
                 (str(row.get("device_b") or "").strip(), str(row.get("port_b") or "").strip()),

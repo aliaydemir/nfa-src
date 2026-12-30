@@ -44,7 +44,8 @@
         pfc: '/monitor-results/pfc-ecn-analysis.html',
     };
     const LINK_CHECKS = { 'mtu-mismatch': 'MTU mismatch', 'speed-mismatch': 'Speed mismatch', 'fec-mismatch': 'FEC mismatch',
-                          'autoneg-mismatch': 'Autonegotiation mismatch', 'config-mtu-mismatch': 'Running MTU is not the configured one' };
+                          'autoneg-mismatch': 'Autonegotiation mismatch', 'config-mtu-mismatch': 'Running MTU is not the configured one',
+                          'vlan-missing': 'VLAN missing' };
     const few = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
     const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
     const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };

@@ -131,6 +131,10 @@ with tempfile.TemporaryDirectory() as tmp:
         for port in ports.values(): port.update(mtu=9216, speed=400000)
     case._run(tmp, fine)
     pages['no-finding'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
+    lacks = {'swp21': {'missing': '102', 'configured': '102', 'running': ''}}
+    for scan in ('1', '2'):
+        case._run(tmp, {**fine, 'created': scan, 'bridge_vlans': {'Leaf1': {'checked': ['swp20', 'swp21'], 'missing': lacks}}})
+    pages['without-vlan'] = Path(tmp, 'monitor-results', 'fabric-check-analysis.html').read_text()
 import test_vni_that_reaches_no_other_switch as v
 case = v.VniTests('test_a_leaf_without_a_remote_vtep'); case.setUp()
 leaves = ['Leaf1', 'Leaf2', 'Leaf3', 'Leaf4']
@@ -162,7 +166,7 @@ async function report(name, scope, names) {
     const { api, sessionStorage } = tab(names, scope);
     const window = { NFAAnalysisScope: api };
     vm.runInNewContext(read('html/lifecycle-scope.js'), { window, document, console, sessionStorage, setTimeout, clearTimeout, CustomEvent: class {},
-        location: { pathname: `/monitor-results/${name === 'no-finding' ? 'fabric-check' : name}-analysis.html` }, MutationObserver: class { observe() {} disconnect() {} } });
+        location: { pathname: `/monitor-results/${['no-finding', 'without-vlan'].includes(name) ? 'fabric-check' : name}-analysis.html` }, MutationObserver: class { observe() {} disconnect() {} } });
     await settle();
     const hiddenRow = row => row.classList.contains('nfa-lifecycle-hidden') || row.style.display === 'none' || !!row.closest('.nfa-lifecycle-global-only');
     return {
@@ -274,6 +278,8 @@ test('Fabric-Check shows a link when one end is in the scope, and no count it ca
     assert.deepEqual([one.cards['LINKS CHECKED'], one.cards['DEVICES COVERED'], one.cards['MTU MISMATCHES'], one.cards['SPEED MISMATCHES'], one.cards['CONFIG ≠ RUNNING MTU']],
         ['—', '—', '1', '0', '0']);
     assert.equal(one.cards['FEC MISMATCHES'], 'N/A');
+    const vlan = await report('without-vlan', { name: 'leaf1' }, all), other = await report('without-vlan', { name: 'spine1' }, all);
+    assert.deepEqual([vlan, other].map(page => [page.cards['PORTS WITHOUT THEIR VLAN'], page.rows('fct').length]), [['1', 1], ['0', 0]]);
     assert.equal(one.rows('fct').length, 1);
     assert.equal(one.rows('mtut').length, 0);
     assert.equal(one.exported('mtut'), 0);

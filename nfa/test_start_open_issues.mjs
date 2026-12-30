@@ -102,6 +102,19 @@ test('routes that are back are no open issue, and the card stays yellow for the 
     assert.match(page, /'routes-anomalies', routesData, routesData\.openLosses, routesData\.anomalies24h/);
 });
 
+test('a port without its VLAN is an issue that names the port', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const summary = { collection_status: 'current', devices_expected: 10, devices_covered: 10, links_checked: 4, mtu_mismatches: 0, links_mtu_compared: 4,
+        speed_mismatches: 0, links_speed_compared: 4, config_mtu_mismatches: 0, ports_config_compared: 0, findings_total: 2, vlans_missing: 2 };
+    const issue = more => context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', { ...summary, ...more }) }))
+        .find(row => row.source === 'Ports without their VLAN');
+    const found = issue({ open_checks: [['mtu-mismatch', [['leaf-1', 'swp1'], ['leaf-2', 'swp1']]], ['vlan-missing', [['leaf-2', 'swp21']]], ['vlan-missing', [['leaf-3', 'bond1']]]] });
+    assert.deepEqual([found.count, found.critical, [...found.names], found.page],
+        [2, true, ['leaf-2 swp21', 'leaf-3 bond1'], 'monitor-results/fabric-check-analysis.html']);
+    assert.equal(issue({ vlans_missing: undefined }).count, 0);         // written by an earlier version
+});
+
 test('a line that many switches wrote is one issue with its text', () => {
     const { context } = shell(), line = 'rsyslogd[1]: remote server at 192.0.2.50:514 seems to have closed connection. ' + 'x'.repeat(90);
     const logData = { critical: 2, error: 110, warning: 3, issues: { critical: 2, error: 2, warning: 3 },

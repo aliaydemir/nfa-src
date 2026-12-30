@@ -951,6 +951,21 @@ execute_commands_optimized() {
         done | sort -V
         echo '===PORT_MTU_END==='
 
+        # The VLANs of the bridge ports: what the configuration the switch runs
+        # gives them (NVUE writes that file when it applies one), and what the
+        # bridge has at this moment. One file and one netlink dump. In full:
+        # "-c" is "-compressvlans" for older bridge programs, "-color" for newer.
+        echo ''
+        echo '===BRIDGE_VLANS_START==='
+        cat /etc/network/interfaces /etc/network/interfaces.d/*.intf 2>/dev/null | grep -E \
+            '^[[:space:]]*(iface|bridge-(access|vids|pvid|ports|allow-untagged|vlan-aware|vlan-vni-map))[[:space:]]'
+        echo '---'
+        (cd /sys/class/net && grep -Hs . */operstate)
+        echo '---'
+        /sbin/bridge -compressvlans -j vlan show 2>/dev/null
+        echo ''
+        echo '===BRIDGE_VLANS_END==='
+
         # Port link parameters (active FEC + autoneg), carrier-up ports only:
         # both ends of an LLDP link are up by definition, and the carrier
         # gate bounds the per-port ethtool cost. Read-only ethtool queries;

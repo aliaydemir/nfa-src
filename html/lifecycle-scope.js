@@ -629,7 +629,8 @@
             'speed mismatches': found('speed-mismatch'),
             'fec mismatches': found('fec-mismatch'),
             'autoneg mismatches': found('autoneg-mismatch'),
-            'config ≠ running mtu': found('config-mtu-mismatch')
+            'config ≠ running mtu': found('config-mtu-mismatch'),
+            'ports without their vlan': found('vlan-missing')
         });
         document.getElementById('mtut')?.closest('.dashboard-section')?.classList.add(GLOBAL_CLASS);
     }

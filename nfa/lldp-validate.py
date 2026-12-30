@@ -202,6 +202,90 @@ def _parse_port_link_section(content):
     return values
 
 
+def _vlan_numbers(text):
+    """The numbers of "10 20-29", also with commas."""
+    numbers = set()
+    for part in re.split(r'[\s,]+', text):
+        ends = [int(end) for end in part.split('-') if end.isdigit()]
+        if ends and 0 < ends[0] <= ends[-1] < 4096:
+            numbers.update(range(ends[0], ends[-1] + 1))
+    return numbers
+
+
+def _vlan_ranges(numbers):
+    """The way back: "10,20-29"."""
+    ranges = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return ','.join(f'{first}-{last}' if last > first else str(first) for first, last in ranges)
+
+
+def _parse_bridge_vlans(content):
+    """The ports of the VLAN-aware bridges that are up, and which of them lack a VLAN of their configuration.
+
+    ``{"checked": [port], "missing": {port: {"missing", "configured", "running"}}}``, or
+    None without a reading of both sides. A host that is configured into a VLAN reaches
+    nobody when the bridge does not have it on that port, and the link is up all the same.
+    """
+    blocks = re.findall(r'===BRIDGE_VLANS_START===\n(.*?)===BRIDGE_VLANS_END===', content, re.DOTALL)
+    parts = blocks[-1].split('---\n') if blocks else ()
+    if len(parts) != 3:
+        return None
+    try:
+        running = {row['ifname']: {number for vlan in row['vlans'] for number in range(vlan['vlan'], vlan.get('vlanEnd', vlan['vlan']) + 1)}
+                   for row in json.loads(parts[2])}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    stanzas, stanza = {}, {}
+    for line in parts[0].splitlines():
+        word, value = (line.split(None, 1) + [''])[:2]
+        if word == 'iface':
+            stanza = stanzas.setdefault((value.split() or [''])[0], {})
+        elif word in ('bridge-ports', 'bridge-vlan-vni-map'):
+            stanza[word] = f"{stanza.get(word, '')} {value}"
+        else:
+            stanza.setdefault(word, value.strip())      # of several lines ifupdown2 takes the first
+    states = dict(line.split('/operstate:', 1) for line in parts[1].splitlines() if '/operstate:' in line)
+    checked, missing = [], {}
+    for bridge in stanzas.values():
+        if bridge.get('bridge-vlan-aware') != 'yes':
+            continue
+        for port in bridge.get('bridge-ports', '').split():
+            # A VXLAN device has no carrier to tell of: "unknown"
+            if states.get(port) not in ('up', 'unknown'):
+                continue
+            own = stanzas.get(port, {})
+            if 'bridge-vlan-vni-map' in own:
+                configured = _vlan_numbers(' '.join(pair.partition('=')[0] for pair in own['bridge-vlan-vni-map'].split()))
+            elif 'bridge-access' in own:
+                configured = _vlan_numbers(own['bridge-access'])
+            else:
+                configured = _vlan_numbers(own.get('bridge-vids', bridge.get('bridge-vids', '')))
+                if own.get('bridge-allow-untagged') != 'no':
+                    configured |= _vlan_numbers(own.get('bridge-pvid', bridge.get('bridge-pvid', '1')))
+            checked.append(port)
+            lacking = configured - running.get(port, set())
+            if lacking:
+                missing[port] = {'missing': _vlan_ranges(lacking), 'configured': _vlan_ranges(configured),
+                                 'running': _vlan_ranges(running.get(port, ()))}
+    return {'checked': sorted(checked, key=port_key), 'missing': missing}
+
+
+def get_bridge_vlans(lldp_dir):
+    """{device: _parse_bridge_vlans()} of the devices that sent it."""
+    found = {}
+    for filename in os.listdir(lldp_dir):
+        if filename.endswith('_lldp_result.ini'):
+            with open(os.path.join(lldp_dir, filename), encoding='utf-8', errors='replace') as handle:
+                vlans = _parse_bridge_vlans(handle.read())
+            if vlans is not None:
+                found[filename[:-len('_lldp_result.ini')]] = vlans
+    return found
+
+
 def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
     neighbors = []
     port_status = {}
@@ -308,7 +392,7 @@ def _group_neighbors(neighbors, resolver):
 
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
-                            device_port_status=None, device_port_attrs=None, *, scan_id=None):
+                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -321,6 +405,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     switch itself holds a port down) for every
     collected physical port (link-consistency analysis needs attributes for
     both ends of a link, including ports without a chosen neighbor).
+    ``bridge_vlans`` names the ports of each bridge that were compared with
+    their configuration, and the VLANs that are missing on them.
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
@@ -377,6 +463,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             port_details[device] = ports
     payload = {'version': 1, 'created': created_at, 'neighbors': neighbors,
                'ports': port_details}
+    if bridge_vlans:
+        payload['bridge_vlans'] = bridge_vlans
     if scan_id:
         payload['scan_id'] = scan_id
     if ambiguous:
@@ -715,6 +803,7 @@ def main():
                     os.path.join(input_folder, "lldp_neighbors.json"),
                     device_neighbors, resolver, date_str,
                     device_port_status, device_port_attrs, scan_id=scan_id,
+                    bridge_vlans=get_bridge_vlans(input_folder),
                 )
             except Exception as sidecar_exc:
                 print(f"Warning: could not stage LLDP neighbor sidecar: {sidecar_exc}")
@@ -766,6 +855,7 @@ def main():
                 os.path.join(lldp_results_folder, "lldp_neighbors.json"),
                 device_neighbors, resolver, date_str,
                 device_port_status, device_port_attrs, scan_id=scan_id,
+                bridge_vlans=get_bridge_vlans(input_folder),
             )
         except Exception as sidecar_exc:
             print(f"Warning: could not write LLDP neighbor sidecar: {sidecar_exc}")

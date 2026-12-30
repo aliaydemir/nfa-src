@@ -637,7 +637,9 @@ border-01 → spine-1(swp52): Active
             {"check": "mtu-mismatch", "severity": "critical", "device_a": "alpha", "port_a": "swp1", "value_a": 9216,
              "device_b": "zulu", "port_b": "swp2", "value_b": 1500, "detail": ""},
             {"check": "config-mtu-mismatch", "severity": "warning", "device_a": "alpha", "port_a": "swp3", "value_a": "1500",
-             "device_b": None, "port_b": None, "value_b": "9216", "detail": ""}]})
+             "device_b": None, "port_b": None, "value_b": "9216", "detail": ""},
+            {"check": "vlan-missing", "severity": "critical", "device_a": "alpha", "port_a": "bond1", "value_a": "101",
+             "device_b": None, "port_b": None, "value_b": "101-102", "detail": "VLAN 102 of its configuration is not on the port"}]})
         self.write("export/duplicate.json", {"rows": [
             {"severity": severity, "finding_type": "ip", "address": "192.0.2.7", "vlan": "10", "hosts": "alpha zulu", "note": "two hosts", "stale": stale}
             for severity, stale in (("CRITICAL", False), ("CRITICAL", True), ("OK", False))] + [
@@ -660,6 +662,7 @@ border-01 → spine-1(swp52): Active
   gamma, zulu: PFC/ECN counters of all ports could not be read [warning]
   EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
   Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
+  Fabric Check: alpha bond1, link up: VLAN 102 of its configuration is not on the port [critical]
   Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]
   Duplicate check, IP 192.0.2.7 VLAN 10 on alpha zulu: two hosts [critical]
   leaf-000 swp1: optics low Rx power [warning]

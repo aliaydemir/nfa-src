@@ -3293,7 +3293,7 @@ class NFAAlerts:
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")),
-                             ("links", sorted(check for check in self._open_links(link_stats) if check[0] in dict(self.LINK_FAULTS)))):
+                             ("links", sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in self.LINK_FAULTS}))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         if unreachable_names:
@@ -4043,7 +4043,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "config_drift", state,
         )
 
-    LINK_FAULTS = (("mtu-mismatch", "MTU"), ("speed-mismatch", "speed"), ("fec-mismatch", "FEC"))
+    LINK_FAULTS = (("mtu-mismatch", "MTU mismatch", "MTU mismatches"), ("speed-mismatch", "speed mismatch", "speed mismatches"),
+                   ("fec-mismatch", "FEC mismatch", "FEC mismatches"),
+                   ("vlan-missing", "port without a VLAN of its configuration", "ports without a VLAN of their configuration"))
 
     @staticmethod
     def _open_links(stats):
@@ -4058,10 +4060,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _open_links_text(self, stats):
         """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
         parts = []
-        for kind, name in self.LINK_FAULTS:
+        for kind, one, more in self.LINK_FAULTS:
             links = [self._link_text(ends) for found, ends in self._open_links(stats) if found == kind]
             if links:
-                parts.append(f"{len(links)} {name} mismatch{'es' if len(links) > 1 else ''} ({self._names_text(links)})")
+                parts.append(f"{len(links)} {more if len(links) > 1 else one} ({self._names_text(links)})")
         return "; ".join(parts)
 
     def check_fabric_check_alerts(self):
@@ -4081,7 +4083,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if (stats["wiring_current"] is not True or type(sampled) not in (int, float)
                     or not -300 <= time.time() - sampled <= 2 * 3600):
                 coverage = "stale"
-        findings = mtu or speed or fec or autoneg or config
+        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing")
         if (coverage not in {"current", "partial"}
                 or (coverage != "current" and not findings
                     and "open_checks" not in stats)):
@@ -4097,11 +4099,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                   f"{len(checks)} link check(s) await a reading")
             return True
         pending = int(stats.get("unverified_checks") or 0)
-        critical_open = any(kind in {"mtu-mismatch", "speed-mismatch", "fec-mismatch"}
-                            for kind, _ends in checks)
+        vlans = [ends for kind, ends in self._open_links(stats) if kind == "vlan-missing"]
+        critical_open = any(kind in {kind for kind, *_words in self.LINK_FAULTS} for kind, _ends in checks)
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
-            title = "Fabric Link Mismatches"
+            title = "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port"
         elif autoneg or config:
             severity = "WARNING"
             title = "Fabric Link Warnings"
@@ -4124,7 +4126,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         message = (
             f"MTU mismatches: {mtu}; speed mismatches: {speed}; FEC "
             f"mismatches: {fec}; autoneg mismatches: {autoneg}; configured "
-            f"vs running MTU: {config}. See the Fabric-Check analysis page."
+            f"vs running MTU: {config}"
+            + (f"; ports without a VLAN of their configuration: {len(vlans)}" if vlans else "")
+            + ". See the Fabric-Check analysis page."
         )
         if checks:
             if pending:

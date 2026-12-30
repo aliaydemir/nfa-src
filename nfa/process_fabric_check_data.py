@@ -10,10 +10,13 @@ Link-level consistency checks between connected neighbor ports:
     autoneg-mismatch      auto-negotiation setting differs between the ends
     config-mtu-mismatch   a port's running MTU differs from its configured
                           NVUE `link mtu` value
+    vlan-missing          the bridge lacks a VLAN that the configuration of
+                          the switch gives the port, seen in two scans
 
 Data comes from the LLDP neighbor sidecar (lldp-results/lldp_neighbors.json),
 whose `ports` map carries per-port oper/speed/mtu (sysfs) plus best-effort
-fec/autoneg (ethtool, carrier-up ports) collected during the LLDP stage, and
+fec/autoneg (ethtool, carrier-up ports) collected during the LLDP stage and
+whose `bridge_vlans` the ports that lack a VLAN, and
 from the collected NVUE command exports ($WEB_ROOT/configs/<host>.txt) for
 configured MTU.
 
@@ -54,6 +57,8 @@ OUTPUT_HTML = "fabric-check-analysis.html"
 # "swp1-8,33-34" (a bare number inherits the name before it), "swp41-44s0"
 # (a range in front of the breakout suffix), "swp1-4s0-1" (two ranges).
 _NV_MTU_RE = re.compile(r"^nv set interface (\S+) link mtu (\d+)\s*$")
+# 802.1X can put a port into the VLAN that a RADIUS server names.
+_NV_DOT1X_RE = re.compile(r"^nv set interface (\S+) dot1x\b")
 # name + first-last, optionally followed by a breakout leg or a range of legs
 _RANGE_TOKEN_RE = re.compile(r"^(.*?)(\d+)-(\d+)(?:s(\d+)(?:-(\d+))?)?$")
 _RANGE_EXPANSION_CAP = 4096
@@ -186,6 +191,12 @@ def parse_configured_mtus(config_text):
     return configured
 
 
+def _few_vlans(text):
+    """The first of "101,103-110,..."."""
+    ranges = text.split(",")
+    return ",".join(ranges[:6]) + (" (+%d more)" % (len(ranges) - 6) if len(ranges) > 6 else "")
+
+
 def format_speed(mbps):
     if not mbps:
         return "N/A"
@@ -301,6 +312,7 @@ class FabricCheckAnalyzer:
         self.unverified = set()
         self.unverified_since = {}
         self.open_since = {}        # when each open check was first seen; one that an older version found has 0
+        self.vlans_seen = {}        # a port that lacks a VLAN in one scan: (that scan, when)
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -311,6 +323,7 @@ class FabricCheckAnalyzer:
         self.links_autoneg_compared = 0
         self.ports_seen = 0
         self.ports_config_compared = 0
+        self.ports_vlan_compared = 0
         self.devices_covered = set()
         self.mtu_distribution = {}
         self.sidecar_created = None
@@ -342,6 +355,8 @@ class FabricCheckAnalyzer:
                 ((kind, tuple(tuple(end) for end in ends)), since)
                 for kind, ends, since in summary.get("open_since") or []
                 if isinstance(since, int) and since <= self.now)
+            self.vlans_seen = {("vlan-missing", ((host, port),)): (scan, since)
+                               for host, port, scan, since in summary.get("vlans_seen") or []}
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -356,7 +371,7 @@ class FabricCheckAnalyzer:
         return set()
 
     @staticmethod
-    def _left_scope(check, managed_fold, inventories, config_ports, peers):
+    def _left_scope(check, managed_fold, inventories, config_ports, peers, vlan_ports):
         """True when the link or rule behind an open check no longer exists.
 
         Decided by the devices of the check alone: another device that did
@@ -365,6 +380,10 @@ class FabricCheckAnalyzer:
         kind, ends = check
         if managed_fold and any(host not in managed_fold for host, _port in ends):
             return True
+        if kind == "vlan-missing":
+            # Its link is down, or the configuration gives it no VLAN any more.
+            host, port = ends[0]
+            return host in vlan_ports and port not in vlan_ports[host]
         if all(host in inventories for host, _port in ends):
             for host, port in ends:
                 attrs = inventories[host].get(port)
@@ -572,6 +591,7 @@ class FabricCheckAnalyzer:
         # `link mtu` line in the collected NVUE command export)
         # ------------------------------------------------------------------
         config_ports = {}
+        dot1x_ports = {}
         config_devices = () if self.wiring_data_stale() else self.devices_covered
         for device in sorted(config_devices, key=str.casefold):
             config_path = os.path.join(self.configs_dir, "%s.txt" % device)
@@ -591,6 +611,8 @@ class FabricCheckAnalyzer:
                                  (not re.search(r"\blink\s+mtu\b", s) or _NV_MTU_RE.match(s))
                                  for s in commands)):
                 config_ports[device.casefold()] = configured.keys()
+            dot1x_ports[device] = {port for match in map(_NV_DOT1X_RE.match, commands) if match
+                                   for port in expand_interface_spec(match[1])}
             if self.configs_oldest is None or written < self.configs_oldest:
                 self.configs_oldest = written
             ports = ports_map.get(device)
@@ -615,6 +637,7 @@ class FabricCheckAnalyzer:
                                   "`link mtu`",
                     })
 
+        vlan_ports = self._check_vlans(sidecar, config_devices, dot1x_ports)
         if not self.wiring_data_stale():
             self.unverified.difference_update(self.compared)
             peers = (_verified_peers(report, sidecar.get("scan_id"))
@@ -628,7 +651,7 @@ class FabricCheckAnalyzer:
             } if self.unverified else {}
             retired = {
                 check for check in self.unverified
-                if self._left_scope(check, managed_fold, inventories, config_ports, peers)
+                if self._left_scope(check, managed_fold, inventories, config_ports, peers, vlan_ports)
                 or self.now - self.unverified_since.setdefault(check, self.now)
                 > UNVERIFIED_MAX_AGE_SEC
             }
@@ -646,6 +669,50 @@ class FabricCheckAnalyzer:
         self.findings.sort(key=lambda item: (
             severity_rank.get(item["severity"], 2), item["check"],
             str(item["device_a"]).casefold(), item["port_a"]))
+
+    def _check_vlans(self, sidecar, devices, dot1x_ports):
+        """Ports whose bridge lacks a VLAN of their configuration; returns {host: the ports compared}.
+
+        The host behind such a port reaches nobody, and the link, the configuration and
+        LLDP are all well. A switch that applies a configuration at the moment of the scan
+        looks the same: it counts when the next scan of the switch sees it again.
+        """
+        scan = str(sidecar.get("scan_id") or sidecar.get("created"))
+        reported = sidecar.get("bridge_vlans")
+        reported = reported if isinstance(reported, dict) else {}
+        compared, seen_before, self.vlans_seen = {}, self.vlans_seen, {}
+        for device in sorted(devices, key=str.casefold):
+            vlans, host = reported.get(device), device.casefold()
+            if not isinstance(vlans, dict):
+                continue
+            compared[host] = set(vlans["checked"]) - dot1x_ports.get(device, set())
+            for port in sorted(compared[host]):
+                check = ("vlan-missing", ((host, port),))
+                self.compared.add(check)
+                self.ports_vlan_compared += 1
+                lacks = vlans["missing"].get(port)
+                if not lacks:
+                    continue
+                first_scan, since = seen_before.get(check, (scan, self.now))
+                if check not in self.unverified:
+                    if first_scan == scan:
+                        self.vlans_seen[check] = first_scan, since
+                        continue
+                    self.open_since[check] = since
+                several = not lacks["missing"].isdigit()
+                self.findings.append({
+                    "check": "vlan-missing", "severity": "critical",
+                    "device_a": device, "port_a": port,
+                    "value_a": _few_vlans(lacks["running"]) or "none",
+                    "device_b": None, "port_b": None,
+                    "value_b": _few_vlans(lacks["configured"]),
+                    "detail": "VLAN%s %s of its configuration %s not on the port" % (
+                        "s" if several else "", _few_vlans(lacks["missing"]), "are" if several else "is"),
+                })
+        # A switch that was not read this time says nothing about its ports.
+        self.vlans_seen.update((check, seen) for check, seen in seen_before.items()
+                               if check[1][0][0] not in compared)
+        return compared
 
     # ------------------------------------------------------------------
     # Persistence + report
@@ -669,7 +736,7 @@ class FabricCheckAnalyzer:
 
     def summary_counts(self):
         by_check = {"mtu-mismatch": 0, "speed-mismatch": 0,
-                    "config-mtu-mismatch": 0,
+                    "config-mtu-mismatch": 0, "vlan-missing": 0,
                     "fec-mismatch": 0, "autoneg-mismatch": 0}
         for finding in self.findings:
             by_check[finding["check"]] = by_check.get(finding["check"], 0) + 1
@@ -685,11 +752,13 @@ class FabricCheckAnalyzer:
             "links_autoneg_compared": self.links_autoneg_compared,
             "ports_seen": self.ports_seen,
             "ports_config_compared": self.ports_config_compared,
+            "ports_vlan_compared": self.ports_vlan_compared,
             "mtu_mismatches": by_check["mtu-mismatch"],
             "speed_mismatches": by_check["speed-mismatch"],
             "config_mtu_mismatches": by_check["config-mtu-mismatch"],
             "fec_mismatches": by_check["fec-mismatch"],
             "autoneg_mismatches": by_check["autoneg-mismatch"],
+            "vlans_missing": by_check["vlan-missing"],
             "findings_total": len(self.findings),
         }
 
@@ -727,13 +796,14 @@ class FabricCheckAnalyzer:
             ' data-config-mtu-mismatches="%d"'
             ' data-fec-mismatches="%d"'
             ' data-autoneg-mismatches="%d"'
+            ' data-vlans-missing="%d"'
             ' data-findings-total="%d" style="display:none"></div>'
         ) % (
             status, counts["devices_expected"], counts["devices_covered"],
             counts["links_checked"], counts["mtu_mismatches"],
             counts["speed_mismatches"], counts["config_mtu_mismatches"],
             counts["fec_mismatches"], counts["autoneg_mismatches"],
-            counts["findings_total"],
+            counts["vlans_missing"], counts["findings_total"],
         )
 
         # "created" is the LLDP run's local wall clock, written 21-10-03.
@@ -838,6 +908,9 @@ class FabricCheckAnalyzer:
             check_card("card-warning", counts["config_mtu_mismatches"],
                        counts["ports_config_compared"],
                        "CONFIG &ne; RUNNING MTU", "config"),
+            check_card("card-critical", counts["vlans_missing"],
+                       counts["ports_vlan_compared"],
+                       "PORTS WITHOUT THEIR VLAN", "vlan"),
             ("card-info", "%d/%d" % (counts["devices_covered"],
                                      counts["devices_expected"]),
              "DEVICES COVERED", ""),
@@ -863,6 +936,7 @@ class FabricCheckAnalyzer:
                 "fec-mismatch": "FEC mismatch",
                 "autoneg-mismatch": "Autoneg mismatch",
                 "config-mtu-mismatch": "Config &ne; running MTU",
+                "vlan-missing": "VLAN missing on the port",
             }.get(finding["check"], html.escape(finding["check"]))
             devices_attr = " ".join(
                 sorted({str(finding["device_a"]).lower()} |
@@ -960,6 +1034,7 @@ class FabricCheckAnalyzer:
             "unverified_since": sorted(
                 [kind, ends, since] for (kind, ends), since
                 in self.unverified_since.items()),
+            "vlans_seen": sorted([*ends[0], *seen] for (_kind, ends), seen in self.vlans_seen.items()),
             "checks_retired": self.scope_changed,
             **summary_counts,
         }) + "\n")
@@ -1122,7 +1197,11 @@ __COVERAGE_BANNER__
       different speeds; usually a breakout or autoneg problem (down/absent ports report no speed and are
       not compared). <b>Config &ne; running MTU</b> (warning) &mdash; a port's running MTU differs from its
       explicit configured value; only ports with an explicit <code>link mtu</code> line are compared,
-      platform defaults are never inferred.
+      platform defaults are never inferred. <b>VLAN missing on the port</b> (critical) &mdash; the bridge
+      does not have a VLAN on a port that the configuration of the switch gives it: the link is up, and the
+      host behind it reaches nobody. Both sides are read on the switch in the same second
+      (<code>/etc/network/interfaces</code> and <code>bridge vlan show</code>), for ports whose link is up and
+      that have no 802.1X; it counts when two scans in a row see it.
       <h4>MTU distribution</h4>
       Informational view of the running MTU across every collected physical port &mdash; a healthy fabric is
       strongly clustered; small islands are worth explaining (host-facing vs fabric MTU is expected,
@@ -1176,7 +1255,7 @@ function showAllRows(){
 function cardFilter(kind, card){
   document.querySelectorAll('.summary-card').forEach(function(c){ c.classList.remove('active'); });
   if(card) card.classList.add('active');
-  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch'};
+  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch', vlan:'vlan-missing'};
   var target=checkMap[kind];
   if(!target){ return; }
   Array.prototype.slice.call(document.querySelectorAll('#fct tbody tr')).forEach(function(r){
@@ -1184,7 +1263,7 @@ function cardFilter(kind, card){
     r.style.display = (r.getAttribute('data-check')===target) ? '' : 'none';
   });
   document.getElementById('fct').scrollIntoView({behavior:'smooth', block:'start'});
-  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches'};
+  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches', vlan:'Ports without their VLAN'};
   setFilterInfo(labels[kind]);
 }
 function filterByDevice(dev){
@@ -1290,6 +1369,7 @@ def main():
     print("  MTU mismatches       : %d" % counts["mtu_mismatches"])
     print("  Speed mismatches     : %d" % counts["speed_mismatches"])
     print("  Config != running MTU: %d" % counts["config_mtu_mismatches"])
+    print("  Ports without a VLAN : %d" % counts["vlans_missing"])
     print("  Ports seen           : %d" % counts["ports_seen"])
     print("  -> %s" % output_file)
     return 0

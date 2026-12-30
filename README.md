@@ -324,7 +324,12 @@ is now in the group `www-data`, and a shell that was open before is not.
   and FEC mismatches (critical) and autoneg mismatches (warning), plus ports
   whose running MTU differs from their explicit configured `link mtu`
   (warning, NVUE ranges like `swp1-48` are expanded; platform defaults are
-  never inferred). Drivers that do not disclose their active FEC
+  never inferred). A port on which the bridge lacks a VLAN that the
+  configuration gives it is critical: the link is up, and the host behind it
+  reaches nobody. Both sides come from the switch in the same second,
+  `/etc/network/interfaces` and `bridge vlan show`, for bridge ports, bonds and
+  VXLAN interfaces that are up and have no 802.1X; it counts when a second scan
+  sees it. Drivers that do not disclose their active FEC
   ("Not-reported") are skipped instead of fabricating mismatches. A check
   that compared no link shows N/A on its card instead of a clean zero. An
   informational fabric-wide MTU distribution table makes outliers obvious.
@@ -997,7 +1002,7 @@ publish; use the index when that state is expected.
 | `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held |
 | `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
-| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port |
+| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, and ports without a VLAN of their configuration |
 | `/transceiver/export_json`, `/transceiver/export_csv` | JSON / CSV | Atomic transceiver-scan artifact | Firmware/vendor/part/serial inventory, one row per port (module totals in `counts`) |
 | `/predictive/export_json` | JSON only | Atomic predictive-analysis artifact | Actionable predictive-health rows (severity, risk score, horizon, device, port or sensor, family, top risk signals, recommended action) with totals in `counts` |
 | `/ai/export_json` | JSON only | Verbatim current `analysis.json` | Latest autonomous/manual persisted report; `analysis` is Markdown and must be checked for a non-empty value |
@@ -1740,7 +1745,8 @@ it adds up, and every line leads to its page:
 - Route anomalies that are not over: a VRF without its BGP routes, or one that
   disappeared, until they are back; a route table that lost a fifth of its routes
   or more in one scan, until it has them again, for a day at most
-- Fabric check: MTU and speed mismatches, configured against running MTU
+- Fabric check: MTU and speed mismatches, configured against running MTU, and
+  ports without a VLAN of their configuration
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
@@ -3251,6 +3257,8 @@ What reports and messages say differently on a network that has not changed:
 - **Routes**: a VRF that lost its BGP routes stops being an open issue when they are
   back, not a day later. The summary names such VRFs, ends of a link with different
   MTUs and critical EVPN Multihoming segments; it counted none of them.
+- **Fabric check**: a port on which the bridge lacks a VLAN of its configuration is
+  critical once two scans in a row see it.
 - **BGP**: another neighbor that is lost while the switch is already critical sends a
   message of its own. An established session that brings no prefixes any more is a
   warning, with the number it brought before.
@@ -4085,7 +4093,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
-- **fabric check**: the two ends of a link with different MTU, speed or FEC
+- **fabric check**: the two ends of a link with different MTU, speed or FEC, and a port without a VLAN of its configuration
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`) that is not running
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings

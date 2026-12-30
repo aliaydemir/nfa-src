@@ -1931,7 +1931,8 @@ def _open_problem_lines(limit=15):
     for domain, field, words in (
             ('evpn-mh', 'status', lambda row: "EVPN Multihoming %s %s: %s" % (
                 '/'.join(filter(None, (row['device_a'], row['device_b']))), row['bond_a'] or row['bond_b'], row['reason'])),
-            ('fabric-check', 'severity', lambda row: "Fabric Check %s: %s %s has %s, %s" % (
+            ('fabric-check', 'severity', lambda row: "Fabric Check: %s %s, link up: %s" % (
+                row['device_a'], row['port_a'], row['detail']) if row['check'] == 'vlan-missing' else "Fabric Check %s: %s %s has %s, %s" % (
                 row['check'], row['device_a'], row['port_a'], row['value_a'],
                 f"{row['device_b']} {row['port_b']} has {row['value_b']}" if row['device_b']
                 else f"its configuration says {row['value_b']}")),
@@ -2379,7 +2380,8 @@ def build_fabric_summary():
                     ('fec_mismatches', 'links_fec_compared', 'FEC'),
                     ('autoneg_mismatches', 'links_autoneg_compared', 'autoneg'),
                     ('config_mtu_mismatches', 'ports_config_compared',
-                     'config-vs-running MTU')):
+                     'config-vs-running MTU'),
+                    ('vlans_missing', 'ports_vlan_compared', 'ports without a VLAN of their configuration')):
                 count = fabric_check.get(key) or 0
                 if count:
                     mismatch_bits.append("%s %s" % (count, label))

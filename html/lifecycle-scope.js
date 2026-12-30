@@ -582,15 +582,13 @@
     function updateRoutes() {
         var rows = scopedRows('#rtt > tbody > tr');
         var current = rows.filter(function (row) { return row.dataset.status === 'current'; });
-        var since = Date.now() / 1000 - 86400;
         cardMetrics({
             'routes (fabric-wide)': sum(rows, 3).toLocaleString('en-US'),
             'vrfs on switches, with mgmt': new Set(rows.map(function (row) { return textAt(row, 1); })
                 .filter(function (name) { return name && name !== '-'; })).size,
             'devices reporting': uniqueDevices(current) + '/' + uniqueDevices(rows),
-            'route anomalies (24h)': scopedRows('#evt > tbody > tr').filter(function (row) {
-                return Number(row.cells[0]?.getAttribute('data-sort')) >= since;
-            }).length,
+            // Those of the last day and the losses that are not over, as the report counts them
+            'route anomalies (24h)': scopedRows('#evt > tbody > tr').filter(function (row) { return row.dataset.counted; }).length,
             'bgp routes': sum(rows, 5).toLocaleString('en-US')
         });
     }

@@ -220,6 +220,17 @@ test('Routes counts what the switches of the scope have', async () => {
     assert.equal(two.exported('evt'), 0);
 });
 
+test('Routes counts a loss that is not over also after a day', async () => {
+    // Two days ago, says the time of the event; the report counted it, the scope did not and was green
+    const kept = pages.routes;
+    assert.equal((kept.match(/ data-counted='1'/g) || []).length, 2);
+    pages.routes = kept.replace(/(data-counted='1'><td data-sort=')\d+/g, `$1${Math.floor(Date.now() / 1000) - 2 * 86400}`);
+    assert.equal((await report('routes', { name: 'leaf1' }, ['Leaf1', 'Leaf2'])).cards['ROUTE ANOMALIES (24H)'], '2');
+    pages.routes = kept.replaceAll(" data-counted='1'", '');
+    assert.equal((await report('routes', { name: 'leaf1' }, ['Leaf1', 'Leaf2'])).cards['ROUTE ANOMALIES (24H)'], '0');
+    pages.routes = kept;
+});
+
 test('BGP shows the VNIs that reach no other switch for the switches in the scope', async () => {
     const all = ['Leaf1', 'Leaf2', 'Leaf3', 'Leaf4'];
     const list = async scope => {

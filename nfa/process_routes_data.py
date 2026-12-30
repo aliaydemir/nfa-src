@@ -843,6 +843,7 @@ class RoutesAnalyzer:
                 "snapshots yet.</td></tr>")
 
         event_html = []
+        counted = {id(event) for event in self._counted_events()}
         for event in sorted(self.events,
                             key=lambda item: int(item.get("ts") or 0),
                             reverse=True):
@@ -852,12 +853,13 @@ class RoutesAnalyzer:
             if event.get("prev_bgp") and event.get("current_bgp") == 0:
                 label = "BGP routes lost (%s → 0)" % event["prev_bgp"]
             event_html.append(
-                "<tr data-devices='%s'>"
+                "<tr data-devices='%s'%s>"
                 "<td data-sort='%d'>%s</td><td>%s</td>"
                 "<td class='mono'>%s</td><td>%s</td>"
                 "<td data-sort='%d'>%s</td><td data-sort='%d'>%s</td></tr>" % (
                     html.escape(str(event.get("host") or "").lower(),
                                 quote=True),
+                    " data-counted='1'" if id(event) in counted else "",
                     int(event.get("ts") or 0),
                     local_time(int(event["ts"])) if event.get("ts") else "",
                     html.escape(str(event.get("host") or "")),
@@ -1334,13 +1336,12 @@ function cardFilter(kind, card){
     document.getElementById('rtt').scrollIntoView({behavior:'smooth', block:'start'});
     setFilterInfo('Devices without a current snapshot');
   } else if(kind==='anomaly'){
-    // The card counts the events of the last 24 hours. Showing only the rows
-    // that are critical in this run blanked the table one sample later, so
-    // the tables those events are about are shown as well.
-    var hit = {}, since = Date.now() / 1000 - 86400;
+    // The card counts the events of the last 24 hours and the losses that are
+    // not over. Showing only the rows that are critical in this run blanked the
+    // table one sample later, so the tables those events are about are shown as well.
+    var hit = {};
     Array.prototype.slice.call(document.querySelectorAll('#evt tbody tr')).forEach(function(r){
-      if(r.querySelector('.empty') || r.cells.length < 3) return;
-      if(Number(r.cells[0].getAttribute('data-sort')) < since) return;
+      if(!r.hasAttribute('data-counted')) return;
       hit[(r.cells[1].textContent.trim() + '|' + r.cells[2].textContent.trim()).toLowerCase()] = true;
     });
     Array.prototype.slice.call(document.querySelectorAll('#rtt tbody tr')).forEach(function(r){

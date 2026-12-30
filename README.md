@@ -3961,7 +3961,9 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
-- **network**: bgp neighbors, MLAG pairs, excessive link flaps, optical health, and BER
+- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, excessive link flaps, optical health, and BER
+- **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
+- **fabric check**: the two ends of a link with different MTU, speed or FEC
 - **system**: normalized 5-minute CPU load per core, disk usage, and a clock that is not synchronized
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings
@@ -3971,7 +3973,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)
-- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; and when an MLAG pair breaks, gets a warning or is healthy again. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary.
+- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, log, BGP, asset, link-flap, LLDP and duplicate counts; when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary.
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **immediate mode, optical**: a link-down, unplugged or unreadable port does not hide a degrading one on the same switch. A warning that appears next to such a port is sent at once as `Optical Warning` (`a warning condition; a monitored optical link is also down`, `...; an expected optical module is also unplugged` or `...; current diagnostics are also incomplete or unknown`). When it clears, `Optical Warning Cleared` (after a critical: `Optical Critical Cleared`) reports that the other condition is still there. This recovery is sent only when every port that was degraded is healthy again and no other port failed; if the degraded port itself went down, stopped answering or was pulled, the normal warning for that condition is sent instead. A port that keeps going down, unreadable or unplugged next to a lasting warning raises this `Optical Warning` again when it reappears, at most once per minimum repeat interval. A critical condition still outranks everything.
 - **immediate mode, BER**: idle ports do not grade a switch, so an unused port does not keep it in `BER Warning`. While idle ports are left ungraded, the recovery reads `no warning or critical condition; N idle ports are not graded` instead of `healthy`.

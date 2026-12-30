@@ -2890,6 +2890,8 @@ class NFAAlerts:
             self.had_error = True
         if not self.check_mlag_alerts():
             self.had_error = True
+        if not self.check_evpn_mh_alerts():
+            self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
         manifest_skipped = (
             set(run_manifest.get("skipped", []))
@@ -2899,12 +2901,6 @@ class NFAAlerts:
             print("Duplicate detection skipped by configuration; no duplicate alerts.")
         elif not self.check_duplicate_alerts():
             self.had_error = True
-        # The local analyzers are optional: pre-upgrade manifests (and scoped
-        # runs) simply do not list them, which is not an error.
-        manifest_analyses = (
-            {str(item) for item in run_manifest.get("analyses", []) or []}
-            if isinstance(run_manifest, dict) else set()
-        )
         for domain, checker in (
             ("config-drift", self.check_config_drift_alerts),
             ("routes", self.check_routes_alerts),
@@ -2914,7 +2910,7 @@ class NFAAlerts:
                 print(f"{domain} analysis skipped by configuration; "
                       f"no {domain} alerts.")
                 continue
-            if domain not in manifest_analyses:
+            if not self._domain_ran(domain):
                 continue
             if not checker():
                 self.had_error = True
@@ -2957,6 +2953,8 @@ class NFAAlerts:
         duplicate_stats = (
             None if duplicate_skipped else self.get_duplicate_stats()
         )
+        route_stats, link_stats = (self._load_domain_summary(f"{domain}-summary.json") if self._domain_ran(domain) else {"skipped": True}
+                                   for domain in ("routes", "fabric-check"))
 
         required_sources = {
             "assets.ini": asset_stats,
@@ -2966,6 +2964,8 @@ class NFAAlerts:
             "ber-analysis.html": ber_stats,
             "link-flap-analysis.html": flap_stats,
             "lldp_results.ini": lldp_stats,
+            "routes-summary.json": route_stats,
+            "fabric-check-summary.json": link_stats,
         }
         if not optical_skipped:
             required_sources["optical-analysis.html"] = optical_stats
@@ -3022,7 +3022,14 @@ class NFAAlerts:
                                        (warning_issues, "warning", "with a warning")):
             pairs = [pair for pair in mlag_open if pair["severity"] == severity]
             if pairs:
-                issues.append(f"MLAG: {len(pairs)} pair{'s'[:len(pairs) > 1]} {what} ({self._mlag_text(pairs)})")
+                issues.append(f"MLAG: {len(pairs)} pair{'s'[:len(pairs) > 1]} {what} ({self._pairs_text(pairs)})")
+        segments, segment_state, _closed, _told = self._open_segments()
+        self.record_state_without_delivery("_fabric", "evpn_mh", segment_state)
+        if segments:
+            critical_issues.append(f"EVPN Multihoming: {len(segments)} critical segment{'s'[:len(segments) > 1]} ({self._pairs_text(segments)})")
+        for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
+            if text:
+                critical_issues.append(f"{name}: {text}")
         if bgp_stats.get('stale', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['stale']} device collections stale")
         if bgp_stats.get('unknown', 0) > 0:
@@ -3194,6 +3201,11 @@ class NFAAlerts:
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
+        # Which VRFs, segments and links, not only how many
+        for name, opened in (("segments", segment_state if segments else ""), ("routes", route_stats.get("open_losses")),
+                             ("links", self._open_links(link_stats))):
+            if opened:
+                summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         if unreachable_names:
             # A recovered host and a newly unreachable host can cancel
             # numerically. Track all names, including those beyond the preview.
@@ -3464,8 +3476,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         )
 
     @staticmethod
-    def _mlag_text(pairs):
-        text = "; ".join(f"{' / '.join(pair['switches'])}: {pair['cause']}" for pair in pairs[:3])
+    def _pairs_text(pairs):
+        """The MLAG pairs or EVPN Multihoming segments with a finding: their switches, the bond of a segment and why."""
+        text = "; ".join(f"{' / '.join(pair['switches'])}{' ' + pair['bond'] if pair.get('bond') else ''}: {pair['cause']}"
+                         for pair in pairs[:3])
         return text + (f" (+{len(pairs) - 3} more)" if len(pairs) > 3 else "")
 
     def _open_mlag_pairs(self):
@@ -3511,31 +3525,68 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         told = before + ":" + ",".join(f"{name}={reported[name]}" for name in sorted(reported))
         return [open_pairs[name] for name in names], state, closed, told
 
-    def check_mlag_alerts(self):
-        """Send one fabric-wide stateful alert for the MLAG pairs."""
+    def _open_segments(self):
+        """(segments, state, closed, told) of the critical EVPN Multihoming segments, as for the MLAG pairs.
+
+        The state names each with its switches: "CRITICAL:03:44:..:01=leaf-01/leaf-02".
+        A segment stays open until all of its switches are read without the finding.
+        """
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "evpn-mh" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        stats = self._load_domain_summary("evpn-mh-summary.json") or {}
+        read = set(stats.get("es_read") or [])
+        unread = set(self.get_inventory_devices()) - read
+        found = {segment["esi"]: segment for segment in stats.get("es_open") or []}
+        reported = dict(item.split("=") for item in self.get_alert_state("_fabric", "evpn_mh").partition(":")[2].split(",") if "=" in item)
+        for esi, names in reported.items():
+            switches = set(names.split("/"))
+            if esi in found:
+                # One switch alone, its peer was not read: still the segment reported
+                found[esi] = {**found[esi], "switches": sorted(switches.union(found[esi]["switches"]))}
+                reported[esi] = "/".join(found[esi]["switches"])
+            elif esi in (stats.get("es_unread") or []) or switches & unread:
+                found[esi] = {"switches": sorted(switches), "bond": esi, "cause": "not read completely in this scan", "unread": True}
+        listed = {esi: "/".join(segment["switches"]) for esi, segment in found.items()}
+        state, told = ("CRITICAL:" + ",".join(f"{esi}={names[esi]}" for esi in sorted(names)) if names else "OK"
+                       for names in (listed, reported))
+        closed = any(esi not in found and set(names.split("/")) & read for esi, names in reported.items())
+        return [found[esi] for esi in sorted(found, key=lambda esi: (esi in reported, esi))], state, closed, told
+
+    def _tell_pairs(self, key, opened, titles, page):
+        """Send one fabric-wide stateful alert for the pairs or segments with a finding."""
         if not self.config.get('alert_types', {}).get('network_alerts', True):
             return True
-        pairs, state, closed, told = self._open_mlag_pairs()
+        pairs, state, closed, told = opened
         severity = state.partition(":")[0]
         # Whole in between, which could not be told yet: broken again is news
-        again = (self._alert_marker_file("_fabric", "mlag", "rearmed").is_file()
+        again = (self._alert_marker_file("_fabric", key, "rearmed").is_file()
                  and any(not pair.get("unread") for pair in pairs))
         if state == told and not again:
-            return self.set_alert_state("_fabric", "mlag", state)
+            return self.set_alert_state("_fabric", key, state)
         if not pairs and not (closed and self.config.get('frequency', {}).get('send_recovery', True)):
             # Its switches left the inventory, or no recovery is wanted
-            return self.record_state_without_delivery("_fabric", "mlag", state)
-        if not self.should_send_alert("_fabric", "mlag", state):
+            return self.record_state_without_delivery("_fabric", key, state)
+        if not self.should_send_alert("_fabric", key, state):
             return True
-        title, message = {
-            "CRITICAL": ("MLAG Pair Broken", self._mlag_text(pairs)),
-            "WARNING": ("MLAG Pair Warning", self._mlag_text(pairs)),
-            "OK": ("MLAG Pairs Recovered", "No MLAG pair has a finding any more"),
-        }[severity]
+        title, message = titles[severity]
         return self.send_stateful_notification(
-            title, message + ". See the MLAG page.",
-            "RECOVERED" if severity == "OK" else severity, "_fabric", "mlag", state,
+            title, (message or self._pairs_text(pairs)) + f". See the {page} page.",
+            "RECOVERED" if severity == "OK" else severity, "_fabric", key, state,
         )
+
+    def check_mlag_alerts(self):
+        return self._tell_pairs("mlag", self._open_mlag_pairs(), {
+            "CRITICAL": ("MLAG Pair Broken", ""),
+            "WARNING": ("MLAG Pair Warning", ""),
+            "OK": ("MLAG Pairs Recovered", "No MLAG pair has a finding any more"),
+        }, "MLAG")
+
+    def check_evpn_mh_alerts(self):
+        return self._tell_pairs("evpn_mh", self._open_segments(), {
+            "CRITICAL": ("EVPN Multihoming Segment Critical", ""),
+            "OK": ("EVPN Multihoming Segments Recovered", "No segment is critical any more"),
+        }, "EVPN-MH")
 
     def check_duplicate_alerts(self):
         """Send one fabric-wide stateful alert for authoritative IP conflicts."""
@@ -3604,6 +3655,13 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             title, message, notification_severity, "_fabric",
             "duplicate_ip", state,
         )
+
+    def _domain_ran(self, domain):
+        """The local analyzers are optional: pre-upgrade manifests (and scoped
+        runs) simply do not list them, which is not an error."""
+        run_manifest = getattr(self, "run_manifest", None)
+        return (isinstance(run_manifest, dict) and domain in map(str, run_manifest.get("analyses", []) or [])
+                and domain not in run_manifest.get("skipped", []))
 
     def _load_domain_summary(self, filename):
         """Load one summary/<domain>-summary.json; None when absent/invalid."""
@@ -3813,6 +3871,21 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "Device Configuration Changed", message, "WARNING", "_fabric",
             "config_drift", state,
         )
+
+    @staticmethod
+    def _open_links(stats):
+        """The critical checks of Fabric Check that are open, those that await a reading as well."""
+        return [check for check in sorted(stats.get("open_checks") or [])
+                if check[0] in ("mtu-mismatch", "speed-mismatch", "fec-mismatch")]
+
+    def _open_links_text(self, stats):
+        """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
+        parts = []
+        for kind, name in (("mtu-mismatch", "MTU"), ("speed-mismatch", "speed"), ("fec-mismatch", "FEC")):
+            links = [" ↔ ".join(f"{host}/{port}" for host, port in ends) for found, ends in self._open_links(stats) if found == kind]
+            if links:
+                parts.append(f"{len(links)} {name} mismatch{'es' if len(links) > 1 else ''} ({self._names_text(links)})")
+        return "; ".join(parts)
 
     def check_fabric_check_alerts(self):
         """Fabric-wide stateful alert for link consistency mismatches."""

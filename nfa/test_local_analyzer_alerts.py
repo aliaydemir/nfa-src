@@ -271,7 +271,7 @@ class ImmediateAlertGatingTests(unittest.TestCase):
                 ("fabric-check", "check_fabric_check_alerts")):
             self.assertIn(f'("{domain}", self.{method}),', source)
         # Absent from a (pre-upgrade / scoped) manifest is not an error.
-        self.assertIn("if domain not in manifest_analyses:", source)
+        self.assertIn("if not self._domain_ran(domain):", source)
         self.assertIn("if domain in manifest_skipped:", source)
 
 

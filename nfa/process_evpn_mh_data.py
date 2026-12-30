@@ -593,7 +593,13 @@ def correlate_snapshots(
         incomplete = [f"{item['hostname']} {reason}" for item in attachments
                       for reason in item["incomplete"]]
 
-        if inconsistent or dual_df_conflict or no_df_conflict:
+        faults = [text for found, text in (
+            (inconsistent, "BGP reports inconsistent VNI state"),
+            (dual_df_conflict, "both active remote PEs are DF" if len(attachments) == 2
+             else f"{df_count} active PEs are DF"),
+            (no_df_conflict, "no active PE is DF"),
+        ) if found]
+        if faults:
             status = "critical"
         elif bypass_active:
             status = "bypass"
@@ -612,15 +618,7 @@ def correlate_snapshots(
         reasons = warnings + incomplete
         if esi in conflicts:
             reasons.append("conflicting ESI records on " + ", ".join(sorted(set(conflicts[esi]))))
-        if inconsistent:
-            reasons.append("BGP reports inconsistent VNI state")
-        if dual_df_conflict:
-            reasons.append(
-                "both active remote PEs are DF" if len(attachments) == 2
-                else f"{df_count} active PEs are DF"
-            )
-        if no_df_conflict:
-            reasons.append("no active PE is DF")
+        reasons += faults
         if bypass_active:
             reasons.append("LACP bypass active")
         if not all_oper:
@@ -654,6 +652,7 @@ def correlate_snapshots(
             "esi": esi,
             "attachments": attachments,
             "status": status,
+            "faults": faults,
             "reason": "; ".join(reasons),
             "orphan": orphan,
             "inconsistent": inconsistent,
@@ -1381,8 +1380,14 @@ def process_evpn_mh_data_files(
         "mlag_pairs": mlag_counts["pairs"],
         "mlag_critical": mlag_counts["critical"],
         "mlag_warning": mlag_counts["warning"],
-        # For the alerts: only a switch that was read can close its pair, and
-        # one alone cannot say that all is well while its peer was not read
+        # For the alerts: a segment is well when all of its switches were read
+        "es_open": [{"esi": row["esi"], "bond": row["attachments"][0]["bond"], "cause": "; ".join(row["faults"]),
+                     "switches": sorted(item["hostname"] for item in row["attachments"])}
+                    for row in rows if row["faults"]],
+        "es_unread": [row["esi"] for row in rows if row["status"] == "partial_data"],
+        "es_read": sorted(read_hosts),
+        # Only a switch that was read can close its pair, and one alone
+        # cannot say that all is well while its peer was not read
         "mlag_open": mlag_analysis.open_pairs(mlag_rows),
         "mlag_read": sorted(
             {hostname for hostname, snapshot in snapshots.items()
@@ -1398,7 +1403,7 @@ def process_evpn_mh_data_files(
         export_counts = {
             key: value for key, value in summary_payload.items()
             if key not in ("domain", "generated_at", "collection_status",
-                           "mlag_open", "mlag_read")
+                           "es_open", "es_unread", "es_read", "mlag_open", "mlag_read")
         }
         export_artifacts.write_export(
             result_dir,

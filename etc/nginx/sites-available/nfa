@@ -374,6 +374,8 @@ server {
         
         # Edit topology_config.yaml endpoint with fcgiwrap
         location = /edit-config {
+            # Match setup_safety.py's request limit for a file of 2 MiB.
+            client_max_body_size 8m;
             # Execute edit script via fcgiwrap
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/edit-config.sh;
@@ -389,6 +391,8 @@ server {
         
         # Edit devices.yaml endpoint with fcgiwrap
         location = /edit-devices {
+            # Match setup_safety.py's request limit for a file of 2 MiB.
+            client_max_body_size 8m;
             # Execute edit script via fcgiwrap
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/edit-devices.sh;

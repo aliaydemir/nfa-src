@@ -153,6 +153,30 @@ class SetupSafetyWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(SAFETY.SetupSafetyError, "devices.yaml has 192.0.2.2 beside 'devices:'"):
             SAFETY.validate_devices(good + "192.0.2.2: leaf-02 @leaf\n", parser)
 
+    def test_a_line_that_means_something_else_is_refused(self):
+        """200 lines "leaf-001: 10.0.0.2" were saved: NFA connected to "leaf-001" and called it 10.0.0.2."""
+        parser = str(ROOT / "nfa" / "parse_devices.py")
+        for line, problem in (("leaf-01: 192.0.2.1", "Write the address first: '192.0.2.1: leaf-01'"), ("leaf-01: 192.0.2.1 @leaf", "'192.0.2.1: leaf-01'"),
+                              ('leaf-01: "192.0.2.1\\t@leaf"', "'192.0.2.1: leaf-01'"),
+                              ("leaf-01: {hostname: '2001:db8::1'}", "'2001:db8::1: leaf-01'"),
+                              ("192.0.2.1: {hostname: leaf-01, user: admin}", "192.0.2.1: NFA does not read 'user'. Write 'username'"),
+                              ("192.0.2.1: {hostname: leaf-01, roles: leaf}", "does not read 'roles'. Write 'role'"),
+                              ("192.0.2.1: {Hostname: leaf-01}", "does not read 'Hostname'. Write 'hostname'"),
+                              ("192.0.2.1: {name: leaf-01}", "does not read 'name'. Write 'hostname'"),
+                              ("192.0.2.1: {hostname: leaf-01, Username: admin}", "does not read 'Username'. Write 'username'"),
+                              ("192.0.2.1: {hostname: 0012}", "192.0.2.1: write its hostname in quotation marks, YAML reads it as 10"),
+                              ("192.0.2.1: {hostname: yes}", "YAML reads it as True")):
+            with self.subTest(line), self.assertRaisesRegex(SAFETY.SetupSafetyError, problem):
+                SAFETY.validate_devices(f"devices:\n  192.0.2.9: leaf-09\n  {line}\n", parser)
+        for key in ("user", "Username", "login"):
+            with self.subTest(key), self.assertRaisesRegex(SAFETY.SetupSafetyError, f"devices.yaml, defaults: NFA does not read '{key}'. Write 'username'"):
+                SAFETY.validate_devices(f"defaults:\n  {key}: admin\ndevices:\n  192.0.2.9: leaf-09\n", parser)
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, "one line for each switch with a blank behind the colon"):
+            SAFETY.validate_devices("devices:\n  - 192.0.2.1: leaf-01\n", parser)
+        # A switch that is reached by its name, one that has no other name than its address, and further keys
+        SAFETY.validate_devices("defaults: {username: admin, login: x, Role: y}\ndevices:\n  sw1.example.com: leaf-01\n  192.0.2.2: 192.0.2.2\n"
+                                "  192.0.2.3: {hostname: leaf-03, username: admin, user: Ali, notes: rack 5}\n", parser)
+
     def test_a_plan_with_an_error_of_its_own_does_not_hold_up_the_inventory(self):
         # Every save of devices.yaml was refused for as long as topology.dot
         # was empty, had a brace too few or named a cable twice.

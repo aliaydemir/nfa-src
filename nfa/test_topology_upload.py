@@ -126,6 +126,9 @@ class TopologyRequestPolicyTests(unittest.TestCase):
         size = re.search(r"client_max_body_size\s+(\d+)m;", block)
         self.assertIsNotNone(size, "Large requests must not inherit nginx's 1 MiB default")
         self.assertEqual(int(size.group(1)) * 1024 * 1024, helper.MAX_TOPOLOGY_REQUEST_BYTES)
+        for name in ("devices", "config"):
+            block = re.search(r"location\s*=\s*/edit-" + name + r"\s*\{([^}]+)\}", site).group(1)
+            self.assertIn(f"client_max_body_size {helper.MAX_CONFIG_BYTES * 4 // 1024 ** 2}m;", block)
         # JSON can escape a one-byte control character into six ASCII bytes.
         self.assertGreater(helper.MAX_TOPOLOGY_REQUEST_BYTES, helper.MAX_TOPOLOGY_BYTES * 6)
 

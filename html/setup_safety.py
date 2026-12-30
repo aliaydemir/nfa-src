@@ -13,6 +13,7 @@ import base64
 import errno
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -256,11 +257,47 @@ def _yaml_load_mapping(content: str, label: str):
     return value
 
 
+def _is_ip(value) -> bool:
+    try:
+        ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return False
+    return True
+
+
+# What people write for the three keys that NFA reads of a device.
+_DEVICE_KEYS = {"user": "username", "user_name": "username", "login": "username", "roles": "role", "name": "hostname"}
+
+
+def _refuse_unread_devices(devices: dict, defaults) -> None:
+    """Lines that are valid, and mean something else than the person who wrote them thinks.
+
+    Only for a file that is being saved: an installation that runs with one goes on running.
+    """
+    for address, device in devices.items():
+        name = device.get("hostname") if isinstance(device, dict) else device
+        if isinstance(name, (bool, int, float)):
+            raise SetupSafetyError(f"devices.yaml, {address}: write its hostname in quotation marks, "
+                                   f"YAML reads it as {name!r}.")
+        name = re.split(r"\s+@", str(name or ""))[0].strip()
+        if _is_ip(name) and not _is_ip(address):
+            raise SetupSafetyError(f"devices.yaml has '{address}: {name}' the wrong way round. "
+                                   f"Write the address first: '{name}: {address}'.")
+    for place, keys, read in [("defaults", defaults, ("username",))] + [
+            (address, device, ("username", "role", "hostname")) for address, device in devices.items()]:
+        for wrong in keys if isinstance(keys, dict) else ():
+            right = _DEVICE_KEYS.get(str(wrong).casefold(), str(wrong).casefold())
+            if right in read and right not in keys:
+                raise SetupSafetyError(f"devices.yaml, {place}: NFA does not read '{wrong}'. Write '{right}'.")
+
+
 def validate_devices(content: str, parser_path: str, *, topology: Optional[str] = None) -> None:
     """Validate syntax and then use the collector's canonical inventory parser."""
     data = _yaml_load_mapping(content, "devices.yaml")
     if "devices" not in data or not isinstance(data.get("devices"), dict) or not data["devices"]:
-        raise SetupSafetyError("devices.yaml must contain a non-empty 'devices' mapping")
+        raise SetupSafetyError("devices.yaml must contain a non-empty 'devices' mapping, one line for each "
+                               "switch with a blank behind the colon: '  192.0.2.1: leaf-01 @leaf'")
+    _refuse_unread_devices(data["devices"], data.get("defaults"))
     defaults = data.get("defaults", {})
     if defaults is not None and not isinstance(defaults, dict):
         raise SetupSafetyError("devices.yaml 'defaults' must be a mapping")

@@ -164,6 +164,21 @@ test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy 
     }
 });
 
+test('a serial that begins like a formula comes back from the file as it was', () => {
+    const rows = ['=MT(1)', '@X', '-5a+1', "'quoted", '-12'].map((serial, at) => ({ hostname: `leaf${at}`, mac: '', ip: `192.0.2.${at + 1}`, serial, role: 'leaf', dhcp: false }));
+    const file = { navigator: { language: 'en-US' }, Blob: class { constructor(parts) { this.text = parts.join(''); } } };
+    vm.runInNewContext(csvFile, { window: file });
+    const h = harness(rows);
+    let csv;
+    h.context.nfaCSV = text => (csv = file.nfaCSV(text).text);
+    h.context.URL.createObjectURL = () => '';
+    h.context.downloadBindingsCSV();
+    assert.match(csv, /,'=MT\(1\),/);
+    const target = harness();
+    target.import(csv.replace(/^\ufeff/, ''));
+    assert.deepEqual(target.state().map(row => row.serial), rows.map(row => row.serial));
+});
+
 test('import preserves unrelated fields and disables DHCP on IPv4-to-IPv6 change', () => {
     const h = harness([{ hostname: 'leaf', ip: '192.0.2.1', mac: 'aa:bb:cc:dd:ee:01', dhcp: true, username: 'custom', password: 'example', role: 'leaf', notes: 'keep' }]);
     h.import('leaf 2001:0db8::1');

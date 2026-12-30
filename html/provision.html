@@ -2949,12 +2949,15 @@ async function rebuildDevicesYaml() {
     }, 'Rebuild');
 }
 
+function csvField(value) {
+    return /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+}
+
 function downloadBindingsCSV() {
     if (allBindings.length === 0) {
         showToast('No bindings to download', 'error');
         return;
     }
-    const csvField = value => /[",]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
     const lines = allBindings
         .filter(b => b.hostname)
         .sort((a, b) => NFAIP.compare(a.ip || '', b.ip || ''))
@@ -3044,6 +3047,9 @@ function parseBulkText(text) {
             parts = trimmedLine.split(/\s+/).filter(Boolean);
         }
         if (parts.length < 1) return;
+
+        // The apostrophe that csv-file.js puts before a name such as "=A1"
+        parts = parts.map(part => part.replace(/^'(?=[=+@-])/, ''));
 
         // Fixed column order: Hostname  MAC  IP  Serial  Role  [DHCP]  [Disabled]
         // Use "-" for empty fields. Short lines OK (missing = empty).
@@ -4546,7 +4552,7 @@ function downloadDiscoveredCSV() {
             d.ip || '-',
             d.serial || '-',
             d.role || '-'
-        ].join(','));
+        ].map(csvField).join(','));
     const header = 'Hostname,MAC,IP,Serial,Role';
     const content = header + '\n' + lines.join('\n') + '\n';
     const blob = nfaCSV(content);

@@ -39,6 +39,22 @@ test('a language with a decimal comma gets semicolons and its own numbers', () =
     }
 });
 
+test('a name that begins like a formula stays a text', () => {
+    for (const language of ['en-US', 'tr-TR']) {
+        const end = language === 'en-US' ? ',' : ';';
+        for (const cell of ['=HYPERLINK("http://x")', '@SUM(1)', "-1+cmd|' /C calc'!A0", '+1/HYPERLINK("http://x")', '-2.20 (L4)+A1', '-1 (A1)', '+1-WEBSERVICE(L4)', '+0/HYPERLINK(L7)', '-1-INDIRECT(L2)', '+cmd|x!A1', '-A1', ' =1+1', '\t=1', '- ar.rep = 0', '+1*2']) {
+            const quoted = `"${cell.replace(/"/g, '""')}"`;
+            assert.equal(file(language, `a,${quoted},b\n`), `a${end}"'${quoted.slice(1)}${end}b\n`, cell);
+            if (!/[",]/.test(cell)) assert.equal(file(language, `a,${cell}`), `a${end}'${cell}`, cell);
+        }
+        // What the pages write themselves
+        for (const cell of ['-', '--', '"-"', '-5', '+3', '-40 °C', '-5 dBm', '+1/\u22121 lines', '"+3/\u22121 lines \u2014 + nv set (""x""), y"', '-2.20 (L4)', '-40.00 (L16)',
+            '"-7 dBm"', '-1e-15', "'=1", 'a=b', 'swp1-2', ''])
+            assert.equal(file(language, `a,${cell},b`), `a${end}${cell}${end}b`, cell);
+        assert.equal(file(language, 'x,-5.25,-3.1 dBm'), language === 'en-US' ? 'x,-5.25,-3.1 dBm' : 'x;-5,25;-3.1 dBm');
+    }
+});
+
 test('every page that makes such a file loads the script', () => {
     const pages = [...fs.readdirSync(new URL('../html', import.meta.url)).map((name) => `html/${name}`),
         ...['v2.html', 'v3.html'].map((name) => `html/topology/${name}`),

@@ -7,6 +7,9 @@
  * 1,1 gets semicolons and decimal commas. The mark at the start tells Excel
  * that the text is UTF-8.
  *
+ * A name that a switch or a server chose can begin like a formula. It gets the
+ * apostrophe with which Excel keeps a text a text; a number with a sign does not.
+ *
  * nfaCSV(text) makes the file from CSV text with commas. The addresses under
  * /monitor-results/export/ are for programs and always have commas.
  */
@@ -22,14 +25,21 @@
         return text === value && /;/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
     }
 
-    function withDecimalComma(csv) {
+    function noFormula(text) {
+        // Harmless: "-40 °C", "-2.20 (L4)", "+3/−1 lines — + interface swp1", dashes
+        return /^"?\s*([=@]|[+-](?!\d[\d\s.,%°A-Za-z\/\u2212-]*"?$|[\d.]+ \(L\d+\)"?$|\d+\/\u2212\d+ lines|-*"?$)[^"])/.test(text)
+            ? text.replace(/^"?/, "$&'") : text;
+    }
+
+    function cells(csv, separator, change) {
         return csv.replace(/("(?:[^"]|"")*"(?=[,\r\n]|$)|[^,\r\n]*)(,?)/g, function (_, text, comma) {
-            return field(text) + (comma && ';');
+            return change(noFormula(text)) + (comma && separator);
         });
     }
 
     root.nfaCSV = function (csv) {
         var comma = (1.1).toLocaleString(root.navigator.language).indexOf(',') > 0;
-        return new root.Blob(['\ufeff', comma ? withDecimalComma(csv) : csv], { type: 'text/csv;charset=utf-8' });
+        csv = comma ? cells(csv, ';', field) : cells(csv, ',', String);
+        return new root.Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
     };
 })(window);

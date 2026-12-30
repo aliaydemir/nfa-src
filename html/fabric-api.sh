@@ -162,6 +162,11 @@ def _v_reserved_vrf(_val):
     # VRFs that Cumulus Linux owns; the role treats both as built in
     return str(_val) in ("mgmt", "default")
 
+def _v_interface_vrf(_val):
+    # A VRF is an interface on the switch, and these names have another one there
+    import re as _vre
+    return bool(_vre.fullmatch(r"\.\.?|lo|peerlink.*|br_default|(swp|eth|vlan|vxlan)[0-9].*", str(_val)))
+
 def _v_mac(_val):
     import re as _vre
     return isinstance(_val, str) and bool(_vre.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", _val))
@@ -1818,20 +1823,21 @@ def _profile_missing(_bgp_file, _yaml, _name):
     # Why a VRF cannot have the BGP profile _name, None when it can. Without the
     # file the profiles can stand in another group_vars file, or nowhere yet.
     import os as _ros
+    _quoted = chr(39) + str(_name) + chr(39)
     if _ros.path.exists(_bgp_file):
         with open(_bgp_file, "r") as _rf:
             _cfg = _yaml.load(_rf) or {}
         _known = _cfg.get("bgp_profiles") if hasattr(_cfg, "get") else None
         if isinstance(_name, str) and hasattr(_known, "get") and _name in _known:
             return None
-        return "BGP profile \"{}\" is not defined in bgp_profiles.yaml".format(_name)
+        return "BGP profile " + _quoted + " is not defined in bgp_profiles.yaml"
     for _p in _ansible_var_files(_ros.path.dirname(_ros.path.dirname(_bgp_file)), True):
         try:
             if "bgp_profiles" in _load_inventory_yaml(_p):
                 return None
         except Exception:
             return None
-    return "BGP profile \"{}\" is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first".format(_name)
+    return "BGP profile " + _quoted + " is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first"
 
 def _ref_summary(_items, _limit=8, _sep="; "):
     # Join labels for one error line; a long list ends in "and N more"
@@ -3447,6 +3453,10 @@ if _v_reserved_vrf(vrf_name):
     print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
     sys.exit(0)
 
+if _v_interface_vrf(vrf_name):
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is the name of another interface of the switch; choose another name"}))
+    sys.exit(0)
+
 if not re.match(r'^[A-Za-z0-9_.-]+$', str(device)):
     print(json.dumps({'success': False, 'error': 'Invalid device name'}))
     sys.exit(0)
@@ -3675,6 +3685,10 @@ if len(str(vrf_name)) > 15:
 
 if _v_reserved_vrf(vrf_name):
     print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
+    sys.exit(0)
+
+if _v_interface_vrf(vrf_name):
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is the name of another interface of the switch; choose another name"}))
     sys.exit(0)
 
 for _d in devices:

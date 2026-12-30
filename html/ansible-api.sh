@@ -974,6 +974,7 @@ git_commit_push() {
             push_code=$?
             fix_git_permissions
             summary="Pushed ${ahead_count} pending commit(s)"
+            [ $push_code -eq 0 ] || summary="${ahead_count} commit(s) could not be pushed"
             if [ -n "$push_output" ]; then
                 summary="$summary"$'\n'"$push_output"
             fi

@@ -190,6 +190,15 @@ class NumbersOfServerVlansTest(_Inventory):
             self.assert_refused(create(vrf_name="TENANT-PRODUCTION-01"), before, "VRF name 'TENANT-PRODUCTION-01' has 20 characters; Linux takes 15 at most")
         self.assertTrue(self.single(vrf_name="T" * 15)["success"])
 
+    def test_the_name_of_another_interface_is_refused(self):
+        """A VRF is an interface on the switch: "VRF created" for swp1, and the switch cannot have both."""
+        before = self.files()
+        for name in ("swp1", "eth0", "lo", "br_default", "peerlink", "vlan4001_l3", "vxlan48", ".", ".."):
+            for create in (self.bulk, self.single):
+                self.assert_refused(create(vrf_name=name), before, f"VRF name '{name}' is the name of another interface of the switch")
+        for number, name in enumerate(("SWP1", "vlans", "lo-blue"), 1):
+            self.assertTrue(self.single(vrf_name=name, l3vni=104090 + number)["success"], name)
+
 
 class CreateVrfBulkNameAndProfileTest(_Inventory):
     def test_built_in_vrf_names_are_refused(self):
@@ -218,8 +227,11 @@ class CreateVrfBulkNameAndProfileTest(_Inventory):
         self.assertIs(result["success"], True, result)
         self.assertEqual(self.host("leaf2")["vrfs"]["green"], {"l3vni": 10002, "lo": "{{ lo_ip }}"})
 
-    def test_profile_is_not_checked_without_a_profiles_file(self):
+    def test_without_a_profiles_file_the_profile_can_stand_in_another_group_file(self):
         (self.group_all / "bgp_profiles.yaml").unlink()
+        before = self.files()
+        self.assert_refused(self.bulk(bgp_profile="NOPE"), before, "BGP profile 'NOPE' is not defined: this project has no BGP profiles yet.")
+        (self.group_all / "site.yaml").write_text("bgp_profiles: \"{{ profiles_of_the_site }}\"\n")
         result = self.bulk(bgp_profile="NOPE")
         self.assertIs(result["success"], True, result)
         self.assertEqual(self.host("leaf2")["vrfs"]["green"]["bgp"], {"bgp_profile": "NOPE"})

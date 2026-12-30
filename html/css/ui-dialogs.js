@@ -201,7 +201,7 @@
     };
 
     // ------------------------------------------------------------ native alert() -> dark UI
-    var _errRe = /(error|fail|invalid|required|must |cannot|unable|maximum|minimum|no data|not found|denied|forbidden|please select|please enter|at least|only|already exists)/;
+    var _errRe = /(error|fail|nothing was (saved|changed)|invalid|required|must |cannot|unable|maximum|minimum|no data|not found|denied|forbidden|please select|please enter|at least|only|already exists)/;
     var _okRe = /(success|created|updated|deleted|removed|applied|saved|added|assigned|enabled|disabled|complete|done)/;
     function inferType(m) {
         var s = m.toLowerCase();

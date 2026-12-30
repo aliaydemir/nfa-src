@@ -68,7 +68,7 @@ class NewProjectTests(unittest.TestCase):
     def test_the_first_profile_and_the_first_vrf(self):
         refused = self.new_vrf()
         self.assertEqual((refused["success"], refused["error"]), (
-            False, 'BGP profile "OVERLAY" is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first'))
+            False, "BGP profile 'OVERLAY' is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first"))
         self.assertEqual(self.host.read_text(), NOTE)
         self.assertTrue(self.act("create_bgp_profile", profile_name="OVERLAY", peer_groups={})["success"])
         self.assertEqual(list(YAML(typ="safe").load(self.profiles.read_text())["bgp_profiles"]), ["OVERLAY"])

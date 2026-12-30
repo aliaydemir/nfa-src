@@ -18,7 +18,7 @@ from unittest import mock
 from test_fabric_api_integrity import _heredoc_body, run_action
 
 BODIES = {name: _heredoc_body(name + "() {") for name in
-          ("update_bgp_profile", "delete_bgp_profile", "update_port_profile", "update_vlan", "delete_vlan")}
+          ("update_bgp_profile", "delete_bgp_profile", "update_port_profile", "delete_port_profile", "update_vlan", "delete_vlan")}
 SHARED = {
     "bgp_profiles": "bgp_profiles:\n  TENANT:\n    ipv4_unicast_af: {redistribute_connected_routes: true}\n",
     "sw_port_profiles": "sw_port_profiles:\n  SERVER:\n    sw_port_mode: access\n    access_vlan: 101\n",
@@ -65,6 +65,35 @@ class RenameTests(unittest.TestCase):
                 self.project(leaf1=HOST)
                 self.assertTrue(run_action(BODIES[action], request, self.root)["success"])
                 self.assertEqual([request["profile_name"] in self.files()[f"host_vars/leaf{number}.yaml"] for number in (1, 2, 3)], [True, True, False])
+
+    def test_what_ansible_reads_and_the_loader_that_writes_does_not(self):
+        """Two merge keys in one mapping, and a tab: the rename passed over the file without a word."""
+        for more, said in (("a: &a {x: 1}\nb: &b {y: 2}\nc:\n  <<: *a\n  <<: *b\n", "host_vars/leaf1.yaml has << twice (line 14; <<: [*one, *other] is the same). Correct this"),
+                           ("snmp_location:\thall 1\n", "host_vars/leaf1.yaml has a tab where blanks belong (line 10). Correct this"),
+                           ("snmp_location:\thall 1\n" + TWICE, "host_vars/leaf1.yaml has a tab where blanks belong (line 10). Correct this")):
+            for action, request in ACTIONS.items():
+                with self.subTest(said, action=action):
+                    self.project(leaf1=HOST + more, leaf2=HOST)
+                    before = self.files()
+                    answer = run_action(BODIES[action], request, self.root)
+                    self.assertEqual((answer["success"], answer.get("error")), (
+                        False, f"Nothing was saved. {request['original_name']} stands in a file that NFA cannot write: {said} in Fabric Editor first."))
+                    self.assertEqual(self.files(), before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_file_that_the_web_server_may_not_read(self):
+        """An administrator wrote it with mode 600. Its port profile could be deleted, and Generate leaves out the port."""
+        self.project(leaf1="", leaf2=HOST)
+        hidden = self.inventory / "host_vars/leaf2.yaml"
+        for action, request in {**ACTIONS, "delete_bgp_profile": {"profile_name": "TENANT"}, "delete_port_profile": {"profile_name": "SERVER"}, "delete_vlan": {"profile_name": "WEB"}}.items():
+            with self.subTest(action):
+                hidden.chmod(0)
+                answer = run_action(BODIES[action], request, self.root)
+                hidden.chmod(0o600)
+                name = request.get("original_name") or request["profile_name"]
+                self.assertEqual((answer["success"], answer.get("error")), (
+                    False, f"Nothing was changed. The web server may not read host_vars/leaf2.yaml, and {name} can stand there as well. Give it read access first."))
+                self.assertEqual([self.files()[f"group_vars/all/{shared}.yaml"] for shared in SHARED], list(SHARED.values()))
 
     def test_nothing_that_such_a_file_uses_is_deleted(self):
         self.project(leaf1=HOST + TWICE)

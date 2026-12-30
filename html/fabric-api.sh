@@ -958,18 +958,35 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
     return _refs
 
 def _refuse_unwritable(_inventory_base, _files, _name):
-    # Before an action that rewrites every file with _name. Ansible reads a file
-    # with a key that is there twice, with a warning, and takes the last one. The
-    # loader that writes the file refuses it: the old name stayed there, and the
-    # answer said "updated successfully".
+    # Before an action that rewrites every file with _name, or deletes what it
+    # names. Ansible reads a file with a key that is there twice, with a warning,
+    # and takes the last one; it reads two << and a tab behind a colon. The loader
+    # that writes the file refuses all of them: the old name stayed there, and the
+    # answer said "updated successfully". A file that the web server may not read
+    # was passed over in the same way.
     import json as _rjson
     import os as _ros
     import sys as _rsys
     import yaml as _ryaml
-    _bad = []
+    def _refuse(_text):
+        print(_rjson.dumps({"success": False, "error": _text}))
+        _rsys.exit(0)
+    _unread = [_ros.path.relpath(_p, _inventory_base) for _p in _iter_inventory_var_files(_inventory_base) if not _ros.access(_p, _ros.R_OK)]
+    if _unread:
+        _refuse("Nothing was changed. The web server may not read {}, and {} can stand there as well. Give it read access first.".format(_ref_summary(sorted(_unread), 5, ", "), _name))
+    _bad, _last = [], False
     for _p in sorted(set(_ros.path.join(_inventory_base, _f) for _f in _files)):
+        _file = _ros.path.relpath(_p, _inventory_base)
         with open(_p, "r") as _rf:
-            _todo, _done, _twice = [_ryaml.compose(_rf, Loader=getattr(_ryaml, "CSafeLoader", _ryaml.SafeLoader))], set(), []
+            _text = _rf.read()
+        try:
+            # The fast loader takes a tab for a blank, as Ansible does with it
+            _todo, _done, _twice = [_ryaml.compose(_text, Loader=_ryaml.SafeLoader if chr(9) in _text else getattr(_ryaml, "CSafeLoader", _ryaml.SafeLoader))], set(), []
+        except _ryaml.YAMLError as _e:
+            _mark = getattr(_e, "problem_mark", None)
+            if _mark and _text.split(chr(10))[_mark.line][_mark.column:].startswith(chr(9)):
+                _bad.append("{} has a tab where blanks belong (line {})".format(_file, _mark.line + 1))
+            continue
         while _todo:
             _node, _keys = _todo.pop(), set()
             if not isinstance(_node, _ryaml.CollectionNode) or id(_node) in _done:
@@ -978,16 +995,18 @@ def _refuse_unwritable(_inventory_base, _files, _name):
             for _entry in _node.value:
                 if isinstance(_entry, tuple):
                     _key, _entry = _entry
-                    if (_key.tag, str(_key.value)) in _keys and _key.value != "<<":
+                    if (_key.tag, str(_key.value)) in _keys:
                         _twice.append((_key.start_mark.line + 1, str(_key.value)))
                     _keys.add((_key.tag, str(_key.value)))
                 _todo.append(_entry)
         if _twice:
-            _bad.append("{} has {} twice (line {})".format(_ros.path.relpath(_p, _inventory_base), *reversed(min(_twice))))
+            _line, _key = min(_twice)
+            _last = _last or _key != "<<"
+            _bad.append("{} has {} twice (line {}{})".format(_file, _key, _line, "; <<: [*one, *other] is the same" if _key == "<<" else ""))
     if _bad:
-        print(_rjson.dumps({"success": False, "error": "Nothing was saved. {} stands in {} that NFA cannot write: {}{}. Ansible takes the last one. Remove the other one in Fabric Editor first.".format(
-            _name, "a file" if len(_bad) == 1 else str(len(_bad)) + " files", "; ".join(_bad[:5]), " and " + str(len(_bad) - 5) + " more" if len(_bad) > 5 else "")}))
-        _rsys.exit(0)
+        _refuse("Nothing was saved. {} stands in {} that NFA cannot write: {}{}. {} in Fabric Editor first.".format(
+            _name, "a file" if len(_bad) == 1 else str(len(_bad)) + " files", "; ".join(_bad[:5]), " and " + str(len(_bad) - 5) + " more" if len(_bad) > 5 else "",
+            "Ansible takes the last one. Remove the other one" if _last else "Correct this"))
 
 def _vlan_template_files(_inventory_base, _yaml, _name):
     # The files whose vlan_templates name the VLAN profile
@@ -5947,7 +5966,8 @@ try:
         for hv in ref_files:
             try:
                 hv_cfg = _load_if_named(yaml, hv, original_name)
-            except Exception:
+            except Exception as _we:
+                update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
                 continue
             if not hasattr(hv_cfg, 'get'):
                 continue
@@ -6081,6 +6101,7 @@ try:
             'in_use': in_use
         }))
         sys.exit(0)
+    _refuse_unwritable(f"{ansible_dir}/inventory", [], profile_name)
 
     # Only the lines of the profile go: the comment lines behind it introduce
     # the profile that follows
@@ -6500,7 +6521,8 @@ if original_name != profile_name:
     for hv in _iter_inventory_var_files(inventory_base, _exclude=(port_file,)):
         try:
             hv_cfg = _load_if_named(yaml, hv, original_name)
-        except Exception:
+        except Exception as _we:
+            update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
             continue
         if not hasattr(hv_cfg, 'get'):
             continue
@@ -6599,6 +6621,7 @@ if in_use:
         'in_use': in_use
     }))
     sys.exit(0)
+_refuse_unwritable(f"{ansible_dir}/inventory", [], profile_name)
 
 # The comment lines that follow the profile introduce the one after it and
 # stay, and the last profile leaves a plain empty mapping (an emptied block
@@ -7148,7 +7171,8 @@ _group_templates = _vlan_templates_in_group_vars(inventory_base)
 for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file)):
     try:
         hv_cfg = _load_if_named(yaml, hv, profile_name)
-    except Exception:
+    except Exception as _we:
+        update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
         continue
     if not hasattr(hv_cfg, 'get'):
         continue
@@ -7905,7 +7929,8 @@ try:
         for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file,)):
             try:
                 hv_cfg = _load_if_named(yaml, hv, original_name)
-            except Exception:
+            except Exception as _we:
+                update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
                 continue
             if not hasattr(hv_cfg, 'get'):
                 continue

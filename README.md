@@ -3120,6 +3120,16 @@ What reports and messages say differently on a network that has not changed:
   written anew less often, because an event that is a day old is no change. On a
   network where nothing happens the old text can stay for six hours after the
   update.
+- **Transceivers**: a model that Setup, step 8, was told to skip as `SN2410`
+  counts now, not only as `2410`. Its switch is no longer read.
+
+A save of `devices.yaml` on the Setup page is refused for a line the wrong way
+round (`leaf-01: 192.0.2.1`), for a switch that stands beside `devices:` and not
+under it, and for keys that NFA never read, such as `user:` or `Role:`. So is a save
+of `devices.yaml`, `topology.dot` or `topology_config.yaml`, on every page, while the
+text has a `�` in it: a character that could not be read, because the file is not
+saved as UTF-8. A file that is in use goes on being read. `send-cmd` and `pping` do
+nothing when they do not know an argument; they ran against all switches.
 
 If you changed `/etc/nginx/sites-available/nfa`, to close the public exports or to
 add TLS: every update until now wrote that file again and did not say so. Look

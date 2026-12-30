@@ -300,13 +300,15 @@ class CableSwitchTests(StateDirectory):
         # One line that says off among several
         "CABLE_CHECK=true\nCABLE_CHECK=false\n", "CABLE_CHECK=false\nCABLE_CHECK=true\n",
         "NFA_HOSTNAME=lab\nCABLE_CHECK=false\nSKIP_ALERTS=false\n",
+        # Setup reads the key without the blanks around it and shows the switch as off
+        " CABLE_CHECK=false\n", "CABLE_CHECK = false\n",
     )
     ON = (
         "", "NFA_HOSTNAME=lab\n", "CABLE_CHECK=true\n", 'CABLE_CHECK="true"\n',
         "CABLE_CHECK=on\n", "CABLE_CHECK=\n", "CABLE_CHECK=maybe\n",
         # Not this key
         "#CABLE_CHECK=false\n", "XCABLE_CHECK=false\n", "CABLE_CHECK_X=false\n",
-        "SKIP_ALERTS=false\n", " CABLE_CHECK=false\n",
+        "SKIP_ALERTS=false\n", "NOT CABLE_CHECK=false\n",
     )
 
     def setUp(self):

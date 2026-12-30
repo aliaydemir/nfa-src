@@ -913,13 +913,14 @@ the four with the topology that are named above then need the session of an acco
 and answer HTTP 401 without one. A script signs in once and keeps the cookie, as for
 the [login-protected paths](#login-protected-paths).
 
-- NetAgent and monitoring systems that read these addresses without a session get
-  nothing any more.
+- Monitoring systems and scripts that read these addresses without a session get
+  nothing any more. NetAgent reads the files on the server and goes on.
 - What ONIE and ZTP fetch stays open: a new switch cannot sign in.
-- [Cable Check](#cable-check) goes on showing its five views, and to its session the
-  files they read stay open: `/lldp_results.ini`, `/problems-lldp_results.ini`,
-  `/display-aliases.json`, `/topology/topology.js`, `/ber/export_json` and
-  `/flap/export_json`. It has a switch of its own.
+- [Cable Check](#cable-check) goes on showing its five views, and to its session, which
+  everybody gets without a password, the files they read stay open: `/lldp_results.ini`,
+  `/problems-lldp_results.ini`, `/display-aliases.json`, `/topology/topology.js` with the
+  management addresses, models and serial numbers of the switches, `/ber/export_json` and
+  `/flap/export_json`. To close these as well, switch Cable Check off.
 
 The switch is on after an installation, is kept by an update and travels in a backup.
 

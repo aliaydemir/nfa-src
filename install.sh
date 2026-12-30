@@ -8013,8 +8013,9 @@ fi
 
 if [[ -n "${_changed_nginx_site:-}" ]]; then
     echo "  [!] This update wrote /etc/nginx/sites-available/nfa again. If you had changed it"
-    echo "      (closed exports, TLS, another port), put your lines in again. They are in"
+    echo "      (TLS, another port), put your lines in again. They are in"
     echo "      $_changed_nginx_site"
+    echo "      Exports are closed in Setup, step 8, and stay so after an update."
     echo ""
 fi
 

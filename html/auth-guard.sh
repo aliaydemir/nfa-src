@@ -104,7 +104,8 @@ _guard_is_cable() {
 # off. A file that is there and cannot be read counts as off; so does one line
 # that says off among several.
 _guard_switch_on() {
-    local program='$1 == key {
+    local program='{ name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name) }
+        name == key {
             value = tolower(substr($0, index($0, "=") + 1))
             gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
             if (value ~ /^(false|0|no|n|off)$/) off = 1

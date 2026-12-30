@@ -90,7 +90,7 @@ class SiteFileTests(SiteFile):
 
 class GateTests(StateDirectory):
     OFF = ("PUBLIC_EXPORTS=false\n", 'PUBLIC_EXPORTS="false"\n', "PUBLIC_EXPORTS=OFF\n", "PUBLIC_EXPORTS=0\n",
-           "PUBLIC_EXPORTS=true\nPUBLIC_EXPORTS=no\n")
+           "PUBLIC_EXPORTS=true\nPUBLIC_EXPORTS=no\n", "PUBLIC_EXPORTS = false\n")
     ON = ("", "PUBLIC_EXPORTS=true\n", "PUBLIC_EXPORTS=\n", "#PUBLIC_EXPORTS=false\n", "CABLE_CHECK=false\n")
 
     def gate(self, uri, cookie=None, public=True):

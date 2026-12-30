@@ -190,7 +190,8 @@ get_nfa_hostname() {
 # line switches it off. A file that is there and cannot be read counts as
 # off; so does one line that says off among several.
 cable_check_enabled() {
-    local program='$1 == "CABLE_CHECK" {
+    local program='{ name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name) }
+        name == "CABLE_CHECK" {
             value = tolower(substr($0, index($0, "=") + 1))
             gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
             if (value ~ /^(false|0|no|n|off)$/) off = 1

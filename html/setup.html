@@ -368,7 +368,7 @@
 
                     <div class="sched-card">
                         <div class="key-row"><span class="k">Exports (/export_json)</span></div>
-                        <label class="key-lbl">Other programs, NetAgent among them, read the reports of this NFA at <a href="guide.html#readme/02j-machine-readable-exports-public-api" target="_blank" rel="noopener" style="color:#76b900;">these addresses</a>: names, addresses and serial numbers of the network. While this is off, the exports, the LLDP results and the topology files need the session of an account. What switches fetch for ZTP stays open, or no new switch could be installed. Cable Check has its own switch above.</label>
+                        <label class="key-lbl">Other programs read the reports of this NFA at <a href="guide.html#readme/02j-machine-readable-exports-public-api" target="_blank" rel="noopener" style="color:#76b900;">these addresses</a>: names, addresses and serial numbers of the network. While this is off, the exports, the LLDP results and the topology files need the session of an account. What switches fetch for ZTP stays open, or no new switch could be installed: their start-up configurations among it. <strong>Cable Check</strong> has its own switch above: while it is on, everybody can open it without a password, and with it the files that its pages read, with the names, addresses and serial numbers of the switches.</label>
                         <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="public-exports-enabled" style="width:15px;height:15px;accent-color:#76b900;"> Offer the exports without a sign-in</label>
                         <div class="p-toolbar" style="margin-top:10px;">
                             <button class="btn secondary" id="save-public-exports-btn" onclick="savePublicExports()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Save exports</button>
@@ -3214,9 +3214,11 @@ async function savePublicExports() {
         const d = await runCardSend('save-public-exports-btn', { action: 'set-public-exports', enabled: enabled });
         if (d.success) {
             runCardSaved('save-public-exports-btn', sent, function () { document.getElementById('public-exports-enabled').checked = enabled; runCardRead('save-public-exports-btn', true); });
+            // The session of Cable Check is one that everybody gets
+            const cable = document.getElementById('cable-check-enabled').checked;
             setStatus('public-exports-status', enabled
                 ? 'Saved ✓ — the exports answer without a sign-in.'
-                : 'Saved ✓ — the exports need a session from now on.', 'ok');
+                : 'Saved ✓ — the exports need a session from now on.' + (cable ? ' Cable Check is on: without a password it still opens the LLDP results, the data of the topology map and the exports of BER and Link Flap.' : ''), 'ok');
         } else setStatus('public-exports-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('public-exports-status', 'Save failed: ' + e.message, 'err'); }
 }

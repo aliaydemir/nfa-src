@@ -95,7 +95,7 @@ class PeerGroupReferenceTest(unittest.TestCase):
         self.assertIs(result["success"], False, result)
         self.assertIn("Peer group External of BGP profile SHARED_BLEAF is still used by host-level peers: "
                       "exit1/red 192.0.2.30, exit2/red 192.0.2.40.", result["error"])
-        self.assertIn("Delete these peers on Fabric Exit, or change their peer_group in host_vars, first.",
+        self.assertIn("Delete these peers on Fabric Exit, or change the name in host_vars, first.",
                       result["error"])
         self.assertIn("Nothing was changed.", result["error"])
         self.assertEqual(result["references"], [
@@ -113,6 +113,22 @@ class PeerGroupReferenceTest(unittest.TestCase):
         before = self.snapshot()
         result = self.save("SHARED_BLEAF", peer_groups={"Underlay": group()}, removed_peer_groups=["External"])
         self.assert_refused(result, before)
+
+    def test_the_other_places_that_name_a_group(self):
+        """The role refuses these as well: "dangling BGP peer-group reference(s)"."""
+        for text, place in (
+                ("vrfs:\n  red:\n    bgp:\n      bgp_profile: SHARED_BLEAF\n      peer_group_overrides:\n        External: {description: hall 3}\n", "peer_group_overrides"),
+                ("vrfs:\n  red:\n    bgp: {bgp_profile: SHARED_BLEAF}\nbgp_peer_group_overrides:\n  External: {description: hall 3}\n", "bgp_peer_group_overrides"),
+                ("vrfs:\n  red:\n    bgp:\n      bgp_profile: SHARED_BLEAF\n      dynamic_neighbor:\n        listen_range: {192.0.2.0/24: External}\n", "listen_range 192.0.2.0/24")):
+            with self.subTest(place):
+                for name in ("exit1", "exit2"):
+                    (self.inventory / f"host_vars/{name}.yaml").write_text(text)
+                before = self.snapshot()
+                result = self.save("SHARED_BLEAF", peer_groups={"Underlay": group()}, removed_peer_groups=["External"])
+                self.assertIn(f"exit1/red {place}, exit2/red {place}.", result.get("error", ""), result)
+                self.assertEqual(self.snapshot(), before)
+                self.assertIs(self.save("OTHER", peer_groups={}, removed_peer_groups=["External"])["success"], True)
+                self.profiles_file.write_text(textwrap.dedent(PROFILES))
 
     def test_refused_together_with_a_profile_rename(self):
         # host_vars still carry the old profile name when the check runs

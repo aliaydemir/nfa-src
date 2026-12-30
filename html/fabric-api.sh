@@ -945,13 +945,16 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
             _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
             if not hasattr(_bgp, "get") or _bgp.get("bgp_profile") != _profile:
                 continue
-            _peers = _bgp.get("peers")
-            if not hasattr(_peers, "items"):
-                continue
-            for _pr, _pc in _peers.items():
-                _pg = _pc.get("peer_group") if hasattr(_pc, "get") else None
-                if _pg is not None and str(_pg) in _want:
-                    _refs.append({"device": _dev, "vrf": str(_vn), "peer": str(_pr), "peer_group": str(_pg)})
+            _peers, _dynamic = _bgp.get("peers"), _bgp.get("dynamic_neighbor")
+            _ranges = _dynamic.get("listen_range") if hasattr(_dynamic, "get") else None
+            _named = [(str(_pr), _pc.get("peer_group") if hasattr(_pc, "get") else None)
+                      for _pr, _pc in (_peers.items() if hasattr(_peers, "items") else ())]
+            # The role refuses the settings a device gives a group, and the group of a listen range, as well
+            for _key, _over in (("peer_group_overrides", _bgp.get("peer_group_overrides")), ("bgp_peer_group_overrides", _cfg.get("bgp_peer_group_overrides"))):
+                _named += [(_key, _pg) for _pg in (_over if hasattr(_over, "keys") else ())]
+            _named += [("listen_range " + str(_net), _pg) for _net, _pg in (_ranges.items() if hasattr(_ranges, "items") else ())]
+            _refs += [{"device": _dev, "vrf": str(_vn), "peer": _pr, "peer_group": str(_pg)}
+                      for _pr, _pg in _named if _pg is not None and str(_pg) in _want]
     return _refs
 
 def _refuse_unwritable(_inventory_base, _files, _name):
@@ -5630,7 +5633,7 @@ try:
         if _pg_refs:
             _named = ', '.join(f"{r['device']}/{r['vrf']} {r['peer']}" for r in _pg_refs)
             _groups = ', '.join(sorted(set(r['peer_group'] for r in _pg_refs)))
-            print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change their peer_group in host_vars, first. Nothing was changed.'}))
+            print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change the name in host_vars, first. Nothing was changed.'}))
             sys.exit(0)
 
     if original_name != profile_name:
@@ -5698,7 +5701,8 @@ try:
             if _nfa_yaml11_name_error(_new_name):
                 print(json.dumps({'success': False, 'error': _nfa_yaml11_name_error(_new_name)}))
                 sys.exit(0)
-        if not set(_renamed) <= set(_yaml_own_keys(_cur_pgs)) or hasattr(_cur_pgs, 'yaml_anchor') and _yaml_anchored(_cur_pgs):
+        if (not set(_renamed) <= set(_yaml_own_keys(_cur_pgs)) or 'peer_groups' not in _yaml_own_keys(_cur_entry)
+                or any(hasattr(_node, 'yaml_anchor') and _yaml_anchored(_node) for _node in (_cur_entry, _cur_pgs))):
             print(json.dumps({'success': False, 'error': f'BGP profile {original_name} shares its peer groups with another place of bgp_profiles.yaml through a YAML anchor, so a new name would count there as well. Rename the group in the file itself (Fabric Editor). Nothing was changed.'}))
             sys.exit(0)
         for g in removed_peer_groups:

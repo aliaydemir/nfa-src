@@ -106,6 +106,11 @@ class RenameTests(Base):
         self.write(PROFILES.replace("    peer_groups:\n", "    peer_groups: &groups\n") + "    peer_groups: *groups\n")
         self.assertIn("through a YAML anchor", self.save({"FW": "PAIR"})["error"])
         self.assertEqual(self.file.read_text(), self.text)
+        for more, name in (("  COPY: *exit\n", "EXIT"), ("  COPY: *exit\n", "COPY"), ("  COPY:\n    <<: *exit\n", "COPY")):
+            with self.subTest(more, profile=name):
+                self.write(PROFILES.replace("  EXIT:\n", "  EXIT: &exit\n") + more)
+                self.assertIn("through a YAML anchor", self.save({"FW": "PAIR"}, original_name=name, profile=name)["error"])
+                self.assertEqual(self.file.read_text(), self.text)
 
     def test_two_neighbors_on_one_line_are_no_neighbor(self):
         """One neighbor called "swp3, swp4" went through Generate and its validation."""

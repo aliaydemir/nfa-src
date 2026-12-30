@@ -164,6 +164,49 @@ test('CSV preserves DHCP selection, including static IPv4 with a MAC and legacy 
     }
 });
 
+test('an unknown field of an import leaves the device as it is', () => {
+    // The CSV of Discover has "-" for every switch that was down during the scan: they lost MAC,
+    // serial and reservation, and were not monitored any more.
+    const row = {hostname: 'leaf', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: 'SN1', role: 'leaf', dhcp: true};
+    for (const [text, changed] of [['leaf - 192.0.2.1 - -', {}], ['leaf,,192.0.2.9,,', {ip: '192.0.2.9'}], ['leaf\t-\t-\tn/a\tspine', {role: 'spine'}],
+        ['leaf - - - - false', {dhcp: false}], ['leaf', {}], ['leaf - - SN2\nleaf aa:bb:cc:dd:ee:02 - -', {serial: 'SN2', mac: 'aa:bb:cc:dd:ee:02'}]]) {
+        const h = harness([{...row}]);
+        h.import(text);
+        const {hostname, mac, ip, serial, role, dhcp} = h.state()[0];
+        assert.deepEqual({hostname, mac, ip, serial, role, dhcp}, {...row, ...changed}, text);
+    }
+    const h = harness();
+    h.import('leaf - 192.0.2.1 - leaf');
+    assert.deepEqual([h.state()[0].mac, h.state()[0].dhcp], ['-', false]);
+});
+
+test('the file of Download CSV sets every field, the empty ones too', () => {
+    const rows = [{hostname: 'leaf1', mac: 'aa:bb:cc:dd:ee:01', ip: '192.0.2.1', serial: 'SN1', role: 'leaf', dhcp: true},
+        {hostname: 'leaf2', mac: '-', ip: '192.0.2.2', serial: '', role: '', dhcp: true}];
+    const h = harness(rows.map(row => ({...row})));
+    let csv;
+    h.context.nfaCSV = text => (csv = text, text);
+    h.context.URL.createObjectURL = () => '';
+    h.context.downloadBindingsCSV();
+    const state = () => h.state().map(row => [row.hostname, row.mac, row.ip, row.serial, row.role, row.dhcp].join('|'));
+    const before = state();
+    // An older file brings the state back that it was made from
+    h.import('leaf2 aa:bb:cc:dd:ee:09 - SN9 spine');
+    assert.notDeepEqual(state(), before);
+    h.import(csv);
+    assert.deepEqual(state(), before);
+    // MAC and serial moved from one switch to the other, in the editor or with the semicolons of Excel
+    for (const text of [csv, csv.replaceAll(',', ';')]) {
+        h.import(text.replace(/aa:bb:cc:dd:ee:01(.)192.0.2.1.SN1/, '-$1192.0.2.1$1').replace(/-(.)192.0.2.2./, 'aa:bb:cc:dd:ee:01$1192.0.2.2$1SN1'));
+        assert.deepEqual(state(), ['leaf1|-|192.0.2.1||leaf|true', 'leaf2|aa:bb:cc:dd:ee:01|192.0.2.2|SN1||true']);
+        h.import(csv);
+        assert.deepEqual(state(), before);
+    }
+    // A short line in such a file says nothing about the columns that it does not have
+    h.import(csv.split('\n')[0] + '\nleaf1,aa:bb:cc:dd:ee:05\n');
+    assert.deepEqual(state()[0], 'leaf1|aa:bb:cc:dd:ee:05|192.0.2.1|SN1|leaf|true');
+});
+
 test('a serial that begins like a formula comes back from the file as it was', () => {
     const rows = ['=MT(1)', '@X', '-5a+1', "'quoted", '-12'].map((serial, at) => ({ hostname: `leaf${at}`, mac: '', ip: `192.0.2.${at + 1}`, serial, role: 'leaf', dhcp: false }));
     const file = { navigator: { language: 'en-US' }, Blob: class { constructor(parts) { this.text = parts.join(''); } } };

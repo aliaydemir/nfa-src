@@ -640,7 +640,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
 
             <strong>Complete workflow example:</strong><br>
             <div style="margin: 8px 0; padding: 10px; background: #252526; border-radius: 4px; font-size: 12px; line-height: 2;">
-                1. Admin does <strong>Bulk Import</strong>: hostname + IP + serial + role (MAC = <span style="font-family:monospace;">-</span>)<br>
+                1. Admin does <strong>Bulk Import</strong>: hostname + IP + serial + role (MAC = <span style="font-family:monospace;">-</span>, DHCP = <span style="font-family:monospace;">true</span>)<br>
                 2. Devices connect → DHCP gives dynamic IPs → ZTP runs<br>
                 3. <strong>Discovery scan</strong> finds devices, collects their real MACs + serials via SSH<br>
                 4. In Inventory, admin sees blue <span style="background:rgba(66,165,245,0.15);color:#42a5f5;padding:1px 4px;border-radius:3px;font-family:monospace;font-size:11px;">00:00:5e:00:53:16</span> next to each binding<br>
@@ -691,7 +691,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
         <div style="font-size: 12px; color: #bbb; line-height: 1.8;">
             <strong>When:</strong> Network architect plans the fabric before switches arrive. Hostnames, IPs, and roles are known; MACs are not.<br>
             <strong>Flow:</strong><br>
-            &nbsp;&nbsp;1. Bulk Import with hostname + IP + role (MAC left as <span class="step-code">-</span>)<br>
+            &nbsp;&nbsp;1. Bulk Import with hostname + IP + role, MAC and serial left as <span class="step-code">-</span>, DHCP column <span class="step-code">true</span> (without it a device without a MAC is static and monitored at once)<br>
             &nbsp;&nbsp;2. Entries show as <span style="color:#999;">Planned</span> in Inventory. Written to <span class="step-code">inventory.json</span> but NOT to <span class="step-code">dhcpd.hosts</span> (no MAC).<br>
             &nbsp;&nbsp;3. When hardware arrives and connects, Discovery detects the device and its MAC.<br>
             &nbsp;&nbsp;4. Inventory shows a blue clickable MAC → admin clicks to auto-fill from discovery → also auto-fills serial.<br>

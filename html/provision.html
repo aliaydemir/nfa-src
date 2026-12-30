@@ -1546,6 +1546,7 @@
             Paste one entry per line in this order <strong>Hostname  MAC  IP  Serial  Role  DHCP  Disabled</strong>.
             Use <code style="color:#76b900;">-</code> for unknown fields. The optional DHCP and Disabled columns accept true or false.
             If omitted, existing devices keep their settings. New IPv4 devices with a MAC use DHCP. IPv6 always uses static addressing.
+            A file with the headings of Download CSV sets every column: an empty field or <code style="color:#76b900;">-</code> clears it.
         </div>
         <div style="margin-bottom: 10px; padding: 10px; background: #1e1e1e; border-radius: 4px; font-size: 12px; color: #888; font-family: 'Cascadia Code','Consolas',monospace; white-space: pre; overflow-x: auto; line-height: 1.8;">
 <span style="color:#76b900;">Hostname  MAC                IP               Serial       Role</span>
@@ -2993,13 +2994,12 @@ function inventorySerial(value) {
 }
 
 function parseBulkText(text) {
-    // Do not trim the complete payload: a trailing tab/comma represents an
-    // explicitly provided empty final column.
+    // Do not trim the complete payload: a line may end with empty columns.
     const lines = String(text || '').split(/\r?\n/);
     const entries = [];
     const errors = [];
     const seen = new Map();
-    let first = true;
+    let first = true, whole = false;
 
     const clean = v => (!v || v === '-') ? '' : v.trim();
     // Case-insensitive: the value is lower-cased below, and a MAC copied
@@ -3012,7 +3012,11 @@ function parseBulkText(text) {
         if (!line.trim() || line.trim().startsWith('#')) return;
         const header = first && /^hostname[,;\s]+mac[,;\s]+ip(?:[,;\s]|$)/i.test(line.trim());
         first = false;
-        if (header) return;
+        if (header) {
+            // The file of Download CSV holds every field of a device, the empty ones too.
+            whole = /[,;\s]serial[,;\s]+role[,;\s]+dhcp[,;\s]+disabled$/i.test(line.trim());
+            return;
+        }
         // Delimited formats must preserve empty columns so our own CSV export
         // round-trips correctly. Compact whitespace input keeps its legacy
         // two-column hostname + MAC/IP behaviour.
@@ -3064,11 +3068,13 @@ function parseBulkText(text) {
             errors.push(`Line ${idx + 1}: expected true or false in the optional DHCP column`);
             return;
         }
+        // An unknown field ("-" or empty) says nothing about a device that is there.
+        const known = (at, value) => !!value || whole && parts.length > at;
         const provided = {
-            mac: parts.length > 1,
-            ip: parts.length > 2,
-            serial: parts.length > 3,
-            role: parts.length > 4,
+            mac: known(1, clean(parts[1])),
+            ip: known(2, clean(parts[2])),
+            serial: known(3, inventorySerial(parts[3])),
+            role: known(4, clean(parts[4])),
             dhcp: !!dhcpText,
             commented: !!disabledText,
         };

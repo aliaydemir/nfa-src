@@ -2586,7 +2586,9 @@ OOB-ULA,-,fd12:3456:789a::12,,oob
 OOB-LOCAL,-,fe80::13%eth0,,oob
 ```
 
-Use `-` or an empty MAC field when the MAC is unknown. An IPv6 management
+Use `-` or an empty field for what is unknown: a device that is already there
+keeps its value. The file of **Download CSV**, with all seven headings, sets
+every column instead, so an empty field or `-` in it clears the value. An IPv6 management
 record can be monitored without a MAC; supplying a MAC does not enable DHCP.
 An unscanned or unreachable IPv6 record remains monitorable, while an explicitly
 commented record stays planned. CSV export preserves IPv6 addresses and

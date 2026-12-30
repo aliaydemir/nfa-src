@@ -275,7 +275,8 @@ class L2SaveOfRoutedPortTest(_HostFileCase):
         """)
         result = self._update(interface_name="swp5", interface_type="l2", description="server-05",
                               profile="ACCESS_VLAN_102", previous_bond="")
-        self.assertEqual(result, {"success": True, "message": "l2 swp5 updated"})
+        self.assertEqual(result, {"success": True, "message": "l2 swp5 updated",
+                                  "warning": "dev1 has no VLAN 102, which port profile ACCESS_VLAN_102 needs. Assign that VLAN to dev1 as well."})
         self.assertEqual(self._interfaces()["swp5"], {"description": "server-05", "sw_port_profile": "ACCESS_VLAN_102"})
 
     def test_access_port_edit_changes_the_description_only(self):

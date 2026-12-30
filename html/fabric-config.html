@@ -5334,11 +5334,12 @@
             document.getElementById('interface-edit-type').value = mode;
             showInterfaceFields(mode, true);
             
-            // Populate appropriate dropdowns
+            // Populate appropriate dropdowns, with what the port has: a mode chosen
+            // and taken back took the VLAN profile of the port with it
             if (mode === 'l2') {
-                populateVlanProfilesDropdown('interface-edit-profile', '');
+                populateVlanProfilesDropdown('interface-edit-profile', editedInterface.profile);
             } else if (mode === 'l3' || mode === 'subif') {
-                populateVrfDropdown('interface-edit-vrf', '');
+                populateVrfDropdown('interface-edit-vrf', editedInterface.vrf);
             } else if (mode === 'bond-member') {
                 populateBondDropdown('interface-edit-bond-select', currentInterfaceBond);
             }
@@ -5364,6 +5365,7 @@
         }
         
         let currentInterfaceBond = '';  // Track current bond for comparison
+        let editedInterface = { profile: '', vrf: '' };  // what the port in the dialog has
         
         function openInterfaceEditModal(ifName, currentProfile, currentDesc, bondName, ifConfig) {
             const modal = document.getElementById('interface-edit-modal');
@@ -5376,6 +5378,11 @@
             
             // Store current bond for later comparison
             currentInterfaceBond = bondName || '';
+            editedInterface = { profile: currentProfile || '', vrf: config.vrf || '' };
+            // Also the fields that this mode does not show: another mode does, and the
+            // address of the port opened before was saved on this one
+            document.getElementById('interface-edit-ip').value = config.ip || '';
+            document.getElementById('interface-edit-vlan-id').value = config.vlan || '';
             
             // Check if this is an existing subinterface (name contains dot like swp1s0.1002)
             const isExistingSubif = config._isVlanSubInterface || ifName.includes('.');
@@ -5413,12 +5420,7 @@
             // Populate fields based on mode
             if (mode === 'l2') {
                 populateVlanProfilesDropdown('interface-edit-profile', currentProfile);
-            } else if (mode === 'l3') {
-                document.getElementById('interface-edit-ip').value = config.ip || '';
-                populateVrfDropdown('interface-edit-vrf', config.vrf || '');
-            } else if (mode === 'subif') {
-                document.getElementById('interface-edit-vlan-id').value = config.vlan || '';
-                document.getElementById('interface-edit-ip').value = config.ip || '';
+            } else if (mode === 'l3' || mode === 'subif') {
                 populateVrfDropdown('interface-edit-vrf', config.vrf || '');
             } else if (mode === 'bond-member') {
                 populateBondDropdown('interface-edit-bond-select', bondName);
@@ -5573,15 +5575,17 @@
                 const response = await fetch(`/fabric-api.sh?action=${action}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
+                    body: JSON.stringify(withDeviceRevision({
                         device: selectedDevice,
                         name: ifName
-                    })
+                    }))
                 });
                 
                 const result = await response.json();
                 
-                if (result.success) {
+                if (await handleDeviceConflict(result)) {
+                    closeInterfaceEditModal();
+                } else if (result.success) {
                     closeInterfaceEditModal();
                     await selectDevice(selectedDevice);
                     const typeLabel = ifType === 'bond' ? 'Bond' : 'Subinterface';
@@ -5680,6 +5684,7 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('Interface Updated',
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${ifType === 'bond' ? 'Bond' : 'Interface'} ${escapeHtml(ifName)} updated successfully</div>` +
+                        (result.warning ? `<div style="color: #ffb74d; margin-bottom: 10px;">Note: ${escapeHtml(result.warning)}</div>` : '') +
                         (ifType === 'bond' && data.bond_members.length === 0
                             ? `<div style="color: #ffc107;">${BOND_NO_MEMBERS_HINT}</div>`
                             : `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`),

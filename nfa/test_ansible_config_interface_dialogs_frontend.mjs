@@ -168,6 +168,28 @@ test('mode detection of the other port kinds is unchanged', async () => {
     assert.equal(mode('swp11.100', { vlan: 100, ip: '192.0.2.9/29', _isVlanSubInterface: true }), 'subif');
 });
 
+test('a mode chosen and taken back keeps the VLAN profile, and no address of another port stays in the dialog', async () => {
+    const p = await open();
+    const mode = value => { p.element('interface-edit-mode').value = value; p.run('onInterfaceModeChange()'); };
+    p.context.openInterfaceEditModal('swp50.700', '', '', '', cfg({ vlan: 700, ip: '10.70.0.1/30', _isVlanSubInterface: true }));
+    p.context.closeInterfaceEditModal();
+    p.context.openInterfaceEditModal('swp1', 'ACCESS_VLAN_102', 'server-01', '', cfg(BASE_CONFIG.interfaces.swp1));
+    mode('l3');
+    assert.deepEqual([value(p, 'interface-edit-ip'), value(p, 'interface-edit-vlan-id')], ['', '']);
+    mode('l2');
+    assert.equal(value(p, 'interface-edit-profile'), 'ACCESS_VLAN_102');
+    p.context.openInterfaceEditModal('swp3', '', '', '', cfg({ ip: '192.0.2.1/31', vrf: 'EDGE' }));
+    mode('l2'); mode('l3');
+    assert.deepEqual([value(p, 'interface-edit-ip'), value(p, 'interface-edit-vrf')], ['192.0.2.1/31', 'EDGE']);
+});
+
+test('a note of the server is shown with the result', async () => {
+    const p = await open(BASE_CONFIG, { 'update-interface': { success: true, warning: 'leaf-01 has no VLAN 102, which port profile ACCESS_VLAN_102 needs.' } });
+    p.context.openInterfaceEditModal('swp1', 'ACCESS_VLAN_102', 'server-01', '', cfg(BASE_CONFIG.interfaces.swp1));
+    await p.context.saveInterfaceEdit();
+    assert.match(outputText(p), /Note: leaf-01 has no VLAN 102.*Run Generate, then Deploy/);
+});
+
 test('an access port save still posts L2 with its profile', async () => {
     const p = await open();
     p.context.openInterfaceEditModal('swp1', 'ACCESS_VLAN_102', 'server-01', '', cfg(BASE_CONFIG.interfaces.swp1));

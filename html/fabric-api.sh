@@ -2090,6 +2090,124 @@ def _yaml_del_in(_parent, _pkey, _key):
             pass
     _yaml_del(_coll, _key)
 
+def _yaml_drop(_parent, _pkey, _gone, _drop_empty=False):
+    # _yaml_keep for the entries _gone of the mapping _parent[_pkey]. The
+    # comment lines that follow an entry introduce the one after it:
+    # _yaml_keep moves them behind the entry in front, and the first entry of
+    # a mapping has none. Its lines go where the lines between the parent key
+    # and the first entry are stored, so that they still stand in front of the
+    # entry that comes first afterwards. Best effort, as in _yaml_keep: a
+    # failure loses the lines, never the save.
+    _coll = _parent[_pkey]
+    _left = [_k for _k in _coll if _k not in _gone]
+    _lead = ""
+    if _left:
+        try:
+            for _k in _yaml_own_keys(_coll):
+                if _k in _left:
+                    break
+                _lead += _yaml_tail_take(_coll, _k)
+        except Exception:
+            pass
+    _yaml_keep(_parent, _pkey, _left, _drop_empty)
+    if _lead:
+        try:
+            from ruamel.yaml.error import CommentMark
+            from ruamel.yaml.tokens import CommentToken
+            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
+            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
+        except Exception:
+            pass
+
+def _fabric_port_reasons(_ansible_dir, _device, _host):
+    # {port: why} for the ports that carry the fabric itself, by the rule of
+    # Fabric Migration. Empty when it cannot be told.
+    import os as _ros
+    import sys as _rsys
+    _rsys.path.insert(0, _ros.environ.get("NFA_DIR", ""))
+    try:
+        from migration_bounce import fabric_ports, load_bgp_profiles, with_group_vrfs
+    except ModuleNotFoundError:
+        from nfa.migration_bounce import fabric_ports, load_bgp_profiles, with_group_vrfs
+    try:
+        return fabric_ports(with_group_vrfs(_ansible_dir, _device, _host), load_bgp_profiles(_ansible_dir))
+    except Exception:
+        return {}
+
+def _no_bond_member_reason(_name, _host, _fabric):
+    # Why a port cannot become a member of a bond, or None
+    import re as _rre
+    if not _rre.fullmatch("swp[0-9]+(s[0-9]+)?", _name):
+        return "{} is not the name of a port, such as swp5".format(_name)
+    if _name in _fabric:
+        return "{} is a port of the fabric ({})".format(_name, _fabric[_name])
+    _ports = _host.get("interfaces")
+    _port = _ports.get(_name) if hasattr(_ports, "get") else None
+    if hasattr(_port, "get") and _port.get("subinterfaces"):
+        return "{} carries sub-interfaces ({})".format(_name, ", ".join("{}.{}".format(_name, _s) for _s in _port["subinterfaces"]))
+    if hasattr(_port, "get") and _port.get("breakout") and not str(_port["breakout"]).startswith("1x"):
+        return "{} is broken out ({}); name one of its ports, such as {}s0".format(_name, _port["breakout"], _name)
+    return None
+
+def _port_address_problem(_host, _vlan_profiles, _name, _ip, _vrf):
+    # Why _ip cannot be the address of the port or sub-interface _name: no prefix
+    # length, or a subnet that the device has in that VRF already, on another
+    # port or as the SVI of one of its VLANs. One address on several unnumbered
+    # ports, a /32 or /128, is right. Returns the error text or None.
+    import ipaddress as _cip
+    _text = str(_ip).strip()
+    if "/" not in _text:
+        return "{} has no prefix length, such as /31".format(_text)
+    try:
+        _mine = _cip.ip_interface(_text)
+    except ValueError:
+        return None
+    _vrf = str(_vrf or "default")
+    _used = []
+    _ports = _host.get("interfaces")
+    for _pn, _pc in (_ports.items() if hasattr(_ports, "items") else ()):
+        if not hasattr(_pc, "get"):
+            continue
+        _used.append((str(_pn), _pc.get("ip"), _pc.get("vrf")))
+        _subs = _pc.get("subinterfaces")
+        for _sn, _sc in (_subs.items() if hasattr(_subs, "items") else ()):
+            if hasattr(_sc, "get"):
+                _used.append(("{}.{}".format(_pn, _sn), _sc.get("ip"), _sc.get("vrf")))
+    _names = _host.get("vlan_templates")
+    _unique = _host.get("vlan_unique")
+    _sets = [_vlan_profiles.get(_t) for _t in _names] if isinstance(_names, list) and hasattr(_vlan_profiles, "get") else []
+    _sets += list(_unique.values()) if hasattr(_unique, "values") else []
+    for _set in _sets:
+        _vlans = _set.get("vlans") if hasattr(_set, "get") else None
+        for _vid, _vc in (_vlans.items() if hasattr(_vlans, "items") else ()):
+            for _k in ("ip", "vrr_vip", "even_ip", "odd_ip") if hasattr(_vc, "get") else ():
+                _used.append(("VLAN {}".format(_vid), _vc.get(_k), _vc.get("vrf")))
+    for _where, _other, _in in _used:
+        if _where == str(_name) or not _other or str(_in or "default") != _vrf:
+            continue
+        try:
+            _o = _cip.ip_interface(str(_other).strip())
+        except ValueError:
+            continue
+        if _o == _mine and _mine.network.num_addresses == 1:
+            continue
+        if _o.version == _mine.version and _o.network.overlaps(_mine.network):
+            return "{} overlaps {} of {} in VRF {}".format(_text, _other, _where, _vrf)
+    return None
+
+def _missing_vlan_note(_inventory_base, _yaml, _host, _device, _profile):
+    # A port profile names a VLAN, and the bridge of the device has it only when
+    # one of the VLAN profiles of the device defines it; VLAN 1 is there without
+    # one. Returns a sentence for the answer, or "". Not judged when the device
+    # takes its VLANs from a group.
+    _vid, _untagged = _port_profile_vlan(_load_group_all(_inventory_base, _yaml, "sw_port_profiles.yaml", "sw_port_profiles"), _profile) if _profile else (None, False)
+    if _vid in (None, 1) or "vlan_templates" not in _host and _vlan_templates_in_group_vars(_inventory_base):
+        return ""
+    if _vid in _device_vlan_ids(_inventory_base, _yaml, _host):
+        return ""
+    return "{} has no VLAN {}, which port profile {} needs{}. Assign that VLAN to {} as well.".format(
+        _device, _vid, _profile, " as its untagged VLAN" if _untagged else "", _device)
+
 def _l3vni_vlan_by_device(_inventory_base, _vrf_name):
     # {device: VLAN} for the devices that have the VRF and name it in their
     # own top-level vxlan_int mapping. Assign VRF copies that entry to
@@ -6031,40 +6149,11 @@ if in_use:
     }))
     sys.exit(0)
 
-def _yaml_drop_profiles(_parent, _pkey, _gone):
-    # _yaml_keep for the profiles _gone of the mapping _parent[_pkey]. The
-    # comment lines that follow a profile introduce the one after it:
-    # _yaml_keep moves them behind the profile in front, and the first
-    # profile of the file has none. Its lines go where the lines between the
-    # parent key and the first profile are stored, so that they still stand
-    # in front of the profile that comes first afterwards. Best effort, as in
-    # _yaml_keep: a failure loses the lines, never the save.
-    _coll = _parent[_pkey]
-    _left = [_k for _k in _coll if _k not in _gone]
-    _lead = ''
-    if _left:
-        try:
-            for _k in _yaml_own_keys(_coll):
-                if _k in _left:
-                    break
-                _lead += _yaml_tail_take(_coll, _k)
-        except Exception:
-            pass
-    _yaml_keep(_parent, _pkey, _left)
-    if _lead:
-        try:
-            from ruamel.yaml.error import CommentMark
-            from ruamel.yaml.tokens import CommentToken
-            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
-            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
-        except Exception:
-            pass
-
 # The comment lines that follow the profile introduce the one after it and
 # stay, and the last profile leaves a plain empty mapping (an emptied block
 # under a comment line is written as {} at column 0, which no YAML parser
 # reads back). The write is read back before it replaces the file.
-_yaml_drop_profiles(config, 'sw_port_profiles', [profile_name])
+_yaml_drop(config, 'sw_port_profiles', [profile_name])
 _atomic_write_many(yaml, [(config, port_file)])
 
 print(json.dumps({'success': True, 'deleted': profile_name}))
@@ -6510,39 +6599,9 @@ if _still_used:
     }))
     sys.exit(0)
 
-def _yaml_drop_profiles(_parent, _pkey, _gone):
-    # (as in delete-port-profile)
-    # _yaml_keep for the profiles _gone of the mapping _parent[_pkey]. The
-    # comment lines that follow a profile introduce the one after it:
-    # _yaml_keep moves them behind the profile in front, and the first
-    # profile of the file has none. Its lines go where the lines between the
-    # parent key and the first profile are stored, so that they still stand
-    # in front of the profile that comes first afterwards. Best effort, as in
-    # _yaml_keep: a failure loses the lines, never the save.
-    _coll = _parent[_pkey]
-    _left = [_k for _k in _coll if _k not in _gone]
-    _lead = ''
-    if _left:
-        try:
-            for _k in _yaml_own_keys(_coll):
-                if _k in _left:
-                    break
-                _lead += _yaml_tail_take(_coll, _k)
-        except Exception:
-            pass
-    _yaml_keep(_parent, _pkey, _left)
-    if _lead:
-        try:
-            from ruamel.yaml.error import CommentMark
-            from ruamel.yaml.tokens import CommentToken
-            _toks = _parent.ca.items.setdefault(_pkey, [None, None, None, None])
-            _toks[3] = (_toks[3] or []) + [CommentToken(_lead, CommentMark(0), None)]
-        except Exception:
-            pass
-
 # Delete from vlan_profiles. The comment lines that follow the profile
 # introduce the one after it and stay in the file.
-_yaml_drop_profiles(vlan_config, 'vlan_profiles', [profile_name])
+_yaml_drop(vlan_config, 'vlan_profiles', [profile_name])
 
 def _vlan_still_defined_by(_want):
     # Where a VLAN ID is still defined once the profile is gone: another VLAN
@@ -6613,7 +6672,7 @@ if vlan_ids:
         else:
             _pp_gone.append(_pp)
     if _pp_gone:
-        _yaml_drop_profiles(port_config, 'sw_port_profiles', _pp_gone)
+        _yaml_drop(port_config, 'sw_port_profiles', _pp_gone)
         port_profile_name = _pp_gone[0]
 
 # Two-phase commit: stage both dumps, rename only after every dump succeeded
@@ -9309,7 +9368,7 @@ try:
     
     # Initialize bonds if not exists
     if 'bonds' not in host_data:
-        host_data['bonds'] = {}
+        _yaml_set(host_data, 'bonds', {})
     
     # Check if bond already exists
     if bond_name in host_data['bonds']:
@@ -9354,7 +9413,7 @@ try:
     # Empty bond_members - will be added later
     bond_entry['bond_members'] = []
     
-    host_data['bonds'][bond_name] = bond_entry
+    _yaml_set(host_data['bonds'], bond_name, bond_entry)
     
     # Write back. The generated file is read back first: one that no YAML
     # parser reads is refused and the host file stays as it is.
@@ -9373,6 +9432,8 @@ PYTHON
         python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
+$NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -9414,6 +9475,12 @@ if not os.path.exists(host_file):
         host_file = alt_file
 
 try:
+    # The page may show a bond that a colleague has given to another server since
+    _conflict = _v_revision_conflict(host_file, data.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}
     
@@ -9421,15 +9488,9 @@ try:
         print(json.dumps({'success': False, 'error': f'Bond {bond_name} not found'}))
         sys.exit(0)
     
-    # Get bond members to release them
-    bond_members = host_data['bonds'][bond_name].get('bond_members', [])
-    
-    # Remove bond
-    del host_data['bonds'][bond_name]
-    
-    # Clean up empty bonds dict
-    if not host_data['bonds']:
-        del host_data['bonds']
+    # The comment lines that introduce the next bond or section stay, and the
+    # last bond takes the bonds key with it
+    _yaml_drop(host_data, 'bonds', [bond_name], True)
     
     # The generated file is read back first: one that no YAML parser reads
     # is refused and the host file stays as it is
@@ -9500,6 +9561,11 @@ if not os.path.exists(host_file):
         host_file = alt_file
 
 try:
+    _conflict = _v_revision_conflict(host_file, data.get('expected_revision'))
+    if _conflict:
+        print(json.dumps(_conflict))
+        sys.exit(0)
+
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}
     
@@ -9701,7 +9767,31 @@ try:
     # Load host file
     with open(host_file, 'r') as f:
         host_data = yaml.load(f) or {}
-    
+
+    def _refuse(_why):
+        print(json.dumps({'success': False, 'error': _why + '. Nothing was changed.'}))
+        sys.exit(0)
+
+    def _set_or_drop(_stanza, _key, _value):
+        # A new key goes in front of the comment lines that introduce the next
+        # port, and those of a key that goes stay
+        if _value:
+            _yaml_set(_stanza, _key, _value)
+        elif _key in _stanza:
+            _yaml_del(_stanza, _key)
+
+    def _check_address(_ip, _vrf, _stored):
+        # Only an address that this save changes: a port that already has such
+        # a one stays editable
+        if _ip and (str(_stored.get('ip') or '') != str(_ip) or str(_stored.get('vrf') or 'default') != str(_vrf or 'default')):
+            _why = _port_address_problem(host_data, _load_group_all(f"{ansible_dir}/inventory", yaml, 'vlan_profiles.yaml', 'vlan_profiles'),
+                                         interface_name, _ip, _vrf)
+            if _why:
+                _refuse(_why)
+
+    _fabric = _fabric_port_reasons(ansible_dir, device, host_data) if interface_type in ('bond', 'bond-member', 'l2') else {}
+    _note = ''
+
     if interface_type == 'bond':
         # Update bond
         if 'bonds' not in host_data:
@@ -9711,22 +9801,18 @@ try:
             if _name_err:
                 print(json.dumps({'success': False, 'error': _name_err}))
                 sys.exit(0)
-            host_data['bonds'][interface_name] = {}
+            _yaml_set(host_data['bonds'], interface_name, {})
         
         bond = host_data['bonds'][interface_name]
         
         # Update profile
         profile = data.get('profile', '')
-        if profile:
-            bond['sw_port_profile'] = _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile)
-        elif 'sw_port_profile' in bond:
-            del bond['sw_port_profile']
+        if str(profile) != str(bond.get('sw_port_profile') or ''):
+            _note = _missing_vlan_note(f"{ansible_dir}/inventory", yaml, host_data, device, profile)
+        _set_or_drop(bond, 'sw_port_profile', _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile) if profile else None)
         
         # Update description
-        if description:
-            bond['description'] = description
-        elif 'description' in bond:
-            del bond['description']
+        _set_or_drop(bond, 'description', description)
         
         # Update bond_members (validate: dedup, valid names, not in another bond,
         # and strip each member's own L2/L3 keys since it becomes a bond slave)
@@ -9765,6 +9851,10 @@ try:
         _old_members = bond.get('bond_members')
         _old_members = [str(_m) for _m in _old_members] if isinstance(_old_members, list) else []
         for m in members:
+            _why = _no_bond_member_reason(m, host_data, _fabric) if m not in _old_members else None
+            if _why:
+                _refuse(f'{_why}, so it cannot be a member of bond {interface_name}')
+        for m in members:
             mi = _ifaces.get(m) if hasattr(_ifaces, 'get') else None
             _v6_keys = [k for k in ('ipv6', 'ipv6_nd') if hasattr(mi, 'get') and mi.get(k) is not None]
             if not _v6_keys:
@@ -9782,7 +9872,8 @@ try:
                 mi = _ifaces.get(m)
                 if hasattr(mi, 'pop'):
                     for _k in ('sw_port_profile', 'ip', 'vrf'):
-                        mi.pop(_k, None)
+                        if _k in mi:
+                            _yaml_del(mi, _k)
                     _keep_emptied(_ifaces, m)
         # Always keep the key (empty list when no members): bonding_ports.j2
         # iterates bonds[bond].bond_members without an 'is defined' guard, so
@@ -9792,7 +9883,7 @@ try:
             # after the list stay behind the empty list
             _keep_members(bond, [])
         elif not isinstance(bond.get('bond_members'), list):
-            bond['bond_members'] = members
+            _yaml_set(bond, 'bond_members', members)
         elif _old_members != members:
             # A list that already holds these members stays as it is written:
             # its comments and its layout are not this save's to change. A
@@ -9813,10 +9904,7 @@ try:
                 and 'evpn_mh' not in host_data and not _v_evpn_mh_in_group_vars(ansible_dir, yaml)):
             print(json.dumps({'success': False, 'error': f'EVPN MH ID {mh_id} needs EVPN Multihoming, which is not configured on {device}: bond {interface_name} would be generated as a plain bond with no Ethernet segment. Configure EVPN Multihoming on {device} first, or leave EVPN MH ID empty.'}))
             sys.exit(0)
-        if mh_id is not None:
-            bond['evpn_mh_id'] = mh_id
-        elif 'evpn_mh_id' in bond:
-            del bond['evpn_mh_id']
+        _set_or_drop(bond, 'evpn_mh_id', mh_id)
         
         # Update lacp_bypass. bonding_ports.j2 renders lacp-bypass for every
         # value that is true for Ansible, so the key is written only when the
@@ -9825,9 +9913,9 @@ try:
         lacp_bypass = bool(data.get('lacp_bypass', False))
         if lacp_bypass != _nfa_yaml11_truth(bond.get('lacp_bypass')):
             if lacp_bypass:
-                bond['lacp_bypass'] = True
+                _yaml_set(bond, 'lacp_bypass', True)
             elif 'lacp_bypass' in _yaml_own_keys(bond):
-                del bond['lacp_bypass']
+                _yaml_del(bond, 'lacp_bypass')
             else:
                 # The bond takes the flag from a merge key (<<): there is no
                 # key of its own to remove, and only one of its own that says
@@ -9839,22 +9927,30 @@ try:
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
         if interface_name not in host_data['interfaces']:
-            host_data['interfaces'][interface_name] = {}
+            _yaml_set(host_data['interfaces'], interface_name, {})
         
         iface = _port_stanza(host_data['interfaces'], interface_name)
         
-        # Update breakout
+        # Update breakout. The ports it makes (swp10s0 ...) do not exist without
+        # it, or with fewer of them: what is configured on them goes first.
         breakout = data.get('breakout', '')
-        if breakout:
-            iface['breakout'] = breakout
-        elif 'breakout' in iface:
-            del iface['breakout']
+        if str(breakout) != str(iface.get('breakout') or ''):
+            _count = re.match('([0-9]+)x', str(breakout))
+            _count = int(_count.group(1)) if _count and _count.group(1) != '1' else 0
+            _lost = [_p for _p, _c in host_data['interfaces'].items() if _c]
+            for _bn, _b in (host_data.get('bonds') or {}).items():
+                _members = [str(_m) for _m in (_b.get('bond_members') if hasattr(_b, 'get') else None) or []]
+                if _count and interface_name in _members:
+                    _refuse(f'{interface_name} is a member of {_bn}, and would not exist with breakout {breakout}')
+                _lost += _members
+            _lost = [_p for _p in dict.fromkeys(_lost) if re.fullmatch(re.escape(interface_name) + 's[0-9]+', str(_p))
+                     and int(str(_p).rsplit('s', 1)[1]) >= _count]
+            if _lost:
+                _refuse(', '.join(_lost) + f" {'is' if len(_lost) == 1 else 'are'} still configured, and would not exist " + (f'with breakout {breakout}' if breakout else 'without the breakout'))
+        _set_or_drop(iface, 'breakout', breakout)
         
         # Update description
-        if description:
-            iface['description'] = description
-        elif 'description' in iface:
-            del iface['description']
+        _set_or_drop(iface, 'description', description)
         _keep_emptied(host_data['interfaces'], interface_name, iface)
     
     elif interface_type == 'bond-member':
@@ -9890,6 +9986,11 @@ try:
             print(json.dumps({'success': False, 'error': f"{interface_name} has IPv6 settings ({', '.join(_v6_keys)}) that this form does not edit, so it cannot be saved as a bond member. Nothing was changed. Remove those keys in Fabric Editor first."}))
             sys.exit(0)
 
+        if not isinstance(_cur_members, list) or interface_name not in [str(_m) for _m in _cur_members]:
+            _why = _no_bond_member_reason(interface_name, host_data, _fabric)
+            if _why:
+                _refuse(f'{_why}, so it cannot be a member of bond {target_bond}')
+
         # Remove from every bond except the target (guarantees single membership,
         # covers previous_bond and any stale membership elsewhere)
         for _bn, _b in (host_data.get('bonds') or {}).items():
@@ -9908,30 +10009,24 @@ try:
                 if _name_err:
                     print(json.dumps({'success': False, 'error': _name_err}))
                     sys.exit(0)
-                host_data['bonds'][target_bond] = {}
+                _yaml_set(host_data['bonds'], target_bond, {})
 
             bond = host_data['bonds'][target_bond]
-            if 'bond_members' not in bond:
-                bond['bond_members'] = []
-
-            if interface_name not in bond['bond_members']:
-                bond['bond_members'].append(interface_name)
+            if interface_name not in (bond.get('bond_members') or []):
+                _yaml_set(bond, 'bond_members', list(bond.get('bond_members') or []) + [interface_name])
 
         # Update description on interface; a bond slave must not carry its own
         # L2/L3 config, so drop sw_port_profile/ip/vrf from its interface entry.
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
         if interface_name not in host_data['interfaces']:
-            host_data['interfaces'][interface_name] = {}
+            _yaml_set(host_data['interfaces'], interface_name, {})
 
         iface = _port_stanza(host_data['interfaces'], interface_name)
         for _k in ('sw_port_profile', 'ip', 'vrf'):
             if _k in iface:
-                del iface[_k]
-        if description:
-            iface['description'] = description
-        elif 'description' in iface:
-            del iface['description']
+                _yaml_del(iface, _k)
+        _set_or_drop(iface, 'description', description)
         _keep_emptied(host_data['interfaces'], interface_name, iface)
             
     elif interface_type == 'l3':
@@ -9947,13 +10042,13 @@ try:
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
         if interface_name not in host_data['interfaces']:
-            host_data['interfaces'][interface_name] = {}
+            _yaml_set(host_data['interfaces'], interface_name, {})
         
         iface = _port_stanza(host_data['interfaces'], interface_name)
 
         # Switching to L3: drop any L2 switchport profile left over
         if 'sw_port_profile' in iface:
-            del iface['sw_port_profile']
+            _yaml_del(iface, 'sw_port_profile')
 
         # Update IP
         ip = data.get('ip', '')
@@ -9961,25 +10056,18 @@ try:
             if _v_ip_interface(ip) is None:
                 print(json.dumps({'success': False, 'error': f'Invalid IP: {ip}'}))
                 sys.exit(0)
-            iface['ip'] = ip
-        elif 'ip' in iface:
-            del iface['ip']
+            _check_address(ip, data.get('vrf', ''), iface)
+        _set_or_drop(iface, 'ip', ip)
 
         # Update VRF
         vrf = data.get('vrf', '')
-        if vrf:
-            if not _v_name(vrf):
-                print(json.dumps({'success': False, 'error': f'Invalid VRF name: {vrf}'}))
-                sys.exit(0)
-            iface['vrf'] = vrf
-        elif 'vrf' in iface:
-            del iface['vrf']
+        if vrf and not _v_name(vrf):
+            print(json.dumps({'success': False, 'error': f'Invalid VRF name: {vrf}'}))
+            sys.exit(0)
+        _set_or_drop(iface, 'vrf', vrf)
 
         # Update description
-        if description:
-            iface['description'] = description
-        elif 'description' in iface:
-            del iface['description']
+        _set_or_drop(iface, 'description', description)
         _keep_emptied(host_data['interfaces'], interface_name, iface)
 
     elif interface_type == 'subif':
@@ -9998,7 +10086,7 @@ try:
             if 'interfaces' not in host_data:
                 host_data['interfaces'] = {}
             if parent_if not in host_data['interfaces']:
-                host_data['interfaces'][parent_if] = {}
+                _yaml_set(host_data['interfaces'], parent_if, {})
             _parent_port = _port_stanza(host_data['interfaces'], parent_if)
             # Also for a subinterfaces key that is written without a value
             if _parent_port.get('subinterfaces') is None:
@@ -10064,6 +10152,7 @@ try:
                 if _v_ip_interface(ip) is None:
                     print(json.dumps({'success': False, 'error': f'Invalid IP: {ip}'}))
                     sys.exit(0)
+                _check_address(ip, data.get('vrf', ''), subif)
                 subif['ip'] = ip
             elif 'ip' in subif:
                 del subif['ip']
@@ -10112,7 +10201,7 @@ try:
         if 'interfaces' not in host_data:
             host_data['interfaces'] = {}
         if interface_name not in host_data['interfaces']:
-            host_data['interfaces'][interface_name] = {}
+            _yaml_set(host_data['interfaces'], interface_name, {})
         
         iface = _port_stanza(host_data['interfaces'], interface_name)
 
@@ -10127,20 +10216,19 @@ try:
         # Switching to L2/access: drop any L3 addressing left over
         for _k in ('ip', 'vrf'):
             if _k in iface:
-                del iface[_k]
+                _yaml_del(iface, _k)
 
-        # Update profile
+        # Update profile. A port of the fabric takes none, by the rule of
+        # Fabric Migration; one that has it already can lose it.
         profile = data.get('profile', '')
-        if profile:
-            iface['sw_port_profile'] = _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile)
-        elif 'sw_port_profile' in iface:
-            del iface['sw_port_profile']
+        if str(profile) != str(iface.get('sw_port_profile') or ''):
+            if profile and interface_name in _fabric:
+                _refuse(f'{interface_name} is a port of the fabric ({_fabric[interface_name]}) and cannot carry a VLAN profile')
+            _note = _missing_vlan_note(f"{ansible_dir}/inventory", yaml, host_data, device, profile)
+        _set_or_drop(iface, 'sw_port_profile', _nfa_yaml11_ref(yaml, 'sw_port_profiles', profile) if profile else None)
 
         # Update description
-        if description:
-            iface['description'] = description
-        elif 'description' in iface:
-            del iface['description']
+        _set_or_drop(iface, 'description', description)
         _keep_emptied(host_data['interfaces'], interface_name, iface)
 
     else:
@@ -10153,7 +10241,7 @@ try:
     # parser reads is refused and the host file stays as it is.
     _atomic_write_many(yaml, [(host_data, host_file)])
     
-    print(json.dumps({'success': True, 'message': f'{interface_type} {interface_name} updated'}))
+    print(json.dumps(dict({'success': True, 'message': f'{interface_type} {interface_name} updated'}, **({'warning': _note} if _note else {}))))
 except Exception as e:
     print(json.dumps({'success': False, 'error': str(e)}))
 PYTHON

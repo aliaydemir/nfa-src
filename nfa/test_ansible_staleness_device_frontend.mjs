@@ -289,10 +289,10 @@ test('without a revision from the backend none is sent', async () => {
     }
 });
 
-test('a write that names its target is sent without a revision', async () => {
+test('a delete names its target and the state of the page: a colleague may have given the bond to another server', async () => {
     const p = await open({ revisions: ['r1'] });
     await p.context.executeDeleteInterface('bond_srv01', 'bond');
-    assert.deepEqual(p.posts(), [{ action: 'delete-bond', body: { device: DEVICE, name: 'bond_srv01' } }]);
+    assert.deepEqual(p.posts(), [{ action: 'delete-bond', body: { device: DEVICE, name: 'bond_srv01', expected_revision: 'r1' } }]);
 });
 
 test('another error from the backend is shown as an error, without a reload', async () => {

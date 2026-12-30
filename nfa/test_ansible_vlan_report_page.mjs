@@ -285,6 +285,10 @@ test('create: messages without a leak problem read as before', async () => {
     let p = await createVlan({ 'add-subnet-leak': { success: true, devices_updated: ['edge-1', 'edge-2'], count: 2 } });
     assert.equal(p.alerts.at(-1),
         'VLAN created and assigned to 1 device(s)! Leaking configured on 2 device(s). Run Generate, then Deploy, to apply changes.');
+    // One of the devices that import has no such prefix-list
+    p = await createVlan({ 'add-subnet-leak': { success: true, devices_updated: ['edge-1'], count: 1, not_on: 'Not leaked on edge-2: why.' } });
+    assert.equal(p.alerts.at(-1), 'VLAN created and assigned to 1 device(s)! Leaking configured on 1 device(s).\nWarning: Not leaked on edge-2: why. ' +
+        'Run Generate, then Deploy, to apply changes.');
     // count 0 with success: the subnet is already in the prefix-list
     p = await createVlan({ 'add-subnet-leak': { success: true, devices_updated: [], count: 0, already_present: ['edge-1'] } });
     assert.equal(p.alerts.at(-1), 'VLAN created and assigned to 1 device(s)! Run Generate, then Deploy, to apply changes.');

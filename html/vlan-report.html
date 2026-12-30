@@ -2163,6 +2163,7 @@
                                         if (leakResult.count > 0) {
                                             leakingMsg = ` Leaking configured on ${leakResult.count} device(s).`;
                                         }
+                                        if (leakResult.not_on) leakingMsg += `\nWarning: ${leakResult.not_on}`;
                                     } else {
                                         leakingWarn = leakResult.error || 'Unknown error';
                                     }
@@ -2535,6 +2536,7 @@
                                         if (leakResult.count > 0) {
                                             leakingMsg = ` Leaking configured on ${leakResult.count} device(s).`;
                                         }
+                                        if (leakResult.not_on) leakingMsg += `\nWarning: ${leakResult.not_on}`;
                                     } else {
                                         leakingWarn = leakResult.error || 'Unknown error';
                                     }

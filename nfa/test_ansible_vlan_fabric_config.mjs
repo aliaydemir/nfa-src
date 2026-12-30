@@ -229,6 +229,8 @@ test('create: a refused leak is shown, a confirmed one reads as before', async (
     assert.ok(p.modal().html.includes('<strong>Leaking failed:</strong> Failed to fetch</p>'));
     p = await createVlan({ 'add-subnet-leak': { success: true, count: 2 } }, { leak: true });
     assert.ok(p.modal().html.includes('<p><strong>Leaking:</strong> 10.33.0.0/24 → blue (2 device(s))</p>'));
+    p = await createVlan({ 'add-subnet-leak': { success: true, count: 1, not_on: 'Not leaked on edge-<2>' } }, { leak: true });
+    assert.ok(p.modal().html.includes('(1 device(s))</p><p style="color: #ffb74d;">Not leaked on edge-&lt;2&gt;</p>'), p.modal().html);
     // count 0 with success: the subnet is already in the prefix-list
     p = await createVlan({ 'add-subnet-leak': { success: true, count: 0, already_present: ['edge-1'] } }, { leak: true });
     assert.ok(!p.modal().html.includes('Leaking'));

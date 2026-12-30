@@ -3874,6 +3874,7 @@
                                     // Another target behind the same route-map: nothing to change
                                     leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
                                 }
+                                if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
                             } else {
                                 leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
                             }
@@ -4467,6 +4468,7 @@
                                         if (leakResult.count > 0) {
                                             leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
                                         }
+                                        if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
                                     } else {
                                         leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
                                     }

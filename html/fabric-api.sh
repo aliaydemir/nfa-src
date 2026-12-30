@@ -8906,6 +8906,7 @@ try:
     except OSError:
         _profiles = {}
     _rm_to_target = {}
+    _importing = []
     for yaml_file, device_data in _loaded:
         if not device_data:
             continue
@@ -8923,6 +8924,8 @@ try:
                 _rm = _ri.get('route_map', '') if hasattr(_ri, 'get') else ''
                 if _rm:
                     _rm_to_target[_rm] = _vn
+                if _rm == route_map:
+                    _importing.append(os.path.basename(yaml_file).rsplit('.', 1)[0])
     for yaml_file, device_data in _loaded:
         if not device_data:
             continue
@@ -9009,8 +9012,15 @@ try:
     else:
         # count 0 with success means every such prefix-list already holds the subnet
         _message = f"Subnet {subnet} is already in prefix-list {route_map} on {len(_present_hosts)} device(s); nothing to add"
+    _without = sorted(set(_importing) - set(_pl_hosts))
+    _not_on = ''
+    if _without:
+        _more = f" and {len(_without) - 5} more" if len(_without) > 5 else ''
+        _not_on = f"Not leaked on {', '.join(_without[:5])}{_more}: a VRF there imports through {route_map}, but there is no prefix-list of that name in the file of the device."
+        _message += '. ' + _not_on
     print(json.dumps({
         'success': True,
+        'not_on': _not_on,
         'devices_updated': devices_updated,
         'count': len(devices_updated),
         'already_present': _present_hosts,

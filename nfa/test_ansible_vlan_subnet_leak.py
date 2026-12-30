@@ -111,18 +111,26 @@ class AddSubnetLeakTest(unittest.TestCase):
         self.leaf1.write_text(SAME_NAMED_LISTS)
         leaf2 = self.host_vars / "leaf2.yaml"
         leaf2.write_text(OTHER_NAMED_LIST)
+        # leaf2 imports through BLUE_IMPORT as well, and nothing was said about it
+        not_on = "Not leaked on leaf2: a VRF there imports through BLUE_IMPORT, but there is no prefix-list of that name in the file of the device."
         self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir), {
-            "success": True, "devices_updated": ["leaf1"], "count": 1, "already_present": [],
-            "message": "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s)"})
+            "success": True, "not_on": not_on, "devices_updated": ["leaf1"], "count": 1, "already_present": [],
+            "message": "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s). " + not_on})
         stored = YAML(typ="safe").load(self.leaf1.read_text())["policies"]["prefix_list"]["BLUE_IMPORT"]
         self.assertEqual(stored[20], {"match": "10.33.0.0/24", "max_prefix_len": 32})
 
         after_first = self.leaf1.read_bytes()
         self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir), {
-            "success": True, "devices_updated": [], "count": 0, "already_present": ["leaf1"],
-            "message": "Subnet 10.33.0.0/24 is already in prefix-list BLUE_IMPORT on 1 device(s); nothing to add"})
+            "success": True, "not_on": not_on, "devices_updated": [], "count": 0, "already_present": ["leaf1"],
+            "message": "Subnet 10.33.0.0/24 is already in prefix-list BLUE_IMPORT on 1 device(s); nothing to add. " + not_on})
         self.assertEqual(self.leaf1.read_bytes(), after_first)
         self.assertEqual(leaf2.read_text(), OTHER_NAMED_LIST)
+
+    def test_a_device_without_that_import_is_not_named(self):
+        self.leaf1.write_text(SAME_NAMED_LISTS)
+        (self.host_vars / "leaf2.yaml").write_text(OTHER_NAMED_LIST.replace("TENANT_BLUE", "TENANT_GREEN"))
+        result = run_action(ADD_BODY, LEAK, self.ansible_dir)
+        self.assertEqual((result["not_on"], result["message"]), ("", "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s)"))
 
     def test_subnet_leaked_to_another_vrf_is_still_refused(self):
         self.leaf1.write_text(SAME_NAMED_LISTS)

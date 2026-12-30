@@ -26,8 +26,8 @@ from pathlib import Path
 try:
     from . import bgp_thresholds
     from .hardware_environment import (
-        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
-        parse_upkeep,
+        held_grade, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
+        parse_temperatures, parse_upkeep,
     )
     from .hardware_fans import evaluate_fan_health
     from .lldp_report import LLDPReportError, parse_lldp_report
@@ -38,8 +38,8 @@ try:
 except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
     from hardware_environment import (
-        metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms, parse_temperatures,
-        parse_upkeep,
+        held_grade, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
+        parse_temperatures, parse_upkeep,
     )
     from hardware_fans import evaluate_fan_health
     from lldp_report import LLDPReportError, parse_lldp_report
@@ -194,6 +194,7 @@ class NFAAlerts:
         self._watchdog_loaded = False
         self._watchdog_hosts = None
         self._watchdog_error = None
+        self._hardware_grades = None
         self._inventory_devices = None
         self._asset_rows_loaded = False
         self._asset_rows = None
@@ -932,6 +933,21 @@ class NFAAlerts:
             self._atomic_write_state(marker, json.dumps(open_parts))
         return gone
 
+    def _page_grades(self, device):
+        """The Warning and Critical values of a switch on the Hardware page.
+
+        One at its limit keeps its grade there until it is clearly inside it.
+        The alerts take the same rule from the same grades, or they would tell
+        another story than the page.
+        """
+        if self._hardware_grades is None:
+            try:
+                history = json.loads((self.monitor_results / "hardware_history.json").read_text(encoding="utf-8"))
+                self._hardware_grades = {name: last_grades(entries) for name, entries in history["hardware_history"].items()}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                self._hardware_grades = {}      # no report yet: every value by its limits alone
+        return self._hardware_grades.get(device, {})
+
     def _critical_bypass_transition(self, device, key, state):
         """Keep a downgraded incident open until OK and re-arm its next escalation."""
         if state == "CRITICAL":
@@ -961,6 +977,9 @@ class NFAAlerts:
                 continue
             _, warning, critical = metric_thresholds(thresholds, key)
             state = "CRITICAL" if value >= critical else "WARNING" if value >= warning else "OK"
+            on_page = {"cpu_temp": "cpu_temp_c", "asic_temp": "asic_temp_c", "memory_usage": "memory_percent"}[key]
+            held = held_grade(state, self._page_grades(device).get(on_page), value, warning, critical)
+            near, state = "" if held == state else "still near the ", held
             unconfirmed = (key in partial and self._state_severity_rank(state)
                            < self._state_severity_rank(self.get_alert_state(device, key)))
             if key != "cpu_temp" and not self._parts_gone(
@@ -987,7 +1006,7 @@ class NFAAlerts:
                 not_reported = self._parts_gone(
                     device, key, missing, missing if complete else ())
                 missing -= not_reported
-                hot = {core for core, temp in cpu_cores.items() if temp >= warning}
+                hot = {core for core, temp in cpu_cores.items() if state != "OK" and temp >= min(warning, value)}
                 recorded = ",".join(sorted(missing | hot))
                 if (recorded or prior != "UNKNOWN") and recorded != prior:
                     self.set_alert_state(device, "cpu_fault_cores", recorded)
@@ -1010,7 +1029,7 @@ class NFAAlerts:
             else:
                 level, threshold = ("Critical", critical) if state == "CRITICAL" else ("High", warning)
                 icon = "" if unit == "%" else ("🔥 " if state == "CRITICAL" else "⚠️ ")
-                title, detail = f"{icon}{level} {name}", f"threshold: {threshold:g}{unit}"
+                title, detail = f"{icon}{level} {name}", f"{near}threshold: {threshold:g}{unit}"
             self.send_stateful_notification(
                 title, f"{label} {metric.lower()}: {value:.1f}{unit} ({detail})",
                 "RECOVERED" if state == "OK" else state, device, key, state,
@@ -1126,7 +1145,9 @@ class NFAAlerts:
             self.had_error = True
             return
 
-        self.check_component_alert(device, parse_upkeep(hardware_data), 'upkeep',
+        disks = {name.partition(" ")[2]: grade for name, grade in self._page_grades(device).items()
+                 if name.startswith("disk ")}
+        self.check_component_alert(device, parse_upkeep(hardware_data, disks), 'upkeep',
                                    (('disk', 'disks'), ('clock', 'clocks')),
                                    'Switch Disk or Clock', 'Switch Disk and Clock Recovered')
 
@@ -1146,6 +1167,9 @@ class NFAAlerts:
             current_state = "WARNING"
         else:
             current_state = "OK"
+        held = held_grade(current_state, self._page_grades(device).get("load_per_core"),
+                          load_per_core, load_warning, load_critical, 0.1)
+        near, current_state = "" if held == current_state else "still near the ", held
 
         alert_type = "cpu_load_per_core"
         last_state = self.get_alert_state(device, alert_type)
@@ -1171,13 +1195,13 @@ class NFAAlerts:
         if current_state == "CRITICAL":
             self.send_stateful_notification(
                 "🔥 Critical CPU Load",
-                f"{load_context}; critical threshold: {load_critical:g}/core",
+                f"{load_context}; {near}critical threshold: {load_critical:g}/core",
                 "CRITICAL", device, alert_type, current_state
             )
         elif current_state == "WARNING":
             self.send_stateful_notification(
                 "⚠️ High CPU Load",
-                f"{load_context}; warning threshold: {load_warning:g}/core",
+                f"{load_context}; {near}warning threshold: {load_warning:g}/core",
                 "WARNING", device, alert_type, current_state
             )
         else:

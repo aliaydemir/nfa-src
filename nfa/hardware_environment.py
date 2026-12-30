@@ -319,20 +319,55 @@ def parse_sensor_alarms(content):
 # The limits of the switch's own sysmonitor. It writes a line to the log when
 # / passes one of them, and none for as long as the disk stays full.
 DISK_LIMITS = ((95, "CRITICAL"), (90, "WARNING"))
+# How far inside its limit a disk, a memory, a temperature or an efficiency
+# has to be before its Warning or Critical ends.
+LIMIT_MARGIN = 3
 # A time service needs some minutes to set the clock.
 CLOCK_PATIENCE_SECONDS = 30 * 60
 
 
-def parse_upkeep(content):
+def held_grade(grade, told, value, warning, critical, share=0):
+    """``grade``, or the worse one of the last sample while ``value`` is still near the limit that gave it.
+
+    A value at its limit passes it both ways all day, each time with a
+    message. ``share``: near is this part of the limit and not LIMIT_MARGIN.
+    Where low values are bad, value and limits are given with a minus.
+    """
+    rank = {"WARNING": 1, "CRITICAL": 2}
+    for limit, was in ((critical, "CRITICAL"), (warning, "WARNING")):
+        if (rank.get(told, 0) >= rank[was] > rank.get(grade, 0)
+                and value >= limit - (abs(limit) * share or LIMIT_MARGIN)):
+            return was
+    return grade
+
+
+def last_grades(history, limits_then=None, limits=None):
+    """The Warning and Critical values of a switch in its last entry of hardware_history.json.
+
+    With ``limits``, those of now, a value whose limits were changed since is
+    left out: the old limit holds no grade.
+    """
+    entry = history[-1] if isinstance(history, list) and history else None
+    grades = entry.get("grades") if isinstance(entry, dict) else None
+    then = limits_then if isinstance(limits_then, dict) else {}
+    changed = {name for name, values in (limits or {}).items() if then.get(name) != list(values)}
+    return {name: grade for name, grade in grades.items()
+            if grade in ("WARNING", "CRITICAL") and name not in changed} if isinstance(grades, dict) else {}
+
+
+def parse_upkeep(content, told=None):
     """The disks and the clock of the switch, in the shape of its other parts.
 
     Nothing says whether PTP has set the clock, so such a switch has none in
-    the result. The disks are judged without it.
+    the result. The disks are judged without it. ``told``: the grades that
+    the disks had in the last sample.
     """
     result = {"disks": [], "clocks": [], "unread": [], "issues": [], "grade": None, "complete": False,
               "summary": "Disk OK"}
     for name, used in re.findall(r"^DISK_USE: (\S+) (\d+)$", content, re.M):
-        severity = next((grade for limit, grade in DISK_LIMITS if int(used) >= limit), None)
+        severity = held_grade(
+            next((grade for limit, grade in DISK_LIMITS if int(used) >= limit), None),
+            (told or {}).get(name), int(used), DISK_LIMITS[1][0], DISK_LIMITS[0][0])
         result["disks"].append({"name": name, "used": int(used)})
         if severity:
             result["issues"].append({"kind": "disk", "name": name, "severity": severity,
@@ -363,9 +398,9 @@ def parse_upkeep(content):
     return result
 
 
-def read_upkeep(path):
+def read_upkeep(path, told=None):
     try:
-        return parse_upkeep(Path(path).read_text(encoding="utf-8", errors="replace"))
+        return parse_upkeep(Path(path).read_text(encoding="utf-8", errors="replace"), told)
     except OSError:
         return parse_upkeep("")
 

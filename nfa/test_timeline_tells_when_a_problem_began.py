@@ -136,7 +136,7 @@ class HardwareEventTests(unittest.TestCase):
         for sample in ((disk(97),), (disk(91),), (disk(88),), ("", "UNREACHABLE")):
             self.scan(*sample)
             shown.append(now())
-        self.assertEqual(shown, [{"disk /": ("critical", "critical")}, {"disk /": ("critical", "warning")}, {"disk /": ("critical", None)},
+        self.assertEqual(shown, [{"disk /": ("critical", "critical")}, {"disk /": ("critical", "warning")}, {"disk /": ("critical", "warning")},
                                  {"disk /": ("critical", None), "switch": ("critical", "critical")}])
         # A switch the asset scan does not name was not looked at
         open_problems.update({}, ["leaf-01"])

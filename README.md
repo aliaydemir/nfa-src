@@ -3079,6 +3079,9 @@ What reports and messages say differently on a network that has not changed:
   limit passed it both ways all day, each time with a message. A module that is
   just inside its limit during the update can send one more "Recovered" and
   "Warning".
+- **Hardware**: the same for a temperature, the memory, a disk and the efficiency
+  of a supply, 3 °C or 3 % inside the limit, and for the CPU load, a tenth of
+  the limit. One switch at a limit could send a new summary every half hour.
 - **BER**: a port with a Warning or Critical bit error rate keeps that grade, with
   the time of its reading, in a scan that could not read it, for up to a day. It
   was **Not Graded** in between.
@@ -3888,6 +3891,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **many switches at once**: the same alert on more than five switches in one scan is one message, and so is its end: `🔥 BGP down on 128 switches`, `All of them lost spine-03. leaf-001, leaf-002, leaf-003 ... and 125 more`. Up to five switches get a message each. A message about BGP neighbors names them: `leaf-007 lost spine-03 (swp33s0), down for 12 minutes`.
 - **when Slack does not take the messages**: Slack takes about one message per second. NFA waits when Slack asks for a pause, but a scan loses at most about a minute on Slack, also when Slack cannot be reached. Messages that are left go out with the next scans. In the default summary mode the summary goes out first.
 - **links**: a message about a device has two buttons, **View Details** (its device page, for admins) and **Show on Map**; every other message has **View Dashboard**. They lead to `server_url` in `notifications.yaml`
+- **a value at its limit**: a warning or critical temperature, memory usage, disk or PSU efficiency ends 3 °C or 3 % inside its limit, a CPU load a tenth of the limit inside it, on the Hardware page and in the alerts. Such a value passes its limit both ways all day; each time would be a message. Until it ends, the dot beside the value says `still near its limit`. When you change a limit, the next scan goes by the new one alone.
 - **when an alert closes**: a missing measurement is not a recovery, so an alert stays open while the port, link, sensor or device that raised it cannot be read. Only its own evidence counts; the rest of the switch or fabric does not have to answer. The wait ends early when there is nothing left to read, and after 24 hours at the latest:
   - *BER*: `l1-show` is skipped or not available on that switch.
   - *optics*: another module is in the port, or the link came back without the lane that failed.

@@ -26,7 +26,8 @@ import open_problems
 from analysis_state import past_events
 from report_time import local_time
 from hardware_environment import (
-    DEFAULT_METRIC_THRESHOLDS, DISK_LIMITS, finite_threshold as _finite_number, metric_thresholds,
+    DEFAULT_METRIC_THRESHOLDS, DISK_LIMITS, finite_threshold as _finite_number, held_grade, last_grades,
+    metric_thresholds,
     parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_upkeep,
 )
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
@@ -142,32 +143,24 @@ GRADE_PRIORITY = {"CRITICAL": 4, "WARNING": 3, "GOOD": 2, "EXCELLENT": 1}
 HISTORY_MAX_SKEW_SECONDS = 300.0
 
 
-def grade_high_is_bad(value, threshold_key):
-    """Grade a metric where higher values are worse."""
+def grade_high_is_bad(value, threshold_key, told=None):
+    """Grade a metric where higher values are worse. ``told``: its grade in the last sample."""
     if not isinstance(value, (int, float)):
         return None
     excellent_max, good_max, warning_max = HARDWARE_THRESHOLDS[threshold_key]
-    if value < excellent_max:
-        return "EXCELLENT"
-    if value < good_max:
-        return "GOOD"
-    if value < warning_max:
-        return "WARNING"
-    return "CRITICAL"
+    grade = ("EXCELLENT" if value < excellent_max else "GOOD" if value < good_max
+             else "WARNING" if value < warning_max else "CRITICAL")
+    return held_grade(grade, told, value, good_max, warning_max, 0.1 if threshold_key == "load_per_core" else 0)
 
 
-def grade_low_is_bad(value, threshold_key):
-    """Grade a metric where lower values are worse."""
+def grade_low_is_bad(value, threshold_key, told=None):
+    """Grade a metric where lower values are worse. ``told``: its grade in the last sample."""
     if not isinstance(value, (int, float)):
         return None
     critical_min, warning_min, excellent_min = HARDWARE_THRESHOLDS[threshold_key]
-    if value > excellent_min:
-        return "EXCELLENT"
-    if value >= warning_min:
-        return "GOOD"
-    if value >= critical_min:
-        return "WARNING"
-    return "CRITICAL"
+    grade = ("EXCELLENT" if value > excellent_min else "GOOD" if value >= warning_min
+             else "WARNING" if value >= critical_min else "CRITICAL")
+    return held_grade(grade, told, -value, -warning_min, -critical_min)
 
 
 def _power_to_watts(value, unit):
@@ -670,7 +663,7 @@ def normalize_load_per_core(cpu_load, cpu_cores):
     return cpu_load / cpu_cores
 
 
-def grade_load_per_core(cpu_load, cpu_cores):
+def grade_load_per_core(cpu_load, cpu_cores, told=None):
     """Grade the CPU load average normalized by core count.
 
     Load average is a per-core measure, so an absolute threshold falsely flags
@@ -681,7 +674,7 @@ def grade_load_per_core(cpu_load, cpu_cores):
     load_per_core = normalize_load_per_core(cpu_load, cpu_cores)
     if load_per_core is None:
         return None
-    return grade_high_is_bad(load_per_core, "load_per_core")
+    return grade_high_is_bad(load_per_core, "load_per_core", told)
 
 
 
@@ -770,6 +763,7 @@ def update_hardware_history(device_grades, history_path=HARDWARE_HISTORY_FILE,
             # Re-analyzing the same raw sample updates the grade in place
             # instead of duplicating the entry.
             entries[-1]["overall_grade"] = overall_grade
+            entries[-1].pop("grades", None)
             if extra:
                 entries[-1].update(extra)
         else:
@@ -784,7 +778,7 @@ def update_hardware_history(device_grades, history_path=HARDWARE_HISTORY_FILE,
         del entries[:-HARDWARE_HISTORY_MAX_ENTRIES]
 
     _atomic_write(history_path, json.dumps(
-        {"hardware_history": pruned, "last_update": int(now)},
+        {"hardware_history": pruned, "last_update": int(now), "limits": HARDWARE_THRESHOLDS},
         separators=(",", ":"),
     ) + "\n")
 
@@ -988,11 +982,15 @@ def _sys_watchdog_timeline_event(host, event):
     }
 
 
-def _hardware_problems(device_name, power_status, fan_health):
+def _disk_grades(grades):
+    return {name.partition(" ")[2]: grade for name, grade in grades.items() if name.startswith("disk ")}
+
+
+def _hardware_problems(device_name, power_status, fan_health, grades):
     """(found, good, complete, unread) of the parts of one switch, for open_problems."""
     path = f"monitor-results/hardware-data/{device_name}_hardware.txt"
     found, good, complete, unread = {}, set(), set(), set()
-    upkeep = read_upkeep(path)
+    upkeep = read_upkeep(path, _disk_grades(grades))
     for evidence, kinds in ((power_status, {"psu": "psus", "redundancy": "redundancy", "led": "leds"}),
                             (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"}),
                             (upkeep, {"disk": "disks", "clock": "clocks"})):
@@ -1002,22 +1000,19 @@ def _hardware_problems(device_name, power_status, fan_health):
         if evidence["complete"]:
             complete.update(kinds)
             good.update(f"{kind} {row['name']}" for kind, key in kinds.items() for row in evidence[key])
-    # At its limit a disk or a temperature passes it both ways all day
-    near = {f"disk {disk['name']}" for disk in upkeep["disks"] if disk["used"] >= DISK_LIMITS[-1][0] - 3}
-    good, unread = good - near, unread | near
     for name, value, key in zip(("CPU", "ASIC"), parse_temperature_from_hardware_file(device_name),
                                 ("cpu_temp_c", "asic_temp_c")):
-        grade = grade_high_is_bad(value, key)
+        grade = grade_high_is_bad(value, key, grades.get(key))
         if grade in ("WARNING", "CRITICAL"):
             found[f"temperature {name}"] = (grade.lower(), f"{name} temperature {value:.0f} °C")
-        elif grade and grade_high_is_bad(value + 3, key) not in ("WARNING", "CRITICAL"):
+        elif grade:
             good.add(f"temperature {name}")
     return found, good, complete, unread
 
 
 def _problem_events(device_infos, asset_statuses, expected_hosts):
     """What began and what ended since the last run: switches, fans, supplies, temperatures."""
-    samples = {info["device"]: _hardware_problems(info["device"], info["power_status"], info["fan_health"])
+    samples = {info["device"]: _hardware_problems(info["device"], info["power_status"], info["fan_health"], info["grades"])
                for info in device_infos}
     silent = {"UNREACHABLE": "does not answer: ping and SSH failed", "SSH-FAILED": "answers ping, but SSH failed"}
     for host, status in asset_statuses.items():
@@ -1165,9 +1160,14 @@ def sys_watchdog_annotations(host_state, now=None):
     return reboot_text, restarts_text
 
 
-def calculate_device_health_grade(device_name, device_data, power_status=None, fan_health=None):
-    """Calculate overall health grade for a device based on our thresholds"""
+def calculate_device_health_grade(device_name, device_data, power_status=None, fan_health=None, told=None):
+    """Calculate overall health grade for a device based on our thresholds
+
+    ``told`` has the grades of its values in the last sample and gets those of
+    this one. A value that is missing keeps the grade it had.
+    """
     health_grades = []
+    told = {} if told is None else told
     # Source markers describe the primary collector command, not necessarily the
     # metric itself. Platforms commonly report SENSORS=UNAVAILABLE while the
     # hw-management/thermal-zone fallback still supplies valid CPU/ASIC values.
@@ -1191,8 +1191,9 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
 
     # CPU Temperature grade
     cpu_temp, asic_temp = parse_temperature_from_hardware_file(device_name)
-    cpu_grade = grade_high_is_bad(cpu_temp, "cpu_temp_c")
+    cpu_grade = grade_high_is_bad(cpu_temp, "cpu_temp_c", told.get("cpu_temp_c"))
     if cpu_grade:
+        told["cpu_temp_c"] = cpu_grade
         health_grades.append(cpu_grade)
     elif not platform_is_virtual:
         required_telemetry_missing = True
@@ -1204,13 +1205,16 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
         health_grades.append(sensor_grade)
 
     # A sample without them, of an older collector for example, is no gap
-    upkeep_grade = read_upkeep(f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
-    if upkeep_grade in ("WARNING", "CRITICAL"):
-        health_grades.append(upkeep_grade)
+    upkeep = read_upkeep(f"monitor-results/hardware-data/{device_name}_hardware.txt", _disk_grades(told))
+    if upkeep["grade"] in ("WARNING", "CRITICAL"):
+        health_grades.append(upkeep["grade"])
+    told.update({f"disk {disk['name']}": "EXCELLENT" for disk in upkeep["disks"]})
+    told.update({f"disk {issue['name']}": issue["severity"] for issue in upkeep["issues"] if issue["kind"] == "disk"})
 
     # ASIC Temperature grade
-    asic_grade = grade_high_is_bad(asic_temp, "asic_temp_c")
+    asic_grade = grade_high_is_bad(asic_temp, "asic_temp_c", told.get("asic_temp_c"))
     if asic_grade:
+        told["asic_temp_c"] = asic_grade
         health_grades.append(asic_grade)
     elif not platform_is_virtual:
         required_telemetry_missing = True
@@ -1225,7 +1229,8 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     if not isinstance(memory_usage, (int, float)):
         required_telemetry_missing = True
     else:
-        health_grades.append(grade_high_is_bad(memory_usage, "memory_percent"))
+        told["memory_percent"] = grade_high_is_bad(memory_usage, "memory_percent", told.get("memory_percent"))
+        health_grades.append(told["memory_percent"])
         
     # CPU Load grade
     cpu_load = device_data.get("resources", {}).get("cpu", {}).get("load_5min", None)
@@ -1241,8 +1246,9 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
         cpu_cores = parsed_resources.get('cpu_cores')
     if not isinstance(cpu_cores, (int, float)) or cpu_cores <= 0:
         required_telemetry_missing = True
-    load_grade = grade_load_per_core(cpu_load, cpu_cores)
+    load_grade = grade_load_per_core(cpu_load, cpu_cores, told.get("load_per_core"))
     if load_grade:
+        told["load_per_core"] = load_grade
         health_grades.append(load_grade)
     else:
         required_telemetry_missing = True
@@ -1251,7 +1257,8 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     psu_efficiency = parse_psu_efficiency_from_hardware_file(device_name, judged=True)
     # Not every supply measures its power, and under a light load it says
     # nothing. Their state, above, is what a healthy switch has to report.
-    psu_grade = grade_low_is_bad(psu_efficiency, "psu_efficiency_percent")
+    psu_grade = grade_low_is_bad(psu_efficiency, "psu_efficiency_percent", told.get("psu_efficiency_percent"))
+    told["psu_efficiency_percent"] = psu_grade
     if psu_grade:
         health_grades.append(psu_grade)
     
@@ -1283,10 +1290,12 @@ def generate_hardware_html(collection_unavailable=False):
     
     # Read existing hardware history (create empty if doesn't exist)
     hardware_history = {}
+    limits_then = None
     try:
         with open("monitor-results/hardware_history.json", "r") as f:
             data = json.load(f)
             hardware_history = data.get("hardware_history", {})
+            limits_then = data.get("limits")
         print("Loaded existing hardware history data")
     except FileNotFoundError:
         print("No hardware_history.json found - creating initial report with current data")
@@ -1350,13 +1359,15 @@ def generate_hardware_html(collection_unavailable=False):
         power_status = read_platform_environment(
             os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
         fan_health = read_fan_health(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
-        overall_grade = calculate_device_health_grade(device_name, device_data, power_status, fan_health)
+        told = last_grades(hardware_history.get(device_name), limits_then, HARDWARE_THRESHOLDS)
+        overall_grade = calculate_device_health_grade(device_name, device_data, power_status, fan_health, told)
         device_info = {
             'device': device_name,
             'health_grade': overall_grade,
             'data': device_data,
             'power_status': power_status,
             'fan_health': fan_health,
+            'grades': told,
         }
         
         if overall_grade == "EXCELLENT":
@@ -1768,30 +1779,34 @@ def generate_hardware_html(collection_unavailable=False):
             fan_badge_class = ""
         
         # Compute per-metric grades for dot indicators
+        told = device_info['grades']
+
         def grade_cpu(t):
-            return grade_high_is_bad(t, "cpu_temp_c")
+            return grade_high_is_bad(t, "cpu_temp_c", told.get("cpu_temp_c"))
 
         def grade_asic(t):
-            return grade_high_is_bad(t, "asic_temp_c")
+            return grade_high_is_bad(t, "asic_temp_c", told.get("asic_temp_c"))
 
         def grade_memory(p):
-            return grade_high_is_bad(p, "memory_percent")
+            return grade_high_is_bad(p, "memory_percent", told.get("memory_percent"))
 
         def grade_psu(eff, raw):
             # Only grade when we have parsed value
             if raw is None:
                 return None
-            return grade_low_is_bad(eff, "psu_efficiency_percent")
+            return grade_low_is_bad(eff, "psu_efficiency_percent", told.get("psu_efficiency_percent"))
 
         cpu_g = grade_cpu(cpu_temp)
         asic_g = grade_asic(asic_temp)
         mem_g = grade_memory(memory_usage if isinstance(memory_usage, (int, float)) else None)
-        load_g = grade_load_per_core(cpu_load if isinstance(cpu_load, (int, float)) else None, cpu_cores)
+        load_g = grade_load_per_core(cpu_load if isinstance(cpu_load, (int, float)) else None, cpu_cores,
+                                     told.get("load_per_core"))
         fan_g = fan_status if fan_status in ("EXCELLENT", "GOOD", "WARNING", "CRITICAL") else None
         psu_g = grade_psu(psu_efficiency, psu_efficiency_judged)
 
-        def dot_for(g, title=None):
-            title_attr = html.escape(title or str(g).title(), quote=True)
+        def dot_for(g, title=None, now=None):
+            near = "" if now in (None, g) else ", still near its limit"
+            title_attr = html.escape((title or str(g).title()) + near, quote=True)
             if g == "CRITICAL":
                 return f'<span class="status-dot critical" title="{title_attr}"></span>'
             if g == "WARNING":
@@ -1800,9 +1815,9 @@ def generate_hardware_html(collection_unavailable=False):
 
         show_dots = health_grade in ("WARNING", "CRITICAL")
 
-        cpu_cell_suffix = dot_for(cpu_g) if show_dots else ''
-        asic_cell_suffix = dot_for(asic_g) if show_dots else ''
-        mem_cell_suffix = dot_for(mem_g) if show_dots else ''
+        cpu_cell_suffix = dot_for(cpu_g, now=grade_high_is_bad(cpu_temp, "cpu_temp_c")) if show_dots else ''
+        asic_cell_suffix = dot_for(asic_g, now=grade_high_is_bad(asic_temp, "asic_temp_c")) if show_dots else ''
+        mem_cell_suffix = dot_for(mem_g, now=grade_high_is_bad(memory_usage, "memory_percent")) if show_dots else ''
         normalized_load = normalize_load_per_core(cpu_load, cpu_cores)
         if normalized_load is not None:
             load_explanation = (
@@ -1818,10 +1833,11 @@ def generate_hardware_html(collection_unavailable=False):
             load_explanation = "Raw 5-minute load is unavailable"
         load_title = html.escape(load_explanation, quote=True)
         load_cell_suffix = (
-            dot_for(load_g, load_explanation) if show_dots else ''
+            dot_for(load_g, load_explanation, grade_load_per_core(cpu_load, cpu_cores)) if show_dots else ''
         )
         fan_cell_suffix = dot_for(fan_g) if show_dots else ''
-        psu_cell_suffix = dot_for(psu_g) if show_dots else ''
+        psu_cell_suffix = (dot_for(psu_g, now=grade_low_is_bad(psu_efficiency, "psu_efficiency_percent"))
+                           if show_dots else '')
 
         # Compute PSU IN/OUT numbers for display
         psu_in_w, psu_out_w = parse_psu_power_in_out_from_hardware_file(device_name)
@@ -1858,8 +1874,10 @@ def generate_hardware_html(collection_unavailable=False):
             watchdog_bits.append(clock_problem)
         disk_used = max((disk["used"] for disk in upkeep["disks"]), default=None)
         disk_title = ", ".join(f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"])
-        disk_cell_suffix = dot_for(next((
-            grade for limit, grade in DISK_LIMITS if disk_used is not None and disk_used >= limit), None))
+        disk_grades = {told.get(f"disk {disk['name']}") for disk in upkeep["disks"]}
+        disk_cell_suffix = dot_for(
+            next((grade for _, grade in DISK_LIMITS if grade in disk_grades), None),
+            now=next((grade for limit, grade in DISK_LIMITS if disk_used is not None and disk_used >= limit), "GOOD"))
         if watchdog_bits:
             watchdog_title = html.escape("; ".join(watchdog_bits), quote=True)
             watchdog_suffix = (
@@ -2783,6 +2801,11 @@ def generate_hardware_html(collection_unavailable=False):
             }
             if fan_rpms:
                 metrics["fan_rpms"] = fan_rpms
+            # What the next sample has to come away from (calculate_device_health_grade)
+            metrics["grades"] = {name: grade for name, grade in device_info['grades'].items()
+                                 if grade in ("WARNING", "CRITICAL")}
+            if not metrics["grades"]:
+                del metrics["grades"]
             if metrics:
                 device_metrics[name] = metrics
         update_hardware_history(device_grades, now=generated_at, device_metrics=device_metrics)

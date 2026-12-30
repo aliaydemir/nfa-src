@@ -1963,6 +1963,9 @@ if action == 'set-parallel':
               'assets': 'ASSETS_MAX_PARALLEL', 'getconfigs': 'GET_CONFIGS_MAX_PARALLEL'}
     pairs = {}
     for fk, ck in keymap.items():
+        # The page sends what was changed on it. Keep the stored value of the others.
+        if fk not in post_data:
+            continue
         try:
             v = int(post_data.get(fk))
         except Exception:
@@ -2013,8 +2016,8 @@ if action == 'get-collection-options':
 if action == 'set-collection-options':
     pairs = {}
     for fk, ck in COLLECTION_SKIP_KEYS.items():
-        # An older Setup page omits this field. Keep its stored setting.
-        if fk in ('skip_predictive', 'read_optics_on_5_11') and fk not in post_data:
+        # The page sends what was changed on it. Keep the stored setting of the others.
+        if fk not in post_data:
             continue
         v = post_data.get(fk)
         if not isinstance(v, bool):
@@ -2056,7 +2059,8 @@ if action == 'get-transceiver-fw':
 if action == 'set-transceiver-fw':
     # Ranges mirror nfa/backup_import.py _PORTABLE_INTEGER_RANGES so a saved
     # value always round-trips through backup export/import unchanged.
-    skip_models = post_data.get('skip_models')
+    # The page sends what was changed on it. Keep the stored value of the others.
+    skip_models = post_data.get('skip_models', '')
     if not isinstance(skip_models, str) or len(skip_models) > 512:
         print(json.dumps({'success': False, 'error': 'Invalid value for skip_models'}))
         sys.exit(0)
@@ -2068,7 +2072,7 @@ if action == 'set-transceiver-fw':
         sys.exit(0)
     # The collector splits the list on whitespace only; normalize commas away.
     skip_models = ' '.join(re.split(r'[\s,]+', skip_models)) if skip_models else ''
-    policy = str(post_data.get('unknown_model_policy', '')).strip().casefold()
+    policy = str(post_data.get('unknown_model_policy', 'skip')).strip().casefold()
     if policy not in ('skip', 'run'):
         print(json.dumps({'success': False,
                           'error': 'Unknown model policy must be "skip" or "run"'}))
@@ -2078,11 +2082,14 @@ if action == 'set-transceiver-fw':
         'min_interval': ('TRANSCEIVER_FW_MIN_INTERVAL', 0, 604800),
         'ssh_timeout': ('TRANSCEIVER_FW_SSH_TIMEOUT', 1, 86400),
     }
-    pairs = {
-        'TRANSCEIVER_FW_SKIP_MODELS': skip_models,
-        'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY': policy,
-    }
+    pairs = {}
+    if 'skip_models' in post_data:
+        pairs['TRANSCEIVER_FW_SKIP_MODELS'] = skip_models
+    if 'unknown_model_policy' in post_data:
+        pairs['TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY'] = policy
     for fk, (ck, low, high) in tfw_ranges.items():
+        if fk not in post_data:
+            continue
         try:
             v = int(post_data.get(fk))
         except Exception:
@@ -2095,7 +2102,7 @@ if action == 'set-transceiver-fw':
         pairs[ck] = v
     conf_status = write_conf(pairs)
     if conf_status:
-        print(json.dumps({'success': True, 'skip_models': skip_models}))
+        print(json.dumps({'success': True, **({'skip_models': skip_models} if 'skip_models' in post_data else {})}))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:
@@ -3021,18 +3028,22 @@ if action == 'set-schedules':
     ensure_configuration_lock()
     NFA_PRESETS = {0: CRON_OFF, 5: '*/5 * * * *', 10: '*/10 * * * *', 15: '*/15 * * * *', 20: '*/20 * * * *', 30: '*/30 * * * *'}
     GETCONF_PRESETS = {0: CRON_OFF, 6: '0 */6 * * *', 12: '0 */12 * * *', 24: '0 0 * * *'}
-    try:
-        mins = int(post_data.get('nfa_minutes'))
-        hours = int(post_data.get('getconf_hours'))
-    except Exception:
-        print(json.dumps({'success': False, 'error': 'Invalid interval'}))
-        sys.exit(0)
-    if mins not in NFA_PRESETS or hours not in GETCONF_PRESETS:
-        print(json.dumps({'success': False, 'error': 'Unsupported interval'}))
-        sys.exit(0)
-    nfa_cron = NFA_PRESETS[mins]
-    getconf_cron = GETCONF_PRESETS[hours]
-    # Optional, so an older page that does not send it changes nothing.
+    # The page sends what was changed on it. Keep the stored schedule of the others.
+    chosen = {}
+    for field, key, presets in (('nfa_minutes', 'NFA_CRON', NFA_PRESETS), ('getconf_hours', 'GETCONF_CRON', GETCONF_PRESETS)):
+        if field not in post_data:
+            continue
+        try:
+            interval = int(post_data.get(field))
+        except Exception:
+            print(json.dumps({'success': False, 'error': 'Invalid interval'}))
+            sys.exit(0)
+        if interval not in presets:
+            print(json.dumps({'success': False, 'error': 'Unsupported interval'}))
+            sys.exit(0)
+        chosen[key] = presets[interval]
+    nfa_cron = chosen.get('NFA_CRON')
+    getconf_cron = chosen.get('GETCONF_CRON')
     schedule_conf = {}
     if post_data.get('fabric_scan_seconds') is not None:
         try:
@@ -3043,7 +3054,7 @@ if action == 'set-schedules':
             print(json.dumps({'success': False, 'error': 'Unsupported fabric scan interval'}))
             sys.exit(0)
         schedule_conf['FABRIC_SCAN_MIN_INTERVAL_SECONDS'] = fabric_scan_seconds
-    if not valid_cron_schedule(nfa_cron) or not valid_cron_schedule(getconf_cron):
+    if not all(map(valid_cron_schedule, chosen.values())):
         print(json.dumps({'success': False, 'error': 'Generated cron schedule failed validation'}))
         sys.exit(0)
     cron_file = '/etc/cron.d/nfa' if os.path.exists('/etc/cron.d/nfa') else '/etc/crontab'
@@ -3055,14 +3066,14 @@ if action == 'set-schedules':
         sys.exit(0)
     # Rebuild only the nfa + get-conf lines (preserve every other line byte-for-byte).
     out = []
-    found_nfa = False
-    found_getconf = False
+    found_nfa = nfa_cron is None
+    found_getconf = getconf_cron is None
     for line in orig:
         parts = line.split()
-        if (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/nfa':
+        if nfa_cron and (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/nfa':
             out.append(nfa_cron + ' ' + ' '.join(parts[5:]) + '\n')
             found_nfa = True
-        elif (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/get-conf':
+        elif getconf_cron and (not line.lstrip().startswith('#')) and len(parts) >= 7 and cron_command(parts) == '/usr/local/bin/get-conf':
             out.append(getconf_cron + ' ' + ' '.join(parts[5:]) + '\n')
             found_getconf = True
         else:
@@ -3081,7 +3092,7 @@ if action == 'set-schedules':
         sys.exit(0)
     new_content = ''.join(out)
     try:
-        if not install_text_as_root(new_content, cron_file, '.cron.setup.tmp', '644'):
+        if chosen and not install_text_as_root(new_content, cron_file, '.cron.setup.tmp', '644'):
             rolled_back = install_text_as_root(
                 ''.join(orig), cron_file, '.cron.setup.rollback.tmp', '644'
             )
@@ -3090,12 +3101,11 @@ if action == 'set-schedules':
                      'Could not update cron file and automatic cron rollback failed')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        conf_status = write_conf(dict({
-            'NFA_CRON': nfa_cron,
-            'GETCONF_CRON': getconf_cron,
-        }, **schedule_conf))
+        conf_status = write_conf(dict(chosen, **schedule_conf))
         if conf_status is not True:
-            if conf_status is False:
+            if not chosen:
+                error = 'Failed to write config' if conf_status is False else WRITE_CONF_DIVERGED_ERROR
+            elif conf_status is False:
                 # /etc/nfa.conf was safely restored to the old schedule, so
                 # roll the live cron back too to keep the two in sync.
                 rolled_back = install_text_as_root(
@@ -3114,7 +3124,8 @@ if action == 'set-schedules':
                          'Run install.sh to reconcile if needed.')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        print(json.dumps({'success': True, 'nfa_cron': nfa_cron, 'getconf_cron': getconf_cron}))
+        _, nfa_expr, getconf_expr = read_schedules()
+        print(json.dumps({'success': True, 'nfa_cron': nfa_expr, 'getconf_cron': getconf_expr}))
     except Exception as e:
         print(json.dumps({'success': False, 'error': str(e)}))
     sys.exit(0)

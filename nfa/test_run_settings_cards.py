@@ -10,6 +10,8 @@ cannot drift apart silently.
 import importlib.util
 import io
 import json
+import os
+import re
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -91,6 +93,12 @@ class SetupApiContractTests(unittest.TestCase):
         self.assertTrue(request("set-collection-options", **fields, read_optics_on_5_11=True)["success"])
         self.assertTrue(request("set-collection-options", **fields)["success"])
         self.assertTrue(request("get-collection-options")["read_optics_on_5_11"])
+        # The page sends what was changed on it: what another admin switched meanwhile stays
+        self.assertTrue(request("set-collection-options", skip_routes=True)["success"])
+        options = request("get-collection-options")
+        self.assertEqual({key for key, value in options.items() if value} - {"success"}, {"skip_routes", "read_optics_on_5_11"})
+        self.assertTrue(request("set-collection-options")["success"])
+        self.assertEqual(request("get-collection-options"), options)
 
     def test_transceiver_actions_and_ranges(self):
         self.assertIn("if action == 'get-transceiver-fw':", self.source)
@@ -108,6 +116,62 @@ class SetupApiContractTests(unittest.TestCase):
         prefs = self.source.split("NFA_PREF_KEYS = (", 1)[1].split(")", 1)[0]
         for key in (*SKIP_KEYS, "READ_OPTICS_ON_5_11"):
             self.assertIn(f"'{key}'", prefs)
+
+
+class ChangedFieldsOnlyTests(unittest.TestCase):
+    """Two admins have step 8 open: what one of them did not touch stays as the other left it."""
+
+    def setUp(self):
+        self.conf = {"MONITOR_MAX_PARALLEL": "50", "TRANSCEIVER_FW_SKIP_MODELS": "SN2700"}
+        self.cron = "0 0 31 2 * nfa /usr/local/bin/nfa\n0 */12 * * * nfa /usr/local/bin/get-conf\n17 * * * * root run-parts /etc/cron.hourly\n"
+
+    def request(self, action, **fields):
+        source = SETUP_API.read_text(encoding="utf-8")
+        schedules = "def cron_command(parts):" + source.split("def cron_command(parts):", 1)[1].split("\nif action == 'get-schedules':", 1)[0]
+        handler = f"if action == '{action}':" + source.split(f"if action == '{action}':", 1)[1].split("\n# ───", 1)[0]
+
+        def install(content, target, temporary, mode):
+            self.cron = content
+            return True
+
+        def write_conf(pairs):
+            self.conf.update((key, str(value)) for key, value in pairs.items())
+            return True
+
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit):
+            exec(schedules + "\n" + handler, {
+                "action": action, "post_data": fields, "json": json, "sys": sys, "re": re, "os": os, "CRON_OFF": "0 0 31 2 *", "NFA_PREF_KEYS": (), "NFA_PREF_DEFAULTS": {},
+                "FABRIC_SCAN_INTERVALS": (300, 900), "ensure_configuration_lock": lambda: None, "valid_cron_schedule": lambda text: True,
+                "read_conf": self.conf.copy, "write_conf": write_conf, "install_text_as_root": install, "open": lambda *path: io.StringIO(self.cron),
+            })
+        return json.loads(output.getvalue())
+
+    def test_what_the_page_did_not_send_stays(self):
+        cron, conf = self.cron, dict(self.conf)
+        # The collection is off: another interval of the fabric scan does not start it again
+        self.assertEqual(self.request("set-schedules", fabric_scan_seconds=900), {"success": True, "nfa_cron": "0 0 31 2 *", "getconf_cron": "0 */12 * * *"})
+        self.assertEqual((self.cron, self.conf), (cron, dict(conf, FABRIC_SCAN_MIN_INTERVAL_SECONDS="900")))
+        self.assertEqual(self.request("set-schedules", getconf_hours=24)["getconf_cron"], "0 0 * * *")
+        self.assertEqual(self.cron, cron.replace("0 */12", "0 0"))
+        self.assertEqual(self.conf["GETCONF_CRON"], "0 0 * * *")
+        self.assertNotIn("NFA_CRON", self.conf)
+        self.assertTrue(self.request("set-parallel", lldp=250)["success"])
+        self.assertTrue(self.request("set-transceiver-fw", min_interval=60)["success"])
+        self.assertEqual({key: self.conf[key] for key in ("MONITOR_MAX_PARALLEL", "LLDP_MAX_PARALLEL", "TRANSCEIVER_FW_SKIP_MODELS", "TRANSCEIVER_FW_MIN_INTERVAL")},
+                         {"MONITOR_MAX_PARALLEL": "50", "LLDP_MAX_PARALLEL": "250", "TRANSCEIVER_FW_SKIP_MODELS": "SN2700", "TRANSCEIVER_FW_MIN_INTERVAL": "60"})
+        # An emptied field is a change
+        self.assertEqual(self.request("set-transceiver-fw", skip_models="")["skip_models"], "")
+        self.assertEqual(self.conf["TRANSCEIVER_FW_SKIP_MODELS"], "")
+
+    def test_a_page_from_before_sends_all_and_a_wrong_value_changes_nothing(self):
+        self.assertEqual(self.request("set-schedules", nfa_minutes=5, getconf_hours=0, fabric_scan_seconds=300)["nfa_cron"], "*/5 * * * *")
+        cron, conf = self.cron, dict(self.conf)
+        for action, fields in (("set-schedules", {"nfa_minutes": 7}), ("set-schedules", {"getconf_hours": None}), ("set-parallel", {"lldp": "many"}), ("set-parallel", {"lldp": None}),
+                               ("set-transceiver-fw", {"unknown_model_policy": ""}), ("set-transceiver-fw", {"skip_models": None}), ("set-transceiver-fw", {"ssh_timeout": None})):
+            with self.subTest(action=action, fields=fields):
+                self.assertFalse(self.request(action, **fields)["success"])
+                self.assertEqual((self.cron, self.conf), (cron, conf))
 
 
 class SetupHtmlContractTests(unittest.TestCase):
@@ -150,8 +214,8 @@ class SetupHtmlContractTests(unittest.TestCase):
                       self.source)
         self.assertIn("transceiverFwLoaded = true; loadTransceiverFw();",
                       self.source)
-        self.assertIn("collectOptsLoaded=false; transceiverFwLoaded=false;",
-                      self.source)
+        restored = self.source.split("collectOptsLoaded=false; transceiverFwLoaded=false;", 1)[1][:300]
+        self.assertIn("runDirty.clear(); RUN_CARDS.forEach(id => runCardRead(id, false));", restored)
 
 
 class WiringCoverageTests(unittest.TestCase):

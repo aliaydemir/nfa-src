@@ -45,7 +45,7 @@ class IntervalSettingTests(unittest.TestCase):
 
     def test_it_is_saved_with_the_schedules_and_read_back(self):
         self.assertIn("        schedule_conf['%s'] = fabric_scan_seconds\n" % KEY, SETUP_API)
-        self.assertIn("        }, **schedule_conf))\n", SETUP_API)
+        self.assertIn("write_conf(dict(chosen, **schedule_conf))\n", SETUP_API)
         self.assertIn("int(read_conf().get('%s', 300))" % KEY, SETUP_API)
 
     def test_every_reader_of_the_config_file_knows_the_setting(self):

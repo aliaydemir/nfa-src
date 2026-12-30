@@ -450,9 +450,9 @@ class SetSchedulesConfRoundTripTests(unittest.TestCase):
             "'TRANSCEIVER_FW_SKIP_MODELS': '\"' + skip_models",
         ):
             self.assertNotIn(pre_quoted, source)
-        self.assertIn("'NFA_CRON': nfa_cron", source)
-        self.assertIn("'GETCONF_CRON': getconf_cron", source)
-        self.assertIn("'TRANSCEIVER_FW_SKIP_MODELS': skip_models", source)
+        self.assertIn("chosen[key] = presets[interval]\n", source)
+        self.assertIn("write_conf(dict(chosen, **schedule_conf))", source)
+        self.assertIn("pairs['TRANSCEIVER_FW_SKIP_MODELS'] = skip_models\n", source)
 
 
 if __name__ == "__main__":

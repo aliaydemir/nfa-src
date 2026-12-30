@@ -734,7 +734,7 @@ class SwitchSettingTests(unittest.TestCase):
         self.assertIn("if (key === 'run' && !cableCheckLoaded) { cableCheckLoaded = true; loadCableCheck(); }",
                       page)
         # An unsaved change is asked about before the step is left
-        self.assertIn("['nfa-hostname', 'cable-check-enabled',", page)
+        self.assertIn("const RUN_CARDS = ['save-hostname-btn', 'save-cable-check-btn',", page)
         # and the card says what the switch opens.
         card = page.split('id="cable-check-enabled"', 1)[0].rsplit('<div class="sched-card">', 1)[1]
         self.assertIn("without a user name or password", card)

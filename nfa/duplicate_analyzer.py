@@ -1947,6 +1947,7 @@ class DuplicateAnalyzer:
                   and pair_count.get((rec["vni"], ep), 0) >= LOOP_MIN_MACS):
                 rec["classification"] = "loop"
                 rec["loop_count"] = pair_count[(rec["vni"], ep)]
+                rec["loop_between"] = ep
 
         # Age-out: a quiesced (WARNING) duplicate whose EVPN sequence has not moved for a long time
         # AND has no recent log event is "stale" -- still real, just historical (e.g. storage VIPs
@@ -2008,6 +2009,22 @@ class DuplicateAnalyzer:
                 or rec.get("fdb_unverified")):
             return "WARNING"
         return "OK"
+
+    def open_loops(self):
+        """The loops that turn now, one for the switches between which many MACs of a VLAN move:
+        [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30}]."""
+        moving = {}
+        for rec in self.mac_dups.values():
+            if rec.get("loop_between") and self._mac_sev(rec) == "CRITICAL":
+                vlan = f"VLAN {rec['vlan']}" if rec["vni"] in self.vni_to_vlan else f"VNI {rec['vni']}"
+                moving[rec["loop_between"], vlan] = moving.get((rec["loop_between"], vlan), 0) + 1
+        loops = {}
+        for (switches, vlan), macs in sorted(moving.items(), key=lambda item: (item[0][0], len(item[0][1]), item[0][1])):
+            if macs >= LOOP_MIN_MACS:
+                loop = loops.setdefault(switches, {"switches": list(switches), "vlans": [], "macs": 0})
+                loop["vlans"].append(vlan)
+                loop["macs"] += macs
+        return list(loops.values())
 
     def _is_confirmed_ip(self, rec):
         """Current authoritative FRR rows only; mobility/logs are context."""
@@ -2226,6 +2243,7 @@ class DuplicateAnalyzer:
                 1 for r in confirmed_macs if r.get("severity") == "CRITICAL"
             ),
             "mac_dad_total": len(dad_macs),
+            "possible_loops": len(self.open_loops()),
             # FDB sightings on several switches whose ports could not be shown
             # to be edge ports: WARNING rows with a card and summary key of
             # their own, never counted above.
@@ -2833,6 +2851,7 @@ class DuplicateAnalyzer:
             ' data-confirmed-mac-total="%d"'
             ' data-mac-fdb-observed-total="%d"'
             ' data-mac-dad-total="%d"'
+            ' data-possible-loops="%d"'
             ' data-mac-mobility-active="%d"'
             ' data-mac-mobility-total="%d"'
             ' data-coverage-expected="%d"'
@@ -2849,7 +2868,7 @@ class DuplicateAnalyzer:
             s["ip_arp_observed"],
             s["ip_multi_mac"], s["ip_single_mac"],
             s["confirmed_mac_total"], s["mac_fdb_observed_total"],
-            s["mac_dad_total"],
+            s["mac_dad_total"], s["possible_loops"],
             s["mac_mobility_active"], s["mac_mobility_total"],
             s["coverage_expected"], s["coverage_current"],
             s["coverage_ip_current"],
@@ -2925,6 +2944,7 @@ class DuplicateAnalyzer:
             "confirmed_mac_total": s["confirmed_mac_total"],
             "mac_fdb_observed_total": s["mac_fdb_observed_total"],
             "mac_dad_total": s["mac_dad_total"],
+            "possible_loops": s["possible_loops"],
             "mac_mobility_active": s["mac_mobility_active"],
             "mac_mobility_total": s["mac_mobility_total"],
             "coverage_expected": s["coverage_expected"],
@@ -2941,6 +2961,9 @@ class DuplicateAnalyzer:
             "generated_at": generated_at,
             "collection_status": collection_status,
             **summary_counts,
+            # For the alerts: a loop is over when its switches were read without it
+            "open_loops": self.open_loops(),
+            "loops_read": sorted(self._mac_current_hosts()),
         }) + "\n")
 
         # Public machine export: the same rows the tables above rendered, the

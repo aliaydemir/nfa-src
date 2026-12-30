@@ -1390,6 +1390,7 @@
             const confirmedMacConflicts = numberFor(
                 'confirmed_mac_total'
             ) ?? duplicateMetricNumber(metadata?.dataset?.confirmedMacTotal);
+            const possibleLoops = duplicateMetricNumber(metadata?.dataset?.possibleLoops) || 0;
             const coverageExpected = numberFor('coverage_expected_hosts', 'coverage_expected') ??
                 duplicateMetricNumber(metadata?.dataset?.coverageExpected);
             const coverageCurrent = numberFor('coverage_current_hosts', 'coverage_current') ??
@@ -1423,6 +1424,7 @@
                 confirmedIpActive,
                 quiescedIp,
                 confirmedMacConflicts,
+                possibleLoops,
                 coverageExpected,
                 coverageCurrent,
                 coverageFailures,
@@ -1737,6 +1739,7 @@
                 const confirmedIpActive = number(payload.confirmed_ip_active);
                 const quiescedIp = number(payload.ip_quiesced);
                 const confirmedMacConflicts = number(payload.confirmed_mac_total);
+                const loops = Array.isArray(payload.open_loops) ? payload.open_loops : [];
                 const coverageExpected = number(payload.coverage_expected);
                 const coverageCurrent = number(payload.coverage_current);
                 const coverageFailures = number(payload.coverage_failures);
@@ -1758,6 +1761,8 @@
                     confirmedIpActive,
                     quiescedIp,
                     confirmedMacConflicts,
+                    possibleLoops: number(payload.possible_loops) || 0,
+                    loops: loops.map(loop => `${loop.vlans.slice(0, 3).join(', ')} between ${loop.switches.join(' and ')}`),
                     coverageExpected,
                     coverageCurrent,
                     answeredIp: number(payload.coverage_ip_current),
@@ -2534,7 +2539,7 @@
         };
         const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
             [/^MLAG/, 'mlag'], [/^Optical/, 'optical'], [/^BER/, 'ber'], [/^PFC/, 'pfc-ecn'], [/^Link Flap/, 'flap'],
-            [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts/, 'duplicate'], [/^Route/, 'routes'],
+            [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts|Loops/, 'duplicate'], [/^Route/, 'routes'],
             [/Mismatches|MTU/, 'fabric-check']];
 
         // How many switches a report lacks, null when it does not say or lacks
@@ -2609,6 +2614,7 @@
                 'Active IP Duplicates': dupData.confirmedIpActive || 0,
                 'Quiesced IP Duplicates': dupData.quiescedIp || 0,
                 'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
+                'Possible Loops': dupData.possibleLoops || 0,
                 'Duplicate Coverage Partial': incomplete('duplicate', dupData) ? 1 : 0,
                 'Route Anomalies': routesData.openLosses || 0,
                 'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
@@ -2625,7 +2631,7 @@
                 'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
-                'Confirmed MAC Conflicts',
+                'Confirmed MAC Conflicts', 'Possible Loops',
                 'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches'
             ]);
             // Which reports or switches stand behind a number that names none
@@ -2636,7 +2642,8 @@
                 'Unavailable Analyses': unavailableDomainNames,
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
                 'Assets No Information': few(neverSeen),
-                'Route Anomalies': few(routesData.lostRoutes || [])
+                'Route Anomalies': few(routesData.lostRoutes || []),
+                'Possible Loops': few(dupData.loops || [])
             };
             return Object.entries(criticalBreakdown).map(([source, count]) => ({
                 source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],

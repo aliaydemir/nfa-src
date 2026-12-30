@@ -4209,6 +4209,7 @@ _PROBLEM_COUNTS = (
     ('fabric-check', 'findings_total', 'Fabric Check, mismatches'),
     ('duplicate', 'confirmed_ip_active', 'Duplicate IP addresses'),
     ('duplicate', 'confirmed_mac_total', 'Duplicate MAC addresses'),
+    ('duplicate', 'possible_loops', 'Possible loops'),
     ('evpn-mh', 'critical_es', 'EVPN Multihoming, critical segments'),
     ('evpn-mh', 'warning_es', 'EVPN Multihoming, segments with a warning'),
     ('evpn-mh', 'mlag_critical', 'MLAG, broken pairs'),

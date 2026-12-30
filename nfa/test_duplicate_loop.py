@@ -7,6 +7,7 @@ flagged within seconds, and a flagged MAC was never counted: the page listed
 thirty "recent DAD events", each "no movement observed for <1h" beside "+400".
 """
 
+import json
 import random
 import re
 import sys
@@ -56,7 +57,7 @@ class LoopTests(unittest.TestCase):
         page = Path(folder.name) / "duplicate-analysis.html"
         analyzer.export_html(str(page))
         table = page.read_text(encoding="utf-8").split('id="mact"', 1)[1].split("</table>", 1)[0]
-        self.last = analyzer
+        self.last, self.folder = analyzer, Path(folder.name)
         return Counter(re.sub("<[^>]+>", "", row[-1]) for row in (
             re.findall(r"<td[^>]*>(.*?)</td>", line) for line in table.split("<tr")[2:]) if len(row) > 5)
 
@@ -68,6 +69,34 @@ class LoopTests(unittest.TestCase):
 
     def test_old_flags_are_no_loop(self):
         self.assertEqual(self.notes(30, event_age=3 * 86400), {"FRR MAC DAD flag (latched; not proven simultaneous)": 30})
+        self.assertEqual(self.last.open_loops(), [])
+
+    def test_thirty_macs_are_one_loop(self):
+        """Thirty red rows on this page, and nothing among the open issues of the start page or in Slack."""
+        self.notes(30)
+        loop = {"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100"], "macs": 30}
+        self.assertEqual(self.last.open_loops(), [loop])
+        folder = self.folder
+        summary = json.loads((folder / "summary/duplicate-summary.json").read_text())
+        self.assertEqual((summary["possible_loops"], summary["open_loops"], summary["loops_read"], summary["confirmed_mac_total"]),
+                         (1, [loop], ["leaf-01", "leaf-02"], 0))
+        self.assertIn(' data-possible-loops="1"', (folder / "duplicate-analysis.html").read_text())
+        exported = (folder / "export/duplicate.json").read_text()
+        self.assertEqual(('"possible_loops": 1' in exported, "open_loops" in exported), (True, False))
+        # Nine addresses are none, and one that ended an hour ago is over
+        self.notes(LOOP_MIN_MACS - 1)
+        self.assertEqual(self.last.open_loops(), [])
+        self.notes(30, event_age=2 * 3600)
+        self.assertEqual(self.last.open_loops(), [])
+
+    def test_a_cable_between_two_trunks_is_one_loop_in_all_of_their_vlans(self):
+        self.notes(30)
+        for key, rec in list(self.last.mac_dups.items()):
+            for vni, vlan in (("100200", "200"), ("100900", None)):
+                self.last.mac_dups[(vni, key[1])] = {**rec, "vni": vni, "vlan": vlan or vni}
+                if vlan:
+                    self.last.vni_to_vlan[vni] = vlan
+        self.assertEqual(self.last.open_loops(), [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100", "VLAN 200", "VNI 100900"], "macs": 90}])
 
     def test_a_loop_of_yesterday_that_still_turns_is_one(self):
         self.notes(30)

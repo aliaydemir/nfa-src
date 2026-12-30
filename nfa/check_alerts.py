@@ -2902,6 +2902,8 @@ class NFAAlerts:
             self.had_error = True
         if not self.check_evpn_mh_alerts():
             self.had_error = True
+        if not self.check_loop_alerts():
+            self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
         manifest_skipped = (
             set(run_manifest.get("skipped", []))
@@ -3037,6 +3039,10 @@ class NFAAlerts:
         self.record_state_without_delivery("_fabric", "evpn_mh", segment_state)
         if segments:
             critical_issues.append(f"EVPN Multihoming: {len(segments)} critical segment{'s'[:len(segments) > 1]} ({self._pairs_text(segments)})")
+        loops, loop_state, _closed, _told = self._open_loops()
+        self.record_state_without_delivery("_fabric", "loop", loop_state)
+        if loops:
+            critical_issues.append(f"Possible loop in {self._pairs_text(loops)}")
         for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
             if text:
                 critical_issues.append(f"{name}: {text}")
@@ -3217,7 +3223,8 @@ class NFAAlerts:
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
         # Which VRFs, segments and links, not only how many
-        for name, opened in (("segments", segment_state if segments else ""), ("routes", route_stats.get("open_losses")),
+        for name, opened in (("segments", segment_state if segments else ""), ("loops", loop_state if loops else ""),
+                             ("routes", route_stats.get("open_losses")),
                              ("links", self._open_links(link_stats))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
@@ -3492,8 +3499,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     @staticmethod
     def _pairs_text(pairs):
-        """The MLAG pairs or EVPN Multihoming segments with a finding: their switches, the bond of a segment and why."""
-        text = "; ".join(f"{' / '.join(pair['switches'])}{' ' + pair['bond'] if pair.get('bond') else ''}: {pair['cause']}"
+        """The MLAG pairs, EVPN Multihoming segments or loops with a finding: their switches, the bond of a segment and why."""
+        text = "; ".join(pair.get("text") or f"{' / '.join(pair['switches'])}{' ' + pair['bond'] if pair.get('bond') else ''}: {pair['cause']}"
                          for pair in pairs[:3])
         return text + (f" (+{len(pairs) - 3} more)" if len(pairs) > 3 else "")
 
@@ -3550,23 +3557,40 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if isinstance(run_manifest, dict) and "evpn-mh" in run_manifest.get("skipped", []):
             return [], "OK", False, ""
         stats = self._load_domain_summary("evpn-mh-summary.json") or {}
-        read = set(stats.get("es_read") or [])
+        return self._open_by_name("evpn_mh", {segment["esi"]: segment for segment in stats.get("es_open") or []},
+                                  stats.get("es_read"), "{switches} {name}", stats.get("es_unread"))
+
+    def _open_loops(self):
+        """The same for the loops: 30 MACs of a VLAN that move between the same two switches are one."""
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "duplicate" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        stats = self._load_domain_summary("duplicate-summary.json") or {}
+        return self._open_by_name("loop", {" and ".join(loop["switches"]): {
+            "switches": loop["switches"],
+            "text": f"{self._names_text(loop['vlans'])}: {loop['macs']} MACs move between {' and '.join(loop['switches'])}",
+        } for loop in stats.get("open_loops") or []}, stats.get("loops_read"), "the VLANs of {name}")
+
+    def _open_by_name(self, key, found, read, words, partial=None):
+        """(open, state, closed, told) of what has a name and switches; ``words`` name one that was
+        not read this time, and those of ``partial`` were seen and not read completely."""
+        read = set(read or [])
         unread = set(self.get_inventory_devices()) - read
-        found = {segment["esi"]: segment for segment in stats.get("es_open") or []}
-        reported = dict(item.split("=") for item in self.get_alert_state("_fabric", "evpn_mh").partition(":")[2].split(",") if "=" in item)
-        for esi, names in reported.items():
+        reported = dict(item.split("=") for item in self.get_alert_state("_fabric", key).partition(":")[2].split(",") if "=" in item)
+        for name, names in reported.items():
             switches = set(names.split("/"))
-            if esi in found:
-                # One switch alone, its peer was not read: still the segment reported
-                found[esi] = {**found[esi], "switches": sorted(switches.union(found[esi]["switches"]))}
-                reported[esi] = "/".join(found[esi]["switches"])
-            elif esi in (stats.get("es_unread") or []) or switches & unread:
-                found[esi] = {"switches": sorted(switches), "bond": esi, "cause": "not read completely in this scan", "unread": True}
-        listed = {esi: "/".join(segment["switches"]) for esi, segment in found.items()}
-        state, told = ("CRITICAL:" + ",".join(f"{esi}={names[esi]}" for esi in sorted(names)) if names else "OK"
+            if name in found:
+                # One switch alone, its peer was not read: still the one reported
+                found[name] = {**found[name], "switches": sorted(switches.union(found[name]["switches"]))}
+                reported[name] = "/".join(found[name]["switches"])
+            elif name in (partial or []) or switches & unread:
+                found[name] = {"switches": sorted(switches), "unread": True, "text": words.format(
+                    name=name, switches=" / ".join(sorted(switches))) + ": not read completely in this scan"}
+        listed = {name: "/".join(item["switches"]) for name, item in found.items()}
+        state, told = ("CRITICAL:" + ",".join(f"{name}={names[name]}" for name in sorted(names)) if names else "OK"
                        for names in (listed, reported))
-        closed = any(esi not in found and set(names.split("/")) & read for esi, names in reported.items())
-        return [found[esi] for esi in sorted(found, key=lambda esi: (esi in reported, esi))], state, closed, told
+        closed = any(name not in found and set(names.split("/")) & read for name, names in reported.items())
+        return [found[name] for name in sorted(found, key=lambda name: (name in reported, name))], state, closed, told
 
     def _tell_pairs(self, key, opened, titles, page):
         """Send one fabric-wide stateful alert for the pairs or segments with a finding."""
@@ -3586,7 +3610,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         title, message = titles[severity]
         return self.send_stateful_notification(
-            title, (message or self._pairs_text(pairs)) + f". See the {page} page.",
+            title, (message if not pairs else message + self._pairs_text(pairs)) + f". See the {page} page.",
             "RECOVERED" if severity == "OK" else severity, "_fabric", key, state,
         )
 
@@ -3596,6 +3620,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "WARNING": ("MLAG Pair Warning", ""),
             "OK": ("MLAG Pairs Recovered", "No MLAG pair has a finding any more"),
         }, "MLAG")
+
+    def check_loop_alerts(self):
+        return self._tell_pairs("loop", self._open_loops(), {
+            "CRITICAL": ("Possible Loop", "Possible loop in "),
+            "OK": ("Loops Ended", "No loop is seen any more"),
+        }, "Duplicates")
 
     def check_evpn_mh_alerts(self):
         return self._tell_pairs("evpn_mh", self._open_segments(), {

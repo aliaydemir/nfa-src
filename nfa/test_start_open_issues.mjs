@@ -102,6 +102,19 @@ test('routes that are back are no open issue, and the card stays yellow for the 
     assert.match(page, /'routes-anomalies', routesData, routesData\.openLosses, routesData\.anomalies24h/);
 });
 
+test('a loop is one issue with its VLANs and switches', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const summary = { collection_status: 'current', coverage_partial: false, confirmed_ip_active: 0, ip_quiesced: 0, confirmed_mac_total: 0,
+        coverage_expected: 10, coverage_current: 10, coverage_failures: 0 };
+    const issue = more => context.openIssues(reports([], { dupData: reader.summaryDataFromDomainJson('duplicate', { ...summary, ...more }) }))
+        .find(row => row.source === 'Possible Loops');
+    const found = issue({ possible_loops: 1, open_loops: [{ switches: ['leaf-1', 'leaf-2'], vlans: ['VLAN 100', 'VLAN 200'], macs: 60 }] });
+    assert.deepEqual([found.count, found.critical, [...found.names], found.page],
+        [1, true, ['VLAN 100, VLAN 200 between leaf-1 and leaf-2'], 'monitor-results/duplicate-analysis.html']);
+    assert.equal(issue({}).count, 0);           // written by an earlier version
+});
+
 test('every line leads to its page', () => {
     const { context, tooltip } = shell();
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));

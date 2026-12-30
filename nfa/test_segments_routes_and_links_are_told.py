@@ -3,7 +3,8 @@
 
 An EVPN Multihoming segment without a DF sent no message in any mode. A VRF without its
 BGP routes and a link with two MTUs were told in immediate mode only: the summary, which
-is what NFA is installed with, called the network healthy.
+is what NFA is installed with, called the network healthy. A loop between two leaves was
+thirty red rows on one page.
 """
 
 import contextlib
@@ -122,21 +123,52 @@ class ImmediateModeTests(Site):
         self.assertFalse([key for key in ("es_open", "es_unread", "es_read") if key in exported])
 
 
+class LoopTests(Site):
+    LOOP = {"switches": ["leaf-05", "leaf-06"], "vlans": ["VLAN 100"], "macs": 30}
+    TOLD = ("CRITICAL", "Possible Loop", "Possible loop in VLAN 100: 30 MACs move between leaf-05 and leaf-06. See the Duplicates page.")
+
+    def scan(self, *loops, read=PAIR, inventory=PAIR, **manifest):
+        folder = self.root / "monitor-results/summary"
+        folder.mkdir(exist_ok=True)
+        (folder / "duplicate-summary.json").write_text(json.dumps({"open_loops": loops, "loops_read": read}))
+        before = len(self.sent)
+        self.assertTrue(self.checker(inventory, **manifest).check_loop_alerts())
+        self.age_delivery("_fabric", "loop", 3600)
+        return self.sent[before:]
+
+    def test_a_loop_is_one_message_however_many_addresses_move(self):
+        self.assertEqual([self.scan(), self.scan(self.LOOP), self.scan({**self.LOOP, "macs": 31, "vlans": ["VLAN 100", "VLAN 200"]})], [[], [self.TOLD], []])
+        # A switch that is busy with the loop does not answer
+        self.assertEqual([self.scan(read=PAIR[:1]), self.scan(read=())], [[], []])
+        self.assertEqual(self.scan(), [("RECOVERED", "Loops Ended", "No loop is seen any more. See the Duplicates page.")])
+
+    def test_another_loop_beside_one_that_is_not_read(self):
+        self.scan(self.LOOP)
+        other = {"switches": ["leaf-07", "leaf-08", "leaf-09"], "vlans": [f"VLAN {number}" for number in range(101, 151)], "macs": 1500}
+        ((_severity, _title, text),) = self.scan(other, read=("leaf-07", "leaf-08", "leaf-09"), inventory=(*PAIR, "leaf-07", "leaf-08", "leaf-09"))
+        self.assertEqual(text, "Possible loop in VLAN 101, VLAN 102, VLAN 103 (+47 more): 1500 MACs move between leaf-07 and leaf-08 and leaf-09; "
+                               "the VLANs of leaf-05 and leaf-06: not read completely in this scan. See the Duplicates page.")
+
+    def test_where_duplicates_are_not_checked(self):
+        self.assertEqual(self.scan(self.LOOP, skipped=["duplicate"]), [])
+
+
 class SummaryTests(Site):
     """The summary with everything else healthy."""
 
     LOST = [{"device": "leaf-04", "vrf": "infra", "kind": "bgp-lost"}]
     MTU = ["mtu-mismatch", [["leaf-01", "swp1"], ["spine-01", "swp3"]]]
 
-    def summary(self, losses=(), checks=(), switches=None, analyses=("routes", "fabric-check"), sent=True):
+    def summary(self, losses=(), checks=(), switches=None, analyses=("routes", "fabric-check"), sent=True, loops=()):
         self.report(switches or pair())
+        (self.root / "monitor-results/summary/duplicate-summary.json").write_text(json.dumps({"open_loops": loops, "loops_read": PAIR}))
         for name, more in (("routes", {"open_losses": list(losses)}), ("fabric-check", {"open_checks": list(checks)})):
             path = self.root / f"monitor-results/summary/{name}-summary.json"
             path.write_text(json.dumps({"collection_status": "current", **more}))
             if name not in analyses:
                 path.unlink()
-        checker = self.checker(pipeline_complete=True, skipped=["optical", "duplicate"], analyses=list(analyses))
-        for name in ("get_stats_from_html", "get_log_stats_from_json", "get_lldp_stats_from_ini"):
+        checker = self.checker(pipeline_complete=True, skipped=["optical"], analyses=list(analyses))
+        for name in ("get_stats_from_html", "get_log_stats_from_json", "get_lldp_stats_from_ini", "get_duplicate_stats"):
             setattr(checker, name, lambda *_: defaultdict(int, total=2))
         checker.get_asset_stats = lambda *_: defaultdict(int, successful=2, statuses={})
         before = len(self.sent)
@@ -145,9 +177,10 @@ class SummaryTests(Site):
         self.age_delivery("network_summary", "last_summary", 3600)
         return [(severity, text.partition("Open Issues:\n")[2].splitlines()) for severity, _title, text in self.sent[before:]]
 
-    def test_each_of_the_three_is_a_line_and_its_end_a_summary(self):
+    def test_each_of_them_is_a_line_and_its_end_a_summary(self):
         self.assertEqual(self.summary(), [("INFO", [])])
         for change, line in (({"losses": self.LOST}, "Routes: 1 VRF without its BGP routes (leaf-04 infra)"),
+                             ({"loops": [LoopTests.LOOP]}, "Possible loop in VLAN 100: 30 MACs move between leaf-05 and leaf-06"),
                              ({"checks": [self.MTU]}, "Fabric Check: 1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"),
                              ({"switches": pair(False)}, "EVPN Multihoming: 1 critical segment (leaf-05 / leaf-06 bond_1_14_18: no active PE is DF)")):
             with self.subTest(line):

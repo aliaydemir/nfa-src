@@ -1208,7 +1208,8 @@ class DuplicateAnalyzer:
         that has been settled for months.
         """
         qa = rec.get("quiet_age")
-        if rec.get("stale") or qa is None:
+        # Under a minute: it moved in this very collection, or is new.
+        if rec.get("stale") or qa is None or qa < 60:
             return ""
         if qa < 3600:
             span = "&lt;1h"
@@ -1927,7 +1928,8 @@ class DuplicateAnalyzer:
         for key, rec in self.mac_dups.items():
             ep = _endpoints(rec)
             ep_by_mac[key] = ep
-            if len(ep) >= 2 and (rec.get("sequence_active") or rec.get("confirmed_conflict")):
+            if len(ep) >= 2 and (rec.get("sequence_active") or rec.get("confirmed_conflict")
+                                 or rec.get("dad_event")):
                 pair_key = (rec["vni"], ep)
                 pair_count[pair_key] = pair_count.get(pair_key, 0) + 1
 
@@ -1937,7 +1939,10 @@ class DuplicateAnalyzer:
             if has_dup_ip:
                 rec["participates_in_ip_conflict"] = True
                 rec["classification"] = "ip-conflict-participant"
-            elif (not rec.get("confirmed_conflict") and not rec.get("dad_flagged")
+            # FRR flags a MAC after some moves, so in a loop it flags them all:
+            # only an old flag of a MAC that stands still is something else.
+            elif (not rec.get("confirmed_conflict")
+                  and (rec.get("dad_event") or rec.get("sequence_active") or not rec.get("dad_flagged"))
                   and len(ep) >= 2
                   and pair_count.get((rec["vni"], ep), 0) >= LOOP_MIN_MACS):
                 rec["classification"] = "loop"

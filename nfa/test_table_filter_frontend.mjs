@@ -72,6 +72,30 @@ test('legacy tables retain raw labels, natural ordering, blanks, and select-all 
     assert.deepEqual(h.hidden(), [false,false,false,false,false]);
 });
 
+test('select all with a search selects what the search finds', () => {
+    // 400 of 500 are found, the list shows the first 300 of them
+    const h = harness(Array.from({length:500}, (_, i) => ({value:`leaf-${i + 1}`, label: i < 400 ? `ROW ${i + 1}` : undefined})));
+    const popup = h.open(), list = popup.querySelector('.tf-list'), search = popup.querySelector('.tf-search');
+    const all = popup.querySelector('.tf-select-all'), shown = () => h.hidden().filter(hidden => !hidden).length;
+    for (const first of ['', '.tf-clear']) {
+        if (first) popup.querySelector(first).dispatch('click');
+        search.value = 'row'; search.dispatch('input');
+        assert.equal(list.boxes.length, 300);
+        all.dispatch('click');
+        assert.equal(shown(), 400);
+        assert.ok(list.boxes.every(box => box.checked));
+    }
+    search.value = 'leaf-12'; search.dispatch('input'); all.dispatch('click');
+    assert.equal(shown(), 11);           // 12 and 120 to 129, nothing that was ticked before
+    list.boxes[0].checked = false; list.dispatch('change');
+    assert.equal(shown(), 10);
+    // Nothing found: nothing to select, and the rows stay
+    search.value = 'spine'; search.dispatch('input'); all.dispatch('click');
+    assert.equal(shown(), 10);
+    search.value = ''; search.dispatch('input'); all.dispatch('click');
+    assert.equal(shown(), 500);
+});
+
 test('the whole window of a filter is on the screen, wherever its column is', () => {
     const top = headerBottom => harness([{value:'swp1'}], headerBottom).open().style.top;
     assert.deepEqual([30, 470, 760].map(top), ['32px', '472px', '492px']);       // the screen is 800 high, the window 300

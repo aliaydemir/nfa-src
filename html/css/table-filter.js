@@ -211,14 +211,16 @@
         var searchEl = popup.querySelector('.tf-search');
         var listEl = popup.querySelector('.tf-list');
 
-        function renderList() {
+        function found() {
             var term = searchEl.value.trim().toLowerCase();
-            var shown = term
-                ? options.filter(function (option) {
-                    return option.value.toLowerCase().indexOf(term) !== -1 ||
-                        option.label.toLowerCase().indexOf(term) !== -1;
-                })
-                : options;
+            return options.filter(function (option) {
+                return !term || option.value.toLowerCase().indexOf(term) !== -1 ||
+                    option.label.toLowerCase().indexOf(term) !== -1;
+            });
+        }
+
+        function renderList() {
+            var shown = found();
             var capped = false;
             if (shown.length > MAX_LIST) { shown = shown.slice(0, MAX_LIST); capped = true; }
             var html = '';
@@ -272,8 +274,11 @@
         listEl.addEventListener('change', applyFromList);
         popup.querySelector('.tf-select-all').addEventListener('click', function (e) {
             e.preventDefault();
-            st.filters.delete(col);
-            active = null;
+            // While a search is typed, "all" is what it finds
+            var all = searchEl.value.trim() ? found() : null;
+            if (all && !all.length) return;
+            active = all && new Set(all.map(function (option) { return option.value; }));
+            if (active) st.filters.set(col, active); else st.filters.delete(col);
             applyFilters(table);
             renderList();
         });

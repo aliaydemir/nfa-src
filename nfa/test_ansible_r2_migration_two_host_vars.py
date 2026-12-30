@@ -18,8 +18,10 @@ from nfa.migration_bounce import prepare
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'html/fabric-api.sh').read_text()
-BODY = SOURCE.split('migrate_port_profiles() {', 1)[1].split(
-    "python3 << 'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_fabric_api_integrity import _heredoc_body  # noqa: E402
+
+BODY = _heredoc_body('migrate_port_profiles() {')
 GOOD = 'interfaces:\n  swp1:\n    sw_port_profile: old\nbonds:\n  bond1:\n    sw_port_profile: old\n'
 MOVE = {'old': 'old', 'new': 'new'}
 REFUSED = ('leaf2 has two host_vars files: leaf2.yaml and leaf2.yml. Ansible loads only leaf2.yml, so a change '

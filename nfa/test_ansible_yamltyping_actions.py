@@ -284,11 +284,9 @@ class ReferenceTest(_Inventory):
         return pyyaml.safe_load(self.host.read_text())
 
     def migrate(self, changes):
-        # The quoted heredoc cannot expand the shared definition and imports
-        # the helpers itself
         request = self.ansible_dir / "request.json"
         request.write_text(json.dumps({"changes": {"leaf1": changes}}))
-        result = run_action(_body("migrate_port_profiles() {", QUOTED), None, self.ansible_dir,
+        result = run_action(_body("migrate_port_profiles() {"), None, self.ansible_dir,
                             POST_DATA_FILE=str(request))
         self.assertTrue(result["success"], result)
         return result

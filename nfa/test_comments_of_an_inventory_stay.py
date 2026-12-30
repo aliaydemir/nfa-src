@@ -7,10 +7,14 @@ inside swp3, and the note over bond6 was gone with bond4. Each action below has 
 every comment in front of what it introduced, as long as that is there.
 """
 
+import copy
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import yaml
 
@@ -148,8 +152,64 @@ interfaces:
 # the end of the file
 """
 EXTERNAL = "bgp_profiles:\n  BLUE:\n    peer_groups:\n      External: {description: firewalls}\n"
+# The other ways to write one thing in two places: a merge key, and the names that ruamel and PyYAML give
+SHARED = """\
+vrfs:
+  BLUE:
+    l3vni: 104001
+    bgp: &tenant
+      bgp_profile: BLUE
+      peers:
+        10.70.0.2: &wall {peer_group: External, weight: 10}
+        10.71.0.2: *wall
+  # the same firewalls
+  RED:
+    l3vni: 104002
+    bgp: *tenant
+interfaces:
+  # one kind of server
+  swp1: &server
+    description: server
+    sw_port_profile: SERVER_BLUE
+  # the second one
+  swp2: *server
+  # with a name of its own
+  swp3:
+    <<: *server
+    description: third
+  # firewall links
+  swp50: &id001
+    description: fw
+    subinterfaces:
+      700: {ip: 10.70.0.1/30, vlan: 700, vrf: BLUE}
+      702: {ip: 10.72.0.1/30, vlan: 702, vrf: BLUE}
+  # the spare one
+  swp51: *id001
+  # the third
+  swp52:
+    <<: *id001
+    description: fw 3
+bonds:
+  # hypervisors
+  bond4:
+    bond_members:
+      # left card
+      - swp4
+      # right card
+      - swp5
+      # spare card
+      - swp6
+  # storage
+  bond6:
+    bond_members: [swp7]
+"""
 
 _body, _case = functions._heredoc_body, cases._heredoc_body
+
+
+class NoAliases(yaml.SafeDumper):
+    def ignore_aliases(self, data):
+        return True
 
 
 def introduced(text):
@@ -243,6 +303,95 @@ class CommentsStayTests(unittest.TestCase):
         self.after(cases.UPDATE_INTERFACE_BODY, dict(port, interface_name="swp3", interface_type="bond-member", target_bond="bond9"))
         self.after(cases.UPDATE_INTERFACE_BODY, dict(port, interface_name="swp3", interface_type="l2", profile="SERVER_BLUE"))
 
+    def test_a_port_that_is_written_as_another_one_is_edited_alone(self):
+        """swp2 and swp3 were "*server": an edit of one of the three changed all of them, and named one."""
+        self.use(EDGE, bgp_profiles=EXTERNAL)
+        before = yaml.safe_load(EDGE)["interfaces"]
+        for name in ("swp1", "swp2", "swp3"):
+            for fields in ({"interface_type": "l2", "profile": "STORAGE", "description": "array"}, {"interface_type": "l3", "ip": "192.0.2.1/31", "vrf": "BLUE", "description": ""}):
+                with self.subTest(name, **fields):
+                    self.after(cases.UPDATE_INTERFACE_BODY, dict(fields, device="leaf01", previous_bond="", interface_name=name))
+                    now = self.host()["interfaces"]
+                    self.assertNotEqual(now.pop(name), before[name])
+                    self.assertEqual(now, {key: value for key, value in before.items() if key != name})
+
+    def test_what_is_written_once_for_several_is_changed_for_one(self):
+        """By every writer: with swp2 in a bond, swp1 and swp3 lost their VLAN profile, and what came from a merge key could not be removed."""
+        self.use(SHARED, bgp_profiles=EXTERNAL)
+        before = yaml.safe_load(SHARED)
+        port = {"device": "leaf01", "previous_bond": "", "description": "server"}
+        link = {"device": "leaf01", "vrf": "BLUE", "weight": None, "soft_reconfiguration": False, "bfd_enabled": False}
+        sub = before["interfaces"]["swp50"]["subinterfaces"]
+        wall = {"peer_group": "External", "weight": 10}
+        bond = {"interface_name": "bond4", "interface_type": "bond", "profile": "", "evpn_mh_id": "", "lacp_bypass": False}
+        for body, post, changes in (
+                (cases.UPDATE_INTERFACE_BODY, dict(port, **dict(bond, bond_members=["swp4", "swp5", "swp6", "swp1"])),
+                 {("bonds", "bond4"): {"description": "server", "bond_members": ["swp4", "swp5", "swp6", "swp1"]}, ("interfaces", "swp1"): {"description": "server"}}),
+                (cases.UPDATE_INTERFACE_BODY, dict(port, **dict(bond, bond_members=["swp4", "swp5", "swp6", "swp3"])),
+                 {("bonds", "bond4"): {"description": "server", "bond_members": ["swp4", "swp5", "swp6", "swp3"]}, ("interfaces", "swp3"): {"description": "third"}}),
+                (cases.UPDATE_INTERFACE_BODY, dict(port, interface_name="swp3", interface_type="l2", profile="", description="third"), {("interfaces", "swp3"): {"description": "third"}}),
+                (cases.UPDATE_INTERFACE_BODY, dict(port, interface_name="swp52.702", interface_type="subif", vlan_id=702, ip="10.72.0.9/30", vrf="BLUE", description=""),
+                 {("interfaces", "swp52", "subinterfaces", 702, "ip"): "10.72.0.9/30"}),
+                (_case("    delete-subinterface)"), {"device": "leaf01", "name": "swp51.702"}, {("interfaces", "swp51", "subinterfaces"): {700: sub[700]}}),
+                (_case("    delete-subinterface)"), {"device": "leaf01", "name": "swp50.702"}, {("interfaces", "swp50", "subinterfaces"): {700: sub[700]}}),
+                (_case("    delete-external-peer)"), dict(link, remote_peer="10.70.0.2", interface="swp51.700"),
+                 {("interfaces", "swp51", "subinterfaces"): {702: sub[702]}, ("vrfs", "BLUE", "bgp", "peers"): {"10.71.0.2": wall}}),
+                (_case("    update-external-peer)"), dict(link, original_peer="10.70.0.2", remote_peer="10.70.0.2", original_interface="swp50.700", interface="swp50.700", local_ip="10.70.0.1/30", weight=99),
+                 {("vrfs", "BLUE", "bgp", "peers", "10.70.0.2"): dict(wall, weight=99)}),
+                (_case("    update-external-peer)"), dict(link, original_peer="10.70.0.2", remote_peer="10.70.0.2", original_interface="swp52.700", interface="swp53.700", local_ip="10.70.0.1/30", weight=10),
+                 {("interfaces", "swp52", "subinterfaces"): {702: sub[702]}, ("interfaces", "swp53"): {"description": "External BGP", "subinterfaces": {700: sub[700]}}}),
+                (_case("    add-external-peer)"), dict(link, remote_peer="10.73.0.2", interface="swp51.703", local_ip="10.73.0.1/30"),
+                 {("interfaces", "swp51", "subinterfaces", 703): {"ip": "10.73.0.1/30", "vlan": 703, "vrf": "BLUE"}, ("vrfs", "BLUE", "bgp", "peers", "10.73.0.2"): {"peer_group": "External"}})):
+            with self.subTest(**post):
+                self.after(body, post)
+                wanted = copy.deepcopy(before)  # YAML gives the same object twice, and so does deepcopy
+                wanted = yaml.safe_load(yaml.dump(wanted, Dumper=NoAliases))
+                for path, value in changes.items():
+                    at = wanted
+                    for key in path[:-1]:
+                        at = at[key]
+                    at[path[-1]] = value
+                self.assertEqual(self.host(), wanted)
+
+    def migrate(self, name, old, new, *gone):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"plan_name": "t", "dry_run": False, "changes": {"leaf01": {"interfaces": {name: {"old": old, "new": new}}, "bonds": {}}}}))
+        with unittest.mock.patch.dict(os.environ, POST_DATA_FILE=str(plan)):
+            self.after(_body("migrate_port_profiles() {"), {}, *gone)
+
+    def test_a_migration_changes_the_port_of_its_plan(self):
+        self.use(SHARED)
+        names = ("swp1", "swp2", "swp3")
+        for name in names:
+            self.migrate(name, "SERVER_BLUE", "STORAGE")
+            self.assertEqual({port: self.host()["interfaces"][port]["sw_port_profile"] for port in names}, dict(dict.fromkeys(names, "SERVER_BLUE"), **{name: "STORAGE"}))
+
+    def test_a_migration_takes_away_the_line_that_stood_for_the_profile(self):
+        """Of its port alone, and what it writes stands in front of the note over the next one."""
+        text = ("interfaces:\n  swp5:\n    description: five\n    #    sw_port_profile: DEFINE_IT\n  # uplinks\n  swp6: {}\n  #    sw_port_profile: DEFINE_IT\n"
+                "  swp7: {}\n  #    sw_port_profile: DEFINE_IT\n  # spare\n  swp8:\n    description: eight\nntp: {}\n")
+        profile = "    sw_port_profile: STORAGE\n"
+        for name, old, new in (("swp5", "    description: five\n    #    sw_port_profile: DEFINE_IT\n", "    description: five\n" + profile),
+                               ("swp6", "  swp6: {}\n  #    sw_port_profile: DEFINE_IT\n", "  swp6:\n" + profile),
+                               ("swp7", "  swp7: {}\n  #    sw_port_profile: DEFINE_IT\n", "  swp7:\n" + profile),
+                               ("swp8", "    description: eight\n", "    description: eight\n" + profile)):
+            self.use(text)
+            self.migrate(name, "", "STORAGE", "#    sw_port_profile: DEFINE_IT")
+            self.assertEqual((self.root / "inventory/host_vars/leaf01.yaml").read_text(), text.replace(old, new))
+
+    def test_one_of_a_list(self):
+        """A bond member or a VLAN profile left, and the note over the next one was deleted, or stood over another."""
+        self.use(SHARED)
+        port = {"device": "leaf01", "previous_bond": "", "description": "", "profile": "", "evpn_mh_id": "", "lacp_bypass": False, "interface_type": "bond", "interface_name": "bond4"}
+        for left, gone in ((["swp5", "swp6"], "# left card"), (["swp4", "swp6"], "# right card"), (["swp4", "swp5"], "# spare card"), (["swp6"], ""), (["swp4", "swp6", "swp9"], "")):
+            notes = {"swp4": "# left card", "swp5": "# right card", "swp6": "# spare card"}
+            self.after(cases.UPDATE_INTERFACE_BODY, dict(port, bond_members=left), *([gone] if gone else [notes[name] for name in notes if name not in left]))
+            self.assertEqual(self.host()["bonds"]["bond4"]["bond_members"], left)
+        # In another order each takes its note along; the lines over the first stay over the list
+        self.after(cases.UPDATE_INTERFACE_BODY, dict(port, bond_members=["swp4", "swp6", "swp5"]), "# right card", "# spare card")
+        text = (self.root / "inventory/host_vars/leaf01.yaml").read_text()
+        self.assertIn("      - swp4\n      # spare card\n      - swp6\n      # right card\n      - swp5\n  # storage\n", text)
+
     def test_profiles(self):
         self.after(_body("create_vlan() {"), {"vlan_id": 303, "profile_name": "NEW", "description": "new"})
         self.after(_body("bulk_create_vlans() {"), {"start_id": 401, "end_id": 402, "profile_name": "MANY", "description": "many"})
@@ -258,6 +407,12 @@ class CommentsStayTests(unittest.TestCase):
         self.after(_body("create_vrf() {"), {"device": "leaf01", "vrf_name": "GREEN", "l3vni": 104003})
         self.after(_body("assign_vlans() {"), {"device": "leaf01", "vlans": ["GREEN"]})
         self.after(_body("unassign_vlan() {"), {"device": "leaf01", "vlan": "SPARE"}, "# spare")
+        self.use(HOST[:HOST.index("# relays")].replace("  BLUE:\n    l3vni", "  # audited every year\n  BLUE:\n    l3vni") + "vxlan_int:\n  # one\n  BLUE: 4001\n  # two\n  RED: 4002\n")
+        self.after(_body("unassign_vlan() {"), {"device": "leaf01", "vlan": "BLUE"})
+        self.after(_body("unassign_vlan() {"), {"device": "leaf01", "vlan": "RED"}, "# moved here from leaf07")
+        for body, post in ((_body("unassign_vrf() {"), {"device": "leaf01", "vrf": "BLUE"}), (_body("delete_vrf_global() {"), {"vrf_name": "BLUE"})):
+            self.after(body, post, "# audited every year", "# one")
+            self.assertEqual((list(self.host()["vrfs"]), self.host()["vxlan_int"]), (["RED"], {"RED": 4002}))
 
 
 if __name__ == "__main__":

@@ -17,7 +17,10 @@ SOURCE = (Path(__file__).resolve().parents[1] / 'html/fabric-api.sh').read_text(
 
 
 def heredoc(function):
-    return SOURCE.split(function + '() {', 1)[1].split("python3 << 'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+    body = SOURCE.split(function + '() {', 1)[1].split('python3 << ', 1)[1].split('\n', 1)[1].split('\nPYTHON\n', 1)[0]
+    for name in ('NFA_MODE_FLOOR_DEF', 'NFA_VALIDATORS_DEF'):
+        body = body.replace('$' + name + '\n', SOURCE.split(name + "='", 1)[1].split("'\n", 1)[0] + '\n')
+    return body
 
 
 BGP = 'bgp_profiles:\n  UL:\n    peer_groups:\n      G:\n        peers:\n          - swp49\n          - swp51\n'

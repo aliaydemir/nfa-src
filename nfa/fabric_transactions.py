@@ -66,6 +66,8 @@ _SOURCE_STYLE = "_nfa_source_style"
 # port, a VRF or vlan_templates without a value means, their writers know.
 _OPENED = "_nfa_opened_blocks"
 _ENTRIES_AS_THEY_ARE = frozenset(("interfaces", "vrfs"))
+# The keys a mapping had from a merge (<<) when it was read
+_MERGED_KEYS = "_nfa_merged_keys"
 # A file longer than this is written the way ruamel lays it out: comparing
 # it line by line would cost more than its diff is worth
 _KEEP_LAYOUT_MAX_LINES = 20000
@@ -262,6 +264,47 @@ def _open_blocks(document):
     return opened
 
 
+def _merged_keys(node):
+    """The keys of the mappings that node names in a merge (<<)."""
+    from ruamel.yaml.comments import merge_attrib
+    return {key for each in getattr(node, merge_attrib, None) or ()
+            for key in (each[1] if isinstance(each, tuple) else each)}
+
+
+def unshared(node):
+    """A copy of node that shares nothing with another place of the document.
+
+    A copy with the anchors of the original names them a second time, and
+    PyYAML, which Ansible reads with, refuses such a file.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    if isinstance(node, dict):
+        own = CommentedMap((key, unshared(value)) for key, value in node.items())
+    elif isinstance(node, list):
+        own = CommentedSeq(unshared(value) for value in node)
+    else:
+        return node
+    if hasattr(node, "fa") and node.fa.flow_style():
+        own.fa.set_flow_style()
+    return own
+
+
+def _settle_merge(node):
+    """Write node out when a key that it has from a merge was removed from it.
+
+    Such a key belongs to the mapping the merge names. The save that removed
+    it said so, and whoever read the file found it again.
+    """
+    from ruamel.yaml.comments import merge_attrib
+    if not (getattr(node, _MERGED_KEYS, set()) & _merged_keys(node)).difference(node):
+        return
+    own = {key for key, _value in node.non_merged_items()}
+    left = list(node.items())
+    delattr(node, merge_attrib)
+    for key, value in left:
+        node[key] = value if key in own else unshared(value)
+
+
 def yaml11_guard(yaml):
     """Make a ruamel round-trip instance safe for YAML 1.1 readers.
 
@@ -363,6 +406,10 @@ def yaml11_guard(yaml):
             return
         if isinstance(node, dict):
             seen.add(id(node))
+            if writing:
+                _settle_merge(node)
+            elif _merged_keys(node):
+                setattr(node, _MERGED_KEYS, _merged_keys(node))
             # The keys a merge (<<) brings in belong to the mapping it names
             own = getattr(node, "non_merged_items", node.items)
             for key, value in list(own()):
@@ -912,12 +959,12 @@ def recover(root):
 def _parse_problem(text):
     """Why the parser Ansible reads with refuses text, as (reason, line), or None.
 
-    Only the syntax is checked: nothing is constructed, so a tagged scalar
-    (!vault) needs no constructor, and the check costs no round-trip load.
+    Nothing is constructed, so a tagged scalar (!vault) needs no constructor,
+    and the check costs no round-trip load.
     """
     import yaml
     try:
-        for _ in yaml.parse(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+        for _ in yaml.compose_all(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
             pass
     except Exception as exc:
         mark = getattr(exc, "problem_mark", None)

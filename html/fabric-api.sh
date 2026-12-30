@@ -389,6 +389,43 @@ def _yaml_set(_map, _key, _value):
     except Exception:
         pass
 
+def _yaml_merged(_map):
+    # The mappings that _map takes keys from with a merge key (<<: *srv)
+    _merge = getattr(_map, "merge", None) or []
+    return [_m[1] if isinstance(_m, tuple) else _m for _m in (_merge if isinstance(_merge, list) else getattr(_merge, "value", None) or [])]
+
+def _yaml_own_copy(_root, _map, _key, *_below):
+    # _map[_key], as a collection of its own when the document _root holds the
+    # same one in another place (swp2: *srv, or what <<: *srv brings in): an
+    # edit of one port changed all ports that are written this way, and the
+    # answer named one. _below: the keys under it that are edited with it.
+    _node, _uses, _todo, _seen = _map[_key], 0, [_root], set()
+    while _todo:
+        _at = _todo.pop()
+        for _v in (list(_at.values()) + _yaml_merged(_at) if hasattr(_at, "values") else _at):
+            _uses += _v is _node
+            if (hasattr(_v, "values") or isinstance(_v, list)) and id(_v) not in _seen:
+                _seen.add(id(_v))
+                _todo.append(_v)
+    if _uses > 1 and (hasattr(_node, "items") or isinstance(_node, list)):
+        _copy = _nfa_yaml11().unshared(_node)
+        if _key not in _yaml_own_keys(_map):
+            # From a merge key: one of its own is over it
+            _yaml_set(_map, _key, _copy)
+        else:
+            _rest = _yaml_tail_take(_map, _key)
+            try:
+                if _map.lc.value(_key)[0] >= _map.lc.key(_key)[0]:
+                    # It is written out here, and holds the lines that follow it
+                    _rest += _yaml_tail_take(_node, _yaml_own_keys(_node)[-1])
+            except (AttributeError, IndexError, KeyError, TypeError):
+                pass
+            _map[_key] = _copy
+            _yaml_tail_give(_map, _key, _rest)
+    if _below and hasattr(_map[_key], "get") and _map[_key].get(_below[0]) is not None:
+        _yaml_own_copy(_root, _map[_key], *_below)
+    return _map[_key]
+
 def _yaml_del(_map, _key):
     # del _map[_key]; the lines that follow the key move behind the key
     # before it (the first key of a mapping has none to move them to).
@@ -7558,12 +7595,9 @@ migrate_port_profiles() {
     unset POST_DATA
     export POST_DATA_FILE
 
-    python3 << 'PYTHON'
-def _nfa_mode_floor(_ffd, _fdst):
-    # mkstemp defaults to 0600; keep inventory readable for git/backup sweeps
-    import os as _fos
-    _fmode = ((_fos.stat(_fdst).st_mode & 0o777) if _fos.path.exists(_fdst) else 0o664) | 0o644
-    _fos.fchmod(_ffd, _fmode)
+    python3 << PYTHON
+$NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import io
 import json
 import os
@@ -7581,14 +7615,12 @@ yaml.preserve_quotes = True
 # (dash at parent column); files edited by both endpoints will alternate
 # list-indent styles until those writers adopt the same setting.
 yaml.indent(mapping=2, sequence=4, offset=2)
-# Same guard as _nfa_yaml11_guard; this heredoc is quoted, so the shared
-# definition is not expanded into it
+_nfa_yaml11_guard(yaml)
 sys.path.insert(0, os.environ.get('NFA_DIR', ''))
 try:
-    from fabric_transactions import yaml11_guard, yaml11_reference
+    from fabric_transactions import yaml11_reference
 except ModuleNotFoundError:
-    from nfa.fabric_transactions import yaml11_guard, yaml11_reference
-yaml11_guard(yaml)
+    from nfa.fabric_transactions import yaml11_reference
 
 NAME_RE = re.compile(r'^[A-Za-z0-9_.-]+$')
 
@@ -7684,17 +7716,22 @@ total_skipped = 0
 PLACEHOLDER_COMMENT_RE = re.compile(r'#\s*sw_port_profile\s*:')
 
 
-def drop_placeholder_comments(*nodes):
-    for node in nodes:
+def drop_placeholder_comments(entry, ports, port):
+    # Those behind the port that got the profile; the lines of the others stay.
+    # The lines behind an empty port ({}) are kept with the port after it.
+    after = list(ports)[list(ports).index(port) + 1:][:1]
+    for node, keys, slots in ((entry, None, range(4)), (ports, [port], (0, 2, 3)), (ports, after, (1,))):
         try:
             items = node.ca.items
         except AttributeError:
             continue
         try:
-            for key in list(items):
+            for key in list(items) if keys is None else keys:
                 toks = items.get(key) or []
                 changed = False
                 for i, tok in enumerate(toks):
+                    if i not in slots:
+                        continue
                     group = tok if isinstance(tok, list) else [tok]
                     for j, t in enumerate(group):
                         val = getattr(t, 'value', None)
@@ -7817,7 +7854,7 @@ for device, sections in changes.items():
                     skipped.append({'section': section, 'name': port, 'reason': 'no profile to remove'})
                     continue
                 if not dry_run:
-                    del entry['sw_port_profile']
+                    _yaml_del(_yaml_own_copy(cfg, node, port), 'sw_port_profile')
                 applied.append({'section': section, 'name': port, 'old': current, 'new': None})
                 continue
             if current == new:
@@ -7825,9 +7862,10 @@ for device, sections in changes.items():
                 continue
             if not dry_run:
                 # Written the way sw_port_profiles.yaml keys the profile
-                entry['sw_port_profile'] = yaml11_reference(yaml, spp_file, 'sw_port_profiles', new)
+                entry = _yaml_own_copy(cfg, node, port)
+                _yaml_set(entry, 'sw_port_profile', yaml11_reference(yaml, spp_file, 'sw_port_profiles', new))
                 if current is None:
-                    drop_placeholder_comments(entry, node)
+                    drop_placeholder_comments(entry, node, port)
             applied.append({'section': section, 'name': port, 'old': current, 'new': new})
 
     if applied and not dry_run:
@@ -9651,7 +9689,7 @@ try:
     # Check in interfaces -> parent -> subinterfaces. A port or a
     # subinterfaces key that is written without a value holds none.
     if 'interfaces' in host_data and parent_if in host_data['interfaces']:
-        iface = host_data['interfaces'][parent_if]
+        iface = _yaml_own_copy(host_data, host_data['interfaces'], parent_if, 'subinterfaces')
         _dsubs = iface.get('subinterfaces') if hasattr(iface, 'get') else None
         _dkey = None
         if hasattr(_dsubs, 'get'):
@@ -9750,7 +9788,7 @@ def _port_stanza(_ports, _name):
     # as None: it is edited as an empty mapping, which _keep_emptied puts in
     # the file once it holds a key.
     _stanza = _ports[_name]
-    return {} if _stanza is None else _stanza
+    return {} if _stanza is None else _yaml_own_copy(host_data, _ports, _name)
 
 def _keep_emptied(_parent, _key, _edited=None):
     # For a port or sub-interface stanza after its keys were removed: one
@@ -9866,7 +9904,7 @@ try:
                 sys.exit(0)
             _yaml_set(host_data['bonds'], interface_name, {})
         
-        bond = host_data['bonds'][interface_name]
+        bond = _yaml_own_copy(host_data, host_data['bonds'], interface_name)
         
         # Update profile
         profile = data.get('profile', '')
@@ -9933,7 +9971,8 @@ try:
         if hasattr(_ifaces, 'get'):
             for m in members:
                 mi = _ifaces.get(m)
-                if hasattr(mi, 'pop'):
+                if hasattr(mi, 'pop') and any(_k in mi for _k in ('sw_port_profile', 'ip', 'vrf')):
+                    mi = _yaml_own_copy(host_data, _ifaces, m)
                     for _k in ('sw_port_profile', 'ip', 'vrf'):
                         if _k in mi:
                             _yaml_del(mi, _k)
@@ -10156,7 +10195,7 @@ try:
             # The first one is written with the key below, also for a
             # subinterfaces key that is written without a value.
             _first_sub = _parent_port.get('subinterfaces') is None
-            _subs = {} if _first_sub else _parent_port['subinterfaces']
+            _subs = {} if _first_sub else _yaml_own_copy(host_data, _parent_port, 'subinterfaces')
             sub_key = sub_id
             if sub_id not in _subs:
                 try:
@@ -10197,7 +10236,7 @@ try:
             # Like such a port it is edited as an empty mapping, which goes
             # into the file once it holds a key.
             _bare_sub = sub_key in _subs and _subs[sub_key] is None
-            subif = {} if _bare_sub else _subs.get(sub_key, {})
+            subif = {} if _bare_sub or sub_key not in _subs else _yaml_own_copy(host_data, _subs, sub_key)
 
             # Update VLAN ID
             vlan_id = data.get('vlan_id', '')
@@ -10524,6 +10563,8 @@ try:
     }
     # _yaml_set: the comment lines that introduce the next port stay in front of it
     _port = host_data['interfaces'].get(parent_if)
+    if _port is not None:
+        _port = _yaml_own_copy(host_data, host_data['interfaces'], parent_if, 'subinterfaces')
     if _port is None:
         # A port that is not in the file, or one written without a value (swp30:)
         _yaml_set(host_data['interfaces'], parent_if, dict({} if parent_if in host_data['interfaces'] else {'description': 'External BGP'},
@@ -10539,6 +10580,8 @@ try:
     # the profile, which need not be the fabric-exit group.
     new_peer = {'peer_group': external_pg_name}
     new_peer.update(peer_config)
+    vrf_bgp = _yaml_own_copy(host_data, vrfs, vrf, 'bgp', 'peers')['bgp']
+    host_peers = vrf_bgp.get('peers')
     if isinstance(host_peers, list):
         # Promote to dict form so the peer settings can be stored
         host_peers = {str(p): {} for p in host_peers}
@@ -10637,7 +10680,7 @@ try:
         # Remove subinterface
         if 'interfaces' in host_data and parent_if in host_data['interfaces']:
             # A port written without a value (swp30:) holds no sub-interface
-            _port = host_data['interfaces'][parent_if]
+            _port = _yaml_own_copy(host_data, host_data['interfaces'], parent_if, 'subinterfaces')
             subifs = _port.get('subinterfaces') if hasattr(_port, 'get') else None
             if not hasattr(subifs, 'get'):
                 subifs = {}
@@ -10710,6 +10753,8 @@ try:
     _host_peers = _vrf_bgp.get('peers') if hasattr(_vrf_bgp, 'get') else None
     _host_key = _peer_key(_host_peers, remote_peer)
     if _host_key is not None:
+        _vrf_bgp = _yaml_own_copy(host_data, _vrfs, vrf, 'bgp', 'peers')['bgp']
+        _host_peers = _vrf_bgp['peers']
         _left = [_k for _k in _host_peers if _k != _host_key]
         # An emptied peers key is dropped, unless the role would then turn
         # its 10.254.0.0/16 neighbor auto-discovery back on for this VRF:
@@ -10816,7 +10861,7 @@ try:
                         # Update VRF to use OVERLAY_LEAF instead (same
                         # in-memory host_data, committed below)
                         if host_data is not None and vrf in host_data.get('vrfs', {}):
-                            vrf_config = host_data['vrfs'][vrf]
+                            vrf_config = _yaml_own_copy(host_data, host_data['vrfs'], vrf, 'bgp')
                             if 'bgp' in vrf_config:
                                 vrf_config['bgp']['bgp_profile'] = 'OVERLAY_LEAF'
                             _host_dirty = True
@@ -11004,7 +11049,7 @@ try:
         # subinterface that is absent or already belongs to this VRF - it may
         # carry another VRF's external link.
         _ifaces = host_data.get('interfaces', {}) or {}
-        _pcfg = _ifaces.get(parent_if, {}) if hasattr(_ifaces, 'get') else {}
+        _pcfg = _yaml_own_copy(host_data, _ifaces, parent_if, 'subinterfaces', int(sub_id)) if hasattr(_ifaces, 'get') and parent_if in _ifaces else {}
         _subs = _pcfg.get('subinterfaces', {}) if hasattr(_pcfg, 'get') else {}
         _cur = None
         if hasattr(_subs, 'get'):
@@ -11035,7 +11080,7 @@ try:
         _moved = None
         if original_interface and original_interface != interface and '.' in original_interface and original_interface != 'lo':
             _old_parent, _old_sub = original_interface.split('.', 1)
-            _old_pcfg = _ifaces.get(_old_parent) if hasattr(_ifaces, 'get') else None
+            _old_pcfg = _yaml_own_copy(host_data, _ifaces, _old_parent, 'subinterfaces') if hasattr(_ifaces, 'get') and _old_parent in _ifaces else None
             _old_subs = _old_pcfg.get('subinterfaces') if hasattr(_old_pcfg, 'get') else None
             if hasattr(_old_subs, 'get'):
                 _old_key = None
@@ -11134,6 +11179,8 @@ try:
     _host_key = _peer_key(_host_peers, _search_ip)
     if _host_key is not None:
         _search_ip = _host_key
+        _vrf_bgp = _yaml_own_copy(host_data, vrfs, vrf, 'bgp', 'peers', _host_key)['bgp']
+        _host_peers = _vrf_bgp['peers']
     remote_peer = _search_ip if _peer_canon(remote_peer) == _peer_canon(_search_ip) else _peer_canon(remote_peer)
 
     # Host-level peers and the peers of every peer group of the profile render

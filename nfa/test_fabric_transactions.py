@@ -114,8 +114,9 @@ tx.atomic_write_many(YAML(), [({"new": "profile"}, root / "profile.yaml"),
 
     def test_migration_commits_hosts_and_rollback_record_together(self):
         source = (Path(__file__).resolve().parents[1] / 'html/fabric-api.sh').read_text()
-        body = source.split('migrate_port_profiles() {', 1)[1].split(
-            "python3 << 'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+        body = source.split('migrate_port_profiles() {', 1)[1].split("python3 << PYTHON\n", 1)[1].split('\nPYTHON\n', 1)[0]
+        for name in ('NFA_MODE_FLOOR_DEF', 'NFA_VALIDATORS_DEF'):
+            body = body.replace('$' + name, source.split(name + "='", 1)[1].split("'\n", 1)[0])
         profiles = self.root / 'inventory/group_vars/all'
         profiles.mkdir(parents=True)
         (profiles / 'sw_port_profiles.yaml').write_text('sw_port_profiles:\n  new: {}\n')

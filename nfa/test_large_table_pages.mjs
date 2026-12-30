@@ -410,6 +410,42 @@ for (const kind of ['ber', 'flap', 'optical', 'bgp']) {
     });
 }
 
+test('a row without a value is last, the highest value first or the lowest', () => {
+    // "Highest first" on the frame errors began with the thousands of ports that have none.
+    for (const [kind, wanted] of [['ber', ['number', 'ber-value']], ['optical', ['optical-power', 'temperature', 'voltage', 'current']]]) {
+        const { context, tbody, headers, sort } = pageWithRows(kind);
+        const columns = headers.filter(({ type }) => wanted.includes(type));
+        assert.deepEqual([...new Set(columns.map(({ type }) => type))].sort(), [...wanted].sort());
+        for (const { column, type } of columns) {
+            tbody.rows.forEach((row, index) => Object.assign(row.cells[column], index % 5 === 2
+                ? { textContent: 'N/A', dataset: type === 'number' ? { sort: '' } : {} }
+                : { textContent: `${index % 7}.5`, dataset: type === 'number' ? { sort: `${index % 7}.5` } : {} }));
+            for (const direction of ['asc', 'desc']) {
+                vm.runInContext(`${sort}(${column}, '${direction}', '${type}');`, context);
+                const values = tbody.rows.map(row => parseFloat(cellText(row, column))), first = values.findIndex(Number.isNaN);
+                assert.ok(first > 0 && values.slice(first).every(Number.isNaN), `${kind} ${type} ${direction}: ${values}`);
+                assert.deepEqual(values.slice(0, first), values.slice(0, first).sort((a, b) => (direction === 'asc' ? a - b : b - a)));
+            }
+        }
+    }
+});
+
+test('hardware: a row without a value is last, the highest value first or the lowest', () => {
+    const source = fs.readFileSync(new URL('./generate_hardware_html.py', import.meta.url), 'utf8');
+    const start = source.indexOf('function sortHardwareTable(');
+    const body = { rows: ['98.0°C', 'N/A', '—', '108.0°C', '62.0°C', '9.5°C'].map(textContent => ({ cells: [{ textContent, querySelector: () => null }] })),
+        querySelectorAll() { return this.rows; }, appendChild(row) { this.rows = [...this.rows.filter(other => other !== row), row]; } };
+    const context = vm.createContext({ removeDetailRows() {}, compareHardwareStatus() {},
+        document: { getElementById: () => ({ querySelector: () => body }), querySelectorAll: () => [] } });
+    vm.runInContext(source.slice(start, source.indexOf('function compareHardwareStatus(', start)), context);
+    for (const [direction, expected] of [['desc', ['108.0°C', '98.0°C', '62.0°C', '9.5°C']], ['asc', ['9.5°C', '62.0°C', '98.0°C', '108.0°C']]]) {
+        for (const type of ['number', 'power']) {
+            vm.runInContext(`sortHardwareTable(0, '${direction}', '${type}');`, context);
+            assert.deepEqual(body.rows.slice(0, 4).map(row => row.cells[0].textContent), expected);
+        }
+    }
+});
+
 // ---- PFC/ECN: the sort is inside the page's own closure --------------------
 
 test('pfc: every sortable column sorts as it did, in both directions', () => {

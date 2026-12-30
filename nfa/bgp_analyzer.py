@@ -3435,8 +3435,8 @@ class BGPAnalyzer:
                     const bNumber = parseNumber(bValue);
 
                     if (Number.isNaN(aNumber) && Number.isNaN(bNumber)) result = 0;
-                    else if (Number.isNaN(aNumber)) result = 1;
-                    else if (Number.isNaN(bNumber)) result = -1;
+                    else if (Number.isNaN(aNumber)) result = Infinity;
+                    else if (Number.isNaN(bNumber)) result = -Infinity;
                     else result = aNumber - bNumber;
                 } else {
                     result = String(aValue).localeCompare(String(bValue), undefined, {
@@ -3445,7 +3445,8 @@ class BGPAnalyzer:
                     });
                 }
 
-                const directedResult = direction === 'desc' ? -result : result;
+                // A row without a value comes last in both directions
+                const directedResult = Number.isFinite(result) && direction === 'desc' ? -result : result;
                 return directedResult || a.originalIndex - b.originalIndex;
             });
 

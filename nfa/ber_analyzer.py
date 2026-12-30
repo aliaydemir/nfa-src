@@ -3181,8 +3181,8 @@ class BERAnalyzer:
                         const numA = a.number;
                         const numB = b.number;
                         if (isNaN(numA) && isNaN(numB)) result = 0;
-                        else if (isNaN(numA)) result = 1;
-                        else if (isNaN(numB)) result = -1;
+                        else if (isNaN(numA)) result = Infinity;
+                        else if (isNaN(numB)) result = -Infinity;
                         else result = numA - numB;
                         break;
                     }
@@ -3202,7 +3202,8 @@ class BERAnalyzer:
                         break;
                 }
 
-                return direction === 'desc' ? -result : result;
+                // A row without a value comes last in both directions
+                return Number.isFinite(result) && direction === 'desc' ? -result : result;
             });
 
             // Re-append in sorted order, as one fragment: one mutation
@@ -3257,8 +3258,8 @@ class BERAnalyzer:
             const numB = parseFloat(b);
             
             if (isNaN(numA) && isNaN(numB)) return 0;
-            if (isNaN(numA)) return 1;
-            if (isNaN(numB)) return -1;
+            if (isNaN(numA)) return Infinity;
+            if (isNaN(numB)) return -Infinity;
 
             return numA - numB;
         }

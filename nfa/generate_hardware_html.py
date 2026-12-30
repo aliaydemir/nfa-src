@@ -2416,16 +2416,16 @@ def generate_hardware_html(collection_unavailable=False):
                         const numA = parseFloat(aVal.replace(/[%,]/g, ''));
                         const numB = parseFloat(bVal.replace(/[%,]/g, ''));
                         if (isNaN(numA) && isNaN(numB)) result = 0;
-                        else if (isNaN(numA)) result = 1;
-                        else if (isNaN(numB)) result = -1;
+                        else if (isNaN(numA)) result = Infinity;
+                        else if (isNaN(numB)) result = -Infinity;
                         else result = numA - numB;
                         break;
                     case 'power':
                         const powerA = parseFloat(aVal);
                         const powerB = parseFloat(bVal);
                         if (isNaN(powerA) && isNaN(powerB)) result = 0;
-                        else if (isNaN(powerA)) result = 1;
-                        else if (isNaN(powerB)) result = -1;
+                        else if (isNaN(powerA)) result = Infinity;
+                        else if (isNaN(powerB)) result = -Infinity;
                         else result = powerA - powerB;
                         break;
                     case 'string':
@@ -2434,7 +2434,8 @@ def generate_hardware_html(collection_unavailable=False):
                         break;
                 }
                 
-                return direction === 'desc' ? -result : result;
+                // A row without a value comes last in both directions
+                return Number.isFinite(result) && direction === 'desc' ? -result : result;
             });
 
             // Re-append sorted rows (keeps any empty-state placeholder intact).

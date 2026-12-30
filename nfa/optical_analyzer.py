@@ -4273,7 +4273,8 @@ class OpticalAnalyzer:
                         break;
                 }
 
-                return direction === 'desc' ? -result : result;
+                // A row without a value comes last in both directions
+                return Number.isFinite(result) && direction === 'desc' ? -result : result;
             });
 
             // Clear tbody and add sorted rows back, as one fragment: one
@@ -4320,16 +4321,16 @@ class OpticalAnalyzer:
         function compareOpticalValue(a, b) {
             // Handle 'N/A' values
             if (a === 'N/A' && b === 'N/A') return 0;
-            if (a === 'N/A') return 1;
-            if (b === 'N/A') return -1;
+            if (a === 'N/A') return Infinity;
+            if (b === 'N/A') return -Infinity;
 
             // Parse numerical values (handle negative numbers)
             const numA = parseFloat(a);
             const numB = parseFloat(b);
 
             if (isNaN(numA) && isNaN(numB)) return 0;
-            if (isNaN(numA)) return 1;
-            if (isNaN(numB)) return -1;
+            if (isNaN(numA)) return Infinity;
+            if (isNaN(numB)) return -Infinity;
 
             return numA - numB;
         }

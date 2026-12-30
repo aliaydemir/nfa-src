@@ -2116,14 +2116,17 @@ class LinkFlapAnalyzer:
                     if (row.style.display === 'none' || row.classList.contains('tf-hidden')) return;
                     const cells = row.querySelectorAll('td');
                     if (cells.length < 10) return;
+                    // A window that this interval cannot measure is a dash on the page, no zero
+                    const count = cell => cell.textContent.trim() === '\u2014' ? ''
+                        : cell.dataset.value != null ? cell.dataset.value : cell.textContent.trim();
                     const rowData = [
                         cells[0].textContent.trim(), // Device
                         cells[1].textContent.trim(), // Port
                         cells[2].querySelector('span') ? cells[2].querySelector('span').textContent.trim() : cells[2].textContent.trim(), // Status
-                        cells[3].dataset.value != null ? cells[3].dataset.value : cells[3].textContent.trim(), // 30 sec
-                        cells[4].dataset.value != null ? cells[4].dataset.value : cells[4].textContent.trim(), // 1 min
-                        cells[5].dataset.value != null ? cells[5].dataset.value : cells[5].textContent.trim(), // 5 min
-                        cells[6].dataset.value != null ? cells[6].dataset.value : cells[6].textContent.trim(), // 1 hour
+                        count(cells[3]), // 30 sec
+                        count(cells[4]), // 1 min
+                        count(cells[5]), // 5 min
+                        count(cells[6]), // 1 hour
                         cells[7].textContent.trim(), // 12 hours
                         cells[8].textContent.trim(), // 24 hours
                         cells[9].textContent.trim()  // Total

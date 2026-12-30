@@ -511,3 +511,20 @@ test('no sort of these pages compares with a collator of its own or reads the pa
         assert.match(body, /sortCollator\.compare\(/, kind);
     }
 });
+
+test('a number of the BER table breaks behind a comma, not between two digits', () => {
+    // 14,000,000 frames stood as "14,000,00" and "0" in the narrow column.
+    const rows = pages.ber.match(/<tr class="ber-row"[^]*?<\/tr>/g).join('');
+    const cells = [...rows.matchAll(/<td(?: data-sort="[^"]*")?>([^<]*\d,(?:<wbr>)?\d[^]*?)<\/td>/g)].map(match => match[1]);
+    assert.ok(cells.length > 0, 'the page has a number over a thousand');
+    for (const cell of cells) assert.doesNotMatch(cell, /\d,\d/, cell);
+});
+
+test('flap: a window that cannot be measured is empty in the CSV, not 0', () => {
+    const start = pages.flap.indexOf('const count = cell =>'), end = pages.flap.indexOf('const rowData = [', start);
+    assert.ok(start !== -1 && end > start);
+    const cell = (textContent, value) => ({ textContent, dataset: value === undefined ? {} : { value } });
+    const count = vm.runInNewContext(`(() => { ${pages.flap.slice(start, end)} return count; })()`);
+    assert.deepEqual([cell(' \u2014 ', '0'), cell('3', '3'), cell('0', '0'), cell('7')].map(count), ['', '3', '0', '7']);
+    assert.equal((pages.flap.slice(end, end + 1200).match(/count\(cells\[[3-6]\]\)/g) || []).length, 4);
+});

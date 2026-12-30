@@ -74,6 +74,11 @@ def one_in(share, side=''):
     return f"1 in {count:,} {frames}" if count >= 10 else f"{share:.0%} of {frames}"
 
 
+def _frames(number):
+    """A number for a narrow cell: it may break behind a comma, not between two digits."""
+    return f"{number:,}".replace(",", ",<wbr>")
+
+
 def symbol_errors_per_ten_minutes(delta, seconds):
     """The symbol errors counted between two readings, as a number per ten minutes.
 
@@ -2513,9 +2518,9 @@ class BERAnalyzer:
             sym_val = port_info.get('symbol_errors')
             sym_delta = port_info.get('symbol_error_delta')
             if isinstance(sym_val, int) and isinstance(sym_delta, int):
-                sym_display = f"+{sym_delta:,} / {sym_val:,}"
+                sym_display = f"+{_frames(sym_delta)} / {_frames(sym_val)}"
             elif isinstance(sym_val, int):
-                sym_display = f"baseline / {sym_val:,}"
+                sym_display = f"baseline / {_frames(sym_val)}"
             else:
                 sym_display = "N/A"
 
@@ -2544,9 +2549,9 @@ class BERAnalyzer:
             delta_tx_err = port_info.get('delta_tx_errors', 0)
             delta_rx_drop = port_info.get('delta_rx_dropped', 0)
             delta_tx_drop = port_info.get('delta_tx_dropped', 0)
-            err_display = f"{delta_rx_err:,} / {delta_tx_err:,}"
+            err_display = f"{_frames(delta_rx_err)} / {_frames(delta_tx_err)}"
             err_sort = max(delta_rx_err, delta_tx_err)
-            drop_display = f"{delta_rx_drop:,} / {delta_tx_drop:,}"
+            drop_display = f"{_frames(delta_rx_drop)} / {_frames(delta_tx_drop)}"
             drop_sort = max(delta_rx_drop, delta_tx_drop)
 
             detail = {
@@ -2605,7 +2610,7 @@ class BERAnalyzer:
                     <td>{raw_phy_display}</td>
                     <td>{eff_display}</td>
                     <td data-sort="{sym_sort}">{sym_display}</td>
-                    <td>{port_info['delta_packets']:,}</td>
+                    <td>{_frames(port_info['delta_packets'])}</td>
                     <td data-sort="{err_sort}">{err_display}</td>
                     <td data-sort="{drop_sort}">{drop_display}</td>
                     <td data-sort="{ts_sort}">{timestamp} / {sample_window}</td>

@@ -1567,8 +1567,8 @@ def generate_hardware_html(collection_unavailable=False):
         .detail-row td {{ padding: 0; border: 1px solid #404040; }}
         .detail-panel {{ padding: 14px 18px 18px; background: #202020; border-left: 3px solid #76b900; }}
         .detail-title {{ color: #76b900; font-weight: 700; margin-bottom: 12px; font-size: 14px; }}
-        .detail-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }}
-        .detail-card {{ background: #292929; border: 1px solid #3a3a3a; border-radius: 4px; padding: 12px; }}
+        .detail-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; }}
+        .detail-card {{ background: #292929; border: 1px solid #3a3a3a; border-radius: 4px; padding: 12px; overflow-x: auto; }}
         .detail-card h4 {{ color: #76b900; font-size: 12px; text-transform: uppercase; margin-bottom: 8px; }}
         .kv {{ display: grid; grid-template-columns: 140px 1fr; gap: 8px; padding: 3px 0; border-bottom: 1px solid #333; font-size: 12px; }}
         .kv span:first-child {{ color: #999; }}

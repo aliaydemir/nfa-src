@@ -3121,6 +3121,14 @@ add TLS: every update until now wrote that file again and did not say so. Look
 whether your lines are still there. From this version on an update keeps a file
 that you changed as `nfa.before-update` beside the new one and names it at the end.
 
+If you stopped the DHCP server of a container on the **Provision** page: every
+version until now answered "dhcpd did not stop" and did not record it, so the server
+runs again after this update. Press **Stop** once more.
+
+If you had reserved an address in `/etc/dhcp/dhcpd.hosts` by hand, for a console
+server for example: a change of any switch in **Inventory** deleted it until now.
+Look whether it is still there. From this version on it stays.
+
 Predictive reads the histories of a large fabric with up to eight processors of
 the server. With 570 switches and RoCE traffic that part of a scan took seven
 minutes, with four processors it takes three.

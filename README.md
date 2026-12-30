@@ -3093,6 +3093,12 @@ What reports and messages say differently on a network that has not changed:
   and pause frames is a warning, as on the PFC/ECN page, and no longer critical.
 - **Tracepath**: a path is **Inferred** and no longer **Partial** when the only
   reason was a port without a neighbor somewhere in the fabric.
+- **Logs** and **Timeline**: the switches with the worst log lines stand first. A
+  flapping port is a critical event from the limit of the Link Flap page on, twenty
+  flaps in an hour; five in one collection were.
+- **Download CSV**: a name that Excel would take for a formula gets an apostrophe
+  in front, on every page. The file of the Timeline names every device of a group,
+  the MAC and ARP files of Search have every address.
 - **Ask-AI**: the hourly report is told by name which switch, cable, neighbor or
   module is in trouble. In a fabric with much RoCE traffic it hears of real
   events again: ECN marks and pause frames had filled its timeline. It is

@@ -584,6 +584,25 @@ border-01 → spine-1(swp52): Active
             "BGP routes 9 → 0 (total 10 → 1)", "BGP routes 9 → 0 (total 10 → 1); now 0 BGP routes, 1 in all",
             "BGP routes 9 → 0 (total 10 → 1); now 9 BGP routes, 10 in all"])
 
+    def test_a_changed_setting_has_its_old_and_its_new_value(self):
+        now = int(time.time())
+        def change(hours, host, *diff, **more):
+            return {"ts": now - 3600 * hours, "host": host, "type": "modified", "summary": diff[0] if diff else "changed",
+                    "diff": ["--- previous", "+++ current", "@@ -1 +1 @@", " ar.gcm = 1", *diff], **more}
+        self.write("summary/config-drift-summary.json", {"changed_24h": 3, "changed_7d": 5, "devices_missing": 0})
+        self.write("config_drift_history.json", {"events": [
+            change(200, "alpha", "+nv set old"), *(change(30, f"leaf-{n:02}", "-ar.rep = 0", "+ar.rep = 100") for n in range(1, 25)),
+            change(29, "alpha", *(f"+nv set vrf red rule {n}" for n in range(9))), change(2, "zulu", "+   nv set interface swp1 link mtu 9000"),
+            change(1, "alpha", diff=[]), {"ts": now, "host": "beta", "type": "modified"}, 5]})
+        lines = self.summary().split("+ is there now):\n")[1].splitlines()[:5]
+        self.assertEqual([line[19:] for line in lines], [
+            "beta: modified", "alpha: changed", "zulu: +nv set interface swp1 link mtu 9000",
+            "alpha: +nv set vrf red rule 0, +nv set vrf red rule 1, +nv set vrf red rule 2, +nv set vrf red rule 3, +nv set vrf red rule 4, "
+            "+nv set vrf red rule 5, and 3 more lines",
+            "24 switches (" + ", ".join(f"leaf-{n:02}" for n in range(1, 21)) + " and 4 more): -ar.rep = 0, +ar.rep = 100"])
+        self.write("config_drift_history.json", ["damaged"])
+        self.assertIn("CONFIG DRIFT: 3 device(s) changed in 24h", self.summary())
+
     def test_what_is_wrong_now_has_the_name_of_its_switch(self):
         self.assertNotIn("OPEN PROBLEMS", self.summary())
         (self.results / "export").mkdir()

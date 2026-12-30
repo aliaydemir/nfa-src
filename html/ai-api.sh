@@ -2294,16 +2294,25 @@ def build_fabric_summary():
                 "%s device(s) without a collected config" % (
                     drift.get('changed_24h', 0), drift.get('changed_7d', 0),
                     drift.get('devices_missing', 0)))
-            events = (_load_json_file(_mr_path('events', 'config-drift.json')) or {}).get('events') or []
-            recent = [e for e in events if isinstance(e, dict)][-8:]
-            if recent and drift.get('changed_7d'):
-                lines = [
-                    "  %s %s: %s" % (
-                        time.strftime('%Y-%m-%d %H:%M', time.localtime(int(e.get('ts') or 0))),
-                        e.get('device', '?'), str(e.get('detail', ''))[:120])
-                    for e in reversed(recent)
-                ]
-                summary.append("RECENT CONFIG CHANGES:\n" + '\n'.join(lines))
+            # With the old and the new value, and what several switches got once:
+            # an event has the first line of a change only, "- ar.rep = 0"
+            stored = (_load_json_file(_mr_path('config_drift_history.json')) or {}).get('events') or []
+            same = {}
+            for event in sorted((e for e in stored if isinstance(e, dict) and int(e.get('ts') or 0) >= time.time() - 7 * 86400),
+                                key=lambda e: int(e['ts'])):
+                changed = tuple(line[0] + line[1:].strip() for line in event.get('diff') or ()
+                                if line[:1] in ('+', '-') and line[:3] not in ('+++', '---'))
+                same.setdefault((int(event['ts']) // 3600, changed or (str(event.get('summary') or event.get('type')),)), []).append(event)
+            lines = []
+            for (_hour, changed), events in list(same.items())[-12:]:
+                hosts = {str(event.get('host', '?')) for event in events}
+                lines.append("  %s %s: %s" % (
+                    time.strftime('%Y-%m-%d %H:%M', time.localtime(int(events[0]['ts']))),
+                    f"{len(hosts)} switches ({_names(hosts)})" if len(hosts) > 2 else _names(hosts),
+                    ', '.join(line[:110] for line in changed[:6]) + (f", and {len(changed) - 6} more lines" if len(changed) > 6 else '')))
+            if lines:
+                summary.append("RECENT CONFIG CHANGES (seven days, the newest first; - was there, + is there now):\n"
+                               + '\n'.join(reversed(lines)))
     except Exception:
         pass
     try:

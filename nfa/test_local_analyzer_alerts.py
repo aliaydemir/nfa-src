@@ -279,7 +279,7 @@ class AiContextWiringTests(unittest.TestCase):
 
     def test_summary_sections_for_the_local_analyzers(self):
         self.assertIn("CONFIG DRIFT:", self.source)
-        self.assertIn("RECENT CONFIG CHANGES:", self.source)
+        self.assertIn("RECENT CONFIG CHANGES (", self.source)
         self.assertIn("ROUTES:", self.source)
         self.assertIn("RECENT ROUTE EVENTS:", self.source)
         self.assertIn("FABRIC CHECK:", self.source)

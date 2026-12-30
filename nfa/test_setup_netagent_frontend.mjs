@@ -54,6 +54,28 @@ test('the step is part of Setup and loads its state when it is opened', () => {
     assert.ok(page.includes('<div class="su-panel" data-step-key="netagent">'));
 });
 
+test('after a reload of the page an install is followed on, and its log is there', async () => {
+    assert.ok(page.includes("if (key === 'netagent' && !naLogShown) { naLogShown = true; naResume(); }"));
+    const h = harness({ replies: [{ success: true, running: true, job_id: 'a', log: 'copying' }, { success: true, done: true, ok: true, log: 'login: admin' }, installed] });
+    await h.context.naResume();
+    assert.deepEqual([h.text('na-output'), h.status().message, h.element('na-install-btn').disabled], ['copying', 'Installing\u2026', true]);
+    h.timers.shift()();
+    await flush(); await flush();
+    assert.deepEqual([h.text('na-output'), h.status().kind, h.element('na-install-btn').disabled], ['login: admin', 'ok', false]);
+    // The state answers after the log: the buttons were open again, and did nothing
+    const late = harness({ replies: [{ success: true, running: true, job_id: 'a', log: 'copying' }, installed] });
+    const state = late.context.naResume().then(() => late.context.naShow(installed));
+    await state;
+    assert.deepEqual(['na-install-btn', 'na-file', 'na-remove-btn', 'na-refresh-btn'].map(id => late.element(id).disabled), [true, true, true, true]);
+    // One that ended before: the log, and nothing to wait for
+    const ended = harness({ replies: [{ success: true, done: true, ok: true, running: false, log: 'login: admin' }] });
+    await ended.context.naResume();
+    assert.deepEqual([ended.text('na-output'), ended.status(), ended.timers.length], ['login: admin', undefined, 0]);
+    const never = harness({ replies: [{ success: true, done: false, running: false, log: '' }] });
+    await never.context.naResume();
+    assert.deepEqual([never.text('na-output'), never.timers.length], ['', 0]);
+});
+
 test('a host without NetAgent offers the install and no link', async () => {
     const h = harness({ replies: [{ success: true, docker: false, installed: false, unit: false, service: 'inactive', port: 8787 }] });
     await h.context.loadNetAgent();

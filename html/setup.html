@@ -1036,6 +1036,7 @@ function goStep(i) {
     if (key === 'notifications' && !notifLoaded) { notifLoaded = true; loadNotifications(); }
     if (key === 'maintenance' && !maintLoaded) { maintLoaded = true; loadMaintenance(); }
     if (key === 'netagent') loadNetAgent();
+    if (key === 'netagent' && !naLogShown) { naLogShown = true; naResume(); }
     try {
         const u = new URL(location.href);
         u.searchParams.set('step', key);
@@ -2671,6 +2672,7 @@ let naBusy = false;       // an upload or an install is under way
 let naCheckout = false;   // the installed NetAgent is a git checkout: no upload over it
 let naForeign = '';       // what netagent.service runs when that is another NetAgent
 let naPollTimer = null;
+let naLogShown = false;
 
 async function naPost(body) {
     const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -2709,9 +2711,7 @@ function naShow(d) {
     // A service that runs NetAgent from somewhere else is not this page's to change either.
     naForeign = typeof d.foreign === 'string' && d.foreign ? d.foreign : '';
     naCheckout = !!d.checkout || !!naForeign;
-    document.getElementById('na-install-btn').disabled = naCheckout;
-    document.getElementById('na-file').disabled = naCheckout;
-    document.getElementById('na-remove-btn').disabled = !!naForeign;
+    naSetBusy(naBusy);
     if (naForeign) setStatus('na-status', 'netagent.service runs ' + naForeign + ', not ' + (d.directory || '') + '/netagent: that NetAgent was not installed from this page. Update or remove it where it is installed.', 'info');
     if (d.checkout && !naForeign) setStatus('na-status', 'This NetAgent is a git checkout: update it with NetAgent itself (Update in its web UI, or ./netagent --update). An archive is for a NetAgent that was installed from one.', 'info');
     document.getElementById('na-service').textContent = d.unit ? (d.service || 'unknown') : 'not installed';
@@ -2746,6 +2746,18 @@ function naSetBusy(busy) {
         if (el) el.disabled = busy || (naCheckout && (id === 'na-install-btn' || id === 'na-file'))
             || (!!naForeign && id === 'na-remove-btn');
     });
+}
+
+// An install goes on without this page, and its log holds the login of a new NetAgent.
+async function naResume() {
+    let d = {};
+    try { d = await naPost({ action: 'netagent-log' }); } catch (e) { return; }
+    if (!d.success || naBusy) return;
+    if (d.log) document.getElementById('na-output').textContent = d.log;
+    if (!d.running) return;
+    naSetBusy(true);
+    setStatus('na-status', 'Installing\u2026', 'info');
+    naPollTimer = setTimeout(naPollLog, 2000);
 }
 
 async function naPollLog() {

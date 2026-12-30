@@ -2659,6 +2659,16 @@ def build_evidence(
     }
 
 
+def _clock(value: Any, form: str = "%m-%d %H:%M:%S") -> Optional[str]:
+    """A time as the clock of the server shows it. From seconds since 1970 a model
+    works out a wrong time, or writes the number into its report."""
+    number = _number(value)
+    try:
+        return None if number is None else time.strftime(form, time.localtime(number))
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
 def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
     """Serialize a timeline as bounded metadata-only, untrusted LLM context."""
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 50000:
@@ -2668,8 +2678,8 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
 
     payload: Dict[str, Any] = {
         "window": _redacted_detail(timeline.get("window"), 12),
-        "from": timeline.get("from") if _number(timeline.get("from")) is not None else None,
-        "to": timeline.get("to") if _number(timeline.get("to")) is not None else None,
+        "from": _clock(timeline.get("from"), "%Y-%m-%d %H:%M:%S %Z"),
+        "to": _clock(timeline.get("to"), "%Y-%m-%d %H:%M:%S %Z"),
         "events": [],
         "correlations": [],
         "coverage": [],
@@ -2686,7 +2696,7 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
             if item.get("routine") is True:
                 routine.add(len(payload["events"]))
             payload["events"].append({
-                "ts": item.get("ts") if _number(item.get("ts")) is not None else None,
+                "time": _clock(item.get("ts")),
                 "category": _redacted_detail(item.get("category"), 32),
                 "severity": _redacted_detail(item.get("severity"), 16),
                 "device": _redacted_detail(item.get("device"), 96),
@@ -2701,8 +2711,8 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
             if not isinstance(item, Mapping):
                 continue
             payload["correlations"].append({
-                "start_ts": item.get("start_ts"),
-                "end_ts": item.get("end_ts"),
+                "start": _clock(item.get("start_ts")),
+                "end": _clock(item.get("end_ts")),
                 "devices": [_redacted_detail(value, 96) for value in item.get("devices", [])[:10]]
                 if isinstance(item.get("devices"), list) else [],
                 "categories": [_redacted_detail(value, 32) for value in item.get("categories", [])[:10]]
@@ -2721,8 +2731,7 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
                 "status": _redacted_detail(item.get("status"), 24),
                 "samples": _integer(item.get("samples")) or 0,
                 "events": _integer(item.get("events")) or 0,
-                "latest_timestamp": item.get("latest_timestamp")
-                if _number(item.get("latest_timestamp")) is not None else None,
+                "latest": _clock(item.get("latest_timestamp")),
                 "detail": _redacted_detail(item.get("detail"), MAX_FIELD_CHARS),
             })
 
@@ -2748,7 +2757,7 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
                         re.sub(r"(?<![\w.-])-?[0-9][0-9.,e+-]*(?![\w-])", "#", event["summary"]))
                 earlier = newest.pop(same, None)
                 if earlier:
-                    event["times"], event["since"] = earlier.get("times", 1) + 1, earlier.get("since", earlier["ts"])
+                    event["times"], event["since"] = earlier.get("times", 1) + 1, earlier.get("since", earlier["time"])
                 newest[same] = event
             payload["events"] = list(newest.values())
             continue

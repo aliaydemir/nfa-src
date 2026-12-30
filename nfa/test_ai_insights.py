@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 import tracemalloc
 import unittest
 from pathlib import Path
@@ -693,9 +694,13 @@ class AskAiInsightsTest(unittest.TestCase):
         timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="6h", now=NOW, max_events=200)
         self.assertEqual(len(timeline["events"]), 31)
         told = json.loads(timeline_prompt_context(timeline, 3000).split("\n", 1)[1])
+        # As the clock of the server shows it: a report quoted "1798588911" to its reader
+        clock = lambda seconds, form="%m-%d %H:%M:%S": time.strftime(form, time.localtime(seconds))
         self.assertEqual([(event["device"], event.get("times"), event.get("since")) for event in told["events"]],
-                         [("leaf07", None, None), ("leaf01", 30, NOW - 18000)])
-        self.assertEqual((told["events"][1]["ts"], told["truncated"]), (NOW - 600, False))
+                         [("leaf07", None, None), ("leaf01", 30, clock(NOW - 18000))])
+        self.assertEqual((told["events"][1]["time"], told["truncated"]), (clock(NOW - 600), False))
+        self.assertEqual(told["to"], clock(NOW, "%Y-%m-%d %H:%M:%S %Z"))
+        self.assertNotRegex(json.dumps(told), r"\b1[0-9]{9}\b")
         whole = json.loads(timeline_prompt_context(timeline, 20000).split("\n", 1)[1])
         self.assertEqual((len(whole["events"]), any("times" in event for event in whole["events"])), (31, False))
         # Three other switches every hour are no repetition: each name stays

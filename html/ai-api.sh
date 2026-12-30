@@ -1589,6 +1589,16 @@ def build_collection_metadata(devices, device_health):
     }
 
 
+def _age_text(seconds):
+    """An age as people say it: a report told its reader "41,413s old"."""
+    minutes = int(seconds) // 60
+    if minutes < 2:
+        return f'{int(seconds)} s'
+    if minutes < 120:
+        return f'{minutes} min'
+    return f'{minutes // 60} h {minutes % 60} min' if minutes < 2880 else f'{minutes // 1440} days'
+
+
 def format_collection_metadata(metadata):
     coverage = metadata.get('coverage', {})
     generation = metadata.get('generation', {})
@@ -1605,7 +1615,7 @@ def format_collection_metadata(metadata):
             # Not old when nobody had to change it for weeks
             source_bits.append(f"{name}=as saved by the user")
             continue
-        source_bits.append(f"{name}={state}" + (f"({age}s)" if age is not None else ''))
+        source_bits.append(f"{name}={state}" + (f"({_age_text(age)})" if age is not None else ''))
     warning = '' if metadata.get('complete') else (
         "\nIMPORTANT: Collection coverage is incomplete or stale. Treat absent/healthy-looking "
         "signals as UNKNOWN, state the limitation, and do not conclude that the fabric is healthy."
@@ -1640,7 +1650,7 @@ def format_targeted_source_quality(metadata, source_names):
         else:
             state = 'current'
         age = source.get('age_seconds')
-        rows.append(f"{name}={state}" + (f"({age}s)" if age is not None else ''))
+        rows.append(f"{name}={state}" + (f"({_age_text(age)})" if age is not None else ''))
         limited = limited or state != 'current'
     if not rows:
         return ''

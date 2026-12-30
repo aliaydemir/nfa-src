@@ -300,6 +300,7 @@ class FabricCheckAnalyzer:
         self.compared = set()
         self.unverified = set()
         self.unverified_since = {}
+        self.open_since = {}        # when each open check was first seen; one that an older version found has 0
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -335,6 +336,12 @@ class FabricCheckAnalyzer:
                 for kind, ends, since in summary.get("unverified_since") or []
                 if isinstance(since, int) and since <= self.now
             }
+            for kind, ends in summary.get("open_checks") or []:
+                self.open_since[kind, tuple(tuple(end) for end in ends)] = 0
+            self.open_since.update(
+                ((kind, tuple(tuple(end) for end in ends)), since)
+                for kind, ends, since in summary.get("open_since") or []
+                if isinstance(since, int) and since <= self.now)
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -939,14 +946,16 @@ class FabricCheckAnalyzer:
         )
         generated_at = int(time.time())
         summary_counts = self.summary_counts()
+        open_checks = sorted(self.unverified if self.wiring_data_stale() else
+                             self.unverified | {_finding_key(row) for row in self.findings})
         _atomic_write(summary_path, json.dumps({
             "domain": "fabric-check",
             "generated_at": generated_at,
             "collection_status": status,
             "wiring_sample_at": self.now - self.sidecar_age if self.sidecar_age is not None else None,
             "wiring_current": self.sidecar_state == "ok" and not self.wiring_data_stale(),
-            "open_checks": sorted(self.unverified if self.wiring_data_stale() else
-                                  self.unverified | {_finding_key(row) for row in self.findings}),
+            "open_checks": open_checks,
+            "open_since": [[*check, self.open_since.get(check, self.now)] for check in open_checks],
             "unverified_checks": len(self.unverified),
             "unverified_since": sorted(
                 [kind, ends, since] for (kind, ends), since

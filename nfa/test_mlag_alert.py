@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from unittest import mock
@@ -80,8 +81,10 @@ class ImmediateModeTests(MlagSite):
         pause = {"min_interval_minutes": 600}
         self.assertEqual(self.scan(SPLIT), [BROKEN])
         for between in ((HEALTHY,), (HEALTHY, {}), (HEALTHY, {"border-02": HEALTHY["border-02"]}, HEALTHY)):
-            self.assertEqual([self.scan(switches, **pause) for switches in between], [[]] * len(between))
-            self.assertEqual(self.scan(SPLIT, **pause), [BROKEN])
+            for minutes, told in ((10, []), (61, [BROKEN])):     # within an hour it is the same fault
+                self.assertEqual([self.scan(switches, **pause) for switches in between], [[]] * len(between))
+                (self.root / "alert-states/_fabric_mlag.rearmed").write_text(str(time.time() - 60 * minutes))
+                self.assertEqual(self.scan(SPLIT, **pause), told)
             self.assertEqual([self.scan(SPLIT, **pause), self.scan({}, **pause)], [[], []])
         self.assertEqual(self.scan(HEALTHY), [RECOVERED])
 
@@ -109,12 +112,11 @@ class ImmediateModeTests(MlagSite):
         (both,) = self.scan({**SPLIT, **ANOTHER}, everything)
         self.assertTrue(both[2].startswith("leaf-01 / leaf-02: leaf-01 does not see its peer alive; border-01 / "), both)
         self.assertEqual(self.scan(ANOTHER, everything), [])
-        (waiting,) = self.scan(HEALTHY, everything)
-        self.assertEqual(waiting[2], "leaf-01 / leaf-02: not read completely in this scan. See the MLAG page.")
-        (both,) = self.scan({**SPLIT, **ANOTHER}, everything)
-        (one,) = self.scan({**HEALTHY, **ANOTHER}, everything)
-        self.assertEqual(one[:2], ("CRITICAL", "MLAG Pair Broken"))
-        self.assertNotIn("border", one[2])
+        # One of the two is whole again, which is told with the end of the other
+        self.assertEqual([self.scan(switches, everything) for switches in (HEALTHY, {**HEALTHY, **ANOTHER})], [[], []])
+        whole = {name: mlag.clag(role, our=our, peer=peer, sys_mac="44:38:39:ff:00:77")
+                 for name, role, our, peer in (("leaf-01", "primary", "aa", "bb"), ("leaf-02", "secondary", "bb", "aa"))}
+        self.assertEqual(self.scan({**HEALTHY, **whole}, everything), [RECOVERED])
 
     def test_a_healthy_pair_of_which_one_switch_is_not_read_is_no_finding(self):
         unreadable = {**HEALTHY, "border-01": ['{"status":{']}

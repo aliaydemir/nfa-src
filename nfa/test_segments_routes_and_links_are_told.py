@@ -196,8 +196,10 @@ class SummaryTests(Site):
         self.assertEqual(self.summary([{**self.LOST[0], "vrf": "red"}], [self.MTU])[0][1][0],
                          "[CRITICAL] Routes: 1 VRF without its BGP routes (leaf-04 red)")
         speed = ["speed-mismatch", self.MTU[1]]
-        self.assertEqual(self.summary([{**self.LOST[0], "vrf": "red"}], [speed, ["autoneg-mismatch", self.MTU[1]]])[0][1][1],
-                         "[CRITICAL] Fabric Check: 1 speed mismatch (leaf-01/swp1 ↔ spine-01/swp3)")
+        # What the last summary did not say comes first
+        self.assertEqual(self.summary([{**self.LOST[0], "vrf": "red"}], [speed, ["autoneg-mismatch", self.MTU[1]]])[0][1],
+                         ["[CRITICAL] Fabric Check: 1 speed mismatch (leaf-01/swp1 ↔ spine-01/swp3)",
+                          "[CRITICAL] Routes: 1 VRF without its BGP routes (leaf-04 red)"])
 
     def test_many_are_counted_and_three_are_named(self):
         ((_severity, lines),) = self.summary([{"device": f"leaf-{number:02}", "vrf": "red", "kind": "vrf-disappeared"} for number in range(9)],

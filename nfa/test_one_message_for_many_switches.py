@@ -127,9 +127,9 @@ class ManySwitchesTests(unittest.TestCase):
         self.assertEqual(self.scan(leaf(22, 7, None)), [])          # half an hour lies between two messages
         self.an_hour_later()
         self.assertEqual(self.scan(leaf(22, 7, None), answer=500), [("BGP Neighbors Down", *lost_two[1:]) for lost_two in [
-            ("", "leaf-001 lost spine-1 (swp1), down for 22 minutes; spine-2 (swp2), down for 7 minutes", "leaf-001", ["View Details", "Show on Map"])]])
+            ("", "leaf-001 lost spine-2 (swp2), down for 7 minutes; spine-1 (swp1), down for 22 minutes", "leaf-001", ["View Details", "Show on Map"])]])
         self.an_hour_later()                                        # Slack did not take it
-        self.assertEqual(lost(self.scan(leaf(22, 7, None))), ["leaf-001 lost spine-1 (swp1), down for 22 minutes; spine-2 (swp2), down for 7 minutes"])
+        self.assertEqual(lost(self.scan(leaf(22, 7, None))), ["leaf-001 lost spine-2 (swp2), down for 7 minutes; spine-1 (swp1), down for 22 minutes"])
         self.an_hour_later()
         # The same ones again, one that is back, one that flaps, one down for a moment: nothing new
         for sessions in (leaf(32, 17, None), leaf(42, None, None), leaf(52, 6, None), leaf(62, 16, 2)):
@@ -137,7 +137,7 @@ class ManySwitchesTests(unittest.TestCase):
         # Back for an hour, and lost again
         self.assertEqual(self.scan(leaf(72, None, None)), [])
         self.an_hour_later(named=3)
-        self.assertEqual(lost(self.scan(leaf(250, 6, None))), ["leaf-001 lost spine-1 (swp1), down for 4 hours; spine-2 (swp2), down for 6 minutes"])
+        self.assertEqual(lost(self.scan(leaf(250, 6, None))), ["leaf-001 lost spine-2 (swp2), down for 6 minutes; spine-1 (swp1), down for 4 hours"])
         # Scans that are hours apart
         self.an_hour_later(named=5)
         self.assertEqual(self.scan(leaf(550, 306, None)), [])
@@ -160,7 +160,7 @@ class ManySwitchesTests(unittest.TestCase):
         self.scan(first)
         self.an_hour_later()
         self.assertEqual([(title, text) for title, text, *_ in self.scan(second)], [
-            ("🔥 BGP down on 9 switches", "All of them lost spine-03 and spine-04. leaf-001, leaf-002, leaf-003 ... and 6 more")])
+            ("🔥 BGP down on 9 switches", "All of them lost spine-04 and spine-03. leaf-001, leaf-002, leaf-003 ... and 6 more")])
         self.an_hour_later()
         self.assertEqual(self.scan(second), [])
 
@@ -180,7 +180,7 @@ class ManySwitchesTests(unittest.TestCase):
             "spine-03 (swp1), down for 4 days": session("spine-03", "swp1", 6000),
             "192.0.2.1 (VRF blue), down for 7 minutes": session("", "192.0.2.1", 7, vrf="blue"),
             "fw-01 (192.0.2.1, VRF blue), down for 7 minutes": session("fw-01", "192.0.2.1", 7, vrf="blue"),
-            "spine-03 (swp1), down for 9 minutes; spine-04 (swp2), down for 6 minutes": [
+            "spine-04 (swp2), down for 6 minutes; spine-03 (swp1), down for 9 minutes": [
                 *session("spine-03", "swp1", 9), *session("spine-04", "swp2", 6), *session("spine-05", "swp3"),
                 *session("spine-06", "swp4", 9, admin_down=True)],
             "a (swp1), down for 9 minutes; b (swp2), down for 9 minutes; c (swp3), down for 9 minutes; "
@@ -202,6 +202,9 @@ class ManySwitchesTests(unittest.TestCase):
              "All of them lost spine-03, 4 lost spine-04. "),
             ({leaf: session("spine-03" if leaf < "leaf-006" else "spine-04", minutes=9) for leaf in leaves(8)},
              "5 lost spine-03, 3 lost spine-04. "),
+            # Three spines that nobody has built yet, and the one that is lost now
+            ({leaf: [row for number, down in enumerate((9000, 9000, 9000, 6), 1) for row in session(f"spine-{number}", f"swp{number}", down)]
+              for leaf in leaves(6)}, "All of them lost spine-4 and spine-1 and spine-2 (+1 more). "),
             ({leaf: session(f"host-{leaf}", minutes=9) for leaf in leaves(7)}, ""),
         ):
             with self.subTest(text):

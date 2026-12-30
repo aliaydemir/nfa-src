@@ -527,7 +527,7 @@ class NFAAlerts:
     def _clear_alert_attempt(self, device, alert_type):
         """A committed transition supersedes both retries and deferred recovery."""
         try:
-            for marker in ("attempt", "rearmed"):
+            for marker in ("attempt", "rearmed", "again"):
                 self._alert_marker_file(device, alert_type, marker).unlink(missing_ok=True)
             return True
         except OSError as exc:
@@ -579,6 +579,32 @@ class NFAAlerts:
             return 1.5 if second else 1
         return 0
 
+    # The state of these says which switch, link or part is concerned: the same
+    # state again is the same fault. Not so with "a port has a bad optic".
+    _NAMED_ALERTS = {"bgp_neighbors", "reachability", "availability", "mlag", "evpn_mh", "evpn_vni", "loop", "fabric_check",
+                     "power_supply", "fan_speed", "sensor_alarm", "upkeep", "services"}
+    SAME_FAULT_SECONDS = 3600
+
+    def _is_back(self, device, alert_type):
+        """The fault that was told is there again, and nobody was told that it had gone.
+
+        True within an hour: it is the same one. Its end is told when it has lasted (_end_waits).
+        """
+        rearmed = self._alert_marker_file(device, alert_type, "rearmed")
+        try:
+            gone = float(rearmed.read_text())
+        except (OSError, ValueError):
+            return False        # not gone, or noted by an older version
+        if not self._within(gone, self.SAME_FAULT_SECONDS):
+            return False
+        rearmed.unlink(missing_ok=True)
+        self._write_marker_time(device, alert_type, "again")
+        return True
+
+    def _end_waits(self, device, alert_type):
+        return self._within(self._read_marker_time(device, alert_type, "again"),
+                            self.get_frequency_seconds('min_interval_minutes', 30))
+
     def should_send_alert(self, device, alert_type, current_state):
         """Check if we should send an alert based on state changes and frequency limits"""
         if not self.config:
@@ -594,8 +620,13 @@ class NFAAlerts:
             rearmed = self._alert_marker_file(device, alert_type, "rearmed")
             if current_state.partition(":")[0] == "OK":
                 if self._slack_enabled() and not rearmed.is_file():
-                    self._atomic_write_state(rearmed, current_state)
+                    self._write_marker_time(device, alert_type, "rearmed")
+                if self._end_waits(device, alert_type):
+                    return False
             elif self._state_severity_rank(current_state) and rearmed.is_file():
+                if (current_state == last_state and alert_type in self._NAMED_ALERTS
+                        and self._is_back(device, alert_type)):
+                    return False
                 return self._delivery_due(device, alert_type, current_state, "OK")
 
         # Only alert on state changes
@@ -2931,6 +2962,25 @@ class NFAAlerts:
             if not checker():
                 self.had_error = True
 
+    SUMMARY_ISSUES = 15
+
+    def _stopped_services(self, devices):
+        """{("CRITICAL", "frr is not running"): [switches]}, and the same for the clocks.
+
+        These are states: one more on another switch is news, unlike one more value near its limit.
+        """
+        found = {}
+        for device in sorted(devices):
+            try:
+                data = read_stable_pipeline_file(
+                    self.monitor_results / "hardware-data" / f"{device}_hardware.txt", getattr(self, "run_manifest", None))
+            except (OSError, OverflowError, RuntimeError, TypeError, ValueError):
+                continue        # not read in this scan
+            for issue in parse_services(data)["issues"] + parse_upkeep(data)["issues"]:
+                if issue["kind"] in ("service", "clock"):
+                    found.setdefault((issue["severity"], issue["message"]), []).append(device)
+        return found
+
     def send_summary_alert(self, devices, *, include_schedule=True,
                            evaluate_change_thresholds=False):
         """Send dashboard-style summary alert"""
@@ -3013,6 +3063,10 @@ class NFAAlerts:
                 f"Hardware: {hardware_stats['unknown']} devices with unknown telemetry"
             )
         
+        stopped = self._stopped_services(devices)
+        for (severity, what), names in stopped.items():
+            (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(names)}")
+
         if log_stats.get('critical', 0) > 0:
             critical_issues.append(f"Logs: {log_stats['critical']} critical log entries")
         if log_stats.get('warnings', 0) > 0:
@@ -3230,10 +3284,11 @@ class NFAAlerts:
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
-        # Which VRFs, segments and links, not only how many
-        for name, opened in (("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
+        # Which VRFs, segments, links and services, not only how many
+        for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
+                             ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")),
-                             ("links", self._open_links(link_stats))):
+                             ("links", sorted(check for check in self._open_links(link_stats) if check[0] in dict(self.LINK_FAULTS)))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         if unreachable_names:
@@ -3376,17 +3431,24 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 {duplicate_section}
 
 """
-            open_issues = (
-                [f"[CRITICAL] {issue}" for issue in critical_issues]
-                + [f"[WARNING] {issue}" for issue in warning_issues]
-            )
+            # What the last summary did not say comes first, and what a number
+            # in a block above says already comes last
+            try:
+                told = set(json.loads(self.get_alert_state("network_summary", "last_summary_issues")))
+            except (TypeError, ValueError):
+                told = set()
+            open_issues = [
+                f"[{level}] {issue}"
+                for level, issues in (("CRITICAL", critical_issues), ("WARNING", warning_issues))
+                for issue in sorted(issues, key=lambda issue: (
+                    f"[{level}] {issue}" in told, bool(re.fullmatch(r"\W*[A-Z][\w ]*: \d+ [^(]*", issue))))]
             if open_issues:
                 message += (
                     "\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──"
-                    "\n\nOpen Issues:\n" + "\n".join(open_issues[:5])
+                    "\n\nOpen Issues:\n" + "\n".join(open_issues[:self.SUMMARY_ISSUES])
                 )
-                if len(open_issues) > 5:
-                    message += f"\n... and {len(open_issues) - 5} more issues"
+                if len(open_issues) > self.SUMMARY_ISSUES:
+                    message += f"\n... and {len(open_issues) - self.SUMMARY_ISSUES} more issues"
             if metric_changes:
                 message += (
                     "\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──"
@@ -3420,6 +3482,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 )
                 persisted = self.set_alert_state(
                     "network_summary", "last_summary_rank", str(summary_rank)
+                ) and persisted
+                persisted = self.set_alert_state(
+                    "network_summary", "last_summary_issues", json.dumps(open_issues[:self.SUMMARY_ISSUES])
                 ) and persisted
                 if current_metrics is not None:
                     persisted = self._write_change_metrics_baseline(
@@ -3632,7 +3697,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         # Whole in between, which could not be told yet: broken again is news
         again = (self._alert_marker_file("_fabric", key, "rearmed").is_file()
                  and any(not pair.get("unread") for pair in pairs))
-        if state == told and not again:
+        items = lambda text: set(text.partition(":")[2].split(","))
+        if not again and (state == told or pairs and severity == told.partition(":")[0] and items(state) < items(told)):
+            # The same, or one of those that were told is whole again: the end is told with the last one
             return self.set_alert_state("_fabric", key, state)
         if not pairs and not (closed and self.config.get('frequency', {}).get('send_recovery', True)):
             # Its switches left the inventory, or no recovery is wanted
@@ -3886,6 +3953,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
+        # Each loss is an event of its own; of a VRF that was just told it is the same fault
+        lost = sorted({f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("open_losses") or []})
+        if lost and previous[0] == severity:
+            try:
+                known = set(json.loads(self._alert_marker_file("_fabric", "routes", "named").read_text()))
+            except (OSError, ValueError, TypeError):
+                known = set()
+            if known.issuperset(lost) and self._is_back("_fabric", "routes"):
+                return True
         if not self.should_send_alert("_fabric", "routes", state):
             return True
         given_up = ", ".join(f"{len(names)} {what} ({self._names_text(names)})" for what, names in (
@@ -3908,7 +3984,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             notification_severity = severity
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric", "routes", state,
-            after=lambda sent: sent and counted and self._atomic_write_state(marker, json.dumps({
+            after=lambda sent: sent and self._atomic_write_state(
+                self._alert_marker_file("_fabric", "routes", "named"), json.dumps(lost)) and counted and self._atomic_write_state(marker, json.dumps({
                 # An open loss counts for a week
                 **{loss: at for loss, at in (told or {}).items()
                    if severity == previous[0] and time.time() - at <= 8 * 86400}, **counted})),
@@ -3954,17 +4031,23 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "config_drift", state,
         )
 
+    LINK_FAULTS = (("mtu-mismatch", "MTU"), ("speed-mismatch", "speed"), ("fec-mismatch", "FEC"))
+
     @staticmethod
     def _open_links(stats):
-        """The critical checks of Fabric Check that are open, those that await a reading as well."""
-        return [check for check in sorted(stats.get("open_checks") or [])
-                if check[0] in ("mtu-mismatch", "speed-mismatch", "fec-mismatch")]
+        """The checks of Fabric Check that are open, those that await a reading as well, the newest first."""
+        since = {json.dumps([kind, ends]): at for kind, ends, at in stats.get("open_since") or []}
+        return sorted(sorted(stats.get("open_checks") or []), key=lambda check: -since.get(json.dumps(check), 0))
+
+    @staticmethod
+    def _link_text(ends):
+        return " ↔ ".join(f"{host}/{port}" for host, port in ends)
 
     def _open_links_text(self, stats):
         """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
         parts = []
-        for kind, name in (("mtu-mismatch", "MTU"), ("speed-mismatch", "speed"), ("fec-mismatch", "FEC")):
-            links = [" ↔ ".join(f"{host}/{port}" for host, port in ends) for found, ends in self._open_links(stats) if found == kind]
+        for kind, name in self.LINK_FAULTS:
+            links = [self._link_text(ends) for found, ends in self._open_links(stats) if found == kind]
             if links:
                 parts.append(f"{len(links)} {name} mismatch{'es' if len(links) > 1 else ''} ({self._names_text(links)})")
         return "; ".join(parts)
@@ -4035,9 +4118,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if pending:
                 message += f" {pending} previous mismatch(es) still await recheck."
             message += " Open checks: " + "; ".join(
-                kind + " " + " ↔ ".join(f"{host}/{port}" for host, port in ends)
-                for kind, ends in checks[:3]
-            )
+                kind + " " + self._link_text(ends) for kind, ends in self._open_links(stats)[:3])
             if len(checks) > 3:
                 message += f" (+{len(checks) - 3} more)"
         if coverage != "current":
@@ -4068,6 +4149,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return False
 
         last_signature = self.get_alert_state("network_summary", "last_summary")
+        # What was told, was gone and is there again: the summary that says it is over waits
+        if current_signature == last_signature:
+            self._is_back("network_summary", "last_summary")
+        elif not self._alert_marker_file("network_summary", "last_summary", "rearmed").is_file():
+            self._write_marker_time("network_summary", "last_summary", "rearmed")
         
         # Send if summary state changed or a change_threshold metric delta tripped
         if current_signature != last_signature or force_metric_change:
@@ -4081,10 +4167,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 last_rank = None
             escalated = (severity_rank is None or last_rank is None
                          or severity_rank > last_rank)
-            if not escalated and self._within(
+            if not escalated and (self._within(
                     self._read_marker_time(
                         "network_summary", "last_summary", "timestamp"),
-                    self.get_frequency_seconds('min_interval_minutes', 30)):
+                    self.get_frequency_seconds('min_interval_minutes', 30))
+                    or self._end_waits("network_summary", "last_summary")):
                 return False
             return True
             
@@ -4339,16 +4426,25 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 peer.get("down_since")))
         return lost
 
+    @staticmethod
+    def _minutes_down(neighbor):
+        """The minutes since a neighbor of _lost_neighbors() went down, None when nobody knows."""
+        try:
+            return int(max(0, time.time() - float(neighbor[2])) // 60)
+        except (OverflowError, TypeError, ValueError):
+            return None
+
+    def _newest_first(self, neighbor):
+        minutes = self._minutes_down(neighbor)
+        return math.inf if minutes is None else minutes
+
     def _bgp_neighbors_text(self, device, state):
         """Like "leaf-007 lost spine-03 (swp33s0), down for 12 minutes"."""
         lost = []
-        for name, where, since in self._lost_neighbors(device).values():
-            text = f"{name} ({where})" if where else name
-            try:
-                minutes = int(max(0, time.time() - float(since)) // 60)
-            except (OverflowError, TypeError, ValueError):
-                pass
-            else:
+        for neighbor in sorted(self._lost_neighbors(device).values(), key=self._newest_first):
+            name, where, _since = neighbor
+            text, minutes = f"{name} ({where})" if where else name, self._minutes_down(neighbor)
+            if minutes is not None:
                 count, unit = next((minutes // size, unit) for size, unit in
                                    ((1440, "day"), (60, "hour"), (1, "minute"))
                                    if minutes >= 2 * size or size == 1)
@@ -4363,13 +4459,19 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     def _lost_by(self, devices):
         """Like "All of them lost spine-03. ", or how many lost which neighbor."""
-        counts = Counter(name for device in devices
-                         for name in {name for name, _where, _since in self._lost_neighbors(device).values()})
+        counts, newest = Counter(), {}
+        for device in devices:
+            lost = self._lost_neighbors(device).values()
+            counts.update({name for name, _where, _since in lost})
+            for neighbor in lost:
+                newest[neighbor[0]] = min(newest.get(neighbor[0], math.inf), self._newest_first(neighbor))
         shared = [(name, count) for name, count in
-                  sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3] if count > 1]
-        everyone = [name for name, count in shared if count == len(devices)]
+                  sorted(counts.items(), key=lambda item: (-item[1], newest[item[0]], item[0])) if count > 1]
+        everyone = [name for name, count in shared[:3] if count == len(devices)]
         parts = [f"All of them lost {' and '.join(everyone)}"] if everyone else []
-        parts += [f"{count} lost {name}" for name, count in shared if count < len(devices)]
+        parts += [f"{count} lost {name}" for name, count in shared[:3] if count < len(devices)]
+        if len(shared) > 3:
+            parts[-1] += f" (+{len(shared) - 3} more)"
         return ", ".join(parts) + ". " if parts else ""
 
     def _only_shut_neighbors(self, device):

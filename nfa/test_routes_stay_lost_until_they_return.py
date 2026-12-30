@@ -168,6 +168,15 @@ class LostRoutesTests(unittest.TestCase):
             "1 VRF without its BGP routes (leaf-01 blue)", "Not back and no longer counted: 1 without BGP routes for a week (leaf-01 blue)",
             "1 VRF without its BGP routes (leaf-01 wide)", "No VRF is without its routes"])
 
+    def test_a_vrf_that_loses_its_routes_every_other_scan_is_told_once(self):
+        up, story = {"red": 9, "blue": 4}, [(0, {"red": 9, "blue": 4})]
+        for scan in range(1, 30):
+            story.append((10 * scan, {**up, "red": 0} if scan % 2 else up))
+        # Last seen in the scan of 290; another VRF is another fault
+        self.assertEqual(self.alerts(*story, (300, up), (310, up), (320, up), (330, up), (400, {**up, "red": 0}), (410, up), (420, {**up, "blue": 0}), (450, up)),
+                         [(10, "Route Table Anomalies"), (320, "Route Tables Stable"), (400, "Route Table Anomalies"),
+                          (420, "Route Table Anomalies"), (450, "Route Tables Stable")])
+
     def test_the_newest_loss_is_named_first(self):
         up = {vrf: 5 for vrf in ("a", "b", "c", "d", "e")}
         self.alerts((0, up), (10, {**up, "a": 0, "b": 0, "c": 0}), (60, {**up, "a": 0, "b": 0, "c": 0, "e": 0}))

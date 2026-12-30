@@ -1483,7 +1483,10 @@
             return msg;
         }
         
+        let assignOpenings = 0;
+
         async function openAssignVrfToDevices(vrfName) {
+            const opening = ++assignOpenings;
             assigningVrfName = vrfName;
             // A choice an earlier opening left unanswered is not asked here
             assignSourceChoice = null;
@@ -1492,6 +1495,8 @@
             
             const container = document.getElementById('assign-device-list');
             container.innerHTML = '<div style="color: #888; text-align: center;">Loading...</div>';
+            const btn = document.querySelector('#assign-vrf-modal .btn-create');
+            btn.disabled = true;        // without its list there is nothing to apply
             document.getElementById('assign-vrf-modal').classList.add('visible');
             
             // Get current devices that have this VRF
@@ -1500,6 +1505,7 @@
             try {
                 const response = await fetch('/fabric-api.sh?action=list-devices');
                 const data = await response.json();
+                if (opening !== assignOpenings) return;     // of another VRF by now
                 
                 if (data.success && data.devices) {
                     let html = '';
@@ -1515,9 +1521,10 @@
                         });
                     }
                     container.innerHTML = html;
-                }
+                    btn.disabled = false;
+                } else throw new Error(data.error || 'no answer');
             } catch (e) {
-                container.innerHTML = '<div style="color: #f44336;">Error loading devices</div>';
+                if (opening === assignOpenings) container.innerHTML = `<div style="color: #f44336;">Error loading devices: ${escapeHtml(e.message)}</div>`;
             }
         }
         
@@ -1547,13 +1554,11 @@
             if (!assigningVrfName) return;
 
             const vrfName = assigningVrfName;
-            const selectedDevices = Array.from(document.querySelectorAll('input[name="assign-vrf-devices"]:checked')).map(cb => cb.value);
-            const currentDevices = vrfData[vrfName]?.devices || [];
-            
-            // Find devices to add (newly checked)
-            let toAdd = selectedDevices.filter(d => !currentDevices.includes(d));
-            // Find devices to remove (unchecked that were previously checked)
-            let toRemove = currentDevices.filter(d => !selectedDevices.includes(d));
+            // Only a box that was changed here counts. A device without one, because the list did
+            // not load or because inventory.ini does not have it, keeps the VRF.
+            const boxes = Array.from(document.querySelectorAll('input[name="assign-vrf-devices"]'));
+            let toAdd = boxes.filter(cb => cb.checked && !cb.defaultChecked).map(cb => cb.value);
+            let toRemove = boxes.filter(cb => !cb.checked && cb.defaultChecked).map(cb => cb.value);
 
             // While the dialog asks which device to copy from, the button
             // assigns the VRF to the devices that wait for that choice and
@@ -1578,6 +1583,9 @@
                 alert('No changes made');
                 return;
             }
+            const stays = (vrfData[vrfName]?.devices || []).filter(device => !toRemove.includes(device));
+            if (!answered && toAdd.length === 0 && stays.length === 0
+                    && !confirm(`VRF "${vrfName}" is then on no device any more. ${VRF_GONE}\n\nRemove it from ${toRemove.length === 1 ? toRemove[0] : `all ${toRemove.length} devices`}?`)) return;
             
             const btn = document.querySelector('#assign-vrf-modal .btn-create');
             btn.disabled = true;
@@ -1701,6 +1709,8 @@
             window.open(`fabric-config.html?device=${encodeURIComponent(deviceName)}`, '_blank');
         }
         
+        // The definition stands on the devices, so it goes with the last one
+        const VRF_GONE = 'Its L3VNI, its VLAN and its BGP settings go with it, and it leaves this list.';
         let removeVrfName = '';
         let removeDeviceName = '';
         
@@ -1709,6 +1719,8 @@
             removeDeviceName = deviceName;
             document.getElementById('remove-single-vrf-name').textContent = vrfName;
             document.getElementById('remove-single-device-name').textContent = deviceName;
+            document.getElementById('remove-single-last').textContent =
+                (vrfData[vrfName]?.devices || []).some(device => device !== deviceName) ? '' : 'This is its last device. ' + VRF_GONE;
             document.getElementById('remove-single-modal').classList.add('visible');
         }
         
@@ -1739,6 +1751,7 @@
                     if (result.leaking_removed) {
                         msg += '\nLeaking references also cleaned up.';
                     }
+                    if (result.remaining_devices === 0 && !result.group_vars_definitions) msg += '\nIt was the last one: no device has the VRF any more.';
                     // What the server could not clean up or left in place on purpose
                     if (result.warning) {
                         msg += `\n\nNote: ${result.warning}`;
@@ -2348,6 +2361,7 @@ html += `
                 <p style="color: #ccc; margin-bottom: 10px;">Remove VRF from this device?</p>
                 <p style="color: #76b900; font-weight: bold; font-size: 16px;" id="remove-single-vrf-name"></p>
                 <p style="color: #888; font-size: 13px; margin-top: 10px;">Device: <span id="remove-single-device-name" style="color: #4fc3f7;"></span></p>
+                <p style="color: #ff9800; font-size: 13px; margin-top: 10px;" id="remove-single-last"></p>
             </div>
             <div class="modal-footer" style="justify-content: center; gap: 15px;">
                 <button class="btn btn-secondary" onclick="closeRemoveSingleModal()">Cancel</button>

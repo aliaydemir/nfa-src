@@ -33,9 +33,14 @@ function load(replies) {
         document: {
             getElementById: element,
             querySelector: () => element('apply-button'),
-            querySelectorAll: () => checked.map(value => ({ value })),
+            // The boxes of the Assign dialog: the devices of the VRF, which were ticked, and those ticked now
+            querySelectorAll() {
+                const had = Object.values(vm.runInContext('vrfData', context)).flatMap(vrf => vrf.devices);
+                return [...new Set([...had, ...checked])].map(value => ({ value, checked: checked.includes(value), defaultChecked: had.includes(value) }));
+            },
             addEventListener() {},
         },
+        confirm: () => true,
         fetch: async (url, request) => {
             const body = request ? JSON.parse(request.body) : null;
             if (body?.devices) {    // one request for many devices, an answer for each

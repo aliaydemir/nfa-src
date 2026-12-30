@@ -39,7 +39,11 @@ function harness(file, respond, checked = []) {
         document: {
             getElementById: element, addEventListener() {}, body: new Element(),
             querySelector: selector => element('qs:' + selector),
-            querySelectorAll: () => checked.map(value => ({ value, dataset: {} })),
+            querySelectorAll(selector) {
+                if (selector !== 'input[name="assign-vrf-devices"]') return checked.map(value => ({ value, dataset: {} }));
+                const had = Object.values(vm.runInContext('vrfData', context)).flatMap(vrf => vrf.devices);
+                return [...new Set([...had, ...checked])].map(value => ({ value, checked: checked.includes(value), defaultChecked: had.includes(value) }));
+            },
         },
         fetch: async (url, options = {}) => {
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),

@@ -22,6 +22,7 @@ const decode = text => text.replace(/&(amp|lt|gt|quot|#39);/g,
 // The inputs of a piece of markup, as a browser builds them
 const inputsOf = html => [...html.matchAll(/<input\b([^>]*)>/g)].map(([, attrs]) => {
     const input = { checked: /\schecked\b/.test(attrs.replace(/"[^"]*"/g, '""')) };
+    input.defaultChecked = input.checked;
     for (const [, name, value] of attrs.matchAll(/([a-z-]+)="([^"]*)"/g)) input[name] = decode(value);
     return input;
 });
@@ -44,7 +45,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // assign-vrfs and unassign-vrf request; a success is applied to what the
 // next reload of the report shows.
 function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4', 'leaf-5', 'leaf-6', 'leaf-9']) {
-    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has], requests: [], locked: 0 };
+    const elements = new Map(), calls = [], alerts = [], state = { loads: 0, has: [...has], requests: [], locked: 0, asked: [], yes: true, list: null };
     const element = id => {
         assert.ok(PAGE_IDS.has(id), `the page has no element #${id}`);
         if (!elements.has(id)) elements.set(id, new Element());
@@ -61,6 +62,7 @@ function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4',
     const context = vm.createContext({
         console: { error() {}, log() {} },
         alert: text => alerts.push(String(text)),
+        confirm: text => { state.asked.push(String(text)); return state.yes; },
         document: {
             getElementById: element, addEventListener() {},
             querySelectorAll: select,
@@ -75,6 +77,7 @@ function open(answer, has = ['leaf-1', 'leaf-9'], devices = ['leaf-1', 'leaf-4',
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),
                 body: options.body ? JSON.parse(options.body) : null };
             if (call.action === 'list-devices') {
+                if (state.list) return state.list();
                 return { json: async () => ({ success: true, devices: { leaf: devices } }) };
             }
             if (call.action === 'assign-vrfs' && state.locked-- > 0) {
@@ -359,8 +362,8 @@ test('a device the VRF is taken from can still be chosen: the removals follow th
 });
 
 test('the removals wait through a second question and are dropped when the dialog is closed', async () => {
-    // 'le<b>af' has the VRF but is not in the inventory list, so it is not ticked
-    const p = open(call => call.body.sources && call.body.device === 'leaf-5' ? added : ask(), ['leaf-1', 'leaf-9', 'le<b>af']);
+    const p = open(call => call.body.sources && call.body.device === 'leaf-5' ? added : ask(), ['leaf-1', 'leaf-9', 'le<b>af'],
+        ['leaf-1', 'leaf-4', 'leaf-5', 'leaf-6', 'leaf-9', 'le<b>af']);
     await p.openDialog('blue', 'leaf-1', 'leaf-5', 'leaf-6');
     await p.apply();
     p.choose('leaf-2');
@@ -379,6 +382,71 @@ test('the removals wait through a second question and are dropped when the dialo
     assert.deepEqual(p.alerts, ['VRF "blue" updated:\n+ Added to 1 device(s)\n- Removed from 0 device(s)'
         + '\n\nNot assigned, no device to copy from was chosen: leaf-6'
         + '\nNot removed, the removals were to follow that choice: leaf-9, le<b>af']);
+});
+
+// Apply Changes beside "Loading..." or "Error loading devices" found no box, took every device for
+// one that was unticked, and removed the VRF with its L3VNI from all of them
+test('without the list of the devices nothing is removed', async () => {
+    let answer;
+    const p = open(() => ({ success: true, remaining_devices: 0 }));
+    p.state.list = () => new Promise(resolve => { answer = body => resolve({ json: async () => body }); });
+    const opened = p.run(`openAssignVrfToDevices('blue')`);
+    assert.equal(p.button.disabled, true);
+    await p.apply();
+    answer({ success: false, error: 'the <inventory> is locked' });
+    await opened;
+    assert.equal(textOf(p.element('assign-device-list').innerHTML), 'Error loading devices: the <inventory> is locked');
+    assert.equal(p.button.disabled, true);
+    await p.apply();
+    assert.deepEqual([p.posts(), p.alerts], [[], ['No changes made', 'No changes made']]);
+    p.state.list = null;
+    await p.openDialog('blue', 'leaf-1');
+    assert.equal(p.button.disabled, false);
+    await p.apply();
+    assert.deepEqual(p.posts(), [['unassign-vrf', { device: 'leaf-9', vrf: 'blue' }]]);
+});
+
+test('a list that comes when the dialog shows another VRF is not its list', async () => {
+    const answers = [], p = open(() => added);
+    p.state.list = () => new Promise(resolve => answers.push(() => resolve({ json: async () => ({ success: true, devices: { leaf: ['leaf-1', 'leaf-9'] } }) })));
+    const first = p.run(`openAssignVrfToDevices('blue')`), second = p.run(`openAssignVrfToDevices('gr"ee<n>')`);
+    answers[1]();
+    await second;
+    answers[0]();
+    await first;
+    assert.deepEqual(p.element('assign-device-list').inputs.map(box => box.checked), [false, false]);
+});
+
+test('a device that inventory.ini does not have keeps the VRF', async () => {
+    const p = open(call => call.action === 'unassign-vrf' ? { success: true } : added, ['leaf-1', 'spare-7']);
+    await p.openDialog('blue', 'leaf-1', 'leaf-4');
+    await p.apply();
+    assert.deepEqual(p.posts(), [['assign-vrfs', { device: 'leaf-4', vrfs: ['blue'] }]]);
+    await p.openDialog('blue', 'leaf-4');
+    await p.apply();
+    assert.deepEqual([p.state.has, p.state.asked], [['spare-7', 'leaf-4'], []]);
+});
+
+// The definition stands on the devices: with the last one its numbers were gone, and the page had not said so
+test('the last devices of a VRF are asked for', async () => {
+    const p = open(() => ({ success: true, remaining_devices: 0 }));
+    p.state.yes = false;
+    await p.openDialog('blue');
+    await p.apply();
+    assert.deepEqual([p.posts(), p.state.asked.length, p.dialogOpen()], [[], 1, true]);
+    assert.match(p.state.asked[0], /^VRF "blue" is then on no device any more\. Its L3VNI, its VLAN and its BGP settings go with it, .*\n\nRemove it from all 2 devices\?$/);
+    p.state.yes = true;
+    await p.apply();
+    assert.deepEqual(p.state.has, []);
+    // One after the other with the x of its chip
+    p.state.has = ['leaf-1', 'leaf-9'];
+    p.run('loadData()');
+    for (const [device, last] of [['leaf-1', ''], ['leaf-9', 'This is its last device. Its L3VNI, its VLAN and its BGP settings go with it, and it leaves this list.']]) {
+        p.run(`confirmRemoveFromDevice('blue', '${device}')`);
+        assert.equal(p.element('remove-single-last').textContent, last);
+        await p.run('confirmRemoveSingle()');
+    }
+    assert.match(p.alerts.at(-1), /^VRF "blue" removed from leaf-9\nIt was the last one: no device has the VRF any more\.$/);
 });
 
 test('the next opening of the dialog starts without the question, also for another VRF', async () => {

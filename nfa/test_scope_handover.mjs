@@ -114,6 +114,32 @@ test('a delayed tracking response uses the most recent frame request without a s
     assert.equal(h.el('trackingSearch').value, '');
 });
 
+test('the name of a scope stays in the box and means the hostname', async () => {
+    const h = harness({search: '?tab=handover&fabric=all&plane=all&state=all&name=leaf'});
+    // The page empties the search boxes that nobody has touched, 0.2 and 0.8 seconds after it has opened:
+    // "8 of 55" became "55 of 55", and Select All Filtered took them all
+    const box = h.el('trackingSearch'), timers = [], listed = h.ctx.document.querySelectorAll;
+    box.readOnly = true;
+    h.ctx.document.querySelectorAll = selector => (selector.includes('search-filter') ? [box] : listed(selector));
+    h.ctx.setTimeout = callback => { timers.push(callback); };
+    devices.push({hostname: 'gate-1', ip: '192.0.2.99', role: 'leaf', fabric: 'NS', plane: 'NS', state: 'commissioning'});
+    try {
+        await h.init();
+        timers.forEach(callback => callback());
+        assert.equal(box.value, 'leaf');
+        // gate-1 has the role leaf: a search finds it, the scope does not
+        assert.deepEqual(h.names(), ['leaf-1', 'leaf-2', 'leaf-3']);
+        box.value = 'lea';
+        assert.deepEqual(h.names(), ['gate-1', 'leaf-1', 'leaf-2', 'leaf-3', 'other']);
+        box.value = 'leaf';
+        h.open({fabric: 'NS', name: ''});
+        await settle();
+        assert.deepEqual([box.value, h.names()], ['', ['other']]);
+    } finally {
+        devices.pop();
+    }
+});
+
 test('missing scope script cannot open an unfiltered Handover table', async () => {
     const h = harness();
     delete h.ctx.window.NFAAnalysisScope;

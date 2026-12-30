@@ -1626,6 +1626,8 @@ let trackingReadGeneration = 0;
 let trackingSelected = new Set();
 let trackingPendingState = '';
 let trackingPendingHostnames = [];
+// The part of a name that an Analysis Scope brought: until somebody types, the search means the hostname alone
+let trackingScopeName = '';
 let trackingSortCol = 'hostname';
 let trackingSortAsc = true;
 let provisionAdmin = null;
@@ -1767,7 +1769,11 @@ window.openHandoverScope = function(scope = {}, {refresh = false} = {}) {
         return false;
     }
     if (window.NFAAnalysisScope) refreshTrackingScopeFilters(window.NFAAnalysisScope.normalize(scope));
-    document.getElementById('trackingSearch').value = window.NFAAnalysisScope?.normalize(scope).name || '';
+    const search = document.getElementById('trackingSearch');
+    trackingScopeName = window.NFAAnalysisScope?.normalize(scope).name || '';
+    search.readOnly = false;    // the page empties those that nobody has touched
+    search.value = trackingScopeName;
+    if (trackingScopeName) window.NFAAnalysisScope.loadLabels().then(renderTracking);
     document.getElementById('trackingRoleFilter').value = 'all';
     // A new Manage Handover request can follow changes made by another
     // operator. Refresh only tracking, retaining unrelated drafts and picks.
@@ -1955,7 +1961,9 @@ function refreshTrackingRoleFilter(tab = 'tracking', devices = trackingDevices) 
 }
 
 function filteredTrackingDevices(scope = trackingScope()) {
-    const search = (document.getElementById('trackingSearch').value || '').trim().toLowerCase();
+    const typed = document.getElementById('trackingSearch').value || '';
+    const search = trackingScopeName && typed === trackingScopeName ? '' : typed.trim().toLowerCase();
+    if (typed && !search) scope = { ...scope, name: trackingScopeName };
     const role = document.getElementById('trackingRoleFilter').value || 'all';
     return trackingDevices.filter(device => {
         if (!window.NFAAnalysisScope.matches(device, scope)) return false;

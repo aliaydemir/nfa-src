@@ -795,7 +795,7 @@ switches in the second compute plane that are still being commissioned.
 * **Compute plane** appears when the compute fabric has known planes.
   **All planes** includes switches without a plane assignment. Switching
   fabrics clears the plane selection.
-* **Switch name** takes any part of a name, in upper or lower case, for a pod or
+* **Switch name** takes any part of a hostname or of a display name, in upper or lower case, for a pod or
   a row that only the names show: `ew-p1-leaf-6` finds `ew-p1-leaf-6` and
   `ew-p1-leaf-60` to `ew-p1-leaf-69`.
 * **Handover status** shows counts within the chosen fabric, plane and name.
@@ -3254,7 +3254,7 @@ What reports and messages say differently on a network that has not changed:
   end. More than five ports of one switch are one event. What was wrong before the
   update began at a time nobody knows and has none.
 - **Details**: what the reports say about the switch stands above its tabs.
-- **Analysis Scope** takes a part of the switch name. Timeline, Routes, Config-Drift,
+- **Analysis Scope** takes a part of the switch name, or of its display name. Timeline, Routes, Config-Drift,
   Fabric-Check and LLDP Problems follow the scope now, with their files.
 
 After a save the Ansible pages told to run **Deploy**,

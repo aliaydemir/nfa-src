@@ -139,8 +139,8 @@ function tab(names, scope, options = {}) {
     const window = {}, { failed = false } = options;
     const storage = new Map(scope ? [['nfa_analysis_scope', JSON.stringify(scope)]] : []);
     const sessionStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) };
-    const fetch = async path => path.startsWith('/tracking-api')
-        ? { ok: !(options.now?.failed ?? failed), json: async () => ({ success: !(options.now?.failed ?? failed), devices: names.map(hostname => ({ hostname, role: 'ns_leaf', state: 'commissioning' })) }) }
+    const fetch = async path => path === '/display-aliases.json' ? { ok: true, json: async () => ({ devices: options.labels || {} }) }
+        : path.startsWith('/tracking-api') ? { ok: !(options.now?.failed ?? failed), json: async () => ({ success: !(options.now?.failed ?? failed), devices: names.map(hostname => ({ hostname, role: 'ns_leaf', state: 'commissioning' })) }) }
         : { ok: false };
     vm.runInNewContext(scopeModule, { window, sessionStorage, fetch });
     return { api: window.NFAAnalysisScope, sessionStorage };
@@ -190,6 +190,17 @@ test('a part of the name is a filter of its own, and works with the others', () 
     assert.deepEqual(copy(api.save({ name: '' })), { fabric: 'all', plane: 'all', state: 'all' });
     assert.equal(api.normalize({ name: 'x'.repeat(500) }).name.length, 100);
     assert.equal(api.normalize({ name: 7 }).name, undefined);
+});
+
+test('the display name that the tables show is found as well', async () => {
+    const names = ['ew-p2-leaf-01', 'ew-p2-leaf-02', 'border-01'], labels = { 'EW-P2-leaf-01': 'POD2-LEAF-A', 'border-01': 'EXIT-1' };
+    const chosen = async scope => [...(await tab(names, scope, { labels }).api.selection()).names];
+    assert.deepEqual(await chosen({ name: 'pod2' }), ['ew-p2-leaf-01']);
+    assert.deepEqual(await chosen({ name: 'exit' }), ['border-01']);
+    assert.deepEqual(await chosen({ name: 'p2-leaf' }), ['ew-p2-leaf-01', 'ew-p2-leaf-02']);
+    // Without the file the hostnames are left
+    const { api } = tab(names, { name: 'p2-leaf' });
+    assert.equal((await api.selection()).names.size, 2);
 });
 
 test('Routes counts what the switches of the scope have', async () => {

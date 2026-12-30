@@ -53,12 +53,22 @@
         return fabric !== 'all' || plane !== 'all' || state !== 'all' || !!name;
     }
 
+    // The display names that the tables show for switches, read once for a part of a name
+    let labels = new Map(), reading;
+    function loadLabels() {
+        reading ??= Promise.resolve().then(() => fetch('/display-aliases.json', {cache: 'no-store'}))
+            .then(response => (response.ok ? response.json() : {}))
+            .then(names => { labels = new Map(Object.entries(names?.devices || {}).map(([host, name]) => [hostKey(host), text(name).toLowerCase()])); })
+            .catch(() => {});       // they are only shown
+        return reading;
+    }
+
     function matches(device, scope) {
-        const {fabric, plane, state, name} = normalize(scope);
+        const {fabric, plane, state, name} = normalize(scope), key = hostKey(device.hostname);
         return (fabric === 'all' || device.fabric === fabric)
             && (plane === 'all' || device.plane === plane)
             && (state === 'all' || device.state === state)
-            && (!name || hostKey(device.hostname).includes(name.toLowerCase()));
+            && (!name || [key, labels.get(key) || ''].some(known => known.includes(name.toLowerCase())));
     }
 
     function fabrics(devices) {
@@ -189,6 +199,7 @@
     }
 
     async function load(signal, scope) {
+        if (normalize(scope).name) await loadLabels();
         const response = await fetch('/tracking-api.sh?action=status', {
             cache: 'no-store', headers: {Accept: 'application/json'}, signal
         });
@@ -210,7 +221,7 @@
 
     const api = {
         classifyHost, topologyGroup, hostKey, canVerify,
-        read, save, normalize, active, matches, fabrics, planes, fabricLabel, label, load, enrich, selection
+        read, save, normalize, active, matches, fabrics, planes, fabricLabel, label, load, loadLabels, enrich, selection
     };
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (typeof window !== 'undefined') window.NFAAnalysisScope = api;

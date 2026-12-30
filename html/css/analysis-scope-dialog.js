@@ -87,7 +87,7 @@ function addTrackingViewControl() {
         pending = controller;
         const timer = setTimeout(() => controller.abort(), 15000);
         try {
-            devices = await api.load(controller.signal);
+            [devices] = await Promise.all([api.load(controller.signal), api.loadLabels()]);
         } catch (_) {
             devices = null;
         } finally {

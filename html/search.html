@@ -1437,6 +1437,13 @@
                 resultsDiv.style.display = 'block';
                 return;
             }
+            // Routes are looked up for an address. "No results" for a prefix was wrong: a switch can have it
+            const prefix = searchTerm.match(/^(\d+(?:\.\d+){3})\/\d+$/);
+            if (prefix) {
+                resultsDiv.innerHTML = '<div class="status-message">A prefix cannot be searched. Search an address in it, such as ' + prefix[1] + '</div>';
+                resultsDiv.style.display = 'block';
+                return;
+            }
             
             resultsDiv.innerHTML = '<div class="loading-message">Searching for "' + escapeHtml(searchTerm) + '"...</div>';
             resultsDiv.style.display = 'block';

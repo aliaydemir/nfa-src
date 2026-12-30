@@ -38,6 +38,13 @@ async function search(term, { routes = [], arp = [], locations = [], response = 
     return output.innerHTML.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 }
 
+test('a prefix is answered with what can be searched, not with "no results"', async () => {
+    let asked = 0;
+    const text = await search('10.254.1.16/31', { response() { asked++; return {}; } });
+    assert.match(text, /A prefix cannot be searched\. Search an address in it, such as 10\.254\.1\.16/);
+    assert.equal(asked, 0);
+});
+
 test('one scan change retries the join, repeated changes never link an old IP to a new port', async () => {
     for (const repeated of [false, true]) {
         let passes = 0;

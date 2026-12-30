@@ -139,19 +139,30 @@ def _load_json(path: Path) -> Any:
         return None
 
 
-def _port_history_shards(root, directory, legacy_file, legacy_history, legacy_current=None):
-    """Yield one switch's history and current records, or the old single-file layout."""
+def _port_history_shards(root, directory, legacy_file, legacy_history, legacy_current=None, ports_of=None):
+    """Yield one switch's history and current records, or the old single-file layout.
+
+    With ``ports_of`` only those of the switches that it names.
+    """
     shard_dir = root / directory
     sharded = shard_dir.is_dir()
     paths = sorted(shard_dir.glob("*.json")) if sharded else (root / legacy_file,)
     for path in paths:
+        if sharded and ports_of is not None and path.stem not in ports_of:
+            continue
         payload = _load_json(path)
         if not isinstance(payload, dict):
             continue
         history = payload.get("history" if sharded else legacy_history)
         current = payload.get("current" if sharded else legacy_current)
-        yield (history if isinstance(history, dict) else {},
-               current if isinstance(current, dict) else {})
+        history = history if isinstance(history, dict) else {}
+        current = current if isinstance(current, dict) else {}
+        if ports_of is not None and not sharded:
+            history, current = (
+                {key: rec for key, rec in records.items() if _split_port_key(key)[0] in ports_of}
+                for records in (history, current)
+            )
+        yield history, current
 
 
 def _num(value: Any) -> float | None:
@@ -891,6 +902,39 @@ def switch_link_ports(
     return found
 
 
+def links_heard(
+    heard: Sequence[tuple[str, str, str, str]], devices: set[str]
+) -> list[dict[str, str]]:
+    """The links between two of these switches that LLDP heard, each once."""
+    links: list[dict[str, str]] = []
+    seen_edges: set[tuple[tuple[str, str], tuple[str, str]]] = set()
+    for d1, p1, d2, p2 in heard:
+        if d2 not in devices or d1 == d2:
+            continue
+        ep_a, ep_b = (d1, p1), (d2, p2)
+        canon = (ep_a, ep_b) if ep_a <= ep_b else (ep_b, ep_a)
+        if canon in seen_edges:
+            continue
+        seen_edges.add(canon)
+        links.append(
+            {
+                "a_dev": canon[0][0],
+                "a_port": canon[0][1],
+                "b_dev": canon[1][0],
+                "b_port": canon[1][1],
+            }
+        )
+    return links
+
+
+def neighbors_by_port(links: Sequence[Mapping[str, str]]) -> dict[tuple[str, str], tuple[str, str]]:
+    neighbor_map: dict[tuple[str, str], tuple[str, str]] = {}
+    for link in links:
+        neighbor_map[(link["a_dev"], link["a_port"])] = (link["b_dev"], link["b_port"])
+        neighbor_map[(link["b_dev"], link["b_port"])] = (link["a_dev"], link["a_port"])
+    return neighbor_map
+
+
 def peers_as_hot(temps_by_entity: Mapping[str, float]) -> dict[str, int]:
     """For every entity, how many others are within
     ``THERMAL_AS_HOT_WITHIN_C`` of its temperature or hotter."""
@@ -984,6 +1028,10 @@ class NFASnapshotLoader:
         # present either.
         return min(max(stamps), time.time()) if stamps else None
 
+    def reference_time(self, root: Path) -> float:
+        inferred_now = self._infer_snapshot_now(root)
+        return float(inferred_now if inferred_now is not None else time.time())
+
     def load(
         self,
         mr_dir: str | Path,
@@ -992,18 +1040,22 @@ class NFASnapshotLoader:
         topology_path: str | Path | None = None,
         port_spool=None,
         skipped_domains=(),
+        ports_of=None,
     ) -> NFASnapshot:
+        """``ports_of`` is for a fabric whose ports are read in several
+        processes: with the names of some switches only their ports are
+        loaded, with an empty set everything but ports."""
         root = Path(mr_dir)
-        inferred_now = self._infer_snapshot_now(root) if now is None else None
-        ref_now = float(now if now is not None else (inferred_now if inferred_now is not None else time.time()))
-        snapshot = NFASnapshot(timestamp=ref_now)
+        ref_now = self.reference_time(root) if now is None else float(now)
+        snapshot = NFASnapshot(timestamp=ref_now, ports_of=ports_of)
         if port_spool is not None:
             snapshot.physical = PortHistory(port_spool)
             snapshot.congestion = PortHistory(port_spool)
         devices_seen: set[str] = set()
-        ber_neighbor_edges: list[tuple[str, str, str, str]] = []
+        ber_neighbor_edges = snapshot.heard
 
-        snapshot.links = self._load_topology(root, topology_path)
+        if not ports_of:
+            snapshot.links = self._load_topology(root, topology_path)
         for edge in snapshot.links:
             devices_seen.add(edge["a_dev"])
             devices_seen.add(edge["b_dev"])
@@ -1020,6 +1072,21 @@ class NFASnapshotLoader:
         if "pfc-ecn" not in skipped_domains:
             self._load_pfc_ecn(root, snapshot, devices_seen, ref_now)
         self._load_prometheus_otel(root, snapshot, devices_seen, ref_now)
+
+        def in_time_order(series):
+            series.sort(key=lambda sample: sample.timestamp)
+
+        if ports_of:
+            # What ties these ports to the rest of the fabric is told apart (``extract_shares``).
+            snapshot.devices = sorted(d for d in devices_seen if d)
+            for history in (snapshot.physical, snapshot.congestion):
+                if port_spool is not None:
+                    history.finalize = in_time_order
+                    history.flush()
+                else:
+                    for series in history.values():
+                        in_time_order(series)
+            return snapshot
 
         # Family C: hardware, sensors, watchdog, bmc, bgp, evpn-mh, routes, duplicate, logs, config-drift
         self._load_hardware(root, snapshot, devices_seen, ref_now)
@@ -1038,24 +1105,8 @@ class NFASnapshotLoader:
             self._load_config_drift(root, snapshot, devices_seen, ref_now)
 
         # Fallback: when topology.dot is absent, recover switch-to-switch links from export/ber.json LLDP neighbors
-        if not snapshot.links and ber_neighbor_edges:
-            seen_edges: set[tuple[tuple[str, str], tuple[str, str]]] = set()
-            for d1, p1, d2, p2 in ber_neighbor_edges:
-                if d2 not in devices_seen or d1 == d2:
-                    continue
-                ep_a, ep_b = (d1, p1), (d2, p2)
-                canon = (ep_a, ep_b) if ep_a <= ep_b else (ep_b, ep_a)
-                if canon in seen_edges:
-                    continue
-                seen_edges.add(canon)
-                snapshot.links.append(
-                    {
-                        "a_dev": canon[0][0],
-                        "a_port": canon[0][1],
-                        "b_dev": canon[1][0],
-                        "b_port": canon[1][1],
-                    }
-                )
+        if not snapshot.links and ports_of is None:
+            snapshot.links = links_heard(ber_neighbor_edges, devices_seen)
 
         # Sort every time series chronologically
         for series in snapshot.hardware_control.values():
@@ -1064,13 +1115,7 @@ class NFASnapshotLoader:
             series.sort(key=lambda s: s.timestamp)
 
         # Attach neighbor hints from topology.dot / BER LLDP neighbors onto congestion samples
-        neighbor_map: dict[tuple[str, str], tuple[str, str]] = {}
-        for link in snapshot.links:
-            neighbor_map[(link["a_dev"], link["a_port"])] = (link["b_dev"], link["b_port"])
-            neighbor_map[(link["b_dev"], link["b_port"])] = (link["a_dev"], link["a_port"])
-
-        def in_time_order(series):
-            series.sort(key=lambda sample: sample.timestamp)
+        neighbor_map = neighbors_by_port(snapshot.links)
 
         def in_time_order_with_neighbors(series):
             series.sort(key=lambda sample: sample.timestamp)
@@ -1137,6 +1182,8 @@ class NFASnapshotLoader:
         snapshot: NFASnapshot, device: str, port: str, ts: float, *,
         optical_unavailable: bool | None = None,
     ) -> PhysicalPortSample:
+        if snapshot.ports_of is not None and device not in snapshot.ports_of:
+            return PhysicalPortSample(device=device, port=port, timestamp=ts)  # kept nowhere
         key = f"{device}:{port}"
         history = snapshot.physical
         if isinstance(history, PortHistory):
@@ -1164,6 +1211,8 @@ class NFASnapshotLoader:
     def _upsert_congestion(
         snapshot: NFASnapshot, device: str, port: str, ts: float, *, telemetry: bool = False
     ) -> CongestionPortSample:
+        if snapshot.ports_of is not None and device not in snapshot.ports_of:
+            return CongestionPortSample(device=device, port=port, timestamp=ts)  # kept nowhere
         key = f"{device}:{port}"
         history = snapshot.congestion
         if isinstance(history, PortHistory):
@@ -1256,7 +1305,8 @@ class NFASnapshotLoader:
 
         loaded_history = False
         for histories, currents in _port_history_shards(
-            root, "optical-history", "optical_history.json", "optical_history", "current_optical_stats"
+            root, "optical-history", "optical_history.json", "optical_history", "current_optical_stats",
+            snapshot.ports_of,
         ):
             loaded_history |= bool(histories or currents)
             # A port's current reading follows its history at once, while the
@@ -1356,7 +1406,7 @@ class NFASnapshotLoader:
 
         loaded_history = False
         for histories, currents in _port_history_shards(
-            root, "ber-history", "ber_history.json", "ber_history", "current_ber_stats"
+            root, "ber-history", "ber_history.json", "ber_history", "current_ber_stats", snapshot.ports_of
         ):
             loaded_history |= bool(histories or currents)
             # A port's current reading follows its history at once, as in
@@ -1683,7 +1733,7 @@ class NFASnapshotLoader:
         loaded_history = False
         on_disk = snapshot.congestion if isinstance(snapshot.congestion, PortHistory) else None
         for histories, _ in _port_history_shards(
-            root, "pfc-ecn-history", "pfc_ecn_history.json", "history"
+            root, "pfc-ecn-history", "pfc_ecn_history.json", "history", ports_of=snapshot.ports_of
         ):
             loaded_history |= bool(histories)
             for key, entries in histories.items():
@@ -2498,6 +2548,57 @@ class ExtractedEntityFeatures:
         return dict(zip(self.feature_names, self.values))
 
 
+@dataclass
+class PortReadings:
+    """The ports of some switches, measured but not yet held against the rest of the fabric."""
+
+    physical: list[ExtractedEntityFeatures]
+    rx_levels: dict[str, float]
+    congestion: list[ExtractedEntityFeatures]
+    loads: dict[str, float]
+    devices: list[str]
+    domain_coverage: dict[str, str]
+
+
+def _against_peers(
+    features: Sequence[ExtractedEntityFeatures],
+    levels: Mapping[str, float],
+    name: str,
+    mad_floor: float,
+) -> dict[str, float]:
+    """Hold the level of every port against the ports of its switch, or of
+    the whole fabric where the switch has fewer than three; how far each is
+    from the median of those."""
+    groups: dict[str, dict[str, float]] = {}
+    for ef in features:
+        if ef.entity_key in levels:
+            groups.setdefault(ef.device, {})[ef.entity_key] = levels[ef.entity_key]
+    everyone = None
+    peers: dict[str, tuple[float, float, int]] = {}
+    for group in groups.values():
+        if len(group) >= 3:
+            stats, size = peer_group_z_and_mad(group, mad_floor=mad_floor), len(group)
+        else:
+            if everyone is None:
+                everyone = peer_group_z_and_mad(levels, mad_floor=mad_floor)
+            stats, size = everyone, len(levels)
+        for key in group:
+            _, mad, delta = stats.get(key, (0.0, 0.0, 0.0))
+            peers[key] = (float(mad), delta, size)
+    for ef in features:
+        mad, _, ef.peer_group_size = peers.get(ef.entity_key, (0.0, 0.0, 1))
+        ef.values[ef.feature_names.index(name)] = ef.peer_zscore = mad
+    return {key: delta for key, (_, delta, _) in peers.items()}
+
+
+def _from_the_only_source(features: Sequence[ExtractedEntityFeatures], sources: set[str]) -> None:
+    """A reading that does not tell its producer is of the only one that was loaded."""
+    if len(sources) == 1:
+        for ef in features:
+            if not ef.domains:
+                ef.domains.extend(sources)
+
+
 class FeatureExtractor:
     """Computes temporal, peer-group, and cross-domain features from an ``NFASnapshot``."""
 
@@ -2507,6 +2608,42 @@ class FeatureExtractor:
         out.extend(self.extract_congestion(snapshot))
         out.extend(self.extract_hardware_control(snapshot))
         return out
+
+    # ---- The ports of a fabric that is read in several processes ----
+
+    def port_readings(self, snapshot: NFASnapshot) -> PortReadings:
+        """What a process that loaded the ports of some switches has to tell."""
+        return PortReadings(
+            *self._physical_readings(snapshot),
+            *self._congestion_readings(snapshot),
+            snapshot.devices,
+            snapshot.domain_coverage,
+        )
+
+    def extract_shares(self, snapshot: NFASnapshot, shares: Sequence[PortReadings]) -> list[ExtractedEntityFeatures]:
+        """``extract_all`` for a snapshot without ports and the readings of all of them."""
+        physical = sorted((ef for share in shares for ef in share.physical), key=lambda ef: ef.entity_key)
+        congestion = sorted((ef for share in shares for ef in share.congestion), key=lambda ef: ef.entity_key)
+        devices, coverage = set(snapshot.devices), dict(snapshot.domain_coverage)
+        for share in shares:
+            devices.update(share.devices)
+            coverage.update(share.domain_coverage)
+        links = snapshot.links or links_heard(snapshot.heard, devices)
+        self._finish_physical(
+            physical,
+            {key: level for share in shares for key, level in share.rx_levels.items()},
+            switch_link_ports(links, snapshot.heard, {ef.entity_key for ef in physical}),
+            coverage,
+        )
+        self._finish_congestion(
+            congestion, {key: load for share in shares for key, load in share.loads.items()}, coverage
+        )
+        neighbors = neighbors_by_port(links)
+        for ef in congestion:
+            ef.context["neighbor_device"], ef.context["neighbor_port"] = neighbors.get(
+                (ef.device, ef.port), (None, None)
+            )
+        return physical + congestion + self.extract_hardware_control(snapshot)
 
     # ---- Family A: Physical / Optical / BER / Flap ----
 
@@ -2533,8 +2670,30 @@ class FeatureExtractor:
         return None
 
     def extract_physical(self, snapshot: NFASnapshot) -> list[ExtractedEntityFeatures]:
-        # Group latest RX power & bias by peer group (device, or fleet if device has < 3 ports)
-        by_device_rx: dict[str, dict[str, float]] = {}
+        extracted, rx_levels = self._physical_readings(snapshot)
+        self._finish_physical(extracted, rx_levels, snapshot.switch_link_ports, snapshot.domain_coverage)
+        return extracted
+
+    @staticmethod
+    def _finish_physical(
+        extracted: Sequence[ExtractedEntityFeatures],
+        rx_levels: Mapping[str, float],
+        link_ports: set[str],
+        coverage: Mapping[str, str],
+    ) -> None:
+        """What a port's own readings do not tell: its place among its peers, the link, the source."""
+        delta = _against_peers(extracted, rx_levels, "peer_rx_mad_zscore", mad_floor=0.5)
+        for ef in extracted:
+            ef.context["peer_rx_delta_db"] = round(delta.get(ef.entity_key, 0.0), 3)
+            ef.context["switch_link"] = ef.entity_key in link_ports
+        _from_the_only_source(
+            extracted, {"optical", "ber", "flap", "fabric-check", "prometheus_otel"}.intersection(coverage)
+        )
+
+    def _physical_readings(
+        self, snapshot: NFASnapshot
+    ) -> tuple[list[ExtractedEntityFeatures], dict[str, float]]:
+        # The latest RX power of every port, and the laser currents of a switch
         by_device_bias: dict[str, list[float]] = {}
         all_rx: dict[str, float] = {}
         opt_latest_map: dict[str, PhysicalPortSample] = {}
@@ -2553,7 +2712,6 @@ class FeatureExtractor:
             if link_was_down(opt_lat):
                 continue
             if opt_lat.rx_power_dbm is not None:
-                by_device_rx.setdefault(opt_lat.device, {})[key] = opt_lat.rx_power_dbm
                 all_rx[key] = opt_lat.rx_power_dbm
             if opt_lat.bias_current_ma is not None and opt_lat.bias_current_ma > 0.0:
                 by_device_bias.setdefault(opt_lat.device, []).append(opt_lat.bias_current_ma)
@@ -2562,16 +2720,6 @@ class FeatureExtractor:
             dev: statistics.median(vals) for dev, vals in by_device_bias.items() if vals
         }
 
-        peer_stats: dict[str, tuple[float, float, float]] = {}
-        peer_sizes: dict[str, int] = {}
-        for dev, group in by_device_rx.items():
-            effective_group = group if len(group) >= 3 else all_rx
-            stats = peer_group_z_and_mad(effective_group, mad_floor=0.5)
-            for k in group:
-                peer_stats[k] = stats.get(k, (0.0, 0.0, 0.0))
-                peer_sizes[k] = len(effective_group)
-
-        physical_sources = {"optical", "ber", "flap", "fabric-check", "prometheus_otel"}.intersection(snapshot.domain_coverage)
         extracted: list[ExtractedEntityFeatures] = []
         for key in sorted(snapshot.physical):
             series = snapshot.physical[key]
@@ -2741,8 +2889,6 @@ class FeatureExtractor:
                 + int(mm_lat.autoneg_mismatch)
                 + int(mm_lat.config_mtu_mismatch)
             )
-            _, peer_rx_mad, peer_rx_delta = peer_stats.get(key, (0.0, 0.0, 0.0))
-
             # Cross-domain interaction: simultaneous optical degradation + BER climb or bias climb
             cross_rx_ber = (
                 max(0.0, -rx_slope_24h) * max(0.0, ber_slope_24h)
@@ -2767,8 +2913,6 @@ class FeatureExtractor:
                 domains.append("flap")
             if mismatch_flags > 0:
                 domains.append("fabric-check")
-            if not domains and len(physical_sources) == 1:
-                domains.extend(physical_sources)
 
             values = [
                 float(rx_power),
@@ -2789,7 +2933,7 @@ class FeatureExtractor:
                 float(flap_lat.flaps_1h),
                 float(flap_lat.flaps_24h),
                 float(mismatch_flags),
-                float(peer_rx_mad),
+                0.0,  # peer_rx_mad_zscore
                 float(cross_rx_ber),
             ]
             extracted.append(
@@ -2801,8 +2945,8 @@ class FeatureExtractor:
                     domains=domains,
                     feature_names=PHYSICAL_FEATURE_NAMES,
                     values=values,
-                    peer_zscore=float(peer_rx_mad),
-                    peer_group_size=peer_sizes.get(key, 1),
+                    peer_zscore=0.0,
+                    peer_group_size=1,
                     sample_count=len(series),
                     slope_metrics={
                         "rx_power_slope_db_per_24h": round(rx_slope_24h, 4),
@@ -2817,13 +2961,11 @@ class FeatureExtractor:
                         "last_rx_age_seconds": last_rx_age,
                         "link_down": link_was_down(opt_lat),
                         "ber_grade": ber_lat.ber_grade,
-                        "peer_rx_delta_db": round(peer_rx_delta, 3),
                         "peer_bias_median_ma": round(peer_bias_median.get(latest.device, 0.0), 3),
                         "bias_high_warning_ma": opt_lat.bias_high_warning_ma,
                         "has_optical": has_optical,
                         "has_ber": has_ber,
                         "flaps_5m": flap_lat.flaps_5m,
-                        "switch_link": key in snapshot.switch_link_ports,
                         "mismatch_details": [
                             name
                             for name, flag in (
@@ -2839,14 +2981,28 @@ class FeatureExtractor:
                     timestamp=latest.timestamp,
                 )
             )
-        return extracted
+        return extracted, all_rx
 
     # ---- Family B: RoCEv2 Congestion (PFC/ECN + Prometheus/OTEL) ----
 
     def extract_congestion(self, snapshot: NFASnapshot) -> list[ExtractedEntityFeatures]:
-        congestion_sources = {"pfc-ecn", "prometheus_otel"}.intersection(snapshot.domain_coverage)
-        # Peer congestion intensity per switch (excluding collection_error / first_sample ports)
-        by_device_intensity: dict[str, dict[str, float]] = {}
+        extracted, loads = self._congestion_readings(snapshot)
+        self._finish_congestion(extracted, loads, snapshot.domain_coverage)
+        return extracted
+
+    @staticmethod
+    def _finish_congestion(
+        extracted: Sequence[ExtractedEntityFeatures], loads: Mapping[str, float], coverage: Mapping[str, str]
+    ) -> None:
+        _against_peers(extracted, loads, "peer_congestion_mad_zscore", mad_floor=0.75)
+        # A completely quiet sample has no nonzero counters to identify
+        # its producer. A single loaded source still identifies it.
+        _from_the_only_source(extracted, {"pfc-ecn", "prometheus_otel"}.intersection(coverage))
+
+    def _congestion_readings(
+        self, snapshot: NFASnapshot
+    ) -> tuple[list[ExtractedEntityFeatures], dict[str, float]]:
+        # Congestion intensity of every port (excluding collection_error / first_sample ports)
         all_intensity: dict[str, float] = {}
         for key, series in snapshot.congestion.items():
             if not series:
@@ -2861,17 +3017,7 @@ class FeatureExtractor:
                 + 2.0 * math.log1p(max(0.0, latest.egress_hoq_rate + latest.egress_hoq_stall_rate))
                 + 2.0 * math.log1p(max(0, latest.loss_delta))
             )
-            by_device_intensity.setdefault(latest.device, {})[key] = intensity
             all_intensity[key] = intensity
-
-        peer_stats: dict[str, tuple[float, float, float]] = {}
-        peer_sizes: dict[str, int] = {}
-        for dev, group in by_device_intensity.items():
-            effective = group if len(group) >= 3 else all_intensity
-            stats = peer_group_z_and_mad(effective, mad_floor=0.75)
-            for k in group:
-                peer_stats[k] = stats.get(k, (0.0, 0.0, 0.0))
-                peer_sizes[k] = len(effective)
 
         extracted: list[ExtractedEntityFeatures] = []
         for key in sorted(snapshot.congestion):
@@ -2891,7 +3037,7 @@ class FeatureExtractor:
                         feature_names=CONGESTION_FEATURE_NAMES,
                         values=values,
                         peer_zscore=0.0,
-                        peer_group_size=peer_sizes.get(key, 1),
+                        peer_group_size=1,
                         sample_count=len(series),
                         slope_metrics={
                             "tx_pause_log_slope_per_1h": 0.0,
@@ -2974,7 +3120,6 @@ class FeatureExtractor:
             victim_drive = rx_p_log
             culprit_asym = (culprit_drive - victim_drive) / (culprit_drive + victim_drive + 1.0)
 
-            _, peer_mad, _ = peer_stats.get(key, (0.0, 0.0, 0.0))
             pfc_growth = max(0.0, pfc_accel) + max(0.0, tx_p_slope_1h) + 0.5 * max(0.0, rx_p_slope_1h)
             cross_pfc_hoq = pfc_growth * (1.0 + hoq_log + rx_buf_full_log + loss_log)
 
@@ -2985,10 +3130,6 @@ class FeatureExtractor:
                 domains.append("pfc-ecn")
             if rx_buf_full_log or rx_buf_almost_log or hoq_log or discards_log or tx_wait_log:
                 domains.append("prometheus_otel")
-            # A completely quiet sample has no nonzero counters to identify
-            # its producer. A single loaded source still identifies it.
-            if not domains and len(congestion_sources) == 1:
-                domains.extend(congestion_sources)
 
             values = [
                 float(rx_p_log),
@@ -3007,7 +3148,7 @@ class FeatureExtractor:
                 float(discards_log),
                 float(tx_wait_log),
                 float(culprit_asym),
-                float(peer_mad),
+                0.0,  # peer_congestion_mad_zscore
                 float(cross_pfc_hoq),
             ]
             extracted.append(
@@ -3019,8 +3160,8 @@ class FeatureExtractor:
                     domains=domains,
                     feature_names=CONGESTION_FEATURE_NAMES,
                     values=values,
-                    peer_zscore=float(peer_mad),
-                    peer_group_size=peer_sizes.get(key, 1),
+                    peer_zscore=0.0,
+                    peer_group_size=1,
                     sample_count=valid_count,
                     slope_metrics={
                         "tx_pause_log_slope_per_1h": round(tx_p_slope_1h, 4),
@@ -3046,7 +3187,7 @@ class FeatureExtractor:
                     timestamp=latest.timestamp,
                 )
             )
-        return extracted
+        return extracted, all_intensity
 
     # ---- Family C: Hardware / BMC / Control Plane ----
 

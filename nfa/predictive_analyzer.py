@@ -18,6 +18,9 @@ Pure Python standard library only — zero PyTorch, NumPy, or network I/O.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone
 import json
 import os
@@ -414,6 +417,95 @@ def _build_raw_status_map(snapshot: Any) -> dict[tuple[str, str], str]:
     return mapping
 
 
+class _AllBut:
+    """Every switch but these."""
+
+    def __init__(self, names: set[str]):
+        self.names = names
+
+    def __contains__(self, name: str) -> bool:
+        return name not in self.names
+
+
+# A process of its own pays from about so much history on: it also reads the
+# reports of the whole fabric.
+SHARE_MIN_BYTES = 16 * 1024 * 1024
+
+
+def _shares_of_switches(src_root: Path) -> list[Any]:
+    """The switches in one group for each processor, with about as much history in every group."""
+    try:
+        workers = int(os.environ.get("PREDICTIVE_MAX_PARALLEL", ""))
+    except ValueError:
+        workers = 0
+    sizes: Counter[str] = Counter()
+    for directory in ("optical-history", "ber-history", "pfc-ecn-history"):
+        for path in (src_root / directory).glob("*.json"):
+            try:
+                sizes[path.stem] += path.stat().st_size
+            except OSError:
+                sizes[path.stem] += 0  # whoever reads it finds out
+    if workers < 1:
+        workers = min(8, os.cpu_count() or 2, sum(sizes.values()) // SHARE_MIN_BYTES)
+    workers = min(workers, len(sizes))
+    if workers < 2:
+        return []
+    groups: list[set[str]] = [set() for _ in range(workers)]
+    taken = [0] * workers
+    for name, size in sizes.most_common():
+        least = taken.index(min(taken))
+        groups[least].add(name)
+        taken[least] += size + 1
+    # A switch without a history of its own, only in the reports, is of the first.
+    return [_AllBut(set().union(*groups[1:])), *groups[1:]]
+
+
+def _read_ports(src_root: Path, dst_root: Path, now: float, skipped: set[str], ports_of: Any) -> tuple[Any, Any]:
+    """The ports of these switches, measured in a process of its own."""
+    with tempfile.TemporaryFile(dir=dst_root) as spool:
+        snapshot = NFASnapshotLoader().load(
+            src_root, now=now, port_spool=spool, skipped_domains=skipped, ports_of=ports_of
+        )
+        return FeatureExtractor().port_readings(snapshot), _build_raw_status_map(snapshot)
+
+
+def _measure(
+    src_root: Path, dst_root: Path, now: float | None, skipped: set[str]
+) -> tuple[list[Any], dict[tuple[str, str], str]]:
+    """The features and the raw status of everything in a monitor-results directory.
+
+    On a fabric of 55,000 ports with RoCE traffic and a full day of histories
+    one process took seven minutes for it, longer than the collection and all
+    other analyses together.
+    """
+    shares = _shares_of_switches(src_root)
+    if shares:
+        now = NFASnapshotLoader().reference_time(src_root) if now is None else float(now)
+        try:
+            with ProcessPoolExecutor(max_workers=len(shares)) as executor:
+                readings = [
+                    executor.submit(_read_ports, src_root, dst_root, now, skipped, share) for share in shares
+                ]
+                snapshot = NFASnapshotLoader().load(
+                    src_root, now=now, skipped_domains=skipped, ports_of=frozenset()
+                )
+                ports, statuses = zip(*(reading.result() for reading in readings))
+            features = FeatureExtractor().extract_shares(snapshot, ports)
+            raw_status_map = _build_raw_status_map(snapshot)
+            for status in statuses:
+                raw_status_map.update(status)
+            return features, raw_status_map
+        except (OSError, PermissionError, BrokenProcessPool):
+            # Constrained containers can deny multiprocessing primitives, and
+            # a process can be ended for want of memory: one does it all.
+            pass
+    # Disk shares the output filesystem's capacity. The anonymous file is never
+    # published and is reclaimed by the OS even if the collector is interrupted.
+    with tempfile.TemporaryFile(dir=dst_root) as spool:
+        snapshot = NFASnapshotLoader().load(src_root, now=now, port_spool=spool, skipped_domains=skipped)
+        return FeatureExtractor().extract_all(snapshot), _build_raw_status_map(snapshot)
+
+
 def analyze_monitor_results(
     monitor_dir: str | Path,
     *,
@@ -471,14 +563,8 @@ def analyze_monitor_results(
         if flag.strip().lower() in {"1", "true", "on", "yes", "y"}:
             skipped.add(domain)
 
-    # Disk shares the output filesystem's capacity. The anonymous file is never
-    # published and is reclaimed by the OS even if the collector is interrupted.
     dst_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryFile(dir=dst_root) as spool:
-        snapshot = NFASnapshotLoader().load(src_root, now=now, port_spool=spool, skipped_domains=skipped)
-        features = FeatureExtractor().extract_all(snapshot)
-        raw_status_map = _build_raw_status_map(snapshot)
-        del snapshot
+    features, raw_status_map = _measure(src_root, dst_root, now, skipped)
     signals = model.predict_features(features)
     del features
     # Histories keep a retired device until they expire. Only the devices of

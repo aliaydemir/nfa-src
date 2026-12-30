@@ -345,6 +345,10 @@ class NFASnapshot:
     hardware_control: dict[str, list[HardwareControlSample]] = field(default_factory=dict)
     sensors: dict[str, list[HardwareSensorReading]] = field(default_factory=dict)
     domain_coverage: dict[str, str] = field(default_factory=dict)
+    # The switches whose ports are in it, None for all of them, and what LLDP
+    # heard on the ports of all: device, port, neighbor device, neighbor port.
+    ports_of: Any = None
+    heard: list[tuple[str, str, str, str]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

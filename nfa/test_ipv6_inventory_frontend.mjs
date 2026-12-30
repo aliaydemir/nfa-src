@@ -913,6 +913,17 @@ test('explicit Base Config sends mixed addresses and updates scoped IPv6 progres
     assert.equal(h.element('btnDeploy').disabled, false);
 });
 
+test('the serial of the new hardware brings its MAC along', () => {
+    const h = harness([{hostname: 'leaf-01', mac: '02:00:00:00:00:11', ip: '192.0.2.1', serial: 'SN1', role: 'leaf', dhcp: true}]);
+    h.setDiscovered([{hostname: 'leaf-01', ip: '192.0.2.1', serial: 'SN2', discovered_mac: '02:00:00:00:00:99', mac_status: 'mismatch'}, {ip: '192.0.2.7', serial: 'SN3'}]);
+    h.context.editBinding('leaf-01');
+    for (const [serial, mac] of [['SN', '02:00:00:00:00:11'], ['SN3', '02:00:00:00:00:11'], ['SN2', '02:00:00:00:00:99']]) {
+        h.element('modalSerial').value = serial;
+        h.context.onModalSerialSelect();
+        assert.equal(h.element('modalMAC').value, mac, serial);
+    }
+});
+
 test('Base Config goes to every ticked device, also to one that the search hides now', async () => {
     const h = harness(), search = h.element('bcDeviceSearch');
     const devices = ['leaf-01', 'leaf-02', 'spine-01'].map((hostname, at) => ({ ip: `192.0.2.${at + 1}`, hostname, username: 'cumulus' }));

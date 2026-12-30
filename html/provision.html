@@ -3806,14 +3806,9 @@ function populateModalRoleDropdown(currentRole) {
 function onModalSerialSelect() {
     const serial = document.getElementById('modalSerial').value;
     if (!serial) return;
-    // Find discovered device with this serial and auto-fill MAC if empty
+    // The MAC belongs to the hardware with this serial: a replaced switch kept the old one.
     const disc = (allDiscovered || []).find(d => d.serial === serial);
-    if (disc && disc.discovered_mac) {
-        const macInput = document.getElementById('modalMAC');
-        if (!macInput.value || macInput.value === '-' || macInput.value.includes('x')) {
-            macInput.value = disc.discovered_mac;
-        }
-    }
+    if (disc && disc.discovered_mac) document.getElementById('modalMAC').value = disc.discovered_mac;
 }
 
 function closeBindingModal() {

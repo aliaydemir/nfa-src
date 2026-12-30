@@ -589,11 +589,11 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <strong>DHCP:</strong> Old MAC in <span class="step-code">dhcpd.hosts</span> won't match → device gets dynamic IP (not the reserved one).<br>
             <strong>Discovery:</strong> Shows <span style="color:#f44336;">MAC Mismatch</span> badge — binding says AA:BB, device has CC:DD.<br>
             <strong>Action needed:</strong><br>
-            &nbsp;&nbsp;1. In Inventory tab, click the blue discovered MAC to auto-fill from discovery<br>
+            &nbsp;&nbsp;1. In Inventory tab, click Edit and choose the serial number of the new hardware: its MAC is filled in<br>
             &nbsp;&nbsp;2. Click Save → updates dhcpd.hosts with new MAC<br>
             &nbsp;&nbsp;3. Restart DHCP (confirm modal) → device gets its reserved IP on next DHCP renew<br>
             &nbsp;&nbsp;4. ZTP re-runs (if enabled) → device fully re-provisioned<br>
-            <span style="color:#888; font-size:11px;">Code: provision.html → fillFromDiscovery('hostname', 'mac', discoveredMac)</span>
+            <span style="color:#888; font-size:11px;">Code: provision.html → onModalSerialSelect()</span>
         </div>
     </div>
 

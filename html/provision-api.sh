@@ -1073,10 +1073,25 @@ def _restore_dhcp_service_state(state):
             raise RuntimeError('Could not restore stopped DHCP state')
 
 
-def rollback_provision_transaction(journal):
-    _apply_provision_transaction_generation(journal, 'old')
-    _restore_dhcp_service_state(journal.get('service_before'))
+def _finish_provision_transaction(journal, generation, service):
+    """Put one generation in place. Returns what is wrong with DHCP, or ''.
+
+    The marker goes as soon as the files are there. A server that does not start
+    again has its own buttons and log on the page; with the marker it closed the
+    whole page, these included, and every call wrote the same files once more.
+    """
+    _apply_provision_transaction_generation(journal, generation)
     _clear_provision_transaction()
+    try:
+        _restore_dhcp_service_state(service)
+    except Exception as exc:
+        return str(exc)
+    return ''
+
+
+def rollback_provision_transaction(journal):
+    problem = _finish_provision_transaction(journal, 'old', journal.get('service_before'))
+    return f'The previous files are back, but DHCP is not as it was: {problem}' if problem else ''
 
 
 def recover_pending_provision_transaction(bounded=False):
@@ -1101,11 +1116,11 @@ def recover_pending_provision_transaction(bounded=False):
         if journal is None:
             return False
         if journal['phase'] == 'committed':
-            _apply_provision_transaction_generation(journal, 'new')
-            _restore_dhcp_service_state(journal.get('service_after'))
-            _clear_provision_transaction()
+            problem = _finish_provision_transaction(journal, 'new', journal.get('service_after'))
         else:
-            rollback_provision_transaction(journal)
+            problem = rollback_provision_transaction(journal)
+        if problem:
+            print('Provision recovery: ' + problem, file=sys.stderr)
         return True
     finally:
         if lock is not None:
@@ -2299,8 +2314,9 @@ def _action_save_bindings_locked():
                 detail += '; data was committed but transaction cleanup is pending'
             elif journal:
                 try:
-                    rollback_provision_transaction(journal)
+                    problem = rollback_provision_transaction(journal)
                     rollback_performed = True
+                    detail += '. ' + problem if problem else ''
                 except Exception as restore_exc:
                     detail += '; rollback pending recovery: ' + str(restore_exc)
             result_json({
@@ -6014,8 +6030,9 @@ def _action_save_dhcp_config_locked():
                 detail += '; data was committed but transaction cleanup is pending'
             elif journal:
                 try:
-                    rollback_provision_transaction(journal)
+                    problem = rollback_provision_transaction(journal)
                     rollback_performed = True
+                    detail += '. ' + problem if problem else ''
                 except Exception as restore_exc:
                     detail += '; rollback pending recovery: ' + str(restore_exc)
             result_json({

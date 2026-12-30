@@ -960,7 +960,7 @@ export contract.
 
 `/lldp_results/export_json` is rendered from the same published
 `lldp_results.ini` consumed by the LLDP page. Rows use the page's default
-problems-first order (`FAILED`, `NO INFO`, `WARNING`, `SUCCESS`):
+problems-first order (`FAILED`, `WARNING`, `NO INFO`, `SUCCESS`):
 
 ```json
 {
@@ -1233,7 +1233,7 @@ The complete version-1 registry is:
 
 - CSV rows and order match the corresponding JSON `rows` and `columns`.
 - LLDP CSV uses the UI's display headers and default order:
-  `FAILED`, `NO INFO`, `WARNING`, then `SUCCESS`.
+  `FAILED`, `WARNING`, `NO INFO`, then `SUCCESS`.
 - Missing/empty/`none`/`n/a` values render as `N/A`.
 - Fields use RFC-4180 quoting, CRLF line endings and a trailing CRLF.
 - Text values beginning (after trimming) with `=`, `+`, `-`, or `@` are
@@ -1559,7 +1559,7 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
 
 - **Results** (`/lldp.html`): one row per port with Local Device, Local Port,
   Port Status, Expected Neighbor and Expected Port, Active Neighbor and Active
-  Port, Status (`FAILED`, `NO INFO`, `WARNING`, `SUCCESS`) and Connection
+  Port, Status (`FAILED`, `WARNING`, `NO INFO`, `SUCCESS`) and Connection
   Health, and the rack and U position of both ends where a
   [rack mapping](#rack--unit-mapping) is loaded. Under a `DOWN` stands why,
   when the switch holds the port down itself: `shut by the switch: BPDU guard`.

@@ -301,18 +301,18 @@ swp9 Fail exp,dev =swp19 act"dev @swp20 UP
 """
 
 # Hand-written expectation mirroring lldp.html's Download CSV of the freshly
-# loaded (problems-first) table: FAILED, NO INFO, WARNING, SUCCESS — stable
+# loaded (problems-first) table: FAILED, WARNING, NO INFO, SUCCESS — stable
 # within each bucket.
 GOLDEN_CSV = (
     'Local Device,Local Rack,Local U-Pos,Local Port,Port Status,Expected Neighbor,Expected Rack,Expected U-Pos,Expected Port,Active Neighbor,Active Rack,Active U-Pos,Active Port,Status,Connection Health,P2P Sheet,P2P Line,P2P SEQ\r\n'
     'leaf-01,,,swp4,DOWN,spine-01,,,swp13,N/A,,,N/A,FAILED,Local Port is DOWN,,,\r\n'
     'leaf-01,,,N/A,UP,spine-01,,,swp18,spine-01,,,swp18,FAILED,Local Port Not Defined,,,\r\n'
-    'leaf-01,,,swp2,UP,spine-01,,,swp11,N/A,,,N/A,NO INFO,No LLDP Response Received,,,\r\n'
-    'leaf-01,,,swp3,DOWN,spine-01,,,swp12,N/A,,,N/A,NO INFO,Local Port is DOWN,,,\r\n'
     'leaf-01,,,swp5,UP,spine-01,,,swp14,spine-01,,,swp15,WARNING,"Port Mismatch: Expected swp14, Got swp15",,,\r\n'
     'leaf-01,,,swp6,UP,spine-01,,,swp16,spine-02,,,swp16,WARNING,"Wrong Device: Expected spine-01, Got spine-02",,,\r\n'
     'leaf-01,,,swp7,UP,spine-01,,,swp17,N/A,,,N/A,WARNING,Unexpected Connection,,,\r\n'
     'leaf-01,,,swp9,UP,"exp,dev",,,\'=swp19,"act""dev",,,\'@swp20,WARNING,"Wrong Device: Expected exp,dev, Got act""dev",,,\r\n'
+    'leaf-01,,,swp2,UP,spine-01,,,swp11,N/A,,,N/A,NO INFO,No LLDP Response Received,,,\r\n'
+    'leaf-01,,,swp3,DOWN,spine-01,,,swp12,N/A,,,N/A,NO INFO,Local Port is DOWN,,,\r\n'
     'leaf-01,,,swp1,UP,spine-01,,,swp10,spine-01,,,swp10,SUCCESS,LLDP Connection Verified,,,\r\n'
 )
 
@@ -344,12 +344,12 @@ GOLDEN_ALIASED_CSV = (
     'Local Device,Local Rack,Local U-Pos,Local Port,Port Status,Expected Neighbor,Expected Rack,Expected U-Pos,Expected Port,Active Neighbor,Active Rack,Active U-Pos,Active Port,Status,Connection Health,P2P Sheet,P2P Line,P2P SEQ\r\n'
     "RACK-A-LEAF,,,'=M4,DOWN,CORE-A,,,swp13,N/A,,,N/A,FAILED,Local Port is DOWN,,,\r\n"
     'RACK-A-LEAF,,,N/A,UP,CORE-A,,,swp18,CORE-A,,,swp18,FAILED,Local Port Not Defined,,,\r\n'
-    'RACK-A-LEAF,,,swp2,UP,CORE-A,,,swp11,N/A,,,N/A,NO INFO,No LLDP Response Received,,,\r\n'
-    'RACK-A-LEAF,,,swp3,DOWN,CORE-A,,,swp12,N/A,,,N/A,NO INFO,Local Port is DOWN,,,\r\n'
     'RACK-A-LEAF,,,swp5,UP,CORE-A,,,swp14,CORE-A,,,swp15,WARNING,"Port Mismatch: Expected swp14, Got swp15",,,\r\n'
     'RACK-A-LEAF,,,swp6,UP,CORE-A,,,swp16,spine-02,,,swp16,WARNING,"Wrong Device: Expected spine-01, Got spine-02",,,\r\n'
     'RACK-A-LEAF,,,swp7,UP,CORE-A,,,swp17,N/A,,,N/A,WARNING,Unexpected Connection,,,\r\n'
     'RACK-A-LEAF,,,"M,9",UP,"exp,dev",,,\'=swp19,"act""dev",,,\'@swp20,WARNING,"Wrong Device: Expected exp,dev, Got act""dev",,,\r\n'
+    'RACK-A-LEAF,,,swp2,UP,CORE-A,,,swp11,N/A,,,N/A,NO INFO,No LLDP Response Received,,,\r\n'
+    'RACK-A-LEAF,,,swp3,DOWN,CORE-A,,,swp12,N/A,,,N/A,NO INFO,Local Port is DOWN,,,\r\n'
     'RACK-A-LEAF,,,M1,UP,CORE-A,,,M10,CORE-A,,,M10,SUCCESS,LLDP Connection Verified,,,\r\n'
 )
 
@@ -493,7 +493,7 @@ swp3s4 Pass right swp49 right swp49 UP
     def test_rows_sorted_problems_first(self):
         payload = lldp_export.build_payload(self.report)
         statuses = [row["status"] for row in payload["rows"]]
-        order = {"FAILED": 0, "NO INFO": 1, "WARNING": 2, "SUCCESS": 3}
+        order = {"FAILED": 0, "WARNING": 1, "NO INFO": 2, "SUCCESS": 3}
         self.assertEqual(statuses, sorted(statuses, key=order.__getitem__))
 
 

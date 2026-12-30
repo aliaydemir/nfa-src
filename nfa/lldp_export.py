@@ -60,7 +60,7 @@ ALIASED_CSV_COLUMNS = {
 }
 
 # Fresh-page default table order (html/lldp.html LLDP_STATUS_PRIORITY).
-_STATUS_PRIORITY = {"FAILED": 0, "NO INFO": 1, "WARNING": 2, "SUCCESS": 3}
+_STATUS_PRIORITY = {"FAILED": 0, "WARNING": 1, "NO INFO": 2, "SUCCESS": 3}
 
 _COUNT_KEY_BY_STATUS = {
     "SUCCESS": "successful",

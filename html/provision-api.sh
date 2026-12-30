@@ -5194,6 +5194,8 @@ def read_dhcp_networks(content):
         except (IndexError, ValueError):
             return [], f'This range in dhcpd.conf could not be read: "{" ".join(text.split())}". Fix it by hand first.'
         owner['ranges'].append((first, last))
+    # dhcpd goes by the first host of a card, so by one that stands before the file NFA writes
+    ours = re.search(r'(?:^|[;{}])\s*include\s', scan, re.M)
     for start, _, body_start, body_end in blocks('host'):
         name = ' '.join(written[start:body_start - 1].split()[1:])
         body = scan[body_start:body_end]
@@ -5204,8 +5206,8 @@ def read_dhcp_networks(content):
                 address = ipaddress.IPv4Address(word)
             except ValueError:
                 continue  # A name, which dhcpd asks DNS for
-            reserved[str(address)] = name
-            for mac in macs:
+            reserved[str(address)] = name, macs
+            for mac in macs if not ours or start < ours.start() else ():
                 own_hosts.setdefault(mac, []).append((name, address))
     return pools, ''
 
@@ -5685,8 +5687,8 @@ def validate_bindings_against_pools(bindings, pools):
             reason = 'is inside the dynamic range of'
         elif any(first <= address <= last for first, last in pool.get('ranges', ())):
             reason = 'is inside a dynamic range of'
-        elif str(address) in pool.get('reserved', {}):
-            reason = f'is reserved in dhcpd.conf for {pool["reserved"][str(address)]} in'
+        elif mac not in pool.get('reserved', {}).get(str(address), ('', [mac]))[1]:
+            reason = f'is reserved in dhcpd.conf for {pool["reserved"][str(address)][0]} in'
         if reason:
             conflicts.append(
                 f'{hostname or "(unnamed)"} ({address}) {reason} '

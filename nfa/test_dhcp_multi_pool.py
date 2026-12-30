@@ -1260,15 +1260,24 @@ class DhcpConfigSaveTests(ApiFixture):
 
     def test_a_switch_with_a_host_of_its_own_in_dhcpd_conf(self):
         """Inventory said "saved", and dhcpd went on offering the address of the other host."""
-        conf = self.render(self.primary(), self.relayed())
+        conf, site = self.render(self.primary(), self.relayed()), self.conf_dir / 'site.conf'
+        above, ours = conf[:conf.rindex('include "')], conf[conf.rindex('include "'):]
         for own, new in (('192.168.100.99', '192.168.100.11'), ('192.168.100.11', '192.168.100.11')):
-            reply = self.bindings_beside(conf + f'host old {{ hardware ethernet 0:11:22:33:44:1; fixed-address {own}; }}\n', ('leaf1', new))
-            self.assertFalse(reply['success'], reply)
-            self.assertIn(f'leaf1 ({new}): host old with {own}. Remove it from dhcpd.conf first.', reply['error'])
-            self.assertNotIn('Change the address', reply['error'])
+            host = f'host old {{ hardware ethernet 0:11:22:33:44:1; fixed-address {own}; }}\n'
+            site.write_text(host)
+            for file in (above + host + ours, above + f'include "{site}";\n' + ours):
+                reply = self.bindings_beside(file, ('leaf1', new))
+                self.assertFalse(reply['success'], reply)
+                self.assertIn(f'leaf1 ({new}): host old with {own}. Remove it from dhcpd.conf first.', reply['error'])
+                self.assertNotIn('Change the address', reply['error'])
+            # dhcpd goes by the first host of a card: behind the file of NFA it changes nothing
+            for file in (conf + host, conf + f'include "{site}";\n', conf + 'group { option ntp-servers 10.20.30.9; ' + host + '}\n'):
+                self.assertTrue(self.bindings_beside(file, ('leaf1', new), ('leaf2', '10.20.30.11'))['success'], file)
+                if own != new:
+                    self.assertIn('is reserved in dhcpd.conf for old in', self.bindings_beside(file, ('leaf1', new), ('leaf2', own))['error'])
         # An address in another network, and a host that only sets an option, leave this one alone.
         for own in ('fixed-address 10.20.30.99;', 'filename "x";', 'fixed-address con1.example.com;'):
-            self.assertTrue(self.bindings_beside(conf + 'host old { hardware ethernet 00:11:22:33:44:01; ' + own + ' }\n',
+            self.assertTrue(self.bindings_beside(above + 'host old { hardware ethernet 00:11:22:33:44:01; ' + own + ' }\n' + ours,
                                                  ('leaf1', '192.168.100.11'))['success'], own)
 
     def test_subnets_that_share_a_wire_are_all_read(self):

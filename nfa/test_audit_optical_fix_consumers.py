@@ -481,8 +481,8 @@ class BackupMarginRangeTests(unittest.TestCase):
                     self.validate(self.config(value))
                 self.assertEqual(
                     str(error.exception),
-                    "thresholds.network.optical_power_margin must be "
-                    "between 0 and 30")
+                    "notifications.yaml: thresholds.network."
+                    "optical_power_margin must be between 0 and 30")
 
     def test_a_margin_from_0_to_30_is_accepted(self):
         for value in ("0", "3", "2.5", "30"):

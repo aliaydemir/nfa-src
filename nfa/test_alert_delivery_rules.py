@@ -20,6 +20,7 @@ from unittest import mock
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import backup_import  # noqa: E402
 import check_alerts  # noqa: E402
 
 HOST = "leaf-01"
@@ -984,13 +985,37 @@ class HandWrittenSettingsTests(AlertSite):
                     exec(page, {"action": "get-notifications", "nfa_dir": str(self.root), "os": os, "re": re, "sys": sys, "json": json,
                                 "service_safe_read": lambda path: {"success": True, "exists": True, "content": text, "revision": "1"}})
                 self.assertEqual(json.loads(shown.getvalue())["notifications"]["mode"], mode or written)
+                with contextlib.nullcontext() if mode else self.assertRaisesRegex(backup_import.BackupImportError, "mode"):
+                    self.backup_takes(text)
 
     def test_an_address_without_http_is_an_address(self):
         for written, address in (("nfa.example.com", "http://nfa.example.com"), ("192.0.2.5:8090", "http://192.0.2.5:8090"),
                                  ("https://nfa.example.com/", "https://nfa.example.com/"), ('""', ""), ("", None)):
             with self.subTest(written):
-                (self.root / "notifications.yaml").write_text(CONFIG.replace("  slack:", f"  server_url: {written}\n  slack:"))
+                text = CONFIG.replace("  slack:", f"  server_url: {written}\n  slack:")
+                (self.root / "notifications.yaml").write_text(text)
                 self.assertEqual(self.alerts().config["notifications"]["server_url"], address)
+                self.assertTrue(self.backup_takes(text))
+
+    @staticmethod
+    def backup_takes(text):
+        text = text.replace("hooks.example.invalid", "hooks.slack.com")
+        return backup_import.validate_config_for_bundle("notifications.yaml", text.encode(), nfa_dir=str(SCRIPT_DIR))
+
+    def test_a_backup_takes_what_the_alerts_take(self):
+        """Setup made no backup at all: "Bundle failed: thresholds must be a mapping", and not of which file."""
+        for text in ("thresholds:\nalert_types:\n", "notifications:\n  enabled:\n  slack:\n", "thresholds:\n  hardware:\n  network:\n    bgp_down_minutes:\n",
+                     "alert_strategy:\nfrequency:\n  min_interval_minutes:\n", 'alert_strategy:\n  mode: ""\nfrequency:\n  min_interval_minutes: "30"\n',
+                     'thresholds:\n  hardware:\n    cpu_temp_critical: "85"\nnotifications:\n  server_url: HTTP://nfa.example.com\n'):
+            with self.subTest(text):
+                self.assertTrue(self.backup_takes(text))
+        for text, problem in (("thresholds: high\n", "notifications.yaml: thresholds must be a mapping"),
+                              ("notifications:\n  server_url: ftp://nfa.example.com\n", "notifications.yaml: .*http"),
+                              ("notifications:\n  server_url: nfa example\n", "notifications.yaml: .*http"),
+                              ('thresholds:\n  hardware:\n    cpu_temp_critical: "8 5"\n', "must be a number"),
+                              ('thresholds:\n  hardware:\n    cpu_temp_critical: "900"\n', "between")):
+            with self.subTest(text), self.assertRaisesRegex(backup_import.BackupImportError, problem):
+                self.backup_takes(text)
 
 
 if __name__ == "__main__":

@@ -2105,8 +2105,9 @@ def _validate_topology_config(value):
             _topology_layer(rule["layer"], prefix + ".layer")
 
 
+# In notifications.yaml a name with nothing behind it is not set: its default applies.
 def _optional_mapping(parent, key, path):
-    if key not in parent:
+    if parent.get(key) is None:
         return {}
     value = parent[key]
     if not isinstance(value, dict):
@@ -2115,12 +2116,12 @@ def _optional_mapping(parent, key, path):
 
 
 def _known_bool(parent, key, path):
-    if key in parent and not isinstance(parent[key], bool):
+    if parent.get(key) is not None and not isinstance(parent[key], bool):
         raise BackupImportError(path + " must be true or false")
 
 
 def _known_text(parent, key, path, *, maximum):
-    if key not in parent:
+    if parent.get(key) is None:
         return None
     value = parent[key]
     if not isinstance(value, str):
@@ -2134,9 +2135,11 @@ def _known_text(parent, key, path, *, maximum):
 
 
 def _known_number(parent, key, path, low, high, *, integer=False):
-    if key not in parent:
+    if parent.get(key) is None:
         return None
     value = parent[key]
+    if isinstance(value, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", value):
+        value = float(value)        # "85", as the alerts read it
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BackupImportError(path + " must be a number")
     if isinstance(value, float) and not math.isfinite(value):
@@ -2159,7 +2162,8 @@ def _validate_notifications(value):
     server_url = _known_text(
         notifications, "server_url", "notifications.server_url", maximum=2048
     )
-    if server_url and not re.fullmatch(r"https?://[^\s]+", server_url):
+    # The alerts put http:// before an address without one, and take a mode in any spelling.
+    if server_url and not re.fullmatch(r"(https?://|(?!.*://))[^\s]+", server_url, re.I):
         raise BackupImportError("notifications.server_url must be an http(s) URL")
 
     slack = _optional_mapping(notifications, "slack", "notifications.slack")
@@ -2183,7 +2187,7 @@ def _validate_notifications(value):
         _known_bool(alert_types, key, "alert_types." + key)
 
     mode = _known_text(strategy, "mode", "alert_strategy.mode", maximum=32)
-    if mode is not None and mode not in ("summary", "immediate", "change_only"):
+    if mode and re.sub(r"[-\s]+", "_", mode.lower()) not in ("summary", "immediate", "change_only"):
         raise BackupImportError("Unsupported alert_strategy.mode")
     _known_number(
         frequency,
@@ -2302,10 +2306,13 @@ def _validate_config(name, content, validation_dir, nfa_dir):
         _validate_project_topology_dot(
             text, staged, *_load_topology_support(nfa_dir, validation_dir)
         )
-    elif name == "topology_config.yaml":
-        _validate_topology_config(_load_yaml_mapping(text, name))
-    elif name == "notifications.yaml":
-        _validate_notifications(_load_yaml_mapping(text, name, allow_empty=True))
+    elif name in ("topology_config.yaml", "notifications.yaml"):
+        alerts = name == "notifications.yaml"
+        value = _load_yaml_mapping(text, name, allow_empty=alerts)
+        try:
+            (_validate_notifications if alerts else _validate_topology_config)(value)
+        except BackupImportError as exc:
+            raise BackupImportError(f"{name}: {exc}") from exc
     elif name == "tracking.yaml":
         validate_tracking_config(_load_yaml_mapping(text, name, allow_empty=True))
     elif name == "bmc.yaml":

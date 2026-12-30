@@ -4547,7 +4547,10 @@ EOF
         else
             echo "__NFA_SYS_WATCHDOG_ERROR__:UPTIME"
         fi
-        _watchdog_output=$(_nfa_run_bounded systemctl show frr switchd nvued clagd -p Id,NRestarts 2>/dev/null)
+        # clagd starts with every switch of 5.0 to 5.7 and ends again without an
+        # MLAG peer, and later releases start it without enabling it
+        echo "CLAGD_PEERS: $(cat /etc/network/interfaces /etc/network/interfaces.d/* 2>/dev/null | grep -c "^[[:space:]]*clagd-peer-ip[[:space:]]")"
+        _watchdog_output=$(_nfa_run_bounded systemctl show frr switchd nvued clagd lldpd -p Id,NRestarts,ActiveState,UnitFileState,ConditionResult,ExecMainStatus 2>/dev/null)
         _watchdog_status=$?
         if [ "$_watchdog_status" -eq 0 ] && [ -n "$_watchdog_output" ]; then
             echo "SERVICE_RESTARTS:"

@@ -398,6 +398,55 @@ def parse_upkeep(content, told=None):
     return result
 
 
+# What a switch runs. Without frr or switchd it does not forward for long
+SERVICES = {"frr": "CRITICAL", "switchd": "CRITICAL", "nvued": "WARNING", "lldpd": "WARNING", "clagd": "WARNING"}
+START_PATIENCE_SECONDS = 600
+
+
+def parse_services(content):
+    """The services that start with the switch and do not run now, in the shape of its other parts.
+
+    One that somebody switched off is not missed. clagd is needed on a switch with an MLAG peer,
+    whatever systemd says of it: without one it ends by itself, with status 5. None of these has a
+    condition, so "no" is a service that nobody has started since the boot: one that it needs failed.
+    """
+    result = {"services": [], "issues": [], "grade": None, "complete": False, "summary": "All services run"}
+    section = content.partition("===SYS_WATCHDOG_START===")[2].partition("===SYS_WATCHDOG_END===")[0]
+    peers = re.search(r"^CLAGD_PEERS: (\d+)$", section, re.M)
+    uptime = re.search(r"^UPTIME_SECONDS:(\d+)", section, re.M)
+    for block in re.split(r"\n\s*\n", section):
+        fields = dict(re.findall(r"^(\w+)=(.*?)\s*$", block, re.M))
+        name = fields.get("Id", "").replace(".service", "")
+        if name not in SERVICES or "ActiveState" not in fields:
+            continue
+        result["services"].append({"name": name})
+        wanted = fields.get("UnitFileState", "").startswith("enabled")
+        if name == "clagd":
+            wanted = bool(peers and int(peers[1])) and fields.get("ExecMainStatus") != "5"
+        started = fields.get("ConditionResult") == "yes"
+        if (wanted and fields["ActiveState"] in ("inactive", "failed")
+                and (started or uptime and int(uptime[1]) >= START_PATIENCE_SECONDS)):
+            result["issues"].append({
+                "kind": "service", "name": name, "severity": SERVICES[name],
+                "message": f"{name} {'is not running' if started else 'has not started since the boot'}"
+                           + (" (failed)" if fields["ActiveState"] == "failed" else "")})
+    result["complete"] = bool(result["services"])
+    if result["issues"]:
+        result["issues"].sort(key=lambda issue: list(SERVICES).index(issue["name"]))
+        result["grade"] = min((i["severity"] for i in result["issues"]), key=("CRITICAL", "WARNING").index)
+        result["summary"] = "; ".join(i["message"] for i in result["issues"])
+    elif result["complete"]:
+        result["grade"] = "EXCELLENT"
+    return result
+
+
+def read_services(path):
+    try:
+        return parse_services(Path(path).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return parse_services("")
+
+
 def read_upkeep(path, told=None):
     try:
         return parse_upkeep(Path(path).read_text(encoding="utf-8", errors="replace"), told)

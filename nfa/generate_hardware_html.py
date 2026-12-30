@@ -28,7 +28,7 @@ from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, DISK_LIMITS, finite_threshold as _finite_number, held_grade, last_grades,
     metric_thresholds,
-    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_upkeep,
+    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_services, read_upkeep,
 )
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
@@ -260,6 +260,8 @@ def threshold_reference_rows():
         f"<td>&ge; {warning}% and &lt; {critical}%</td><td>&ge; {critical}%</td></tr>"
         "<tr><td>Clock</td><td>Set by a time server</td><td>&mdash;</td>"
         "<td>Not synchronized, or no time service, for 30 minutes</td><td>&mdash;</td></tr>"
+        "<tr><td>Services</td><td>Those that start with the switch run</td><td>&mdash;</td>"
+        "<td>nvued, lldpd or clagd is not running</td><td>frr or switchd is not running</td></tr>"
     )
     rows.append(
         "<tr><td>PSU State / Redundancy</td>"
@@ -993,7 +995,7 @@ def _hardware_problems(device_name, power_status, fan_health, grades):
     upkeep = read_upkeep(path, _disk_grades(grades))
     for evidence, kinds in ((power_status, {"psu": "psus", "redundancy": "redundancy", "led": "leds"}),
                             (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"}),
-                            (upkeep, {"disk": "disks", "clock": "clocks"})):
+                            (upkeep, {"disk": "disks", "clock": "clocks"}), (read_services(path), {"service": "services"})):
         for issue in evidence["issues"]:
             found[f"{issue['kind']} {issue['name']}"] = (issue["severity"].lower(), issue["message"])
         unread.update(f"{kind} {row['name']}" for kind in kinds for row in evidence.get("unread", ()))
@@ -1208,6 +1210,9 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     upkeep = read_upkeep(f"monitor-results/hardware-data/{device_name}_hardware.txt", _disk_grades(told))
     if upkeep["grade"] in ("WARNING", "CRITICAL"):
         health_grades.append(upkeep["grade"])
+    services_grade = read_services(f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
+    if services_grade in ("WARNING", "CRITICAL"):
+        health_grades.append(services_grade)
     told.update({f"disk {disk['name']}": "EXCELLENT" for disk in upkeep["disks"]})
     told.update({f"disk {issue['name']}": issue["severity"] for issue in upkeep["issues"] if issue["kind"] == "disk"})
 
@@ -1560,6 +1565,8 @@ def generate_hardware_html(collection_unavailable=False):
         .status-dot {{ display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; vertical-align: middle; }}
         .status-dot.warning {{ background-color: #ff9800; }}
         .status-dot.critical {{ background-color: #f44336; }}
+        .stopped-service {{ margin-top: 4px; font-size: 12px; color: #ffb74d; }}
+        .stopped-service.critical {{ color: #ff6b6b; }}
         .coverage-banner {{ margin: 0 0 20px; padding: 10px 14px; background: #35270f; color: #ffb74d; border: 1px solid #6d511d; border-radius: 6px; font-size: 13px; }}
         .empty-row td {{ text-align: center; color: #888; padding: 30px; }}
         .empty-row.stale td {{ color: #ffb74d; }}
@@ -1872,6 +1879,9 @@ def generate_hardware_html(collection_unavailable=False):
         clock_problem = next((i["message"] for i in upkeep["issues"] if i["kind"] == "clock"), None)
         if clock_problem:
             watchdog_bits.append(clock_problem)
+        services = read_services(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
+        stopped_services = "".join(
+            f'<div class="stopped-service {issue["severity"].lower()}">{html.escape(issue["message"])}</div>' for issue in services["issues"])
         disk_used = max((disk["used"] for disk in upkeep["disks"]), default=None)
         disk_title = ", ".join(f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"])
         disk_grades = {told.get(f"disk {disk['name']}") for disk in upkeep["disks"]}
@@ -1939,12 +1949,13 @@ def generate_hardware_html(collection_unavailable=False):
             "clock": clock_problem or ("synchronized" if upkeep["clocks"] else None),
             "rebooted": watchdog_reboot,
             "service_restarts": watchdog_restarts,
+            "services": services["summary"] if services["complete"] else None,
         }
 
         html_content += f"""
                 <tr class="hw-row" data-device-key="{device_key}" data-status="{health_grade.lower()}" onclick="toggleHwDetails(this)">
                     <td>{device_label}{watchdog_suffix}</td>
-                    <td><span class="{health_badge_class}">{health_grade.upper()}</span></td>
+                    <td><span class="{health_badge_class}">{health_grade.upper()}</span>{stopped_services}</td>
                     <td>{cpu_temp_str}{cpu_cell_suffix}</td>
                     <td>{asic_temp_str}{asic_cell_suffix}</td>
                     <td>{memory_usage_str}{mem_cell_suffix}</td>
@@ -2079,6 +2090,7 @@ def generate_hardware_html(collection_unavailable=False):
             // System-watchdog annotations only render for affected devices.
             if (d.rebooted) { rows.push(['Rebooted', hwEsc(d.rebooted)]); }
             if (d.service_restarts) { rows.push(['Service restarts', hwEsc(d.service_restarts)]); }
+            if (d.services) { rows.push(['Services', hwEsc(d.services)]); }
             const sensorRows = rows.map(function(r) {
                 return '<div class="kv"><span>' + r[0] + '</span><span>' + r[1] + '</span></div>';
             }).join('');

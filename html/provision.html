@@ -1220,6 +1220,7 @@
             </div>
         </div>
         <div id="sshKeyStatus" style="margin-top: 8px; font-size: 12px; color: #888;"></div>
+        <div id="ztpKeyNote" role="status" style="margin-top: 4px; font-size: 12px; color: #ff9800;"></div>
         <!-- Import Key Area (hidden by default) -->
         <div id="importKeyArea" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid #3c3c3c;">
             <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">PASTE PRIVATE KEY</label>
@@ -5172,8 +5173,8 @@ async function uploadGeneratedConfigs(input) {
     if (yamlFiles.length === 0) { showToast('No YAML files selected', 'error'); return; }
 
     showToast(`Uploading ${yamlFiles.length} config(s)...`, 'info');
-    let ok = 0, fail = 0;
-    let firstError = '';
+    let ok = 0;
+    const failed = [];
 
     for (const file of yamlFiles) {
         try {
@@ -5185,18 +5186,18 @@ async function uploadGeneratedConfigs(input) {
             });
             const data = await resp.json();
             if (data.success) ok++;
-            else {
-                fail++;
-                if (!firstError) firstError = data.error || '';
-            }
+            else failed.push(`${file.name}: ${data.error || 'refused'}`);
         } catch (e) {
-            fail++;
+            failed.push(`${file.name}: ${e.message}`);
         }
     }
 
     input.value = '';
     loadGeneratedConfigs();
-    showToast(`Uploaded ${ok} config(s)${fail ? `, ${fail} failed. ${firstError}` : ''}`, fail ? 'error' : 'success');
+    if (failed.length) {
+        showConfirmModal('Upload', `${ok} config(s) uploaded, ${failed.length} not:` +
+            `<div style="max-height:180px;overflow:auto;">${failed.map(escHtml).join('<br>')}</div>`, null, undefined, 'Close');
+    } else showToast(`Uploaded ${ok} config(s)`, 'success');
 }
 
 async function syncGeneratedConfigs() {
@@ -5255,6 +5256,8 @@ function renderOSImages(images, activeTarget, activeImage) {
     }).join('');
 }
 
+const ZTP_SERVER_MISSING = 'Enter the image server, the address at which switches reach NFA. Then Apply to Script and Save.';
+
 async function useImageForZTP(name) {
     const version = imageVersionFromName(name);
     if (!version) { showToast('Cannot detect version from image name', 'error'); return; }
@@ -5272,6 +5275,11 @@ async function useImageForZTP(name) {
         return;
     }
     const regenerate = ztpPlaceholder(original) || ztpTemplateNeedsUpgrade(original);
+    // Every new switch would stop at such a script, behind "ZTP now uses ...".
+    if (!regenerate && ztpSetting(original, 'IMAGE_SERVER_HOSTNAME')?.value === '__IMAGE_SERVER_IP__') {
+        showToast(ZTP_SERVER_MISSING, 'error');
+        return;
+    }
     const migrationNotice = regenerate
         ? '<br><br><span style="color:#ff9800;">The empty or legacy script will be replaced by the v3 template using the current Quick Settings, including server, password and SSH key.</span>'
         : '<br><br>Only the saved script’s release and image will change' + (withOldInstallerCheck(original) !== original
@@ -5389,6 +5397,7 @@ function showSSHKeyState(data) {
             ? '<span style="color:#ff9800;">A collector key exists but could not be read.</span> Generating or importing a key replaces it.'
             : '<span style="color:#ff9800;">Could not check the collector key.</span> Generating or importing a key replaces any existing one.';
     }
+    noteZtpKey();
 }
 
 function generateSSHKey() {
@@ -5401,6 +5410,7 @@ function generateSSHKey() {
         if (data.success) {
             document.getElementById('ztpSSHKey').value = data.public_key || '';
             document.getElementById('sshKeyStatus').innerHTML = `<span style="color:#4caf50;">New key generated!</span> ${data.key_type || ''} (${data.key_file || ''})`;
+            noteZtpKey();
             showToast('SSH key generated. Apply to ZTP script with "Apply to Script".', 'success');
         } else {
             if (data.code === 'key_exists') sshKeyMayExist = true;
@@ -5512,6 +5522,12 @@ async function uploadImage(input) {
     const file = input.files[0];
     if (!file) return;
     input.value = '';
+    // The server says it only behind the last byte, and a browser names a second copy "image (1).bin".
+    if (!/^(?!\.|onie-installer)[A-Za-z0-9_.-]+\.(?:bin|img|iso)$/.test(file.name)) {
+        showToast(`Rename ${file.name} before the upload: only letters, digits, ".", "-" and "_", ending in .bin, .img or .iso, ` +
+            'and not beginning with a dot or "onie-installer".', 'error');
+        return;
+    }
     const listing = await apiCall('list-os-images');
     if (!listing.success) {
         showToast('Cannot check the current ZTP target. Reload before uploading.', 'error');
@@ -5627,12 +5643,24 @@ function ztpSetting(content, name) {
 function syncSavedZtpSettings(content, reset = false) {
     for (const [id, setting] of [['ztpTargetOS', 'CUMULUS_TARGET_RELEASE'], ['ztpImageServer', 'IMAGE_SERVER_HOSTNAME']]) {
         const field = document.getElementById(id);
-        const saved = ztpSetting(content, setting)?.value || '';
+        // __IMAGE_SERVER_IP__: nobody has set it yet.
+        const saved = (ztpSetting(content, setting)?.value || '').replace(/^__\w+__$/, '');
         // Keep a pending form edit separate from manually saved script changes.
         if (reset || field.value === field.dataset.saved) field.value = saved;
         field.dataset.saved = saved;
     }
+    noteZtpKey();
     syncUpgradeServerIPFromZTP();
+}
+
+// A new switch gets the key that stands in the saved script. After an import or a
+// new key that was the old one, and every switch ended as "No Key".
+function noteZtpKey() {
+    const bare = key => String(key || '').trim().split(/\s+/).slice(0, 2).join(' ');
+    const own = bare(document.getElementById('ztpSSHKey').value);
+    const script = ztpSetting(document.getElementById('ztpEditor').ztpSaved || '', 'KEY');
+    document.getElementById('ztpKeyNote').textContent = !own || !script || bare(script.value) === own ? '' :
+        `The saved ZTP script installs ${script.value ? 'another' : 'no'} key, so NFA could not log in to new switches. Apply to Script, then Save.`;
 }
 
 function parseQuickSettings(content) {
@@ -5709,21 +5737,21 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     const original = document.getElementById('ztpEditor').value;
     let content = withOldInstallerCheck(original);
     const checkAdded = content !== original;
-    const os = document.getElementById('ztpTargetOS').value.trim() || '5.14.0';
+    const os = document.getElementById('ztpTargetOS').value.trim();
     const pwTyped = document.getElementById('ztpPassword').value.trim();
     // Blank keeps the stored password line. A script that never had one gets
     // the built-in default; the server stores either as a hash on save.
     const keptPassword = pwTyped ? '' : ztpPasswordCommand(content);
     const pwRaw = pwTyped || 'Nvidia@123';
-    const ip = document.getElementById('ztpImageServer').value.trim() || '192.168.100.200';
+    const ip = document.getElementById('ztpImageServer').value.trim();
     const key = document.getElementById('ztpSSHKey').value.trim();
 
     if (!/^[0-9][A-Za-z0-9._-]{0,63}$/.test(os)) {
-        showToast('Invalid target OS version', 'error');
+        showToast(os ? 'Invalid target OS version' : 'Enter the target OS version', 'error');
         return false;
     }
     if (!isUsableImageServer(ip)) {
-        showToast('Invalid image server IP/hostname', 'error');
+        showToast(ip ? 'Invalid image server IP/hostname' : ZTP_SERVER_MISSING, 'error');
         return false;
     }
     if (!pwRaw || pwRaw.length > 128 || /[\r\n\0]/.test(pwRaw)) {

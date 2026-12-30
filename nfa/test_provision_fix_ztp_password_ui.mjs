@@ -113,6 +113,17 @@ test('image upload shows the ZTP effect before sending bytes and reports the new
     }
 });
 
+test('an image that the server refuses for its name is not uploaded first', async () => {
+    const reserved = /'\.', '(onie-installer)'/.exec(fs.readFileSync(new URL('../html/provision-api.sh', import.meta.url), 'utf8'))[1];
+    for (const name of ['image (1).bin', '.hidden.bin', reserved + '-x86_64.bin', 'notes.txt']) {
+        const h = harness(savedScript(HASHED_LINE));
+        h.context.apiCall = async () => assert.fail('nothing is asked');
+        await h.context.uploadImage({files: [{name, size: 1000}], value: name});
+        assert.equal(h.confirmations.length, 0);
+        assert.match(h.events.at(-1).message, /^Rename .* before the upload/);
+    }
+});
+
 test('saved first-match v3 lookup offers a migration without editing the script', () => {
     const current = savedScript(HASHED_LINE);
     const old = current.replace(/^function find_config_url\(\)\s*\{[\s\S]*?^\}/m,
@@ -275,9 +286,44 @@ test('image selection cannot silently replace a site script', async () => {
     const h = harness(original);
     await h.context.useImageForZTP('cumulus-linux-5.16.0-mlx-amd64.bin');
     assert.equal(h.requests.length, 0);
+    h.element('ztpTargetOS').value = '5.16.0';
+    h.element('ztpImageServer').value = '192.0.2.250';
     assert.equal(h.context.applyQuickSettings(), false);
     assert.match(h.confirmations[0].message, /will be replaced/);
     assert.equal(h.editor(), original);
+});
+
+test('a script whose server nobody has set is not called ready for the switches', async () => {
+    // "ZTP now uses ..." was the answer, and every new switch stopped at __IMAGE_SERVER_IP__.
+    const h = harness(shipped), image = 'cumulus-linux-5.16.0-mlx-amd64.bin';
+    assert.deepEqual([h.element('ztpTargetOS').value, h.element('ztpImageServer').value], ['', '']);
+    await h.context.useImageForZTP(image);
+    assert.match(h.events.at(-1).message, /Enter the image server/);
+    // An empty field is no address of an example either.
+    for (const [os, server, said] of [['', '192.0.2.250', /Enter the target OS version/], ['5.16.0', '', /Enter the image server/], ['5.16.0', 'a b', /Invalid image server/]]) {
+        h.element('ztpTargetOS').value = os;
+        h.element('ztpImageServer').value = server;
+        assert.equal(h.context.applyQuickSettings(), false);
+        assert.match(h.events.at(-1).message, said);
+    }
+    assert.deepEqual([h.editor(), h.requests.length, h.confirmations.length], [shipped, 0, 0]);
+    h.element('ztpImageServer').value = '192.0.2.250';
+    assert.equal(h.context.applyQuickSettings(), true);
+    assert.match(h.editor(), /IMAGE_SERVER_HOSTNAME=192\.0\.2\.250\n +CUMULUS_TARGET_RELEASE=5\.16\.0\n/);
+});
+
+test('a saved script that installs another key than that of NFA says so', () => {
+    const own = 'ssh-ed25519 AAAAnew nfa@server', state = key => ({ success: true, public_key: key, key_type: 'ed25519', key_file: 'id_ed25519' });
+    for (const [inScript, key, note] of [['ssh-ed25519 AAAAold x', own, /installs another key/], ['', own, /installs no key/],
+        ['ssh-ed25519 AAAAnew other comment', own, /^$/], ['ssh-ed25519 AAAAold x', '', /^$/]]) {
+        const h = harness(savedScript(HASHED_LINE).replace('KEY=""', () => `KEY="${inScript}"`));
+        h.context.showSSHKeyState(state(key));
+        assert.match(h.element('ztpKeyNote').textContent, note, inScript);
+        // Applied and saved, the note goes.
+        h.element('ztpEditor').ztpSaved = savedScript(HASHED_LINE).replace('KEY=""', () => `KEY="${key}"`);
+        h.context.syncSavedZtpSettings(h.element('ztpEditor').ztpSaved);
+        assert.equal(h.element('ztpKeyNote').textContent, '');
+    }
 });
 
 test('a script that never had a password still gets the built-in default', () => {

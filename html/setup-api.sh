@@ -3309,13 +3309,13 @@ if action == 'test-alert':
         print(json.dumps({'success': False, 'error': 'Send failed: ' + str(e)[:200]}))
     sys.exit(0)
 
-# ─── Action: Export config bundle (inventory/tracking/topology/notifications) ───
-if action == 'backup-export':
-    import base64, importlib.util, io, tarfile, time as _t
-    include_key = post_data.get('include_key', False)
-    if not isinstance(include_key, bool):
-        print(json.dumps({'success': False, 'error': 'include_key must be true or false'}))
-        sys.exit(0)
+def config_bundle(include_key, before_restore=False):
+    """The configuration as it is now, as a bundle: (bytes, members, whether a key is in it, secret members, what was left out).
+
+    ``before_restore``: the copy that a restore keeps of what it replaces. Also a file that
+    this release would refuse is in it as it stands, and a missing key is no error.
+    """
+    import io, tarfile
     wanted = [('devices.yaml', nfa_dir), ('tracking.yaml', nfa_dir),
               ('bmc.yaml', nfa_dir),
               ('topology.dot', nfa_dir),
@@ -3326,144 +3326,155 @@ if action == 'backup-export':
     left_out = []
     has_key = False
     sensitive_files = []
-    try:
-        ensure_backup_locks()
-        if include_key:
-            ensure_ssh_key_lock()
-        backup_tools = load_backup_import_helper('nfa_backup_tools')
-        # Native and Docker installs intentionally expose several config files
-        # through symlinks. Read their resolved bytes under a managed root and
-        # create regular tar members; path-based archive insertion would preserve
-        # the link itself and produce a bundle the fail-closed importer rejects.
-        config_files = backup_tools.collect_managed_config_files(
-            wanted, (nfa_dir, web_root)
-        )
-        with tarfile.open(fileobj=buf, mode='w:gz') as tar:
-            for fn, content in config_files:
-                # A new deployment's inventory has an empty device map. Restore
-                # rejects a bundle that carries one (this release and 4.2.x), so
-                # that file is left out and reported; the rest is still exported
-                # and a restore leaves the target's inventory as it is.
-                if fn == 'devices.yaml':
-                    try:
-                        inventory = backup_tools._load_yaml_mapping(content.decode('utf-8'), fn)
-                    except Exception:
-                        inventory = None
-                    if (isinstance(inventory, dict)
-                            and isinstance(inventory.get('devices'), dict)
-                            and not inventory['devices']):
-                        left_out.append('devices.yaml was left out of the bundle: it has no devices.')
-                        continue
-                # Never return a successful bundle that this same release will
-                # reject during restore. This catches hand-edited/legacy drift
-                # across every managed config, not only display aliases.
+    ensure_backup_locks()
+    if include_key:
+        ensure_ssh_key_lock()
+    backup_tools = load_backup_import_helper('nfa_backup_tools')
+    # Native and Docker installs intentionally expose several config files
+    # through symlinks. Read their resolved bytes under a managed root and
+    # create regular tar members; path-based archive insertion would preserve
+    # the link itself and produce a bundle the fail-closed importer rejects.
+    config_files = backup_tools.collect_managed_config_files(
+        wanted, (nfa_dir, web_root)
+    )
+    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+        for fn, content in config_files:
+            # A new deployment's inventory has an empty device map. Restore
+            # rejects a bundle that carries one (this release and 4.2.x), so
+            # that file is left out and reported; the rest is still exported
+            # and a restore leaves the target's inventory as it is.
+            if fn == 'devices.yaml':
+                try:
+                    inventory = backup_tools._load_yaml_mapping(content.decode('utf-8'), fn)
+                except Exception:
+                    inventory = None
+                if (isinstance(inventory, dict)
+                        and isinstance(inventory.get('devices'), dict)
+                        and not inventory['devices']):
+                    left_out.append('devices.yaml was left out of the bundle: it has no devices.')
+                    continue
+            # Never return a successful bundle that this same release will
+            # reject during restore. This catches hand-edited/legacy drift
+            # across every managed config, not only display aliases.
+            if not before_restore:
                 backup_tools.validate_config_for_bundle(
                     fn, content, nfa_dir=nfa_dir
                 )
-                if fn == 'display-aliases.json':
-                    try:
-                        aliases_value = json.loads(content.decode('utf-8'))
-                        aliases_value = backup_tools.validate_display_aliases(aliases_value)
-                        content = (json.dumps(
-                            aliases_value, indent=2, ensure_ascii=False
-                        ) + '\n').encode('utf-8')
-                    except Exception as exc:
-                        raise RuntimeError('display-aliases.json is invalid: ' + str(exc)) from exc
-                backup_tools.add_regular_tar_member(tar, fn, content, mode=0o600)
-                added.append(fn)
-                if fn == 'notifications.yaml':
-                    try:
-                        import yaml
-                        notification_cfg = yaml.safe_load(content.decode('utf-8')) or {}
-                        webhook = (((notification_cfg.get('notifications') or {}).get('slack') or {}).get('webhook') or '')
-                        if webhook:
-                            sensitive_files.append('notifications.yaml (Slack webhook)')
-                    except Exception:
-                        # The importer validates this file on restore.  If it is
-                        # malformed, conservatively mark it sensitive here.
-                        sensitive_files.append('notifications.yaml (unparsed)')
-            # The Inventory design in use of each kind, as the Inventory page
-            # stores it. A restore older than these entries skips them.
-            # They are an addition: a bundle without them is still a bundle.
-            try:
-                if web_root not in sys.path:
-                    sys.path.insert(0, web_root)
-                import inventory_bundle
-                designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR, warnings=left_out)
-            except BlockingIOError:
-                raise RuntimeError('Inventory activation is in progress. Retry the backup when it finishes.')
-            except Exception as exc:
-                designs = []
-                left_out.append('The Inventory designs were left out of the bundle: ' + str(exc)[:200])
-            for kind, design in designs:
-                backup_tools.add_regular_tar_member(
-                    tar, inventory_bundle.member_name(kind), design, mode=0o600
-                )
-                added.append(inventory_bundle.member_name(kind))
-            # Collector SSH key (private + public). Opt-in — makes the bundle SECRET, but lets a
-            # restore reach the switches immediately (true "move to another host" bundle).
-            if include_key:
-                for key_name in ('id_ed25519', 'id_rsa'):
-                    kp = os.path.expanduser('~%s/.ssh/%s' % (nfa_user, key_name))
-                    r = subprocess.run(['sudo', '-u', nfa_user, 'cat', kp], capture_output=True, timeout=5)
-                    if r.returncode == 0 and b'PRIVATE KEY' in r.stdout:
-                        derived = subprocess.run(
-                            ['sudo', '-u', nfa_user, 'ssh-keygen', '-y', '-f', kp],
-                            capture_output=True, timeout=10
-                        )
-                        if derived.returncode != 0 or not derived.stdout.strip():
-                            raise RuntimeError('Could not validate/derive public key for ' + key_name)
-                        backup_tools.add_regular_tar_member(
-                            tar, 'ssh/%s' % key_name, r.stdout, mode=0o600
-                        )
-                        added.append('ssh/%s' % key_name); has_key = True
-                        sensitive_files.append('ssh/%s (private key)' % key_name)
-                        # Derive instead of trusting a possibly missing/stale .pub.
-                        public_bytes = derived.stdout.strip() + b'\n'
-                        backup_tools.add_regular_tar_member(
-                            tar, 'ssh/%s.pub' % key_name, public_bytes, mode=0o644
-                        )
-                        added.append('ssh/%s.pub' % key_name)
-                        break
-                if not has_key:
-                    # The key was explicitly requested; a silent keyless bundle
-                    # only surfaces on the destination host when the collector
-                    # cannot reach any switch. Fail loudly with an actionable hint.
-                    raise RuntimeError(
-                        'No collector private key (id_ed25519 or id_rsa) was found to '
-                        'include; generate or import a key in the SSH Keys step first, or '
-                        'untick "Include the collector SSH key".')
-            # Portable preferences from /etc/nfa.conf: ONLY tunable knobs (schedules, parallelism,
-            # toggles, AI provider/model). Deliberately excludes host paths/identity (NFA_DIR,
-            # NFA_USER, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) and secrets (AI_API_KEY).
-            PREF_KEYS = NFA_PREF_KEYS
-            ensure_configuration_lock()
-            try:
-                conf_lines = open('/etc/nfa.conf').read().splitlines()
-            except Exception:
-                conf_lines = []
-            if conf_lines:
-                # The last line of a key counts, so a stored value wins.
-                in_force = dict(NFA_PREF_DEFAULTS)
-                in_force.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
-                conf_lines = ['%s=%s' % (key, shlex.quote(value)) for key, value in in_force.items()] + conf_lines
-            pref_lines = backup_tools.export_preferences(
-                conf_lines, PREF_KEYS, valid_cron_schedule, left_out
+            if fn == 'display-aliases.json' and not before_restore:
+                try:
+                    aliases_value = json.loads(content.decode('utf-8'))
+                    aliases_value = backup_tools.validate_display_aliases(aliases_value)
+                    content = (json.dumps(
+                        aliases_value, indent=2, ensure_ascii=False
+                    ) + '\n').encode('utf-8')
+                except Exception as exc:
+                    raise RuntimeError('display-aliases.json is invalid: ' + str(exc)) from exc
+            backup_tools.add_regular_tar_member(tar, fn, content, mode=0o600)
+            added.append(fn)
+            if fn == 'notifications.yaml':
+                try:
+                    import yaml
+                    notification_cfg = yaml.safe_load(content.decode('utf-8')) or {}
+                    webhook = (((notification_cfg.get('notifications') or {}).get('slack') or {}).get('webhook') or '')
+                    if webhook:
+                        sensitive_files.append('notifications.yaml (Slack webhook)')
+                except Exception:
+                    # The importer validates this file on restore.  If it is
+                    # malformed, conservatively mark it sensitive here.
+                    sensitive_files.append('notifications.yaml (unparsed)')
+        # The Inventory design in use of each kind, as the Inventory page
+        # stores it. A restore older than these entries skips them.
+        # They are an addition: a bundle without them is still a bundle.
+        try:
+            if web_root not in sys.path:
+                sys.path.insert(0, web_root)
+            import inventory_bundle
+            designs = inventory_bundle.collect_active(INVENTORY_STATE_DIR, warnings=left_out)
+        except BlockingIOError:
+            raise RuntimeError('Inventory activation is in progress. Retry the backup when it finishes.')
+        except Exception as exc:
+            designs = []
+            left_out.append('The Inventory designs were left out of the bundle: ' + str(exc)[:200])
+        for kind, design in designs:
+            backup_tools.add_regular_tar_member(
+                tar, inventory_bundle.member_name(kind), design, mode=0o600
             )
-            if pref_lines:
-                pdata = ('# NFA portable preferences — schedules / parallelism / toggles.\n'
-                         '# No host paths, no secrets. Re-applied by key on restore.\n'
-                         + '\n'.join(pref_lines) + '\n').encode()
-                backup_tools.add_regular_tar_member(
-                    tar, 'prefs/nfa.conf', pdata, mode=0o600
-                )
-                added.append('prefs/nfa.conf')
-        # Count the complete gzip stream, including Inventory designs and the trailer.
-        if buf.tell() > backup_tools.MAX_BUNDLE_BYTES:
-            limit_mib = backup_tools.MAX_BUNDLE_BYTES / (1024 * 1024)
-            raise RuntimeError(
-                f'The compressed backup exceeds the {limit_mib:g} MiB restore limit. '
-                'Reduce the size of the included files and try again.')
+            added.append(inventory_bundle.member_name(kind))
+        # Collector SSH key (private + public). Opt-in — makes the bundle SECRET, but lets a
+        # restore reach the switches immediately (true "move to another host" bundle).
+        if include_key:
+            for key_name in ('id_ed25519', 'id_rsa'):
+                kp = os.path.expanduser('~%s/.ssh/%s' % (nfa_user, key_name))
+                r = subprocess.run(['sudo', '-u', nfa_user, 'cat', kp], capture_output=True, timeout=5)
+                if r.returncode == 0 and b'PRIVATE KEY' in r.stdout:
+                    derived = subprocess.run(
+                        ['sudo', '-u', nfa_user, 'ssh-keygen', '-y', '-f', kp],
+                        capture_output=True, timeout=10
+                    )
+                    if derived.returncode != 0 or not derived.stdout.strip():
+                        raise RuntimeError('Could not validate/derive public key for ' + key_name)
+                    backup_tools.add_regular_tar_member(
+                        tar, 'ssh/%s' % key_name, r.stdout, mode=0o600
+                    )
+                    added.append('ssh/%s' % key_name); has_key = True
+                    sensitive_files.append('ssh/%s (private key)' % key_name)
+                    # Derive instead of trusting a possibly missing/stale .pub.
+                    public_bytes = derived.stdout.strip() + b'\n'
+                    backup_tools.add_regular_tar_member(
+                        tar, 'ssh/%s.pub' % key_name, public_bytes, mode=0o644
+                    )
+                    added.append('ssh/%s.pub' % key_name)
+                    break
+            if not has_key and not before_restore:
+                # The key was explicitly requested; a silent keyless bundle
+                # only surfaces on the destination host when the collector
+                # cannot reach any switch. Fail loudly with an actionable hint.
+                raise RuntimeError(
+                    'No collector private key (id_ed25519 or id_rsa) was found to '
+                    'include; generate or import a key in the SSH Keys step first, or '
+                    'untick "Include the collector SSH key".')
+        # Portable preferences from /etc/nfa.conf: ONLY tunable knobs (schedules, parallelism,
+        # toggles, AI provider/model). Deliberately excludes host paths/identity (NFA_DIR,
+        # NFA_USER, WEB_ROOT, *_DIR, DHCP_*, DISCOVERY_RANGE) and secrets (AI_API_KEY).
+        PREF_KEYS = NFA_PREF_KEYS
+        ensure_configuration_lock()
+        try:
+            conf_lines = open('/etc/nfa.conf').read().splitlines()
+        except Exception:
+            conf_lines = []
+        if conf_lines:
+            # The last line of a key counts, so a stored value wins.
+            in_force = dict(NFA_PREF_DEFAULTS)
+            in_force.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
+            conf_lines = ['%s=%s' % (key, shlex.quote(value)) for key, value in in_force.items()] + conf_lines
+        pref_lines = backup_tools.export_preferences(
+            conf_lines, PREF_KEYS, valid_cron_schedule, left_out
+        )
+        if pref_lines:
+            pdata = ('# NFA portable preferences — schedules / parallelism / toggles.\n'
+                     '# No host paths, no secrets. Re-applied by key on restore.\n'
+                     + '\n'.join(pref_lines) + '\n').encode()
+            backup_tools.add_regular_tar_member(
+                tar, 'prefs/nfa.conf', pdata, mode=0o600
+            )
+            added.append('prefs/nfa.conf')
+    # Count the complete gzip stream, including Inventory designs and the trailer.
+    if buf.tell() > backup_tools.MAX_BUNDLE_BYTES:
+        limit_mib = backup_tools.MAX_BUNDLE_BYTES / (1024 * 1024)
+        raise RuntimeError(
+            f'The compressed backup exceeds the {limit_mib:g} MiB restore limit. '
+            'Reduce the size of the included files and try again.')
+    return buf.getvalue(), added, has_key, sensitive_files, left_out
+
+# ─── Action: Export config bundle (inventory/tracking/topology/notifications) ───
+if action == 'backup-export':
+    import base64, time as _t
+    include_key = post_data.get('include_key', False)
+    if not isinstance(include_key, bool):
+        print(json.dumps({'success': False, 'error': 'include_key must be true or false'}))
+        sys.exit(0)
+    try:
+        bundle, added, has_key, sensitive_files, left_out = config_bundle(include_key)
     except Exception as e:
         print(json.dumps({'success': False, 'error': 'Bundle failed: ' + str(e)}))
         sys.exit(0)
@@ -3475,19 +3486,53 @@ if action == 'backup-export':
     print(json.dumps({'success': True, 'filename': name, 'files': added, 'has_key': has_key,
                       'sensitive': bool(sensitive_files), 'sensitive_files': sensitive_files,
                       'warnings': left_out,
-                      'data': base64.b64encode(buf.getvalue()).decode()}))
+                      'data': base64.b64encode(bundle).decode()}))
+    sys.exit(0)
+
+# ─── Action: What a restore of this bundle would replace, for the question before it ───
+if action == 'backup-inspect':
+    try:
+        importer = load_backup_import_helper('nfa_backup_inspect')
+        found = importer.inspect_bundle(
+            post_data.get('data', ''), nfa_dir=nfa_dir, web_root=web_root,
+            pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
+    except Exception as exc:
+        # Designs of the Inventory alone replace nothing: they become versions
+        if type(exc).__name__ != 'EmptyBundleError':
+            print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
+            sys.exit(0)
+        found = {'files': [], 'devices': 0, 'settings': 0, 'key': False}
+    try:
+        import yaml
+        with open(os.path.join(nfa_dir, 'devices.yaml'), encoding='utf-8') as current:
+            found['devices_now'] = len((yaml.safe_load(current) or {}).get('devices') or ())
+    except Exception:
+        found['devices_now'] = None
+    print(json.dumps({'success': True, **found}))
     sys.exit(0)
 
 # ─── Action: Restore config bundle (upload) — only known config files, no path traversal ───
 if action == 'backup-import':
-    import importlib.util
+    import base64, importlib.util, time as _t
     b64 = post_data.get('data', '')
     if not b64:
         print(json.dumps({'success': False, 'error': 'No file data'}))
         sys.exit(0)
     designs_only_error = ''
+    kept = None
     try:
         importer = load_backup_import_helper('nfa_backup_import')
+        # What is here now, before it is replaced. A server whose files cannot
+        # be copied is one that needs the restore: it is told and goes on.
+        importer.inspect_bundle(b64, nfa_dir=nfa_dir, web_root=web_root,
+                                pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
+        try:
+            copy = config_bundle(True, before_restore=True)[0]
+            name = 'nfa-before-restore-%s.tar.gz' % _t.strftime('%Y%m%d-%H%M%S')
+            importer.keep_before_restore(nfa_user, name, copy)
+            kept = {'name': name}
+        except Exception as exc:
+            kept = {'error': str(exc)[:200]}
         before = settings_in_force()
         result = importer.restore_bundle(
             b64, nfa_user=nfa_user, nfa_dir=nfa_dir, web_root=web_root,
@@ -3529,6 +3574,8 @@ if action == 'backup-import':
                                   + (' (' + str(exc)[:200] + ')' if result.get('inventory') else '')}))
                 sys.exit(0)
             result['inventory'] = ['Inventory designs not restored: ' + str(exc)[:200]]
+        if kept:
+            result['kept'] = kept
     print(json.dumps(result))
     sys.exit(0)
 

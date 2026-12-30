@@ -25,14 +25,15 @@ function fragment(start, end) {
 
 // The page with the given reply per API action; records every status line.
 function setupPage(replies) {
-    const status = [], done = [], elements = {};
+    const status = [], done = [], elements = {}, requests = [];
     const element = id => elements[id] ||= { textContent: '', disabled: false, checked: false,
         scrollHeight: 0, scrollTop: 0, clientHeight: 0, click() {}, remove() {} };
     const context = vm.createContext({
         setTimeout: () => 0, clearTimeout() {}, atob, Uint8Array, Blob,
         URL: { createObjectURL: () => 'blob:bundle', revokeObjectURL() {} },
         fetch: async (url, options) => {
-            const reply = replies[JSON.parse(options.body).action];
+            requests.push(JSON.parse(options.body));
+            const reply = replies[requests.at(-1).action];
             assert.ok(reply, 'unexpected request: ' + options.body);
             return { json: async () => reply };
         },
@@ -44,7 +45,7 @@ function setupPage(replies) {
     vm.runInContext('let runActive = false, runPollTimer = null, runJobId = null, runPollEpoch = 0;', context);
     vm.runInContext(fragment('/* ---- Step 8: Run NFA', '/* ---- Step 11: Update NFA'), context);
     vm.runInContext(fragment('async function backupExport(){', 'async function backupImport(){'), context);
-    return { context, status, done, element };
+    return { context, status, done, element, requests };
 }
 
 // What bin/nfa prints for an inventory without devices, in the image's tree.
@@ -144,10 +145,11 @@ test('Backup export without warnings shows the line it always did', async () => 
 
 test('a restore cannot be started a second time while it runs', async () => {
     // The second one found nothing to change, and its answer took the place of "Cable Check is on now".
-    const { context, status, element } = setupPage({ 'backup-import': { success: true, restored: ['devices.yaml'], changed: ['CABLE_CHECK'], cable_check: true } });
-    Object.assign(context, { hasUnsavedSetupChanges: () => false, invalidateSetupCachesAfterRestore() {},
+    const { context, status, element } = setupPage({ 'backup-import': { success: true, restored: ['devices.yaml'], changed: ['CABLE_CHECK'], cable_check: true },
+        'backup-inspect': { success: true, files: ['devices.yaml'], devices: 3 } });
+    Object.assign(context, { hasUnsavedSetupChanges: () => false, invalidateSetupCachesAfterRestore() {}, window: { confirm: () => true },
         FileReader: class { readAsDataURL(file) { this.result = 'data:;base64,eA=='; setImmediate(() => file.broken ? this.onerror(new Error('gone')) : this.onload()); } } });
-    vm.runInContext(fragment('// What a restore did beside the files', 'function invalidateSetupCachesAfterRestore(){'), context);
+    vm.runInContext(fragment('// What a restore of this backup replaces', 'function invalidateSetupCachesAfterRestore(){'), context);
     const file = element('bk-file'), button = element('bk-import-btn');
     for (const [chosen, said] of [[{}, /Cable Check is on now/], [{ broken: true }, /Could not read file/]]) {
         file.files = [chosen];
@@ -157,6 +159,33 @@ test('a restore cannot be started a second time while it runs', async () => {
         assert.equal(button.disabled, false);
         assert.match(status.at(-1).message, said);
     }
+});
+
+test('nothing is replaced before the answer to the question what will be', async () => {
+    const found = { success: true, files: ['devices.yaml', 'notifications.yaml', 'topology.dot'], devices: 1, devices_now: 55, key: true, settings: 12 };
+    const asked = [], replies = { 'backup-inspect': found, 'backup-import': { success: true, restored: ['devices.yaml'], kept: { name: 'nfa-before-restore-20261230-180000.tar.gz' } } };
+    const { context, status, element, requests } = setupPage(replies);
+    let answer = false;
+    Object.assign(context, { hasUnsavedSetupChanges: () => true, invalidateSetupCachesAfterRestore() {}, window: { confirm: text => { asked.push(text); return answer; } },
+        FileReader: class { readAsDataURL() { this.result = 'data:;base64,eA=='; setImmediate(() => this.onload()); } } });
+    vm.runInContext(fragment('// What a restore of this backup replaces', 'function invalidateSetupCachesAfterRestore(){'), context);
+    element('bk-file').files = [{}];
+    await context.backupImport();
+    assert.equal(asked[0], 'The restore replaces at once:\n\n• devices.yaml: 1 device in the backup, 55 on this server\n• notifications.yaml\n• topology.dot\n'
+        + '• the SSH key with which NFA signs in to the switches\n• 12 settings of step 8\n\n'
+        + 'What is here now is kept on the server. Unsaved changes in the editors of Setup are lost. Continue?');
+    assert.equal(status.at(-1).message, 'Nothing was changed.');
+    assert.deepEqual(requests.map(request => request.action), ['backup-inspect']);
+    answer = true;
+    await context.backupImport();
+    assert.match(status.at(-1).message, /What was here before is kept as ~\/nfa-before-restore-20261230-180000\.tar\.gz in the home of the NFA account\.$/);
+    // A backup that cannot be read is refused before the question
+    replies['backup-inspect'] = { success: false, error: 'Backup restore failed: not a gzip file' };
+    element('bk-file').files = [{}];
+    await context.backupImport();
+    assert.deepEqual([asked.length, status.at(-1).message], [2, 'Backup restore failed: not a gzip file']);
+    assert.match(context.restoreQuestion({ files: [], settings: 0 }, false), /designs of the Inventory only\. They are added as new versions\. Continue\?$/);
+    assert.match(context.restoreNotes({ kept: { error: 'disk full' } }), /There is no copy of what was here before: disk full\.$/);
 });
 
 test('a restore says what it changed beside the files, Cable Check first', () => {

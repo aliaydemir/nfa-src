@@ -288,7 +288,7 @@ class DockerGuideMatchesTheImageTests(unittest.TestCase):
         # one, or restoring a bundle that carries one, is refused.
         api = read('html/setup-api.sh')
         left_out = 'devices.yaml was left out of the bundle: it has no devices.'
-        self.assertIn(f"left_out.append('{left_out}')\n                        continue\n", api)
+        self.assertIn(f"left_out.append('{left_out}')\n                    continue\n", api)
         self.assertIn("'warnings': left_out,", api)
         self.assertIn(f'leaves `devices.yaml` out of the bundle while it has no devices (its '
                       f'reply lists `{left_out}` under `warnings`)', prose)

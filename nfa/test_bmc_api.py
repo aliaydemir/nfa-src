@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -309,19 +310,26 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
         self.stack.enter_context(mock.patch("builtins.open", side_effect=fixture_open))
         source = (REPO / "html/setup-api.sh").read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
         self.handlers = {}
-        for node in ast.parse(source).body:
+        body = ast.parse(source).body
+        shared = [node for node in body if isinstance(node, ast.FunctionDef) and node.name == "config_bundle"]
+        for node in body:
             if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
                 if isinstance(node.test.left, ast.Name) and node.test.left.id == "action":
                     action = ast.literal_eval(node.test.comparators[0])
-                    if action in ("backup-export", "backup-import"):
-                        self.handlers[action] = compile(ast.Module(body=[node], type_ignores=[]), "setup-backup-handler", "exec")
+                    if action in ("backup-export", "backup-inspect", "backup-import"):
+                        self.handlers[action] = compile(ast.Module(body=[*shared, node], type_ignores=[]), "setup-backup-handler", "exec")
 
     def call_setup(self, action, body):
         with ExitStack() as locks:
+            held = []
+
             def acquire_lock():
-                locks.enter_context(backup_import.bmc_configuration_lock(str(self.application)))
+                if not held:
+                    held.append(locks.enter_context(backup_import.bmc_configuration_lock(str(self.application))) or True)
 
             namespace = {
+                "os": os, "re": re, "ensure_ssh_key_lock": lambda: None,
+                "subprocess": SimpleNamespace(run=lambda *_arguments, **_options: SimpleNamespace(returncode=1, stdout=b"")),
                 "action": action, "post_data": body, "json": json, "sys": sys,
                 "nfa_dir": str(self.application), "web_root": str(self.web),
                 "nfa_user": self.account.pw_name, "NFA_PREF_KEYS": set(),

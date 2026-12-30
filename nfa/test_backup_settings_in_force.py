@@ -35,6 +35,8 @@ def part(begin, end):
 
 
 SETTINGS = part("NFA_PREF_KEYS = (", "\naction = post_data")
+BUNDLE = part("def config_bundle(", "\n# ─── Action")
+EXPORT = BUNDLE + "\n" + part("if action == 'backup-export':", "\n# ─── Action")
 SCHEDULES = part("def cron_command(parts):", "\nif action == 'get-schedules':")
 GETTERS = {
     "get-hostname": "\n# ─── Action: set dashboard", "get-parallel": "\n# ─── Action: set collection", "get-collection-options": "\nif action == 'set-",
@@ -77,7 +79,7 @@ class SettingsInForceTests(unittest.TestCase):
         return answers
 
     def test_the_bundle_names_what_the_page_shows(self):
-        exported = self.run_action("backup-export", part("if action == 'backup-export':", "\n# ─── Action"))
+        exported = self.run_action("backup-export", EXPORT)
         self.assertTrue(exported["success"], exported)
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode(exported["data"]))) as archive:
             settings = archive.extractfile("prefs/nfa.conf").read().decode()
@@ -121,7 +123,8 @@ class SettingsInForceTests(unittest.TestCase):
                 return {"success": True, "prefs": ["CABLE_CHECK"]}
 
             answer = self.run_action("backup-import", part("CABLE_CHECK_OFF_VALUES", "\n\nif action") + "\n" + part("if action == 'backup-import':", "\n# ─── Action"),
-                                     post_data={"data": "eA=="}, load_backup_import_helper=lambda name: types.SimpleNamespace(restore_bundle=apply),
+                                     post_data={"data": "eA=="}, load_backup_import_helper=lambda name: types.SimpleNamespace(
+                                         restore_bundle=apply, inspect_bundle=lambda *_arguments, **_options: {}),
                                      ensure_restore_locks=None)
             return answer["changed"], answer.get("cable_check")
 
@@ -146,7 +149,7 @@ class SettingsInForceTests(unittest.TestCase):
 
     def test_without_a_file_there_is_nothing_to_name(self):
         self.files["/etc/nfa.conf"] = ""
-        self.assertNotIn("prefs/nfa.conf", self.run_action("backup-export", part("if action == 'backup-export':", "\n# ─── Action"))["files"])
+        self.assertNotIn("prefs/nfa.conf", self.run_action("backup-export", EXPORT)["files"])
 
 
 if __name__ == "__main__":

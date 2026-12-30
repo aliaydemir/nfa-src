@@ -480,7 +480,7 @@ class OtherGuideSentencesTests(unittest.TestCase):
         left_out = 'devices.yaml was left out of the bundle: it has no devices.'
         self.assertIn(f"left_out.append('{left_out}')", api)
         self.assertIn("and isinstance(inventory.get('devices'), dict)\n"
-                      "                            and not inventory['devices']):", api)
+                      "                        and not inventory['devices']):", api)
         self.assertIn("'warnings': left_out,", api)
         self.assertIn('**Empty inventory:** `devices.yaml` is left out of the bundle while its '
                       '`devices:` mapping is empty (a new Docker deployment). The reply of the '

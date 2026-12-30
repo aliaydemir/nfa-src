@@ -2367,6 +2367,11 @@ complete runtime or bare-metal backup.
 - **SSH key** (optional checkbox, on by default): includes the collector key pair so the restored install can reach devices immediately. A restore with a key replaces the key pair in `~/.ssh` of the NFA account; another pair there, of either type, is set aside as `id_ed25519.before-restore` or `id_rsa.before-restore`, so that SSH uses the restored one. Bundles can already contain notification webhooks; always store them securely, especially when the private key is included.
 - **Settings nobody saved** are in the bundle with the value that Setup shows for them, so a restore also takes back a change that was made after the backup.
 - **Not included:** monitoring/config history, the Inventory of **Provision** (MAC addresses, serial numbers, DHCP on or off), DHCP leases and full DHCP configuration, the ZTP script and serial mapping, uploaded OS images, generated provisioning files, NFA users/sessions, private Ask-AI analysis/learnings, or active job state.
+- **Before it restores**, the page says what the backup would replace and asks: the
+  files, the number of devices in the backup and on this server, an SSH key, the number
+  of settings. The configuration as it was stays in the home directory of the NFA account
+  as `nfa-before-restore-DATE.tar.gz`, with the SSH key and readable for that account
+  only. The last three stay. Restoring such a file brings back what was there.
 - **Import** restores every file to the right location, merges the portable prefs into `/etc/nfa.conf`, and applies any schedule changes to cron. The page names the settings that have another value now, first of all Cable Check, which opens pages without a password.
 - **AI keys on restore:** a bundle carries the Ask-AI provider and endpoint but never a key. When the restored provider or endpoint is not the one this server's key was saved for, the key is cleared instead of being sent to the restored endpoint, and the page says so; enter the key for that endpoint in the AI settings.
 - LLDPq Setup bundles can be imported on an NFA host. Restore reads `prefs/lldpq.conf` and maps the LLDPq dashboard name and monitor schedule to their NFA settings.

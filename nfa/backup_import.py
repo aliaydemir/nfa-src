@@ -2840,6 +2840,56 @@ def _drop_copies(paths, user):
             print(f"backup-import copy left behind: {path}: {exc}", file=sys.stderr)
 
 
+KEY_NAMES = frozenset(("id_ed25519", "id_ed25519.pub", "id_rsa", "id_rsa.pub"))
+
+
+def _config_places(nfa_dir, web_root):
+    """{configuration file of a bundle: the directory it is restored to}"""
+    return {
+        "devices.yaml": nfa_dir,
+        "tracking.yaml": nfa_dir,
+        "bmc.yaml": nfa_dir,
+        "topology.dot": web_root,
+        "topology_config.yaml": web_root,
+        "notifications.yaml": nfa_dir,
+        "display-aliases.json": web_root,
+    }
+
+
+def _decoded_bundle(encoded_data):
+    try:
+        raw = base64.b64decode(encoded_data, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise BackupImportError("Invalid file (not base64)") from exc
+    if len(raw) > MAX_BUNDLE_BYTES:
+        raise BackupImportError("Backup bundle is too large")
+    return raw
+
+
+def inspect_bundle(encoded_data, *, nfa_dir, web_root, pref_keys, validate_cron):
+    """What a restore of the bundle would replace: its files, the number of its devices, a key, its settings."""
+    entries, settings = _parse_bundle(
+        _decoded_bundle(encoded_data), _config_places(nfa_dir, web_root), KEY_NAMES,
+        set(pref_keys), validate_cron, nfa_dir)
+    files = {entry["name"]: entry["content"] for entry in entries if entry["kind"] == "config"}
+    devices = _load_yaml_mapping(files["devices.yaml"].decode("utf-8"), "devices.yaml") if "devices.yaml" in files else {}
+    return {"files": sorted(files), "devices": len(devices.get("devices") or ()), "settings": len(settings),
+            "key": any(entry["kind"] == "key-private" for entry in entries)}
+
+
+def keep_before_restore(user, name, content, keep=3):
+    """Put the bundle ``name`` into the home of the collector; only the newest ``keep`` of them stay."""
+    path = os.path.join(os.path.expanduser(f"~{user}"), name)
+    _secure_write(user, path, content)
+    _collector_shell(
+        user,
+        'cd -- "$1" && ls -1 nfa-before-restore-????????-??????.tar.gz 2>/dev/null'
+        ' | sort | head -n "-$2" | while IFS= read -r old; do rm -f -- "$old"; done',
+        os.path.dirname(path), str(keep),
+    )
+    return path
+
+
 def restore_bundle(
     encoded_data,
     *,
@@ -2851,16 +2901,8 @@ def restore_bundle(
     acquire_lock: Callable[[], None],
 ):
     """Validate and restore a Setup bundle as one all-or-rollback transaction."""
-    allowed = {
-        "devices.yaml": nfa_dir,
-        "tracking.yaml": nfa_dir,
-        "bmc.yaml": nfa_dir,
-        "topology.dot": web_root,
-        "topology_config.yaml": web_root,
-        "notifications.yaml": nfa_dir,
-        "display-aliases.json": web_root,
-    }
-    key_names = {"id_ed25519", "id_ed25519.pub", "id_rsa", "id_rsa.pub"}
+    allowed = _config_places(nfa_dir, web_root)
+    key_names = KEY_NAMES
     ssh_dir = os.path.expanduser(f"~{nfa_user}/.ssh")
 
     # Recovery always precedes parsing or staging a new request. The same lock
@@ -2871,13 +2913,7 @@ def restore_bundle(
         allowed=allowed, key_names=key_names, ssh_dir=ssh_dir,
     )
 
-    try:
-        raw = base64.b64decode(encoded_data, validate=True)
-    except (ValueError, binascii.Error) as exc:
-        raise BackupImportError("Invalid file (not base64)") from exc
-    if len(raw) > MAX_BUNDLE_BYTES:
-        raise BackupImportError("Backup bundle is too large")
-
+    raw = _decoded_bundle(encoded_data)
     try:
         entries, pref_values = _parse_bundle(
             raw,
@@ -3149,16 +3185,8 @@ def restore_bundle(
 
 def recover_retained_import(*, nfa_dir, user, web_root):
     """Recover a retained transaction without reading the potentially partial config."""
-    allowed = {
-        "devices.yaml": nfa_dir,
-        "tracking.yaml": nfa_dir,
-        "bmc.yaml": nfa_dir,
-        "topology.dot": web_root,
-        "topology_config.yaml": web_root,
-        "notifications.yaml": nfa_dir,
-        "display-aliases.json": web_root,
-    }
-    key_names = {"id_ed25519", "id_ed25519.pub", "id_rsa", "id_rsa.pub"}
+    allowed = _config_places(nfa_dir, web_root)
+    key_names = KEY_NAMES
     ssh_dir = os.path.expanduser(f"~{user}/.ssh")
     return _recover_retained_authority(
         nfa_dir=nfa_dir, web_root=web_root, user=user,

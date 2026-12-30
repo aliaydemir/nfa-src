@@ -85,6 +85,23 @@ test('segments of which one switch was not read leave the card its numbers', () 
     assert.equal(read({}), null);
 });
 
+test('routes that are back are no open issue, and the card stays yellow for the day', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const summary = { collection_status: 'current', devices_expected: 10, devices_reporting: 10, devices_stale: 0, devices_missing: 0,
+        total_routes: 90, vrf_count: 3, route_drops_24h: 3, vrfs_disappeared_24h: 1 };
+    const issue = more => {
+        const routesData = reader.summaryDataFromDomainJson('routes', { ...summary, ...more });
+        const found = context.openIssues(reports([], { routesData })).find(row => row.source === 'Route Anomalies');
+        return [found.count, [...found.names], found.critical, routesData.anomalies24h];
+    };
+    const lost = [1, 2].map(number => ({ device: `leaf-${number}`, vrf: 'red', kind: 'bgp-lost' }));
+    assert.deepEqual(issue({ route_drops_open: 2, vrfs_disappeared_open: 0, open_losses: lost }), [2, ['leaf-1 red', 'leaf-2 red'], true, 4]);
+    assert.deepEqual(issue({ route_drops_open: 0, vrfs_disappeared_open: 0, open_losses: [] }), [0, [], true, 4]);
+    assert.equal(issue({})[0], 4);              // written by an earlier version, before the first scan of this one
+    assert.match(page, /'routes-anomalies', routesData, routesData\.openLosses, routesData\.anomalies24h/);
+});
+
 test('every line leads to its page', () => {
     const { context, tooltip } = shell();
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));

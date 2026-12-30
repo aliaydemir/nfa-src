@@ -1675,7 +1675,9 @@ it adds up, and every line leads to its page:
 - PFC/ECN: ports without a usable sample yet, and discarding ports
 - Logs: critical, error and warning
 - Duplicates: active and quiesced IP duplicates, confirmed MAC conflicts
-- Route anomalies of the last 24 hours
+- Route anomalies that are not over: a VRF without its BGP routes, or one that
+  disappeared, until they are back; a route table that lost a fifth of its routes
+  or more in one scan, until it has them again, for a day at most
 - Fabric check: MTU and speed mismatches, configured against running MTU
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
@@ -1683,6 +1685,9 @@ it adds up, and every line leads to its page:
 A switch that does not answer is one issue. Its ports without information, and
 the reports that are partial because of it alone, are not counted again. A
 changed configuration is no issue: it stands on its card and on the Timeline.
+
+The card **Route Anomalies (24h)** counts the ones that are over as well. It is red
+while one is open and orange for the rest of the day.
 
 Hard failures are red in the list and the rest is orange. The number itself
 is red when at least one hard failure is open, orange when there are only
@@ -3984,6 +3989,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
   - *CPU sensors, PSUs and fans*: absent from three complete samples in a row. The recovery message then ends in `no longer reported: PSU3`.
   - *BGP session flaps*: the session was shut down or stayed down. The recovery message lists it after `Not established now:`.
   - *BGP neighbors*: the neighbor is no longer configured, seen in two collections in a row. Its alert closes without a message.
+  - *Routes*: `Route Tables Stable` goes out when the lost BGP routes, or the VRF, are back; for a table of 50 routes or more that is four fifths of them. A table that only shrank ends the same way, or after a day. A VRF that does not come back is given up after a day, and one without BGP routes after a week: `Route Table Anomalies Cleared` names them.
 
   A switch that is not collected at all keeps the alerts about itself until it answers again or leaves `devices.yaml`; its outage has an alert of its own.
 - **recovery on a partial collection**: when other devices were not collected, `Route Table Anomalies Cleared` and `Fabric Link Mismatches Cleared` replace the usual recovery titles and the message says `Only N of M devices were collected.`

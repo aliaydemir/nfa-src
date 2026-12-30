@@ -390,12 +390,12 @@ class RouteTimelineTests(AlertSiteTestCase):
         self.poll(0, {"leaf1": 200, "leaf2": 200})
         self.assertEqual(titles(self.poll(600, {"leaf1": 0, "leaf2": 200})),
                          ["Route Table Anomalies"])
-        self.assertEqual(titles(self.poll(1200, {"leaf1": 200, "leaf2": None})), [])
         day_later = 600 + DAY + 600
-        end = self.poll(day_later, {"leaf1": 200, "leaf2": None})
+        end = self.poll(1200, {"leaf1": 200, "leaf2": None})
         self.assertEqual(titles(end), ["Route Table Anomalies Cleared"])
         self.assertIn("Only 1 of 2 devices were collected.", end.delivered[0][2])
         # The count of uncollected devices is not news.
+        self.assertEqual(titles(self.poll(day_later, {"leaf1": 200, "leaf2": None})), [])
         self.assertEqual(titles(self.poll(day_later + 600, {"leaf1": 200, "leaf2": 200})), [])
         self.assertEqual(titles(self.poll(day_later + 1200, {"leaf1": 0, "leaf2": None})),
                          ["Route Table Anomalies"])

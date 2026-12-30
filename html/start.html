@@ -1979,6 +1979,12 @@
                     number(payload.vrfs_disappeared_24h) || 0;
                 summaryData.anomalies24h = summaryData.routeDrops24h +
                     summaryData.vrfsDisappeared24h;
+                // A summary of 0.1.85 does not say which of them are over
+                const open = number(payload.route_drops_open);
+                summaryData.openLosses = open === null ? summaryData.anomalies24h
+                    : open + (number(payload.vrfs_disappeared_open) || 0);
+                summaryData.lostRoutes = (Array.isArray(payload.open_losses) ? payload.open_losses : [])
+                    .map(loss => `${loss.device} ${loss.vrf}`);
                 if (summaryData.devicesStale > 0) summaryData.coveragePartial = true;
             } else if (dataType === 'fabric-check') {
                 summaryData.devicesExpected = number(payload.devices_expected);
@@ -2475,6 +2481,7 @@
                                 summaryData.vrfsDisappeared24h = attrNumber('data-vrfs-disappeared-24h') || 0;
                                 summaryData.anomalies24h = summaryData.routeDrops24h +
                                     summaryData.vrfsDisappeared24h;
+                                summaryData.openLosses = attrNumber('data-route-losses-open') ?? summaryData.anomalies24h;
                                 if (summaryData.totalRoutes === null) {
                                     summaryData.unavailable = true;
                                     summaryData.coveragePartial = true;
@@ -2603,7 +2610,7 @@
                 'Quiesced IP Duplicates': dupData.quiescedIp || 0,
                 'Confirmed MAC Conflicts': dupData.confirmedMacConflicts || 0,
                 'Duplicate Coverage Partial': incomplete('duplicate', dupData) ? 1 : 0,
-                'Route Anomalies (24h)': routesData.anomalies24h || 0,
+                'Route Anomalies': routesData.openLosses || 0,
                 'MTU Mismatches': fabricCheckData.mtuMismatches || 0,
                 'Speed Mismatches': fabricCheckData.speedMismatches || 0,
                 'Config vs Running MTU': fabricCheckData.configMtuMismatches || 0,
@@ -2619,7 +2626,7 @@
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
                 'Confirmed MAC Conflicts',
-                'Route Anomalies (24h)', 'MTU Mismatches', 'Speed Mismatches'
+                'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches'
             ]);
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];
@@ -2628,7 +2635,8 @@
                 'Partial Analyses': partialDomainNames,
                 'Unavailable Analyses': unavailableDomainNames,
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
-                'Assets No Information': few(neverSeen)
+                'Assets No Information': few(neverSeen),
+                'Route Anomalies': few(routesData.lostRoutes || [])
             };
             return Object.entries(criticalBreakdown).map(([source, count]) => ({
                 source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],
@@ -2932,8 +2940,9 @@
                 updateDashboardCard('routes-anomalies', dashboardMetric(
                     routesData, routesData.anomalies24h
                 ));
+                // Red until the routes are back, yellow for the rest of the day
                 setDashboardProblemSeverity(
-                    'routes-anomalies', routesData, routesData.anomalies24h, 0
+                    'routes-anomalies', routesData, routesData.openLosses, routesData.anomalies24h
                 );
                 updateDashboardCard('routes-stale', dashboardMetric(
                     routesData, routesData.devicesStale

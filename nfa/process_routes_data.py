@@ -256,6 +256,15 @@ def _vrf_metrics(route_entries, arp_by_vrf, vrf):
     }
 
 
+def _is_over(event, now):
+    """Whether a table has its routes again that a "route-drop" had taken: most of them, of a small one
+    without BGP routes any. A VRF that is not there any more has an event of its own."""
+    if now is None:
+        return True
+    had, has = (event["prev_bgp"], now["bgp"]) if event.get("current_bgp") == 0 else (event.get("prev") or 0, now["total"])
+    return has >= had * (1 - DROP_FRACTION) or 0 < has and had < DROP_MIN_ROUTES
+
+
 class RoutesAnalyzer:
     def __init__(self, result_dir=RESULT_DIR, now=None):
         self.result_dir = os.path.abspath(result_dir)
@@ -268,7 +277,8 @@ class RoutesAnalyzer:
         saved = load_state(self.events_path, "events")
         self.events = past_events(saved["events"], self.now, saved.get("last_update"))
         self.new_events = 0
-        self.open_losses = set()   # (host, vrf, sample time) of the losses that a row still shows
+        self.open_losses = set()   # (host, vrf, sample time) of the losses that are not over
+        self.given_up = []         # (host, vrf, kind) of those that are not over and too old to count
         self._pending_shards = []
         self._recorded_samples = {
             (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time")): e
@@ -369,6 +379,9 @@ class RoutesAnalyzer:
                     (host, vrf, counts["lost"]["at"]) for vrf, counts in history[-1]["vrfs"].items()
                     if isinstance(counts, dict) and isinstance(counts.get("lost"), dict)
                     and self.now - counts["lost"]["at"] < LOST_BGP_SEC)
+                self.open_losses.update((host, vrf, record["at"])
+                                        for vrf, record in (history[-1].get("gone") or {}).items()
+                                        if history[-1]["timestamp"] - record["at"] < GONE_VRF_SEC)
             if fresh and history and _moved(history[-1], address):
                 # The inventory may have reassigned a hostname. Start the
                 # new endpoint from its own baseline.
@@ -438,6 +451,10 @@ class RoutesAnalyzer:
                     severity = "critical"
                     note = "all BGP routes lost%s (%d → 0)" % (_since(lost, sample_time), lost["bgp"])
                 else:
+                    if (fresh and isinstance(lost, dict) and metrics["bgp"] == 0
+                            and sample_time - lost["at"] < LOST_BGP_SEC + EVENTS_WINDOW_SEC):
+                        current_vrfs[vrf]["lost"] = lost
+                        self.given_up.append((host, vrf, "bgp-lost"))
                     lost = None
                 if lost:
                     current_vrfs[vrf]["lost"] = lost
@@ -461,7 +478,7 @@ class RoutesAnalyzer:
             # (device still reporting) is a hard failure mode, not a zero row.
             # Gated on scan freshness like the drop check above.
             gone = {vrf: record for vrf, record in (carried.get("gone") or {}).items()
-                    if fresh and vrf not in current_vrfs and sample_time - record["at"] < GONE_VRF_SEC}
+                    if fresh and vrf not in current_vrfs and sample_time - record["at"] < GONE_VRF_SEC + EVENTS_WINDOW_SEC}
             for vrf in set(previous_vrfs) - set(current_vrfs):
                 prev_metrics = previous_vrfs.get(vrf)
                 prev_total = int(prev_metrics.get("total") or 0) \
@@ -470,6 +487,10 @@ class RoutesAnalyzer:
                     gone[vrf] = {"total": prev_total, "at": sample_time}
             for vrf in sorted(gone, key=str.casefold):
                 had, now_gone = gone[vrf]["total"], gone[vrf]["at"] == sample_time
+                if sample_time - gone[vrf]["at"] >= GONE_VRF_SEC:
+                    self.given_up.append((host, vrf, "vrf-disappeared"))
+                    continue
+                self.open_losses.add((host, vrf, gone[vrf]["at"]))
                 if new_sample and now_gone:
                     self._record_event(host, sample_time, vrf, "vrf-disappeared", had, 0)
                 self.rows.append({
@@ -480,6 +501,12 @@ class RoutesAnalyzer:
                     "kernel": 0, "static": 0, "other": 0, "ecmp": 0,
                     "max_width": 0, "arp": 0,
                 })
+
+            if fresh:
+                for event in self.events:
+                    if (event.get("host") == host and event.get("kind") == "route-drop" and "over" not in event
+                            and _is_over(event, measurements.get(event.get("vrf")))):
+                        event["over"] = sample_time
 
             # A stale scan republishes the same frozen tables; appending
             # identical samples would blind drop detection and fill the
@@ -589,10 +616,20 @@ class RoutesAnalyzer:
                 if self.now - int(event.get("ts") or 0) <= EVENTS_WINDOW_SEC
                 or (event.get("host"), event.get("vrf"), event.get("sample_time")) in self.open_losses]
 
+    def _open_events(self):
+        """The counted events without the losses that are over: the BGP routes or the VRF are back,
+        or most of the routes of a table that shrank."""
+        return [event for event in self._counted_events()
+                if (event.get("host"), event.get("vrf"), event.get("sample_time")) in self.open_losses
+                or event.get("kind") == "route-drop" and "over" not in event]
+
+    @staticmethod
+    def _by_kind(events):
+        return [sum(1 for event in events if event.get("kind") == kind) for kind in ("route-drop", "vrf-disappeared")]
+
     def summary_counts(self):
-        counted = self._counted_events()
-        drops_24h = sum(1 for event in counted if event.get("kind") == "route-drop")
-        vrf_loss_24h = sum(1 for event in counted if event.get("kind") == "vrf-disappeared")
+        drops_24h, vrf_loss_24h = self._by_kind(self._counted_events())
+        drops_open, vrf_loss_open = self._by_kind(self._open_events())
         return {
             "devices_expected": len(self.device_status),
             "devices_reporting": sum(1 for status in
@@ -609,6 +646,8 @@ class RoutesAnalyzer:
                               if row["vrf"] != "-"}),
             "route_drops_24h": drops_24h,
             "vrfs_disappeared_24h": vrf_loss_24h,
+            "route_drops_open": drops_open,
+            "vrfs_disappeared_open": vrf_loss_open,
             "events_recorded": len(self.events),
             "new_events": self.new_events,
         }
@@ -681,12 +720,14 @@ class RoutesAnalyzer:
             ' data-total-routes="%d"'
             ' data-vrf-count="%d"'
             ' data-route-drops-24h="%d"'
-            ' data-vrfs-disappeared-24h="%d" style="display:none"></div>'
+            ' data-vrfs-disappeared-24h="%d"'
+            ' data-route-losses-open="%d" style="display:none"></div>'
         ) % (
             status, counts["devices_expected"], counts["devices_reporting"],
             counts["devices_stale"], counts["total_routes"],
             counts["vrf_count"], counts["route_drops_24h"],
             counts["vrfs_disappeared_24h"],
+            counts["route_drops_open"] + counts["vrfs_disappeared_open"],
         )
 
         coverage_banner = ""
@@ -857,12 +898,13 @@ class RoutesAnalyzer:
         )
         generated_at = int(time.time())
         summary_counts = self.summary_counts()
+        open_events = self._open_events()
         # Counts may be corrected without creating a new incident. Use the
         # same immutable fields as _recorded_samples for notification IDs.
         identities = [
             {k: event.get(k) for k in ("host", "vrf", "kind", "sample_time", "ts", "dated")
              if k != "dated" or k in event}
-            for event in self._counted_events()
+            for event in open_events
         ]
         _atomic_write(summary_path, json.dumps({
             "domain": "routes",
@@ -874,6 +916,14 @@ class RoutesAnalyzer:
             "counted_events": sorted(
                 hashlib.sha256(json.dumps([event.get(k) for k in ("host", "vrf", "kind", "sample_time")]).encode()).hexdigest()[:12]
                 for event in identities),
+            # The newest first: a message names three
+            "open_losses": [
+                {"device": event.get("host"), "vrf": event.get("vrf"),
+                 "kind": "bgp-lost" if event.get("current_bgp") == 0 and (
+                     event.get("host"), event.get("vrf"), event.get("sample_time")) in self.open_losses else event.get("kind")}
+                for event in sorted(open_events, key=lambda event: (
+                    -(event.get("sample_time") or 0), str(event.get("host")), str(event.get("vrf"))))],
+            "given_up": [{"device": host, "vrf": vrf, "kind": kind} for host, vrf, kind in self.given_up],
             "unverified_hosts": self.unverified_hosts(),
             **summary_counts,
         }) + "\n")

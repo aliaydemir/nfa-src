@@ -2330,10 +2330,11 @@ def build_fabric_summary():
         if routes:
             summary.append(
                 "ROUTES: %s total routes across %s VRF(s); route drops (24h): %s; "
-                "disappeared VRFs (24h): %s; stale device collections: %s" % (
+                "disappeared VRFs (24h): %s; not over yet: %s; stale device collections: %s" % (
                     routes.get('total_routes', 0), routes.get('vrf_count', 0),
                     routes.get('route_drops_24h', 0),
                     routes.get('vrfs_disappeared_24h', 0),
+                    (routes.get('route_drops_open') or 0) + (routes.get('vrfs_disappeared_open') or 0),
                     routes.get('devices_stale', 0)))
             if routes.get('route_drops_24h') or routes.get('vrfs_disappeared_24h'):
                 events = (_load_json_file(_mr_path('events', 'routes.json')) or {}).get('events') or []
@@ -4212,8 +4213,8 @@ _PROBLEM_COUNTS = (
     ('evpn-mh', 'warning_es', 'EVPN Multihoming, segments with a warning'),
     ('evpn-mh', 'mlag_critical', 'MLAG, broken pairs'),
     ('evpn-mh', 'mlag_warning', 'MLAG, pairs with a warning'),
-    ('routes', 'route_drops_24h', 'Route drops (24h)'),
-    ('routes', 'vrfs_disappeared_24h', 'Disappeared VRFs (24h)'),
+    ('routes', 'route_drops_open', 'Route losses that are not over'),
+    ('routes', 'vrfs_disappeared_open', 'Disappeared VRFs that are not back'),
 )
 
 

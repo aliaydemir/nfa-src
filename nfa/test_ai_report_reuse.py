@@ -88,7 +88,7 @@ class ReportReuseTests(unittest.TestCase):
         })
         self.write(hardware={"critical": 0, "warning": 0}, duplicate={
             "confirmed_ip_active": 0, "confirmed_mac_total": 0},
-            routes={"route_drops_24h": 0, "vrfs_disappeared_24h": 0},
+            routes={"route_drops_open": 0, "vrfs_disappeared_open": 0},
             **{"fabric-check": {"findings_total": 0},
                "evpn-mh": {"critical_es": 0, "warning_es": 0, "mlag_critical": 0, "mlag_warning": 0}})
         self.logs(0)
@@ -130,7 +130,7 @@ class ReportReuseTests(unittest.TestCase):
         quiet = {"hardware": {"critical": 0, "warning": 0}, "fabric-check": {"findings_total": 0},
                  "duplicate": {"confirmed_ip_active": 0, "confirmed_mac_total": 0},
                  "evpn-mh": {"critical_es": 0, "warning_es": 0, "mlag_critical": 0, "mlag_warning": 0},
-                 "routes": {"route_drops_24h": 0, "vrfs_disappeared_24h": 0}}
+                 "routes": {"route_drops_open": 0, "vrfs_disappeared_open": 0}}
         self.hour()
         for domain, field, name, before, after in (
                 ("hardware", "critical", "Hardware, critical devices", 0, 1),
@@ -142,8 +142,8 @@ class ReportReuseTests(unittest.TestCase):
                 ("evpn-mh", "warning_es", "EVPN Multihoming, segments with a warning", "none", "some"),
                 ("evpn-mh", "mlag_critical", "MLAG, broken pairs", 0, 1),
                 ("evpn-mh", "mlag_warning", "MLAG, pairs with a warning", "none", "some"),
-                ("routes", "route_drops_24h", "Route drops (24h)", 0, 1),
-                ("routes", "vrfs_disappeared_24h", "Disappeared VRFs (24h)", 0, 1)):
+                ("routes", "route_drops_open", "Route losses that are not over", 0, 1),
+                ("routes", "vrfs_disappeared_open", "Disappeared VRFs that are not back", 0, 1)):
             with self.subTest(domain=domain, field=field):
                 self.write(**{domain: dict(quiet[domain], **{field: 1})})
                 self.assertEqual(self.hour(), ["%s: %s -> %s" % (name, before, after)])
@@ -222,7 +222,7 @@ class ReportReuseTests(unittest.TestCase):
         (self.results / "log_summary.json").write_text('{"totals": null}')
         (self.web / "lldp_results.ini").unlink()
         self.assertIsNone(self.hour())
-        self.write(hardware={"critical": 1, "warning": 0}, routes={"route_drops_24h": 0})
+        self.write(hardware={"critical": 1, "warning": 0}, routes={"route_drops_open": 0})
         self.logs(0)
         self.cables("Pass")
         self.assertEqual(self.hour(), ["Hardware, critical devices: 0 -> 1"])

@@ -3653,14 +3653,30 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return f" Only {reporting} of {expected} devices were collected."
         return " Coverage is partial: some links could not be compared."
 
+    @staticmethod
+    def _names_text(names, shown=3):
+        return ", ".join(names[:shown]) + (f" (+{len(names) - shown} more)" if len(names) > shown else "")
+
+    def _open_routes_text(self, stats):
+        """The route losses that are not over, with their VRFs: "1 VRF without BGP routes (leaf-04 infra)"."""
+        parts = []
+        for kind, one, more in (("bgp-lost", "VRF without its BGP routes", "VRFs without their BGP routes"),
+                                ("vrf-disappeared", "VRF disappeared", "VRFs disappeared"),
+                                ("route-drop", "route table shrank within 24h", "route tables shrank within 24h")):
+            names = [f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("open_losses") or []
+                     if loss.get("kind") == kind]
+            if names:
+                parts.append(f"{len(names)} {more if len(names) > 1 else one} ({self._names_text(names)})")
+        return "; ".join(parts)
+
     def check_routes_alerts(self):
-        """Fabric-wide stateful alert for route drops / disappeared VRFs."""
+        """Fabric-wide stateful alert for lost routes / disappeared VRFs, until they are back."""
         stats = self._load_domain_summary("routes-summary.json")
         if not stats:
             self.had_error = True
             return False
-        drops = int(stats.get("route_drops_24h") or 0)
-        vrf_losses = int(stats.get("vrfs_disappeared_24h") or 0)
+        drops = int(stats.get("route_drops_open") or 0)
+        vrf_losses = int(stats.get("vrfs_disappeared_open") or 0)
         stale = int(stats.get("devices_stale") or 0)
         coverage = self._domain_collection_status(stats, "devices_reporting")
         waiting = stats.get("unverified_hosts")
@@ -3679,7 +3695,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             title = "Route Table Anomalies"
         else:
             severity = "OK"
-            title = ("Route Tables Stable" if coverage == "current"
+            title = ("Route Tables Stable" if coverage == "current" and not stats.get("given_up")
                      else "Route Table Anomalies Cleared")
         counts = ":".join(map(str, (severity, drops, vrf_losses, stale)))
         batch = stats.get("latest_event_id") or ""
@@ -3726,15 +3742,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             )
         if (told is None and old_batch == batch
                 and self._only_counts_decreased(old_counts, counts)):
-            # An event left the 24 hour window; nothing new happened.
+            # A loss is over, or left the 24 hour window; nothing new happened.
             return self.record_state_without_delivery(
                 "_fabric", "routes", state
             )
         if not self.should_send_alert("_fabric", "routes", state):
             return True
+        given_up = ", ".join(f"{len(names)} {what} ({self._names_text(names)})" for what, names in (
+            (what, [f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("given_up") or [] if loss.get("kind") == kind])
+            for kind, what in (("bgp-lost", "without BGP routes for a week"), ("vrf-disappeared", "gone for a day"))) if names)
         message = (
-            f"Route drops (24h): {drops}; disappeared VRFs (24h): "
-            f"{vrf_losses}; stale device collections: {stale}; total routes: "
+            f"{self._open_routes_text(stats) or ('Not back and no longer counted: ' + given_up if given_up else 'No VRF is without its routes')}; "
+            f"stale device collections: {stale}; total routes: "
             f"{stats.get('total_routes')}. See the Routes analysis page."
         )
         if coverage != "current":

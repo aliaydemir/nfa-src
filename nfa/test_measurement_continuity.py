@@ -328,10 +328,10 @@ class EventIdentityTests(AlertSiteTestCase):
         self.assertEqual(poll(0, 100), [])
         self.assertEqual(poll(120, 10), ["CRITICAL"])
         self.assertEqual(poll(120, 15), [])
-        self.assertEqual(poll(240, 100), [])
+        self.assertEqual(poll(240, 100), ["RECOVERED"])
         self.assertEqual(poll(360, 20, fail=True), ["CRITICAL"])
         self.assertEqual(poll(360, 20), ["CRITICAL"])
-        self.assertEqual(poll(360, 100), [])
+        self.assertEqual(poll(360, 100), ["RECOVERED"])
         self.assertEqual(poll(480, 10), ["CRITICAL"])
 
     def test_new_route_drop_replaces_expired_drop_and_retries(self):
@@ -355,7 +355,7 @@ class EventIdentityTests(AlertSiteTestCase):
 
         self.assertEqual(poll(0, ""), [])
         self.assertEqual(poll(10, "default")[0][0], "CRITICAL")
-        self.assertEqual(poll(1420, ""), [])
+        self.assertEqual(poll(1420, "default"), [])
         # A long throttle delays delivery until the next sample. The
         # second drop must still be visible then, even with new_events=0.
         self.assertEqual(poll(1460, "blue", interval=1455), [])

@@ -32,7 +32,7 @@ class LostRoutesTests(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / "fabric-tables").mkdir()
         self.start = int(time.time()) - 20 * DAY
-        self.switches, self.blue = ["leaf-01"], 1
+        self.switches, self.blue, self.messages = ["leaf-01"], 1, []
 
     def scan(self, minute, again=False, status="current", **vrfs):
         """The rows after a scan at that minute: {vrf: (severity, BGP routes, note)}."""
@@ -56,7 +56,8 @@ class LostRoutesTests(unittest.TestCase):
             analyzer.analyze()
             analyzer.save_state()
         self.events = len(analyzer.events)
-        self.counted = analyzer.summary_counts()["route_drops_24h"]
+        counts = analyzer.summary_counts()
+        self.counted, self.open = counts["route_drops_24h"], (counts["route_drops_open"], counts["vrfs_disappeared_open"])
         return {row["vrf"]: (row["severity"], row["bgp"], row["note"]) for row in analyzer.rows}
 
     def test_until_a_route_is_back(self):
@@ -67,12 +68,43 @@ class LostRoutesTests(unittest.TestCase):
             for again in (False, True):         # "Run Analysis" on the same tables
                 self.assertEqual(self.scan(minute, again, red=0, blue=4)["red"],
                                  ("critical", 0, f"all BGP routes lost {ago} ago (9 → 0)"))
-                self.assertEqual(self.counted, 1)       # no "Route Tables Stable" after a day
+                self.assertEqual((self.counted, self.open), (1, (1, 0)))    # no "Route Tables Stable" after a day
         self.assertEqual(self.events, 1)
         self.assertEqual(self.scan(5000, red=1, blue=4)["red"], ("ok", 1, ""))
         self.assertEqual(self.counted, 0)
         self.assertEqual(self.scan(5010, red=0, blue=4)["red"][2], "all BGP routes lost (1 → 0, total 2 → 1)")
         self.assertEqual(self.events, 2)
+
+    def test_a_loss_that_is_over_is_no_open_one(self):
+        self.scan(0, red=9, blue=4, wide=100)
+        self.assertEqual((self.scan(10, red=0, wide=40)["blue"][0], self.open), ("critical", (2, 1)))
+        # The switch is not read: nothing is over
+        self.scan(20, status="stale")
+        self.assertEqual(self.open, (2, 1))
+        self.scan(30, red=1, blue=4, wide=60)
+        self.assertEqual((self.counted, self.open), (2, (1, 0)))        # 60 of 101 routes
+        self.scan(40, red=1, blue=4, wide=85)
+        self.assertEqual((self.counted, self.open), (2, (0, 0)))
+        self.scan(50, red=1, blue=4, wide=75)                           # no fifth less than before
+        self.assertEqual((self.counted, self.open), (2, (0, 0)))
+        self.scan(20 + 1440, red=1, blue=4, wide=100)
+        self.assertEqual((self.counted, self.open, self.events), (0, (0, 0), 3))
+
+    def test_one_route_of_a_hundred_is_not_the_table(self):
+        self.scan(0, red=100)
+        self.scan(10, red=0)
+        self.assertEqual(self.scan(20, red=1)["red"][0], "ok")
+        self.assertEqual(self.open, (1, 0))
+        self.scan(25, status="stale")
+        self.assertEqual(self.open, (1, 0))
+        self.scan(30, red=81)
+        self.assertEqual(self.open, (0, 0))
+        self.scan(35, status="stale")
+        self.assertEqual(self.open, (0, 0))
+        self.scan(40, red=0)
+        self.assertEqual(self.open, (1, 0))
+        self.scan(50, blue=1)           # the VRF is gone: that is one loss, not two
+        self.assertEqual(self.open, (0, 1))
 
     def alerts(self, *story):
         """What Slack is told: [(minute, title)] for scans of (minute, {vrf: routes} or None where the switch
@@ -96,7 +128,7 @@ class LostRoutesTests(unittest.TestCase):
                 analyzer.export_html(str(self.root / "routes-analysis.html"))
                 checker = check_alerts.NFAAlerts(str(site))
                 checker.send_notification = lambda title, message, severity, device, alert_type="": (
-                    sent.append((minute, severity, title)) or True)
+                    sent.append((minute, severity, title)) or self.messages.append(message) or True)
                 self.assertTrue(checker.check_routes_alerts() or vrfs is None)
             if minute == 10 and vrfs == {"red": 0, "blue": 4}:
                 rows = re.findall(r"<td class='mono'>(\w+)</td><td><span class='badge badge-(\w+)", (self.root / "routes-analysis.html").read_text())
@@ -110,6 +142,36 @@ class LostRoutesTests(unittest.TestCase):
             (day + 20, {"red": 0, "blue": 4}), (2 * day, {"red": 0, "blue": 0}), (2 * day + 10, {"red": 0, "blue": 4}),
             (3 * day + 20, {"red": 0, "blue": 4}), (4 * day, {"red": 9, "blue": 4}), (4 * day + 10, {"red": 9, "blue": 4}),
         ), [(10, lost), (2 * day, lost), (4 * day, stable)])
+
+    def test_the_end_is_told_when_the_routes_are_back_and_not_a_day_later(self):
+        lost, stable, up = "Route Table Anomalies", "Route Tables Stable", {"red": 9, "blue": 4}
+        # Half an hour lies between two messages about one thing
+        self.assertEqual(self.alerts((0, up), (10, {"red": 0, "blue": 0}), (20, up), (30, up), (50, up), (90, up),
+                                     (100, {"blue": 4}), (140, {"blue": 4}), (150, up), (200, up)),
+                         [(10, lost), (50, stable), (100, lost), (150, stable)])
+        told = [message.partition(";" if "No VRF" in message else "; stale")[0] for message in self.messages]
+        self.assertEqual(told, ["2 VRFs without their BGP routes (leaf-01 blue, leaf-01 red)", "No VRF is without its routes",
+                                "1 VRF disappeared (leaf-01 red)", "No VRF is without its routes"])
+        page = (self.root / "routes-analysis.html").read_text()
+        self.assertIn('data-route-drops-24h="2" data-vrfs-disappeared-24h="1" data-route-losses-open="0"', page)
+
+    def test_what_is_given_up_is_not_called_back(self):
+        day, up = 1440, {"red": 9, "blue": 4, "wide": 100}
+        self.assertEqual(self.alerts((0, up), (10, {"blue": 4, "wide": 100}), (day, {"blue": 4, "wide": 100}), (day + 20, {"blue": 4, "wide": 100}),
+                                     (3 * day, up), (3 * day + 10, {**up, "blue": 0}), (10 * day + 20, {**up, "blue": 0}), (10 * day + 60, {**up, "blue": 0}),
+                                     (12 * day, {**up, "blue": 0, "wide": 0}), (12 * day + 40, {**up, "blue": 0, "wide": 1}), (12 * day + 80, {**up, "blue": 0})),
+                         [(10, "Route Table Anomalies"), (day + 20, "Route Table Anomalies Cleared"),
+                          (3 * day + 10, "Route Table Anomalies"), (10 * day + 20, "Route Table Anomalies Cleared"),
+                          (12 * day, "Route Table Anomalies"), (12 * day + 80, "Route Tables Stable")])
+        self.assertEqual([message.partition("; stale")[0] for message in self.messages], [
+            "1 VRF disappeared (leaf-01 red)", "Not back and no longer counted: 1 gone for a day (leaf-01 red)",
+            "1 VRF without its BGP routes (leaf-01 blue)", "Not back and no longer counted: 1 without BGP routes for a week (leaf-01 blue)",
+            "1 VRF without its BGP routes (leaf-01 wide)", "No VRF is without its routes"])
+
+    def test_the_newest_loss_is_named_first(self):
+        up = {vrf: 5 for vrf in ("a", "b", "c", "d", "e")}
+        self.alerts((0, up), (10, {**up, "a": 0, "b": 0, "c": 0}), (60, {**up, "a": 0, "b": 0, "c": 0, "e": 0}))
+        self.assertEqual(self.messages[-1].partition("; stale")[0], "4 VRFs without their BGP routes (leaf-01 e, leaf-01 a, leaf-01 b (+1 more))")
 
     def test_routes_that_come_back_one_after_the_other_are_no_new_alarm(self):
         day, up, down = 1440, {"red": 9, "blue": 4, "green": 5}, {"red": 0, "blue": 0, "green": 0}
@@ -126,7 +188,7 @@ class LostRoutesTests(unittest.TestCase):
             (day + 60, gone("red", "blue", "green")), (day + 100, gone("red", "blue")), (day + 140, gone("red")),
             (day + 180, gone("red", "pink")), (day + 220, up), (2 * day + 200, up)),
             [(10, "Route Table Anomalies"), (45, "Route Table Anomalies"), (day + 180, "Route Table Anomalies"),
-             (2 * day + 200, "Route Tables Stable")])
+             (day + 220, "Route Tables Stable")])
 
     def test_a_switch_that_is_not_read_does_not_have_its_routes_back(self):
         day, lost = 1440, "Route Table Anomalies"
@@ -159,7 +221,7 @@ class LostRoutesTests(unittest.TestCase):
         self.assertEqual(self.alerts((0, {"red": 9}), (10, {"red": 0}), (50, {"red": 0})), [(10, "Route Table Anomalies")])
         self.start -= 7200
         self.assertEqual(self.alerts((60, {"red": 0}), (100, {"red": 0}), (200, {"red": 0})), [])
-        self.assertEqual(self.alerts((300, {"red": 9}), (1700, {"red": 9})), [(1700, "Route Tables Stable")])
+        self.assertEqual(self.alerts((300, {"red": 9}), (1700, {"red": 9})), [(300, "Route Tables Stable")])
 
     def test_a_loss_older_than_the_kept_samples_is_known_when_the_vrf_was_away(self):
         self.scan(0, red=9, blue=4)

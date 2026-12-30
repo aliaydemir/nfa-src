@@ -64,7 +64,7 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
             checker = _checker(tmp)
             for domain, method, state, sample in (
                     ("routes", checker.check_routes_alerts, "CRITICAL:1:0:0",
-                     {"route_drops_24h": 1, "devices_stale": 1}),
+                     {"route_drops_open": 1, "devices_stale": 1}),
                     ("config-drift", checker.check_config_drift_alerts, "WARNING:1:0",
                      {"changed_24h": 1, "devices_missing": 1})):
                 _write_summary(tmp, domain + "-summary.json",
@@ -78,20 +78,24 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
     def test_route_drops_alert_critical(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_summary(tmp, "routes-summary.json", {
-                "route_drops_24h": 2, "vrfs_disappeared_24h": 1,
+                "route_drops_open": 2, "vrfs_disappeared_open": 1,
                 "devices_stale": 0, "total_routes": 60973,
+                "open_losses": [{"device": "leaf-01", "vrf": "red", "kind": "bgp-lost"},
+                                {"device": "leaf-02", "vrf": "default", "kind": "route-drop"},
+                                *({"device": f"leaf-{number}", "vrf": "blue", "kind": "vrf-disappeared"} for number in range(1, 6))],
             })
             checker = _checker(tmp)
             ok, sent, _ = self._run(checker, checker.check_routes_alerts)
             self.assertTrue(ok)
             self.assertEqual(sent["severity"], "CRITICAL")
             self.assertEqual(sent["key"], "routes")
-            self.assertIn("Route drops (24h): 2", sent["message"])
+            self.assertIn("1 VRF without its BGP routes (leaf-01 red); 5 VRFs disappeared (leaf-1 blue, leaf-2 blue, "
+                          "leaf-3 blue (+2 more)); 1 route table shrank within 24h (leaf-02 default); stale", sent["message"])
 
     def test_route_ok_first_run_baselines_silently(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_summary(tmp, "routes-summary.json", {
-                "route_drops_24h": 0, "vrfs_disappeared_24h": 0,
+                "route_drops_24h": 3, "route_drops_open": 0, "vrfs_disappeared_open": 0,
                 "devices_stale": 0, "total_routes": 100,
             })
             checker = _checker(tmp)
@@ -232,7 +236,7 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
 
     def test_partial_coverage_preserves_observed_findings(self):
         for domain, method_name, finding in (
-            ("routes", "check_routes_alerts", "route_drops_24h"),
+            ("routes", "check_routes_alerts", "route_drops_open"),
             ("fabric-check", "check_fabric_check_alerts", "mtu_mismatches"),
         ):
             with self.subTest(domain=domain), tempfile.TemporaryDirectory() as tmp:

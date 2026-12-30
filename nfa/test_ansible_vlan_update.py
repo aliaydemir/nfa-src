@@ -387,6 +387,11 @@ class ChangedValueConflictTest(UpdateVlanTest):
                             "in VRF mgt. Two VLANs cannot share a subnet in one VRF.",
                             "V4_TWIN", 611, gateway_ip="198.51.100.10/24", **twin)
 
+    def test_l2vni_that_is_an_l3vni_is_refused(self):
+        (self.host_vars / "leaf2.yaml").write_text("vrfs: {mgt: {l3vni: 104001}}\n")
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        self.assert_refused("VNI 104001 is the L3VNI of VRF mgt; pick another L2VNI. Nothing was saved.", "V4_VNI", vlan_id, **dict(fields, l2vni=104001))
+
     def test_a_mistyped_address_of_the_pair_is_refused(self):
         """Even IP in another subnet, or the VIP once more: saved, generated and deployed to the even switch."""
         vlan_id, fields = self.unchanged_form("V4_VNI")

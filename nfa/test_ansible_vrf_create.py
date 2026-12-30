@@ -174,6 +174,23 @@ class CreateVrfBulkL3vniTest(_Inventory):
         self.assertIn("by VRF wide on spine0, spine1, spine2, spine3, spine4 (+2 more);", result["error"])
 
 
+class NumbersOfServerVlansTest(_Inventory):
+    def test_vlan_and_vni_of_servers_are_refused(self):
+        """A VRF with VLAN 101 of the servers, or with the L2VNI of a VLAN as its L3VNI, was "created successfully"."""
+        (self.group_all / "vlan_profiles.yaml").write_text("vlan_profiles:\n  SERVERS:\n    vlans:\n      101: {l2vni: 10201}\nvxlan_int: {blue: 3001}\n")
+        before = self.files()
+        for create in (self.bulk, self.single):
+            self.assert_refused(create(vxlan_int=101), before, "VLAN 101 is a VLAN for servers (profile SERVERS); the L3VNI of a VRF needs a VLAN of its own")
+            self.assert_refused(create(l3vni=10201), before, "VNI 10201 is the L2VNI of VLAN 101; pick another L3VNI")
+        self.assertTrue(self.single(vxlan_int=3010)["success"])
+
+    def test_a_name_that_is_too_long_for_linux_is_refused(self):
+        before = self.files()
+        for create in (self.bulk, self.single):
+            self.assert_refused(create(vrf_name="TENANT-PRODUCTION-01"), before, "VRF name 'TENANT-PRODUCTION-01' has 20 characters; Linux takes 15 at most")
+        self.assertTrue(self.single(vrf_name="T" * 15)["success"])
+
+
 class CreateVrfBulkNameAndProfileTest(_Inventory):
     def test_built_in_vrf_names_are_refused(self):
         before = self.files()

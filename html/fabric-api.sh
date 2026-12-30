@@ -485,20 +485,21 @@ def _vc_load_ro(_p, _yaml):
         with open(_p, "r") as _cf:
             return _yaml.load(_cf) or {}
 
-def _vc_group_keys(_ansible_dir, _yaml, _keys):
-    # Which of _keys appear at the top level of any group_vars file: such a
-    # device fact cannot be judged from the host file alone
+def _vc_group_keys(_ansible_dir, _yaml, _keys=("vrfs", "vrr_ip", "mlag", "evpn_mh", "vxlan_int")):
+    # Which of _keys appear at the top level of any group_vars file, with what
+    # they hold there: such a device fact cannot be judged from the host file alone
     import glob as _cglob
     import os as _cos
     _gv_dir = _cos.path.join(_ansible_dir, "inventory", "group_vars")
-    _found = set()
+    _found = {}
     for _p in _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yaml"), recursive=True) + _cglob.glob(_cos.path.join(_gv_dir, "**", "*.yml"), recursive=True):
         try:
             _cfg = _vc_load_ro(_p, _yaml)
         except Exception:
             continue
-        if hasattr(_cfg, "keys"):
-            _found.update(_k for _k in _keys if _k in _cfg)
+        for _k in _keys if hasattr(_cfg, "keys") else ():
+            if _k in _cfg:
+                _found.setdefault(_k, []).append(_cfg[_k])
     return _found
 
 def _vc_vlan_defs(_profiles, _hosts):
@@ -608,6 +609,13 @@ def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
         _hv = _host.get("vrfs")
         _known_vrfs = set(str(_k) for _k in _hv.keys()) if hasattr(_hv, "keys") else set()
         _known_vrfs.update(("default", "mgmt"))
+    # The VLANs of the L3VNIs: the role reads one mapping, that of the device or of a group
+    _l3_vlans = {}
+    _has = [str(_k) for _hv in ([_host.get("vrfs")] if "vrfs" in _host else _group_keys.get("vrfs", [])) if hasattr(_hv, "keys") for _k in _hv.keys()]
+    for _map in [_host.get("vxlan_int")] if "vxlan_int" in _host else _group_keys.get("vxlan_int", []):
+        for _vrf, _vid in _map.items() if hasattr(_map, "items") else ():
+            if str(_vrf) in _has:
+                _l3_vlans.setdefault(str(_vid), str(_vrf))
     _pair_known = not any(_k in _group_keys and _k not in _host for _k in ("vrr_ip", "mlag", "evpn_mh"))
     _paired = "mlag" in _host or "evpn_mh" in _host
     _side = None
@@ -650,6 +658,9 @@ def _vc_assign_problems(_device, _host, _names, _profiles, _group_keys):
                 _out.append("{} is already defined on {} by {}; a VLAN id can come from one source only".format(_tag, _device, _have[str(_vid)]))
                 continue
             _have[str(_vid)] = "profile " + _pn
+            if str(_vid) in _l3_vlans:
+                _out.append("{} is the VLAN of the L3VNI of VRF {} on {}; servers need another VLAN ID".format(_tag, _l3_vlans[str(_vid)], _device))
+                continue
             if not hasattr(_vc, "get"):
                 continue
             _vrf = _vc.get("vrf")
@@ -697,8 +708,7 @@ def _vc_new_profile_problems(_ansible_dir, _yaml, _device, _name, _profiles):
             with open(_p, "r") as _cf:
                 _host = _yaml.load(_cf) or {}
             break
-    return _vc_assign_problems(str(_device), _host, [_name], _profiles,
-                               _vc_group_keys(_ansible_dir, _yaml, ("vrfs", "vrr_ip", "mlag", "evpn_mh")))'
+    return _vc_assign_problems(str(_device), _host, [_name], _profiles, _vc_group_keys(_ansible_dir, _yaml))'
 # Shared in-use/rename scan helpers for the profile-mutating heredocs below:
 # ONE walk over every inventory var file the templates read (host_vars
 # *.yaml/*.yml + recursive group_vars) plus the ownership/selection guards
@@ -1366,6 +1376,81 @@ def _l3vni_conflict_error(_inventory_base, _vrf_name, _l3vni):
         # A file that was not checked may hold the conflict
         return "Cannot check that L3VNI {} is free: {} could not be read as YAML; fix the file first".format(_l3vni, _fmt_devices(_unread))
     return None
+
+def _vlan_vni_owners(_inventory_base):
+    # Who has which number, each a map of the number to its owner: the VLANs for
+    # servers, their L2VNIs, the VLANs of the L3VNIs, the L3VNIs. A VNI is an
+    # L2VNI or an L3VNI, and the VLAN of an L3VNI is none for servers. The VLAN
+    # counts for a VRF that a device has, in its own file or in those of the
+    # groups: deleting a VRF leaves its entry in the vxlan_int of a group. A
+    # file that cannot be read is skipped.
+    import os as _ros
+    _l2_vlans, _l2_vnis, _l3_vlans, _l3_vnis, _read = {}, {}, {}, {}, {}
+    for _p in _iter_inventory_var_files(_inventory_base):
+        try:
+            _cfg = _load_inventory_yaml(_p)
+        except Exception:
+            continue
+        if not hasattr(_cfg, "get"):
+            continue
+        for _key in ("vlan_profiles", "vlan_unique"):
+            _sets = _cfg.get(_key)
+            for _set, _content in (_sets.items() if hasattr(_sets, "items") else ()):
+                _vlans = _content.get("vlans") if hasattr(_content, "get") else None
+                for _vid, _vc in (_vlans.items() if hasattr(_vlans, "items") else ()):
+                    _l2_vlans.setdefault(str(_vid), str(_set))
+                    if hasattr(_vc, "get") and _vc.get("l2vni") is not None:
+                        _l2_vnis.setdefault(str(_vc.get("l2vni")).strip(), str(_vid))
+        _owner = _var_file_owner(_p, _inventory_base) if _ros.path.relpath(_p, _inventory_base).startswith("host_vars") else None
+        for _key in ("vrfs", "vxlan_int"):
+            if hasattr(_cfg.get(_key), "items"):
+                _read.setdefault(_owner, {}).setdefault(_key, []).extend(_cfg.get(_key).items())
+    _group = _read.get(None, {})
+    for _own in _read.values():
+        _vrfs, _map = (_own.get(_key, _group.get(_key, [])) for _key in ("vrfs", "vxlan_int"))
+        _vrfs = dict((str(_vrf), _vc if hasattr(_vc, "get") else {}) for _vrf, _vc in _vrfs)
+        for _vrf, _vc in _vrfs.items():
+            if _vc.get("l3vni") is not None:
+                _l3_vnis.setdefault(str(_vc.get("l3vni")).strip(), _vrf)
+        for _vrf, _vlan in [(_vrf, _vc.get("vxlan_int")) for _vrf, _vc in _vrfs.items()] + _map:
+            if _vlan is not None and str(_vrf) in _vrfs:
+                _l3_vlans.setdefault(str(_vlan).strip(), str(_vrf))
+    return _l2_vlans, _l2_vnis, _l3_vlans, _l3_vnis
+
+def _server_vlan_error(_owners, _vlan_id, _l2vni):
+    # Why a new VLAN for servers cannot have these numbers, or None. A VLAN ID
+    # belongs to a switch: for one that is known _vc_assign_problems says it
+    if str(_vlan_id) in _owners[2]:
+        return ("VLAN {} is the VLAN of the L3VNI of VRF {}; servers need another VLAN ID. For a device without "
+                "that VRF, create it in Fabric Config with the device selected").format(_vlan_id, _owners[2][str(_vlan_id)])
+    if str(_l2vni) in _owners[3]:
+        return "VNI {} is the L3VNI of VRF {}; pick another L2VNI".format(_l2vni, _owners[3][str(_l2vni)])
+    return None
+
+def _l3vni_vlan_note(_owners, _ids):
+    # For VLANs created for one device: which devices cannot get them, or ""
+    _used = ["VLAN {} (VRF {})".format(_id, _owners[2][str(_id)]) for _id in _ids if str(_id) in _owners[2]]
+    return "On other devices the L3VNI of a VRF uses {}; they cannot get this profile".format(_ref_summary(_used, 8, ", ")) if _used else ""
+
+def _vrf_number_error(_owners, _l3vni, _vlan):
+    # Why a new VRF cannot have these numbers, or None
+    if _vlan is not None and str(_vlan) in _owners[0]:
+        return "VLAN {} is a VLAN for servers (profile {}); the L3VNI of a VRF needs a VLAN of its own".format(_vlan, _owners[0][str(_vlan)])
+    if str(_l3vni) in _owners[1]:
+        return "VNI {} is the L2VNI of VLAN {}; pick another L3VNI".format(_l3vni, _owners[1][str(_l3vni)])
+    return None
+
+def _device_vlan_ids(_inventory_base, _yaml, _host):
+    # The VLANs for servers of a device: those of its VLAN profiles and its own
+    _profiles = _load_group_all(_inventory_base, _yaml, "vlan_profiles.yaml", "vlan_profiles")
+    _names = _host.get("vlan_templates")
+    _unique = _host.get("vlan_unique")
+    _defined = set()
+    for _set in [_profiles.get(_t) for _t in _names] if isinstance(_names, list) else []:
+        _defined |= _profile_vlan_ids(_set)
+    for _set in _unique.values() if hasattr(_unique, "values") else ():
+        _defined |= _profile_vlan_ids(_set)
+    return _defined
 
 def _load_group_vxlan_int(_inventory_base):
     # Group-level VRF to L3VNI VLAN mappings (top-level vxlan_int). Any
@@ -2587,6 +2672,7 @@ bulk_create_vlans() {
 $NFA_JSON_EXCEPTHOOK_DEF
 $NFA_MODE_FLOOR_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 $NFA_VLAN_CHECK_DEF
 import json
 from ruamel.yaml import YAML
@@ -2668,6 +2754,12 @@ for vid in range(start_id, end_id + 1):
     if _clash:
         print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI offset.'}))
         exit(0)
+_owners = _vlan_vni_owners(os.path.join(ansible_dir, 'inventory'))
+for vid in range(start_id, end_id + 1):
+    _clash = _server_vlan_error(_owners, None if data.get('device') else vid, l2vni_offset + vid)
+    if _clash:
+        print(json.dumps({'success': False, 'error': _clash + '. Nothing was created.'}))
+        exit(0)
 
 # Create the VLAN profile with multiple VLANs inside
 vlans_dict = {}
@@ -2705,7 +2797,8 @@ except:
 
 # created_vlans keeps VLAN IDs for display counts; created_profiles carries the
 # vlan_profiles.yaml profile name(s) that assign-vlans/vlan_templates expect.
-print(json.dumps({'success': True, 'message': f'Created {count} VLANs in profile {profile_name}', 'created_vlans': list(range(start_id, end_id + 1)), 'created_profiles': [profile_name]}))
+_note = _l3vni_vlan_note(_owners, range(start_id, end_id + 1))
+print(json.dumps(dict({'success': True, 'message': f'Created {count} VLANs in profile {profile_name}', 'created_vlans': list(range(start_id, end_id + 1)), 'created_profiles': [profile_name]}, **({'warning': _note} if _note else {}))))
 PYTHON
 }
 
@@ -2889,6 +2982,10 @@ if _name_error:
     print(json.dumps({'success': False, 'error': _name_error}))
     sys.exit(0)
 
+if len(str(vrf_name)) > 15:
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' has {len(str(vrf_name))} characters; Linux takes 15 at most, as for an interface"}))
+    sys.exit(0)
+
 if _v_reserved_vrf(vrf_name):
     print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
     sys.exit(0)
@@ -2948,7 +3045,8 @@ if vrf_name in host_data['vrfs']:
     print(json.dumps({'success': False, 'error': f'VRF {vrf_name} already exists on this device'}))
     sys.exit(0)
 
-_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+_l3vni_error = (_l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+                or _vrf_number_error(_vlan_vni_owners(os.path.join(ansible_dir, 'inventory')), l3vni, vxlan_int))
 if _l3vni_error:
     print(json.dumps({'success': False, 'error': _l3vni_error}))
     sys.exit(0)
@@ -3108,6 +3206,10 @@ if _name_error:
     print(json.dumps({'success': False, 'error': _name_error}))
     sys.exit(0)
 
+if len(str(vrf_name)) > 15:
+    print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' has {len(str(vrf_name))} characters; Linux takes 15 at most, as for an interface"}))
+    sys.exit(0)
+
 if _v_reserved_vrf(vrf_name):
     print(json.dumps({'success': False, 'error': f"VRF name '{vrf_name}' is reserved (built-in Cumulus Linux VRF); choose another name"}))
     sys.exit(0)
@@ -3143,7 +3245,8 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 host_vars_dir = os.path.join(ansible_dir, 'inventory', 'host_vars')
 bgp_profiles_file = os.path.join(ansible_dir, 'inventory', 'group_vars', 'all', 'bgp_profiles.yaml')
 
-_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+_l3vni_error = (_l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+                or _vrf_number_error(_vlan_vni_owners(os.path.join(ansible_dir, 'inventory')), l3vni, vxlan_int))
 if _l3vni_error:
     print(json.dumps({'success': False, 'error': _l3vni_error}))
     sys.exit(0)
@@ -3836,6 +3939,13 @@ def _assign(device):
                 continue
             _vlan_error = _pin_l3vni_vlan(host_data, _group_vxlan_int, vrf_name, None, _or_else)
             if _vlan_error:
+                break
+    if added and not _vlan_error:
+        _l3_map = host_data.get('vxlan_int') if 'vxlan_int' in host_data else (_group_vxlan_int or ({},))[0]
+        _server_vlans = _device_vlan_ids(os.path.join(ansible_dir, 'inventory'), yaml, host_data)
+        for vrf_name in added if hasattr(_l3_map, 'get') else ():
+            if _v_int_range(_l3_map.get(vrf_name), 1, 4094) in _server_vlans:
+                _vlan_error = f'VLAN {_l3_map.get(vrf_name)} is a VLAN for servers there'
                 break
     if _vlan_error:
         return {
@@ -5951,6 +6061,7 @@ create_vlan() {
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 $NFA_VLAN_CHECK_DEF
 import json
 import re
@@ -6041,6 +6152,11 @@ try:
     if _clash:
         print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
         sys.exit(0)
+    _owners = _vlan_vni_owners(os.path.join(ansible_dir, 'inventory'))
+    _clash = _server_vlan_error(_owners, None if data.get('device') else vlan_id, l2vni)
+    if _clash:
+        print(json.dumps({'success': False, 'error': _clash + '. Nothing was created.'}))
+        sys.exit(0)
     if svi_enabled:
         _clash = _vc_address_problem(*(('', vrr_vip, even_ip, odd_ip) if vrr_enabled else (gateway_ip, '', '', '')))
         if _clash:
@@ -6123,13 +6239,14 @@ try:
     # dumps succeeded
     _atomic_write_many(yaml, _writes)
 
-    print(json.dumps({
+    _note = _l3vni_vlan_note(_owners, [vlan_id])
+    print(json.dumps(dict({
         'success': True,
         'message': f'VLAN {vlan_id} created successfully',
         'vlan_profile': profile_name,
         'port_profile': access_profile_name,
         'port_profile_created': _port_profile_created
-    }))
+    }, **({'warning': _note} if _note else {}))))
 
 except json.JSONDecodeError as e:
     print(json.dumps({'success': False, 'error': f'Invalid JSON: {str(e)}'}))
@@ -6624,7 +6741,7 @@ def _assign(device):
         if not all(_same_for_both_loaders(v) for v in vlans + (list(_templates) if isinstance(_templates, list) else [])):
             _vlan_profiles = _once('read for writing', _profiles_as_written)
     _problems = _vc_assign_problems(device, host_config, vlans, _vlan_profiles,
-                                    _once('group keys', lambda: _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh'))))
+                                    _once('group keys', lambda: _vc_group_keys(ansible_dir, yaml)))
     if _problems:
         return {'success': False, 'error': '; '.join(_problems)}
 
@@ -6980,6 +7097,10 @@ try:
             if _clash:
                 print(json.dumps({'success': False, 'error': _clash + '. Pick another L2VNI.'}))
                 sys.exit(0)
+            _clash = _server_vlan_error(_vlan_vni_owners(inventory_base), None, l2vni) if _new_vni else None
+            if _clash:
+                print(json.dumps({'success': False, 'error': _clash + '. Nothing was saved.'}))
+                sys.exit(0)
             _clash = _vc_subnet_conflict(_new_addrs, vrf, vlan_id, _defs)
             if _clash:
                 print(json.dumps({'success': False, 'error': _clash + '. Two VLANs cannot share a subnet in one VRF.'}))
@@ -7169,7 +7290,7 @@ try:
         # that has the profile: a VRF it does not define, or no address for its
         # side of a pair. One that could not take it before does not hold it up.
         if svi_enabled and not l3_lock:
-            _group_keys = _vc_group_keys(ansible_dir, yaml, ('vrfs', 'vrr_ip', 'mlag', 'evpn_mh'))
+            _group_keys = _vc_group_keys(ansible_dir, yaml)
             _then = dict(vlan_config['vlan_profiles'].items())
             _then[original_name] = _stored_profile
 

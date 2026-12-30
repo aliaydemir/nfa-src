@@ -206,6 +206,16 @@ class AssignRecordsTheVlanTest(L3vniVlanTestBase):
             "Nothing was assigned to dst. VRF tenant2 cannot get its L3VNI VLAN on this device: "
             "VLAN 4002 is already the L3VNI VLAN of VRF blue")
 
+    def test_vlan_that_the_target_has_for_servers_refuses(self):
+        self.source()
+        (self.group_all / "vlan_profiles.yaml").write_text("vlan_profiles:\n  WEB:\n    vlans:\n      4002: {l2vni: 14002}\n")
+        for of_its_own in ("vlan_templates: [WEB]\n", "vlan_unique: {rack: {vlans: {4002: {}}}}\n"):
+            self.write("dst", HOST % (3, 65003) + of_its_own)
+            self.assert_refused(self.assign(["tenant2"]), self.files(),
+                                "VRF tenant2 cannot get its L3VNI VLAN on this device: VLAN 4002 is a VLAN for servers there")
+        self.write("dst", HOST % (3, 65003))
+        self.assertTrue(self.assign(["tenant2"])["success"])
+
     def test_two_vrfs_of_one_request_with_the_same_vlan_are_refused(self):
         self.source()
         self.write("src2", HOST % (2, 65002) + "  tenant3:\n    l3vni: 40003\n    vxlan_int: 4002\n")

@@ -313,6 +313,15 @@ test('create: a VLAN that was created but not assigned is not shown as a plain s
     assert.equal(p.modal().header, 'output-modal-header success');
 });
 
+test('create: what the server says about other devices is shown as text', async () => {
+    const warning = 'On other devices the L3VNI of a VRF uses VLAN 330 (VRF <red>); they cannot get this profile';
+    for (const p of [await createVlan({ 'create-vlan': { success: true, vlan_profile: 'VLAN_330', port_profile: 'ACCESS_VLAN_330', warning } }),
+        await createRange({ 'bulk-create-vlans': { success: true, created_vlans: [700, 701], created_profiles: ['RANGE'], warning } })]) {
+        assert.ok(p.modal().html.includes(warning.replace('<red>', '&lt;red&gt;')), p.modal().html);
+        assert.equal(p.modal().header, 'output-modal-header success');
+    }
+});
+
 test('create: a range that was created but not assigned is not shown as a plain success', async () => {
     let p = await createRange({ 'assign-vlans': { success: false, error: 'X' } });
     assert.equal(p.modal().title, 'VLANs Created, Not Assigned');

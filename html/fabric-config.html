@@ -4290,6 +4290,7 @@
                         if (assignError) {
                             msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
                         }
+                        if (result.warning) msg += `<p style="color: #ff9800;">${escapeHtml(result.warning)}</p>`;
                         msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
                             `</div>`;
                         showOutputModal(assignError ? 'VLANs Created, Not Assigned' : 'VLANs Created', msg, assignError ? 'warning' : 'success', true);
@@ -4444,6 +4445,7 @@
                     if (assignError) {
                         msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
                     }
+                    if (result.warning) msg += `<p style="color: #ff9800;">${escapeHtml(result.warning)}</p>`;
                     if (leakingMsg) {
                         msg += leakingMsg;
                     }

@@ -28,7 +28,7 @@ def _body(marker, opener="python3 << PYTHON\n"):
     start = SCRIPT_TEXT.index(opener, SCRIPT_TEXT.index(marker)) + len(opener)
     body = SCRIPT_TEXT[start:SCRIPT_TEXT.index("\nPYTHON\n", start)]
     for var in ("NFA_JSON_EXCEPTHOOK_DEF", "NFA_MODE_FLOOR_DEF", "NFA_ATOMIC_WRITE_DEF",
-                "NFA_VALIDATORS_DEF", "NFA_VLAN_CHECK_DEF"):
+                "NFA_VALIDATORS_DEF", "NFA_REF_SCAN_DEF", "NFA_VLAN_CHECK_DEF"):
         body = body.replace("$" + var, _bash_single_quoted_var(var))
     if "$NFA" in body:
         raise AssertionError("unexpanded bash variable left in heredoc body")
@@ -409,6 +409,37 @@ class CreateVlanTest(VlanInventoryTest):
         self.assertTrue(result.get("success"), result)
         self.assertEqual(self.profiles()["VLAN_320"]["vlans"][320]["vrr_vip"], "192.0.2.254/24")
 
+    def test_a_number_of_an_l3vni_is_refused(self):
+        """VLAN 4001 was created with L2VNI 104001 by default: both were those of the L3VNI of a VRF."""
+        (self.host_vars / "border.yaml").write_text("vrfs:\n  red: {l3vni: 104001, vxlan_int: 4001}\n  green: {l3vni: 100640}\nvxlan_int: {green: 4002}\n")
+        (self.group_vars / "edge.yml").write_text("vrfs:\n  brown: {}\nvxlan_int: {brown: 4003, dmz: 4004, gone: 4005}\n")
+        for vlan_id, problem in ((4001, "VLAN 4001 is the VLAN of the L3VNI of VRF red; servers need another VLAN ID. For a device without that VRF, create it in Fabric Config"),
+                                 (4002, "VLAN 4002 is the VLAN of the L3VNI of VRF green; "), (4003, "VLAN 4003 is the VLAN of the L3VNI of VRF brown; "),
+                                 (4004, "VLAN 4004 is the VLAN of the L3VNI of VRF dmz; "), (640, "VNI 100640 is the L3VNI of VRF green; pick another L2VNI")):
+            with self.subTest(vlan_id):
+                self.assertTrue(self.create(vlan_id=vlan_id)["error"].startswith(problem))
+        self.assertTrue(self.create(vlan_id=640, l2vni=200640)["success"])
+        # A VRF is deleted, and the group still has an entry for it
+        for vlan_id in (3100, 4005):
+            self.assertTrue(self.create(vlan_id=vlan_id)["success"])
+
+    def test_the_vlan_of_an_l3vni_counts_for_the_devices_with_the_vrf(self):
+        """Two fabrics in one inventory: a VLAN for servers in one is that of an L3VNI in the other."""
+        (self.host_vars / "border.yaml").write_text("vrfs:\n  red: {l3vni: 104001}\nvxlan_int: {red: 4001}\n")
+        self.assert_refused("VLAN 4001 (profile VLAN_4001) is the VLAN of the L3VNI of VRF red on border; servers need another VLAN ID. Nothing was created.",
+                            vlan_id=4001, l2vni=14001, device="border")
+        created = self.create(vlan_id=4001, l2vni=14001, device="solo")
+        self.assertEqual((created.get("success"), created.get("warning")),
+                         (True, "On other devices the L3VNI of a VRF uses VLAN 4001 (VRF red); they cannot get this profile"), created)
+        for device, given in (("solo", True), ("border", False)):
+            self.assertIs(run_action(ASSIGN_VLANS_BODY, {"device": device, "vlans": ["VLAN_4001"]}, self.ansible_dir)["success"], given)
+        # The VRFs of a device and their VLANs may be those of its group
+        (self.group_vars / "edge.yml").write_text("vrfs: {brown: {}}\nvxlan_int: {brown: 4001, gone: 310}\n")
+        (self.host_vars / "of-group.yaml").write_text("vrr_ip: even\n")
+        refused = run_action(ASSIGN_VLANS_BODY, {"device": "of-group", "vlans": ["VLAN_4001"]}, self.ansible_dir)
+        self.assertIn("VLAN of the L3VNI of VRF brown on of-group", refused["error"])
+        self.assertNotIn("L3VNI", str(run_action(ASSIGN_VLANS_BODY, {"device": "of-group", "vlans": ["VLAN_GW"]}, self.ansible_dir)))
+
     def test_addresses_that_do_not_fit_together_are_refused(self):
         svi = {"vlan_id": 640, "l2vni": 100640, "svi_enabled": True, "vrf": "default"}
         pair = {"vrr_enabled": True, "vrr_vip": "203.0.113.1/28", "even_ip": "203.0.113.2/28", "odd_ip": "203.0.113.3/28"}
@@ -434,6 +465,15 @@ class BulkCreateVlansTest(VlanInventoryTest):
             "success": False,
             "error": "L2VNI 100200 is already used by VLAN 200 (profile VLAN_PAIR). Pick another L2VNI offset."})
         self.assertEqual(self.vlan_file.read_bytes(), before)
+
+    def test_a_range_over_the_vlan_of_an_l3vni_is_refused(self):
+        (self.host_vars / "border.yaml").write_text("vrfs:\n  red: {l3vni: 104001, vxlan_int: 701}\n")
+        before = self.vlan_file.read_bytes()
+        refused = self.bulk(100000)
+        self.assertTrue(refused["error"].startswith("VLAN 701 is the VLAN of the L3VNI of VRF red; servers need another VLAN ID. "), refused)
+        self.assertEqual(self.vlan_file.read_bytes(), before)
+        answer = run_action(BULK_CREATE_VLANS_BODY, {"start_id": 700, "end_id": 701, "profile_name": "RANGE", "description": "range", "l2vni_offset": 100000, "device": "solo"}, self.ansible_dir)
+        self.assertEqual((answer["success"], answer["warning"]), (True, "On other devices the L3VNI of a VRF uses VLAN 701 (VRF red); they cannot get this profile"))
 
     def test_free_offset_creates_the_range(self):
         result = self.bulk(100000)

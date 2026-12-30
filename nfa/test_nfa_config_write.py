@@ -451,7 +451,7 @@ class SetSchedulesConfRoundTripTests(unittest.TestCase):
         ):
             self.assertNotIn(pre_quoted, source)
         self.assertIn("chosen[key] = presets[interval]\n", source)
-        self.assertIn("write_conf(dict(chosen, **schedule_conf))", source)
+        self.assertIn("write_conf(dict(in_cron, **chosen, **schedule_conf))", source)
         self.assertIn("pairs['TRANSCEIVER_FW_SKIP_MODELS'] = skip_models\n", source)
 
 

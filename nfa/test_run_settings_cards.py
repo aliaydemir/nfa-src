@@ -127,8 +127,8 @@ class ChangedFieldsOnlyTests(unittest.TestCase):
 
     def request(self, action, **fields):
         source = SETUP_API.read_text(encoding="utf-8")
-        schedules = "def cron_command(parts):" + source.split("def cron_command(parts):", 1)[1].split("\nif action == 'get-schedules':", 1)[0]
-        handler = f"if action == '{action}':" + source.split(f"if action == '{action}':", 1)[1].split("\n# ───", 1)[0]
+        cards = "def parallel_answer():" + source.split("def parallel_answer():", 1)[1].split("\n# ─── Update from inside", 1)[0]
+        schedules = "def cron_command(parts):" + source.split("def cron_command(parts):", 1)[1].split("\n# ─── Action: Read notifications", 1)[0]
 
         def install(content, target, temporary, mode):
             self.cron = content
@@ -140,7 +140,7 @@ class ChangedFieldsOnlyTests(unittest.TestCase):
 
         output = io.StringIO()
         with redirect_stdout(output), self.assertRaises(SystemExit):
-            exec(schedules + "\n" + handler, {
+            exec(cards + "\n" + schedules, {
                 "action": action, "post_data": fields, "json": json, "sys": sys, "re": re, "os": os, "CRON_OFF": "0 0 31 2 *", "NFA_PREF_KEYS": (), "NFA_PREF_DEFAULTS": {},
                 "FABRIC_SCAN_INTERVALS": (300, 900), "ensure_configuration_lock": lambda: None, "valid_cron_schedule": lambda text: True,
                 "read_conf": self.conf.copy, "write_conf": write_conf, "install_text_as_root": install, "open": lambda *path: io.StringIO(self.cron),
@@ -150,12 +150,12 @@ class ChangedFieldsOnlyTests(unittest.TestCase):
     def test_what_the_page_did_not_send_stays(self):
         cron, conf = self.cron, dict(self.conf)
         # The collection is off: another interval of the fabric scan does not start it again
-        self.assertEqual(self.request("set-schedules", fabric_scan_seconds=900), {"success": True, "nfa_cron": "0 0 31 2 *", "getconf_cron": "0 */12 * * *"})
-        self.assertEqual((self.cron, self.conf), (cron, dict(conf, FABRIC_SCAN_MIN_INTERVAL_SECONDS="900")))
+        in_force = {"NFA_CRON": "0 0 31 2 *", "GETCONF_CRON": "0 */12 * * *"}
+        self.assertTrue(self.request("set-schedules", fabric_scan_seconds=900)["success"])
+        self.assertEqual((self.cron, self.conf), (cron, dict(conf, FABRIC_SCAN_MIN_INTERVAL_SECONDS="900", **in_force)))
         self.assertEqual(self.request("set-schedules", getconf_hours=24)["getconf_cron"], "0 0 * * *")
         self.assertEqual(self.cron, cron.replace("0 */12", "0 0"))
         self.assertEqual(self.conf["GETCONF_CRON"], "0 0 * * *")
-        self.assertNotIn("NFA_CRON", self.conf)
         self.assertTrue(self.request("set-parallel", lldp=250)["success"])
         self.assertTrue(self.request("set-transceiver-fw", min_interval=60)["success"])
         self.assertEqual({key: self.conf[key] for key in ("MONITOR_MAX_PARALLEL", "LLDP_MAX_PARALLEL", "TRANSCEIVER_FW_SKIP_MODELS", "TRANSCEIVER_FW_MIN_INTERVAL")},
@@ -163,6 +163,28 @@ class ChangedFieldsOnlyTests(unittest.TestCase):
         # An emptied field is a change
         self.assertEqual(self.request("set-transceiver-fw", skip_models="")["skip_models"], "")
         self.assertEqual(self.conf["TRANSCEIVER_FW_SKIP_MODELS"], "")
+
+    def test_a_save_answers_with_all_that_is_in_force(self):
+        """The page showed what it had read when it was opened, and called that saved."""
+        self.conf.update(SKIP_ROUTES="true", MONITOR_MAX_PARALLEL="2000", TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY="run")
+        for name, field in (("schedules", {"getconf_hours": 24}), ("parallel", {"lldp": 250}), ("collection-options", {"skip_l1": True}), ("transceiver-fw", {"min_interval": 60})):
+            with self.subTest(name):
+                saved = self.request("set-" + name, **field)
+                self.assertEqual(saved, self.request("get-" + name))
+                self.assertEqual(saved | field, saved)
+        self.assertEqual((saved["unknown_model_policy"], self.request("get-parallel")["monitor"], self.request("get-collection-options")["skip_routes"]), ("run", 2000, True))
+
+    def test_a_schedule_that_was_changed_in_cron_goes_to_the_settings(self):
+        """nfa.conf kept the old one, and the next update put it back."""
+        self.conf["NFA_CRON"] = "*/10 * * * *"
+        self.cron = self.cron.replace("0 0 31 2 *", "*/30 * * * *")
+        cron = self.cron
+        self.assertEqual(self.request("set-schedules")["nfa_minutes"], 30)
+        self.assertEqual((self.cron, self.conf["NFA_CRON"], self.conf["GETCONF_CRON"]), (cron, "*/30 * * * *", "0 */12 * * *"))
+        # A line that Setup does not know leaves the setting as it is
+        self.cron = cron.replace("nfa /usr/local/bin/nfa", "nfa nice -n 10 /usr/local/bin/nfa").replace("*/30", "*/20")
+        self.assertEqual(self.request("set-schedules", getconf_hours=6)["nfa_cron"], "")
+        self.assertEqual((self.conf["NFA_CRON"], self.conf["GETCONF_CRON"]), ("*/30 * * * *", "0 */6 * * *"))
 
     def test_a_page_from_before_sends_all_and_a_wrong_value_changes_nothing(self):
         self.assertEqual(self.request("set-schedules", nfa_minutes=5, getconf_hours=0, fabric_scan_seconds=300)["nfa_cron"], "*/5 * * * *")

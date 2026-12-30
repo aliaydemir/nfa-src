@@ -1949,19 +1949,26 @@ if action == 'set-cable-check':
         print(json.dumps({'success': False, 'error': 'Failed to write config'}))
     sys.exit(0)
 
+# The cards of the Run step send only what was changed on the page. A save answers
+# with all values of its card as they are now, as the get action does: somebody else
+# may have changed the others.
+
 # ─── Action: read collection parallelism ───
-if action == 'get-parallel':
+def parallel_answer():
     conf = read_conf()
     def _pint(key, default):
         try:
             return int(conf.get(key, default))
         except Exception:
             return default
-    print(json.dumps({'success': True,
-                      'monitor': _pint('MONITOR_MAX_PARALLEL', 100),
-                      'lldp': _pint('LLDP_MAX_PARALLEL', 100),
-                      'assets': _pint('ASSETS_MAX_PARALLEL', 100),
-                      'getconfigs': _pint('GET_CONFIGS_MAX_PARALLEL', 100)}))
+    return {'success': True,
+            'monitor': _pint('MONITOR_MAX_PARALLEL', 100),
+            'lldp': _pint('LLDP_MAX_PARALLEL', 100),
+            'assets': _pint('ASSETS_MAX_PARALLEL', 100),
+            'getconfigs': _pint('GET_CONFIGS_MAX_PARALLEL', 100)}
+
+if action == 'get-parallel':
+    print(json.dumps(parallel_answer()))
     sys.exit(0)
 
 # ─── Action: set collection parallelism ───
@@ -1987,7 +1994,7 @@ if action == 'set-parallel':
         pairs[ck] = v
     conf_status = write_conf(pairs)
     if conf_status:
-        print(json.dumps({'success': True}))
+        print(json.dumps(parallel_answer()))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:
@@ -2014,13 +2021,16 @@ COLLECTION_SKIP_KEYS = {
     'read_optics_on_5_11': 'READ_OPTICS_ON_5_11',
 }
 
-if action == 'get-collection-options':
+def collection_answer():
     conf = read_conf()
     out = {
         fk: conf.get(ck, 'false').strip().casefold() in ('true', '1', 'yes', 'y', 'on')
         for fk, ck in COLLECTION_SKIP_KEYS.items()
     }
-    print(json.dumps({'success': True, **out}))
+    return {'success': True, **out}
+
+if action == 'get-collection-options':
+    print(json.dumps(collection_answer()))
     sys.exit(0)
 
 if action == 'set-collection-options':
@@ -2036,7 +2046,7 @@ if action == 'set-collection-options':
         pairs[ck] = 'true' if v else 'false'
     conf_status = write_conf(pairs)
     if conf_status:
-        print(json.dumps({'success': True}))
+        print(json.dumps(collection_answer()))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:
@@ -2044,7 +2054,7 @@ if action == 'set-collection-options':
     sys.exit(0)
 
 # ─── Actions: transceiver firmware collection settings (Run step) ───
-if action == 'get-transceiver-fw':
+def transceiver_fw_answer():
     conf = read_conf()
 
     def _tfw_int(key, fallback):
@@ -2056,14 +2066,17 @@ if action == 'get-transceiver-fw':
     policy = str(conf.get('TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY', 'skip')).strip().casefold()
     if policy not in ('skip', 'run'):
         policy = 'skip'
-    print(json.dumps({
+    return {
         'success': True,
         'skip_models': str(conf.get('TRANSCEIVER_FW_SKIP_MODELS', '')),
         'unknown_model_policy': policy,
         'max_parallel': _tfw_int('TRANSCEIVER_FW_MAX_PARALLEL', 10),
         'min_interval': _tfw_int('TRANSCEIVER_FW_MIN_INTERVAL', 1800),
         'ssh_timeout': _tfw_int('TRANSCEIVER_FW_SSH_TIMEOUT', 300),
-    }))
+    }
+
+if action == 'get-transceiver-fw':
+    print(json.dumps(transceiver_fw_answer()))
     sys.exit(0)
 
 if action == 'set-transceiver-fw':
@@ -2112,7 +2125,7 @@ if action == 'set-transceiver-fw':
         pairs[ck] = v
     conf_status = write_conf(pairs)
     if conf_status:
-        print(json.dumps({'success': True, **({'skip_models': skip_models} if 'skip_models' in post_data else {})}))
+        print(json.dumps(transceiver_fw_answer()))
     elif conf_status is None:
         print(json.dumps({'success': False, 'error': WRITE_CONF_DIVERGED_ERROR}))
     else:
@@ -3043,10 +3056,14 @@ def schedules_answer():
         fabric_scan_seconds = int(read_conf().get('FABRIC_SCAN_MIN_INTERVAL_SECONDS', 300))
     except Exception:
         fabric_scan_seconds = 300
-    print(json.dumps({'success': True, 'cron_file': cron_file,
-                      'nfa_minutes': _mins(nfa_expr), 'nfa_cron': nfa_expr,
-                      'getconf_hours': _hours(getconf_expr), 'getconf_cron': getconf_expr,
-                      'fabric_scan_seconds': fabric_scan_seconds}))
+    return {'success': True, 'cron_file': cron_file,
+            'nfa_minutes': _mins(nfa_expr), 'nfa_cron': nfa_expr,
+            'getconf_hours': _hours(getconf_expr), 'getconf_cron': getconf_expr,
+            'fabric_scan_seconds': fabric_scan_seconds}
+
+if action == 'get-schedules':
+    ensure_configuration_lock()
+    print(json.dumps(schedules_answer()))
     sys.exit(0)
 
 # ─── Action: Change cron schedules (presets only) + persist to nfa.conf ───
@@ -3127,7 +3144,11 @@ if action == 'set-schedules':
                      'Could not update cron file and automatic cron rollback failed')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        conf_status = write_conf(dict(chosen, **schedule_conf))
+        # cron counts. A line that somebody changed there goes to nfa.conf too, or the
+        # next update puts the old schedule back.
+        in_cron = {key: value for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:])
+                   if value and valid_cron_schedule(value)}
+        conf_status = write_conf(dict(in_cron, **chosen, **schedule_conf))
         if conf_status is not True:
             if not chosen:
                 error = 'Failed to write config' if conf_status is False else WRITE_CONF_DIVERGED_ERROR
@@ -3150,8 +3171,7 @@ if action == 'set-schedules':
                          'Run install.sh to reconcile if needed.')
             print(json.dumps({'success': False, 'error': error}))
             sys.exit(0)
-        _, nfa_expr, getconf_expr = read_schedules()
-        print(json.dumps({'success': True, 'nfa_cron': nfa_expr, 'getconf_cron': getconf_expr}))
+        print(json.dumps(schedules_answer()))
     except Exception as e:
         print(json.dumps({'success': False, 'error': str(e)}))
     sys.exit(0)

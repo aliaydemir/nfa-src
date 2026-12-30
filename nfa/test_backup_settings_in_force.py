@@ -69,8 +69,9 @@ class SettingsInForceTests(unittest.TestCase):
         """What the cards of step 8 show with the present files."""
         answers = {}
         for action, end in GETTERS.items():
-            before = part("COLLECTION_SKIP_KEYS = {", "\nif action") if action == "get-collection-options" else \
-                part("CABLE_CHECK_OFF_VALUES", "\nif action") if action == "get-cable-check" else ""
+            before = {"get-collection-options": "COLLECTION_SKIP_KEYS = {", "get-cable-check": "CABLE_CHECK_OFF_VALUES",
+                      "get-parallel": "def parallel_answer():", "get-transceiver-fw": "def transceiver_fw_answer():"}.get(action)
+            before = part(before, "\nif action") if before else ""
             answers[action] = self.run_action(action, before + "\n" + part(f"if action == '{action}':", end))
             self.assertTrue(answers[action]["success"])
         return answers

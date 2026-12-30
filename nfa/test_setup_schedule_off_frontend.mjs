@@ -136,6 +136,38 @@ test('the skip options send only what was changed on this page', async () => {
     assert.deepEqual([...h.dirty()], []);
 });
 
+const SCHEDULES = { success: true, nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 300 };
+const OFF = { nfa_minutes: 0, nfa_cron: '0 0 31 2 *' };
+
+test('a save whose answer was lost: the value that was put back goes out as well', async () => {
+    // It was the one the page had read, so nothing was sent. "Saved", and the collection stayed off.
+    const h = harness([SCHEDULES, { success: false, error: 'HTTP 504' }, SCHEDULES]);
+    await h.context.loadSchedules();
+    h.edit('sched-nfa', { value: '0' });
+    const saving = h.context.saveSchedules();
+    assert.equal(h.elements.get('save-sched-btn').disabled, true);       // one save at a time
+    await saving;
+    assert.equal(h.elements.get('save-sched-btn').disabled, false);
+    h.edit('sched-nfa', { value: '10' });
+    await h.context.saveSchedules();
+    assert.deepEqual(h.posts.at(-1), { action: 'set-schedules', nfa_minutes: 10 });
+    assert.deepEqual([...h.dirty()], []);
+});
+
+test('after a save the card shows what somebody else has changed meanwhile, and keeps what was typed here', async () => {
+    const h = harness([SCHEDULES, { ...SCHEDULES, ...OFF, getconf_hours: 24, getconf_cron: '0 0 * * *', fabric_scan_seconds: 3600 }, SCHEDULES]);
+    await h.context.loadSchedules();
+    h.edit('sched-getconf', { value: '24' });
+    await h.context.saveSchedules();
+    assert.deepEqual(h.posts.at(-1), { action: 'set-schedules', getconf_hours: 24 });
+    assert.equal(h.status('sched-status').message, 'Saved ✓  (NFA: off, get-conf: 0 0 * * *, fabric scan: every 60 min)');
+    assert.deepEqual(['sched-nfa', 'sched-getconf', 'sched-fabric-scan'].map(id => h.elements.get(id).value), ['0', '24', '3600']);
+    // On again: a change now, and sent
+    h.edit('sched-nfa', { value: '10' });
+    await h.context.saveSchedules();
+    assert.deepEqual(h.posts.at(-1), { action: 'set-schedules', nfa_minutes: 10 });
+});
+
 test('a schedule that is off is shown as the off choice, not as a custom expression', async () => {
     const h = harness([{ success: true, nfa_minutes: 0, nfa_cron: '0 0 31 2 *', getconf_hours: 0, getconf_cron: '0 0 31 2 *' }]);
     await h.context.loadSchedules();
@@ -146,7 +178,7 @@ test('a schedule that is off is shown as the off choice, not as a custom express
 
 test('an expression no choice stands for is still reported as custom', async () => {
     const h = harness([{ success: true, nfa_minutes: null, nfa_cron: '7 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 300 },
-        { success: true, nfa_cron: '*/10 * * * *', getconf_cron: '0 */12 * * *' }]);
+        { success: true, nfa_minutes: 5, nfa_cron: '*/5 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 300 }]);
     await h.context.loadSchedules();
     assert.match(h.status('sched-status').message, /collection "7 \* \* \* \*" is not one of the presets; saving replaces it/);
     assert.equal(h.elements.get('sched-getconf').value, '12');
@@ -158,21 +190,23 @@ test('a server without a cron line of NFA says that nothing runs by itself', asy
     const h = harness([{ success: true, cron_file: '/etc/crontab', nfa_minutes: null, nfa_cron: '', getconf_hours: null, getconf_cron: '', fabric_scan_seconds: 300 }]);
     await h.context.loadSchedules();
     assert.equal(h.status('sched-status').kind, 'err');
-    assert.match(h.status('sched-status').message, /no line of NFA in \/etc\/crontab, so nothing is collected by itself/);
+    assert.match(h.status('sched-status').message, /no line of NFA in \/etc\/crontab that Setup can change\. Without one nothing is collected by itself/);
     // The line of get-conf alone: the card showed "every 12 hours" and said nothing
     const other = harness([{ success: true, cron_file: '/etc/cron.d/nfa', nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: null, getconf_cron: '', fabric_scan_seconds: 300 },
-        { success: true, nfa_cron: '*/10 * * * *', getconf_cron: '' }]);
+        { success: true, cron_file: '/etc/cron.d/nfa', nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: null, getconf_cron: '', fabric_scan_seconds: 900 }]);
     await other.context.loadSchedules();
-    assert.deepEqual(other.status('sched-status'), { kind: 'err',
-        message: 'cron has no line of get-conf in /etc/cron.d/nfa, so no configuration is fetched by itself. Run install.sh again, or restart the container.' });
+    const gone = 'cron has no line of get-conf in /etc/cron.d/nfa that Setup can change. Without one no configuration is fetched by itself: run install.sh again, or restart the container.';
+    assert.deepEqual(other.status('sched-status'), { kind: 'err', message: gone });
     other.edit('sched-fabric-scan', { value: '900' });
     await other.context.saveSchedules();
     assert.deepEqual(other.posts.at(-1), { action: 'set-schedules', fabric_scan_seconds: 900 });
+    // A save of something else does not turn it green
+    assert.deepEqual(other.status('sched-status'), { kind: 'err', message: 'Saved ✓  (NFA: */10 * * * *, get-conf: unknown, fabric scan: every 15 min). ' + gone });
 });
 
 test('saving off sends 0 and says off instead of the cron expression', async () => {
     const h = harness([{ success: true, nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 300 },
-        { success: true, nfa_cron: '0 0 31 2 *', getconf_cron: '0 */12 * * *' }]);
+        { success: true, nfa_minutes: 0, nfa_cron: '0 0 31 2 *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 300 }]);
     await h.context.loadSchedules();
     h.edit('sched-nfa', { value: '0' });
     await h.context.saveSchedules();
@@ -181,7 +215,7 @@ test('saving off sends 0 and says off instead of the cron expression', async () 
 });
 
 test('the parallelism selects offer 1250, 1500 and 2000 and keep a value in between', async () => {
-    const h = harness([{ success: true, monitor: 750, lldp: 2000, assets: 1750, getconfigs: 100 }]);
+    const h = harness([{ success: true, monitor: 750, lldp: 2000, assets: 1750, getconfigs: 100 }, { success: true, monitor: 750, lldp: 2000, assets: 500, getconfigs: 100 }]);
     await h.context.loadParallel();
     const values = id => h.elements.get(id).children.map(option => Number(option.value));
     const chosen = id => h.elements.get(id).children.filter(option => option.selected).map(option => Number(option.value));
@@ -190,12 +224,20 @@ test('the parallelism selects offer 1250, 1500 and 2000 and keep a value in betw
     assert.deepEqual(chosen('par-lldp'), [2000]);
     assert.deepEqual(values('par-assets'), [50, 100, 150, 200, 250, 300, 500, 750, 1000, 1250, 1500, 1750, 2000]);
     assert.deepEqual(chosen('par-assets'), [1750]);
+    // 1750 is no preset: chosen again while the save of 500 is on its way, it has to be in the list still
+    h.edit('par-assets', { value: '500' });
+    const saving = h.context.saveParallel();
+    h.edit('par-assets', { value: '1750' });
+    await saving;
+    assert.ok(values('par-assets').includes(1750));
+    assert.equal(h.elements.get('par-assets').value, '1750');
+    assert.deepEqual([...h.dirty()], ['save-parallel-btn']);
 });
 
 test('the fabric scan interval is shown, saved in seconds, and a value outside the choices is named', async () => {
     const h = harness([
         { success: true, nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 900 },
-        { success: true, nfa_cron: '*/10 * * * *', getconf_cron: '0 */12 * * *' },
+        { success: true, nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 1800 },
         { success: true, nfa_minutes: 10, nfa_cron: '*/10 * * * *', getconf_hours: 12, getconf_cron: '0 */12 * * *', fabric_scan_seconds: 123 },
     ]);
     await h.context.loadSchedules();

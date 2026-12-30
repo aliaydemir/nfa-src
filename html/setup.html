@@ -2547,16 +2547,34 @@ function runCardValues(saveId) {
 // Only what was changed on this page goes out: another admin may have this step open too.
 // ids: name in the request -> id of its field; sent: the values when Save was pressed.
 function runCardChanges(body, saveId, sent, ids) {
+    const stored = runStored[saveId];
     Object.keys(ids).forEach(function (field) {
-        if (sent[ids[field]] === runStored[saveId][ids[field]]) delete body[field];
+        if (sent[ids[field]] === stored[ids[field]]) delete body[field];
+        // An answer that is lost leaves open which value counts: the next save sends it again.
+        else stored[ids[field]] = null;
     });
     return body;
 }
-// What was changed while the save was on its way is still unsaved.
-function runCardSaved(saveId, sent) {
-    runStored[saveId] = sent;
+// One save of a card at a time: of two on their way nobody can tell which one counts.
+async function runCardSend(saveId, body) {
+    const save = document.getElementById(saveId);
+    save.disabled = true;
+    try {
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        return await r.json().catch(() => ({}));
+    } finally { save.disabled = false; }
+}
+// Then the card shows what the server has now (show fills it): somebody else may have changed the rest
+// since this page was opened. What was changed here while the save was on its way stays, still unsaved.
+function runCardSaved(saveId, sent, show) {
     const now = runCardValues(saveId);
-    if (Object.keys(now).every(id => now[id] === sent[id])) runDirty.delete(saveId);
+    const said = show();
+    Object.keys(now).filter(id => now[id] !== sent[id]).forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el.type === 'checkbox') el.checked = now[id]; else el.value = now[id];
+        runDirty.add(saveId);
+    });
+    return said;
 }
 
 /* ---- Schedules (cron) for the Run step ---- */
@@ -2596,15 +2614,9 @@ async function saveHostname() {
     }
     setStatus('hostname-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'set-hostname', hostname })
-        });
-        const d = await r.json().catch(() => ({}));
+        const d = await runCardSend('save-hostname-btn', { action: 'set-hostname', hostname });
         if (d.success) {
-            if (input.value === sent['nfa-hostname']) input.value = sent['nfa-hostname'] = d.hostname;
-            runCardSaved('save-hostname-btn', sent);
+            runCardSaved('save-hostname-btn', sent, function () { input.value = d.hostname; runCardRead('save-hostname-btn', true); });
             setStatus('hostname-status', 'Saved \u2713 \u2014 reopen the dashboard to see the new name.', 'ok');
         } else {
             setStatus('hostname-status', d.error || 'Save failed', 'err');
@@ -2614,30 +2626,35 @@ async function saveHostname() {
     }
 }
 
+// Fills the card, and returns what has to be said about it with the kind of that message.
+function showSchedules(d) {
+    const sl = document.getElementById('sched-nfa');
+    const sg = document.getElementById('sched-getconf');
+    const sf = document.getElementById('sched-fabric-scan');
+    const custom = {};
+    if (d.nfa_minutes != null && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
+    else if (d.nfa_cron) custom['sched-nfa'] = 'collection "' + d.nfa_cron + '"';
+    if (d.getconf_hours != null && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
+    else if (d.getconf_cron) custom['sched-getconf'] = 'get-conf "' + d.getconf_cron + '"';
+    if (sf && [...sf.options].some(o => +o.value === d.fabric_scan_seconds)) sf.value = String(d.fabric_scan_seconds);
+    else if (d.fabric_scan_seconds != null) custom['sched-fabric-scan'] = 'fabric scan every ' + d.fabric_scan_seconds + ' s';
+    runCardRead('save-sched-btn', true);
+    // A non-preset cron the dropdowns cannot represent must not masquerade as
+    // the shown preset: warn (with the real expression) that saving replaces it.
+    Object.keys(custom).forEach(id => { runStored['save-sched-btn'][id] = null; });
+    // Written another way (nice -n 10 /usr/local/bin/nfa) a line runs, and Setup does not know it.
+    const gone = [!d.nfa_cron && ['NFA', 'nothing is collected'], !d.getconf_cron && ['get-conf', 'no configuration is fetched']].find(Boolean);
+    if (gone) return ['cron has no line of ' + gone[0] + ' in ' + d.cron_file + ' that Setup can change. Without one ' + gone[1] + ' by itself: run install.sh again, or restart the container.', 'err'];
+    if (Object.keys(custom).length) return ['Current ' + Object.values(custom).join(' and ') + ' is not one of the presets; saving replaces it with the selected value.', 'info'];
+    return ['', 'info'];
+}
+
 async function loadSchedules() {
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-schedules' }) });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read the schedule');
-        const sl = document.getElementById('sched-nfa');
-        const sg = document.getElementById('sched-getconf');
-        const sf = document.getElementById('sched-fabric-scan');
-        const custom = {};
-        if (d.nfa_minutes != null && sl && [...sl.options].some(o => +o.value === d.nfa_minutes)) sl.value = String(d.nfa_minutes);
-        else if (d.nfa_cron) custom['sched-nfa'] = 'collection "' + d.nfa_cron + '"';
-        if (d.getconf_hours != null && sg && [...sg.options].some(o => +o.value === d.getconf_hours)) sg.value = String(d.getconf_hours);
-        else if (d.getconf_cron) custom['sched-getconf'] = 'get-conf "' + d.getconf_cron + '"';
-        if (sf && [...sf.options].some(o => +o.value === d.fabric_scan_seconds)) sf.value = String(d.fabric_scan_seconds);
-        else if (d.fabric_scan_seconds != null) custom['sched-fabric-scan'] = 'fabric scan every ' + d.fabric_scan_seconds + ' s';
-        runCardRead('save-sched-btn', true);
-        // A non-preset cron the dropdowns cannot represent must not masquerade as
-        // the shown preset: warn (with the real expression) that saving replaces it.
-        Object.keys(custom).forEach(id => { runStored['save-sched-btn'][id] = null; });
-        const gone = [!d.nfa_cron && 'line of NFA in ' + d.cron_file + ', so nothing is collected by itself',
-            !d.getconf_cron && 'line of get-conf in ' + d.cron_file + ', so no configuration is fetched by itself'].find(Boolean);
-        if (gone) setStatus('sched-status', 'cron has no ' + gone + '. Run install.sh again, or restart the container.', 'err');
-        else if (Object.keys(custom).length) setStatus('sched-status', 'Current ' + Object.values(custom).join(' and ') + ' is not one of the presets; saving replaces it with the selected value.', 'info');
-        else setStatus('sched-status', '', 'info');
+        setStatus('sched-status', ...showSchedules(d));
     } catch (e) {
         schedLoaded = false;
         runCardRead('save-sched-btn', false);
@@ -2659,12 +2676,13 @@ async function saveSchedules() {
         { nfa_minutes: 'sched-nfa', getconf_hours: 'sched-getconf', fabric_scan_seconds: 'sched-fabric-scan' });
     setStatus('sched-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const d = await r.json().catch(() => ({}));
+        const d = await runCardSend('save-sched-btn', body);
         // The off choice: its cron expression names a day that never comes.
-        const shown = cron => cron === '0 0 31 2 *' ? 'off' : cron;
-        if (d.success) { runCardSaved('save-sched-btn', sent); setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(d.nfa_cron) + ', get-conf: ' + shown(d.getconf_cron) + ', fabric scan: every ' + (scan / 60) + ' min)', 'ok'); }
-        else setStatus('sched-status', d.error || 'Save failed', 'err');
+        const shown = cron => cron === '0 0 31 2 *' ? 'off' : cron || 'unknown';
+        if (d.success) {
+            const [note, kind] = runCardSaved('save-sched-btn', sent, () => showSchedules(d));
+            setStatus('sched-status', 'Saved \u2713  (NFA: ' + shown(d.nfa_cron) + ', get-conf: ' + shown(d.getconf_cron) + ', fabric scan: every ' + (d.fabric_scan_seconds / 60) + ' min)' + (note && '. ' + note), note ? kind : 'ok');
+        } else setStatus('sched-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('sched-status', 'Save failed: ' + e.message, 'err'); }
 }
 
@@ -3063,26 +3081,29 @@ async function disableAnsible() {
 
 /* ---- Collection parallelism (Run step) ---- */
 const PARALLEL_IDS = { monitor: 'par-monitor', lldp: 'par-lldp', assets: 'par-assets', getconfigs: 'par-getconfigs' };
-async function loadParallel() {
+function showParallel(d) {
     const opts = [50, 100, 150, 200, 250, 300, 500, 750, 1000, 1250, 1500, 2000];
+    Object.keys(PARALLEL_IDS).forEach(function (k) {
+        const s = document.getElementById(PARALLEL_IDS[k]);
+        if (!s) return;
+        const cur = Number.isInteger(d[k]) ? d[k] : 100;
+        // Besides the presets: the value in force, and one that is chosen here and not saved yet
+        const list = [...new Set([...opts, cur, parseInt(s.value, 10) || cur])];
+        list.sort(function (a, b) { return a - b; });
+        s.replaceChildren();
+        list.forEach(function (v) {
+            const option = document.createElement('option');
+            option.value = String(v); option.textContent = String(v); option.selected = v === cur; s.appendChild(option);
+        });
+    });
+    runCardRead('save-parallel-btn', true);
+}
+async function loadParallel() {
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-parallel' }) });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read current values');
-        Object.keys(PARALLEL_IDS).forEach(function (k) {
-            const s = document.getElementById(PARALLEL_IDS[k]);
-            if (!s) return;
-            const cur = Number.isInteger(d[k]) ? d[k] : 100;
-            let list = opts.slice();
-            if (list.indexOf(cur) < 0) list.push(cur);
-            list.sort(function (a, b) { return a - b; });
-            s.replaceChildren();
-            list.forEach(function (v) {
-                const option = document.createElement('option');
-                option.value = String(v); option.textContent = String(v); option.selected = v === cur; s.appendChild(option);
-            });
-        });
-        runCardRead('save-parallel-btn', true);
+        showParallel(d);
         setStatus('par-status', '', 'info');
     } catch (e) {
         // Leave the selects unpopulated rather than filled with a wrong default,
@@ -3108,9 +3129,8 @@ async function saveParallel() {
     runCardChanges(body, 'save-parallel-btn', sent, PARALLEL_IDS);
     setStatus('par-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const d = await r.json().catch(() => ({}));
-        if (d.success) { runCardSaved('save-parallel-btn', sent); setStatus('par-status', 'Saved \u2713 \u2014 applies on the next collection.', 'ok'); }
+        const d = await runCardSend('save-parallel-btn', body);
+        if (d.success) { runCardSaved('save-parallel-btn', sent, () => showParallel(d)); setStatus('par-status', 'Saved \u2713 \u2014 applies on the next collection.', 'ok'); }
         else setStatus('par-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('par-status', 'Save failed: ' + e.message, 'err'); }
 }
@@ -3141,10 +3161,9 @@ async function saveCableCheck() {
     const enabled = sent['cable-check-enabled'];
     setStatus('cable-check-status', 'Saving…', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set-cable-check', enabled: enabled }) });
-        const d = await r.json().catch(() => ({}));
+        const d = await runCardSend('save-cable-check-btn', { action: 'set-cable-check', enabled: enabled });
         if (d.success) {
-            runCardSaved('save-cable-check-btn', sent);
+            runCardSaved('save-cable-check-btn', sent, function () { document.getElementById('cable-check-enabled').checked = enabled; runCardRead('save-cable-check-btn', true); });
             setStatus('cable-check-status', enabled
                 ? 'Saved ✓ — the login page offers Cable Check.'
                 : 'Saved ✓ — Cable Check is off; its open sessions ended.', 'ok');
@@ -3177,17 +3196,20 @@ function updateCoreSkipWarning() {
     const monitor = document.getElementById('co-skip-monitor');
     warn.style.display = ((lldp && lldp.checked) || (monitor && monitor.checked)) ? '' : 'none';
 }
+function showCollectionOptions(d) {
+    Object.keys(COLLECTION_SKIP_IDS).forEach(function (field) {
+        const el = document.getElementById(COLLECTION_SKIP_IDS[field]);
+        if (el) el.checked = d[field] === true;
+    });
+    runCardRead('save-collect-btn', true);
+}
 async function loadCollectionOptions() {
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-collection-options' }) });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read current values');
-        Object.keys(COLLECTION_SKIP_IDS).forEach(function (field) {
-            const el = document.getElementById(COLLECTION_SKIP_IDS[field]);
-            if (el) el.checked = d[field] === true;
-        });
+        showCollectionOptions(d);
         updateCoreSkipWarning();
-        runCardRead('save-collect-btn', true);
         setStatus('co-status', '', 'info');
     } catch (e) {
         // Never save over good config from an unknown state; retry on re-entry.
@@ -3204,17 +3226,16 @@ async function saveCollectionOptions() {
     }
     const sent = runCardValues('save-collect-btn');
     const body = { action: 'set-collection-options' };
-    const isSkipped = field => sent[COLLECTION_SKIP_IDS[field]];
-    Object.keys(COLLECTION_SKIP_IDS).forEach(function (field) { body[field] = isSkipped(field); });
+    Object.keys(COLLECTION_SKIP_IDS).forEach(function (field) { body[field] = sent[COLLECTION_SKIP_IDS[field]]; });
     runCardChanges(body, 'save-collect-btn', sent, COLLECTION_SKIP_IDS);
     setStatus('co-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const d = await r.json().catch(() => ({}));
+        const d = await runCardSend('save-collect-btn', body);
         if (d.success) {
-            runCardSaved('save-collect-btn', sent);
+            runCardSaved('save-collect-btn', sent, () => showCollectionOptions(d));
+            updateCoreSkipWarning();
             let text = 'Saved \u2713 \u2014 applies on the next collection.';
-            if (isSkipped('skip_lldp') || isSkipped('skip_monitor')) {
+            if (d.skip_lldp || d.skip_monitor) {
                 text += ' Dashboard pages will go stale while LLDP/monitor stay skipped.';
             }
             setStatus('co-status', text, 'ok');
@@ -3223,17 +3244,20 @@ async function saveCollectionOptions() {
 }
 
 /* ---- Transceiver firmware collection (Run step) ---- */
+function showTransceiverFw(d) {
+    document.getElementById('tfw-skip-models').value = typeof d.skip_models === 'string' ? d.skip_models : '';
+    document.getElementById('tfw-policy').value = d.unknown_model_policy === 'run' ? 'run' : 'skip';
+    document.getElementById('tfw-max-parallel').value = Number.isInteger(d.max_parallel) ? d.max_parallel : 10;
+    document.getElementById('tfw-min-interval').value = Number.isInteger(d.min_interval) ? d.min_interval : 1800;
+    document.getElementById('tfw-ssh-timeout').value = Number.isInteger(d.ssh_timeout) ? d.ssh_timeout : 300;
+    runCardRead('save-tfw-btn', true);
+}
 async function loadTransceiverFw() {
     try {
         const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-transceiver-fw' }) });
         const d = await r.json().catch(() => ({}));
         if (!d.success) throw new Error(d.error || 'could not read current values');
-        document.getElementById('tfw-skip-models').value = typeof d.skip_models === 'string' ? d.skip_models : '';
-        document.getElementById('tfw-policy').value = d.unknown_model_policy === 'run' ? 'run' : 'skip';
-        document.getElementById('tfw-max-parallel').value = Number.isInteger(d.max_parallel) ? d.max_parallel : 10;
-        document.getElementById('tfw-min-interval').value = Number.isInteger(d.min_interval) ? d.min_interval : 1800;
-        document.getElementById('tfw-ssh-timeout').value = Number.isInteger(d.ssh_timeout) ? d.ssh_timeout : 300;
-        runCardRead('save-tfw-btn', true);
+        showTransceiverFw(d);
         setStatus('tfw-status', '', 'info');
     } catch (e) {
         transceiverFwLoaded = false;
@@ -3274,12 +3298,9 @@ async function saveTransceiverFw() {
         max_parallel: 'tfw-max-parallel', min_interval: 'tfw-min-interval', ssh_timeout: 'tfw-ssh-timeout' });
     setStatus('tfw-status', 'Saving\u2026', 'info');
     try {
-        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const d = await r.json().catch(() => ({}));
+        const d = await runCardSend('save-tfw-btn', body);
         if (d.success) {
-            const models = document.getElementById('tfw-skip-models');
-            if (typeof d.skip_models === 'string' && models.value === sent['tfw-skip-models']) models.value = sent['tfw-skip-models'] = d.skip_models;
-            runCardSaved('save-tfw-btn', sent);
+            runCardSaved('save-tfw-btn', sent, () => showTransceiverFw(d));
             setStatus('tfw-status', 'Saved \u2713 \u2014 applies on the next collection.', 'ok');
         } else setStatus('tfw-status', d.error || 'Save failed', 'err');
     } catch (e) { setStatus('tfw-status', 'Save failed: ' + e.message, 'err'); }

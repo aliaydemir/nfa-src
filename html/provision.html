@@ -2776,6 +2776,7 @@ async function saveDHCPConfig() {
     try {
         const data = await apiCall('save-dhcp-config', config);
         if (data.success) {
+            savedDhcpPools = pools.length ? pools : null;
             if (data.revision && _dhcpRevision === config.revision) _dhcpRevision = data.revision;
             // Refresh the saved automatic scope, never the operator's draft.
             // Even an empty scope matters when the new subnet is too large.
@@ -2808,6 +2809,7 @@ let discoverySettingsRevision = '';
 let discoverySettingsRequest = 0;
 let discoverySaving = false;
 let savedDiscovery = null;
+let savedDhcpPools = null;     // null: not read, or no pool yet. A reservation is taken then.
 
 function discoveryForm() {
     return {
@@ -2877,6 +2879,7 @@ async function loadDiscoverySettings() {
     save.disabled = true;
     const data = await apiCall('get-dhcp-config');
     if (request !== discoverySettingsRequest) return;
+    if (data.success) savedDhcpPools = data.pools?.length || data.config_error ? data.pools || [] : null;
     if (data.success && data.settings_revision) {
         const range = document.getElementById('discoveryRange');
         range.value = data.configured_discovery_range ?? data.discovery_range ?? '';
@@ -4211,8 +4214,12 @@ async function exportDiscoveredToDevicesYaml() {
     if (!ready()) return;
     const discoverySnapshot = allDiscovered;
     const provisioned = discoverySnapshot.filter(d => d.device_type === 'provisioned' && d.hostname);
+    const nameless = discoverySnapshot.filter(d => d.device_type === 'provisioned' && !d.hostname)
+        .map(d => escHtml(d.ip + (d.actual_hostname ? ` (calls itself ${d.actual_hostname})` : '')));
     if (provisioned.length === 0) {
-        showToast('No provisioned devices found. Run a scan first.', 'error');
+        if (nameless.length) showConfirmModal('Export to devices.yaml',
+            `No hostname is known for these devices. Add them in Inventory first:<br>${nameless.join('<br>')}`, null, undefined, 'Close');
+        else showToast('No provisioned devices found. Run a scan first.', 'error');
         return;
     }
     const plan = planDiscoveryExport(allBindings, provisioned, monitoredSnapshot.devices);
@@ -4229,6 +4236,10 @@ async function exportDiscoveredToDevicesYaml() {
     if (choices.length) {
         msg += '<br>Multiple addresses found. Check the selected management address before exporting.' +
             '<div style="max-height:180px;overflow:auto;">' + choices.map(escHtml).join('<br>') + '</div>';
+    }
+    if (nameless.length) {
+        msg += '<br>Left out, no hostname is known:' +
+            '<div style="max-height:180px;overflow:auto;">' + nameless.join('<br>') + '</div>';
     }
     msg += '<br>Inventory changes are merged into devices.yaml. Other monitored devices stay in place.';
 
@@ -4662,7 +4673,9 @@ function planDiscoveryExport(bindings, discovered, monitored) {
         const binding = {
             hostname: device.hostname, mac: device.discovered_mac || '-', ip,
             serial: device.serial || '', role: device.role || '', inv_status: 'active',
-            dhcp: !NFAIP.isIPv6(ip) && !!device.discovered_mac,
+            // An address outside every pool is a static one: a reservation for it is refused.
+            dhcp: !NFAIP.isIPv6(ip) && !!device.discovered_mac &&
+                (!savedDhcpPools || savedDhcpPools.some(pool => ipInSubnet(ip, pool.subnet, pool.netmask))),
         };
         candidateBindings.push(binding);
         index(binding);

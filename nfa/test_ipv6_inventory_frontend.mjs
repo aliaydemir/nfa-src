@@ -1853,6 +1853,30 @@ test('recovery accepts a shared deployment only after the server confirms the su
     assert.equal(waits.length,0);
 });
 
+test('Discover exports a switch outside every pool as a static one and names those without a hostname', async () => {
+    const found = [['leaf-01', '10.77.0.11'], ['leaf-02', '192.168.100.12'], ['', '192.168.100.215']].map(([hostname, ip], at) => (
+        {hostname, ip, discovered_mac: `02:00:00:00:00:1${at}`, device_type: 'provisioned', actual_hostname: hostname || 'sw-<new>'}));
+    const pools = [{subnet: '192.168.100.0', netmask: '255.255.255.0'}];
+    // Before the first pool a switch gets its reservation, as with Add Binding. Where nobody can read the pools, the save refuses one.
+    for (const [config, dhcp] of [[{success: false}, [true, true]], [{success: true, pools}, [false, true]], [{success: true, pools: []}, [true, true]],
+        [{success: true, pools: [], config_error: 'Custom lease time'}, [false, false]]]) {
+        const h = harness(), {apiCall} = h.context;
+        h.context.apiCall = async () => config;
+        await h.context.loadDiscoverySettings();
+        h.context.apiCall = apiCall;
+        h.setDiscovered(found);
+        await h.context.exportDiscoveredToDevicesYaml();
+        assert.match(h.confirmations[0].message, /Left out, no hostname is known:.*192\.168\.100\.215 \(calls itself sw-&lt;new&gt;\)/s);
+        await h.confirmations.shift().callback();
+        assert.deepEqual([...h.requests[0].payload.bindings].map(b => [b.hostname, b.dhcp]), [['leaf-01', dhcp[0]], ['leaf-02', dhcp[1]]]);
+    }
+    const h = harness();
+    h.setDiscovered(found.slice(2));
+    await h.context.exportDiscoveredToDevicesYaml();
+    assert.match(h.confirmations[0].message, /No hostname is known for these devices.*sw-&lt;new&gt;/s);
+    assert.deepEqual([h.confirmations[0].callback, h.requests.length, h.events.length], [null, 0, 0]);
+});
+
 test('no restart is offered while the DHCP server is stopped: it would start it', () => {
     for (const [running, offers] of [[true, 1], [null, 1], [false, 0]]) {
         const h = harness();

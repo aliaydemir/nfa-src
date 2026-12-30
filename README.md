@@ -3220,7 +3220,35 @@ minutes, with four processors it takes three.
 
 ### NFA 0.1.86 upgrade notes
 
-This version is about the Ansible pages. After a save they told to run **Deploy**,
+What reports and messages say differently on a network that has not changed:
+
+- **EVPN**: an L2 VNI that has no remote VTEP on a switch, while other switches carry
+  it, is critical: the hosts behind that switch are cut off from the others. The BGP
+  page lists it, the start page counts the switch, and a message goes out in both
+  modes. It can name one that has been there for long.
+- **Hardware**: a service that starts with the switch and does not run is named, `frr`
+  and `switchd` as critical, `nvued`, `lldpd` and `clagd` as a warning. The export has
+  a column `services` at its end.
+- **Routes**: a VRF that lost its BGP routes stops being an open issue when they are
+  back, not a day later. The summary names such VRFs, ends of a link with different
+  MTUs and critical EVPN Multihoming segments; it counted none of them.
+- **BGP**: another neighbor that is lost while the switch is already critical sends a
+  message of its own.
+- **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
+  port or sensor stands near its limit. Critical values are told as before.
+- **Duplicate**: ten or more MACs of a VLAN that move between the same switches are one
+  open issue and one message, a loop. They were red rows on that page only.
+- **Open issues**: a log line that more than five switches wrote is one, not one each.
+- **Predictive**: pause frames count from 100 a second on. Below that they are what a
+  healthy lossless fabric has.
+- **Timeline**: a broken MLAG pair, a cable in the wrong port, a port that the switch has
+  shut, an optic that got worse and discards are events, when they begin and when they
+  end. What was wrong before the update began at a time nobody knows and has none.
+- **Details**: what the reports say about the switch stands above its tabs.
+- **Analysis Scope** takes a part of the switch name. Timeline, Routes, Config-Drift,
+  Fabric-Check and LLDP Problems follow the scope now, with their files.
+
+After a save the Ansible pages told to run **Deploy**,
 which sends the file that **Generate** has written: without Generate the old one went
 out, and the page said "Deploy Complete". Deploy asks now. If changes of the last
 months were deployed that way, run **Generate** and **Diff** for all devices once:
@@ -3236,7 +3264,21 @@ already stays as it is. Look once at the devices that have VRFs or VLANs from
 `group_vars`: the first one that a page gave to such a device put a list of its own into
 `host_vars`, which hides that of the group.
 
-A switch that gets another name in **Provision → Inventory** keeps its BMC mappings.
+**Provision**: Inventory saves beside a `dhcpd.conf` that somebody changed by hand,
+as long as its subnets and ranges can be read. A row without a MAC has a **DHCP** box:
+cleared, a switch with a fixed address is monitored from that save on. **ZTP →
+Generated Configs** has a **Del** for each file. The case of a serial number no longer
+makes another switch. A switch that gets another name keeps its BMC mappings.
+
+If you closed the public exports in `/etc/nginx/sites-available/nfa`: this update
+writes that file again and keeps yours as `nfa.before-update`. Setup has a box for it
+now, see [close the exports](#close-the-exports), which later updates keep.
+
+A page of another address, such as a portal, can no longer show NFA in a frame.
+
+**Upload & restore** in Setup asks first, with what it is about to replace, and keeps
+what was there in `~/nfa-before-restore-<date>.tar.gz` of the NFA account. That file
+holds the private key of the collector.
 
 A cabling plan can have more cables, or fewer, after it is uploaded once more: more
 words for its columns are read, merged cells count for all of their rows, hidden

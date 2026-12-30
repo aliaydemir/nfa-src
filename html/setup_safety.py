@@ -285,6 +285,10 @@ def validate_devices(content: str, parser_path: str, *, topology: Optional[str] 
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "invalid inventory").strip()
             raise SetupSafetyError("Canonical devices.yaml validation failed: " + detail[:300])
+        misplaced = re.search(r"not under 'devices:', so not monitored: (.+)", result.stderr)
+        if misplaced:
+            raise SetupSafetyError(f"devices.yaml has {misplaced[1]} beside 'devices:' and not under "
+                                   "it. Indent the line like the others, or remove it.")
         try:
             records = json.loads(result.stdout)
         except json.JSONDecodeError as exc:

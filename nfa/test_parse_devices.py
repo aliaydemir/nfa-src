@@ -26,6 +26,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PARSER = ROOT / "nfa" / "parse_devices.py"
+sys.path.insert(0, str(ROOT / "nfa"))
+
+import parse_devices  # noqa: E402
 
 
 def run_parser(yaml_text, *args):
@@ -100,6 +103,34 @@ class MissingHostnameTests(unittest.TestCase):
             nul_records(result.stdout),
             [("10.10.100.10", "admin", "Spine1", "")],
         )
+
+
+class SlipsOfAHandTests(unittest.TestCase):
+    """The file is written by hand on the first day. A message has to say what to write."""
+
+    def test_a_line_without_its_indentation_is_named(self):
+        text = "devices:\n  192.0.2.1: leaf-01 @leaf\n192.0.2.2: leaf-02 @leaf\n\"2001:db8::3\": leaf-03\n"
+        result = run_parser(text, "--format", "nul")
+        self.assertEqual((result.returncode, [record[2] for record in nul_records(result.stdout)]), (0, ["leaf-01"]))
+        self.assertIn("not under 'devices:', so not monitored: 192.0.2.2, 2001:db8::3", result.stderr)
+        with self.assertRaisesRegex(ValueError, "192.0.2.2, 2001:db8::3 beside 'devices:'"):
+            parse_devices.validate_inventory_candidate(text, tempfile.gettempdir())
+        many = run_parser("".join(f"192.0.2.{n}: leaf-{n}\n" for n in range(1, 9)))
+        self.assertIn("192.0.2.5 and 3 more", many.stderr)
+        # The other settings of the file, and a file as it should be: no word.
+        result = run_parser("defaults:\n  username: cumulus\nendpoint_hosts: [192.0.2.9]\ndevices:\n  192.0.2.1: leaf-01\n", "--format", "nul")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_a_name_that_yaml_takes_for_something_else(self):
+        for written, said in (("101", "in quotation marks, YAML reads it as 101"), ("0012", "YAML reads it as 10"), ("yes", "YAML reads it as True"),
+                              ("", "no hostname"), ("[leaf-01]", "expected a hostname")):
+            with self.subTest(written):
+                result = run_parser(f"devices:\n  192.0.2.1: {written}\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Invalid device config for 192.0.2.1: ", result.stderr)
+                self.assertIn(said, result.stderr)
+        for text in ("devices:\n  192.0.2.1:leaf-01\n", "devices:\n  - 192.0.2.1: leaf-01\n"):
+            self.assertIn("'  192.0.2.1: leaf-01 @leaf'", run_parser(text).stderr)
 
 
 class RoleNormalizationTests(unittest.TestCase):

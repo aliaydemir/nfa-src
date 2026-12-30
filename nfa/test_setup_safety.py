@@ -145,6 +145,13 @@ class SetupSafetyWriteTests(unittest.TestCase):
         self.assertNotIn("warning", saved)
         self.assertEqual(self.target.read_text(), candidate)
 
+    def test_a_switch_beside_the_devices_is_refused(self):
+        """The last line without its indentation: saved, and never monitored."""
+        parser, good = str(ROOT / "nfa" / "parse_devices.py"), "endpoint_hosts: ['*pdu*']\ndevices:\n  192.0.2.1: leaf-01 @leaf\n"
+        SAFETY.validate_devices(good, parser)
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, "devices.yaml has 192.0.2.2 beside 'devices:'"):
+            SAFETY.validate_devices(good + "192.0.2.2: leaf-02 @leaf\n", parser)
+
     def test_a_plan_with_an_error_of_its_own_does_not_hold_up_the_inventory(self):
         # Every save of devices.yaml was refused for as long as topology.dot
         # was empty, had a brace too few or named a cable twice.

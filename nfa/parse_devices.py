@@ -43,7 +43,7 @@ import shlex
 import importlib.util
 
 if __package__:
-    from .addressing import normalize_address
+    from .addressing import address_family, normalize_address
 else:
     # setup_safety and other CGI helpers load this parser by absolute path.
     # Load its sibling without depending on the caller's cwd or sys.path.
@@ -51,7 +51,7 @@ else:
         "_nfa_addressing", os.path.join(os.path.dirname(__file__), "addressing.py"))
     _addressing = importlib.util.module_from_spec(_addressing_spec)
     _addressing_spec.loader.exec_module(_addressing)
-    normalize_address = _addressing.normalize_address
+    address_family, normalize_address = _addressing.address_family, _addressing.normalize_address
 
 class UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader that rejects duplicate mapping keys instead of last-wins"""
@@ -123,7 +123,8 @@ def get_all_devices(config):
     if not devices:
         return []
     if not isinstance(devices, dict):
-        print("ERROR: 'devices' must be a YAML mapping", file=sys.stderr)
+        print("ERROR: 'devices' must be a YAML mapping, one line for each switch with a "
+              "blank behind the colon: '  192.0.2.1: leaf-01 @leaf'", file=sys.stderr)
         sys.exit(1)
     
     result = []
@@ -151,7 +152,12 @@ def get_all_devices(config):
             else:
                 role = str(role).lower()
         else:
-            print(f"ERROR: Invalid device config for {ip}", file=sys.stderr)
+            # 192.0.2.1: 101 is a number for YAML, and "yes" or "on" a truth value.
+            reason = ('no hostname' if device_config is None else
+                      'write its hostname in quotation marks, YAML reads it as '
+                      f'{device_config!r}' if isinstance(device_config, (bool, int, float)) else
+                      'expected a hostname')
+            print(f"ERROR: Invalid device config for {ip}: {reason}", file=sys.stderr)
             sys.exit(1)
         
         fields = {
@@ -249,6 +255,15 @@ def get_all_devices(config):
     
     return result
 
+def misplaced_devices(config):
+    """Addresses that stand beside ``devices:`` and not under it.
+
+    One line without its indentation at the end of the file: the switch was not
+    monitored, and nothing said so.
+    """
+    return [str(key) for key in config if address_family(str(key).strip())]
+
+
 def load_provision_devices(path):
     """Apply collector normalization to Provision's nested and legacy flat maps."""
     try:
@@ -343,6 +358,10 @@ def validate_inventory_candidate(content, directory):
     # migrates flat legacy input before submitting the rendered candidate.
     if not isinstance(data.get('devices'), dict):
         raise ValueError("devices.yaml 'devices' must be a mapping")
+    misplaced = misplaced_devices(data)
+    if misplaced:
+        raise ValueError(f"devices.yaml has {', '.join(misplaced)} beside 'devices:' and not "
+                         "under it. Indent the line like the others, or remove it.")
     errors = io.StringIO()
     try:
         with contextlib.redirect_stderr(errors):
@@ -470,6 +489,11 @@ Examples:
     
     # Load configuration
     config = load_devices_yaml(yaml_file)
+    misplaced = misplaced_devices(config)
+    if misplaced:
+        more = f' and {len(misplaced) - 5} more' if len(misplaced) > 5 else ''
+        print(f"WARNING: {yaml_file}: not under 'devices:', so not monitored: "
+              f"{', '.join(misplaced[:5])}{more}", file=sys.stderr)
     
     # Get all devices
     all_devices = get_all_devices(config)

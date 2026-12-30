@@ -218,6 +218,33 @@ if cp --help 2>&1 | grep -- '--reflink' >/dev/null; then
     CP_REFLINK_ARGS=(--reflink=auto)
 fi
 
+# The histories of the ports are most of the results of a large fabric, 4 GB of
+# 5 with 570 switches, and a run copies the results twice: to have them back if
+# it fails, and to publish them. In these folders a file is only ever replaced
+# (a temporary file and a rename, its .sha256 too), so a hard link keeps what a
+# copy would. Other results are rewritten in place and must not be linked.
+HISTORY_FOLDERS=(optical-history ber-history pfc-ecn-history)
+
+is_history_folder() {
+    [[ " ${HISTORY_FOLDERS[*]} " == *" $1 "* ]]
+}
+
+# link_or_copy_folder SOURCE DESTINATION [COMMAND PREFIX...]
+link_or_copy_folder() {
+    local source=$1 destination=$2 foreign
+    shift 2
+    # A file of another account, left by a run as root, can be linked but not
+    # be given the owner and the mode that the web folder asks for.
+    if "$@" cp -al -- "$source" "$destination" 2>/dev/null &&
+       foreign=$("$@" find "$destination" ! -user "${NFA_USER:-$(id -un)}" -print -quit) &&
+       [[ -z "$foreign" ]]; then
+        return 0
+    fi
+    # Another filesystem, or one without hard links
+    "$@" rm -rf -- "$destination" || return 1
+    "$@" cp -a "${CP_REFLINK_ARGS[@]}" -- "$source" "$destination"
+}
+
 # Prefix for every local publication command. The single decision that can put
 # an escalation in here is taken once, after $WEB_ROOT is known and before any
 # publication runs; unprivileged is the default that a healthy install uses.
@@ -648,7 +675,11 @@ snapshot_analysis_state() {
                     return 1
                 }
                 mkdir -p "$(dirname "$backup")" || return 1
-                cp -a "${CP_REFLINK_ARGS[@]}" -- "$source" "$backup" || return 1
+                if is_history_folder "${relative%/}"; then
+                    link_or_copy_folder "$source" "$backup" || return 1
+                else
+                    cp -a "${CP_REFLINK_ARGS[@]}" -- "$source" "$backup" || return 1
+                fi
                 [[ -d "$backup" && ! -L "$backup" ]] || {
                     echo "Analyzer backup is not a directory: $backup" >&2
                     return 1
@@ -1113,9 +1144,16 @@ mark_reports_in_progress() {
 estimate_publish_requirement_kb() {
     # A full publish stages a complete sibling copy of monitor-results inside
     # WEB_ROOT before the atomic swap, so the filesystem transiently needs the
-    # whole tree again. 10% headroom covers growth during this run.
-    local tree_kb
-    tree_kb=$(du -sk "$SCRIPT_DIR/monitor-results" 2>/dev/null | awk '{print $1}')
+    # whole tree again, but for the histories, which are linked where both are
+    # on one filesystem. 10% headroom covers growth during this run.
+    local tree_kb folder
+    local -a linked=()
+    if [[ "$(stat -c %d -- "$SCRIPT_DIR/monitor-results/." 2>/dev/null)" == "$(stat -c %d -- "$WEB_ROOT/." 2>/dev/null)" ]]; then
+        for folder in "${HISTORY_FOLDERS[@]}"; do
+            linked+=(--exclude="$folder")
+        done
+    fi
+    tree_kb=$(du -sk "${linked[@]}" "$SCRIPT_DIR/monitor-results" 2>/dev/null | awk '{print $1}')
     [[ "$tree_kb" =~ ^[0-9]+$ ]] || return 1
     echo $(( tree_kb + tree_kb / 10 ))
 }
@@ -1488,13 +1526,24 @@ normalize_web_stage_permissions() {
 publish_full_monitor_results() {
     local source_dir="$SCRIPT_DIR/monitor-results"
     local destination_dir="$WEB_ROOT/monitor-results"
-    local stage_dir
+    local stage_dir folder
+    local -a others=()
 
     # Copy into a complete sibling tree first. A failed/partial copy never
     # touches the currently served directory. This also self-heals the legacy
     # Docker layout where destination_dir is a symlink to source_dir.
     stage_dir=$("${NFA_PRIV[@]}" mktemp -d "$WEB_ROOT/.monitor-results.new.XXXXXXXXXX") || return 1
-    if ! "${NFA_PRIV[@]}" cp -a "${CP_REFLINK_ARGS[@]}" -- "$source_dir/." "$stage_dir/"; then
+    for folder in "${HISTORY_FOLDERS[@]}"; do
+        [[ -d "$source_dir/$folder" && ! -L "$source_dir/$folder" ]] || continue
+        others+=(! -name "$folder")
+        if ! link_or_copy_folder "$source_dir/$folder" "$stage_dir/$folder" "${NFA_PRIV[@]}"; then
+            "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
+            return 1
+        fi
+    done
+    # With the slash also where monitor-results is a link to another disk
+    if ! "${NFA_PRIV[@]}" find "$source_dir/" -mindepth 1 -maxdepth 1 "${others[@]}" \
+            -exec cp -a "${CP_REFLINK_ARGS[@]}" -t "$stage_dir" -- {} +; then
         "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
         return 1
     fi
@@ -1888,12 +1937,18 @@ PYTHON
             return 1
         fi
         if ! "${NFA_PRIV[@]}" rm -rf -- "$stage_path" ||
-           ! "${NFA_PRIV[@]}" mkdir -p -- "$(dirname "$stage_path")" ||
-           ! "${NFA_PRIV[@]}" cp -a "${CP_REFLINK_ARGS[@]}" -- \
-                "$source_path" "$stage_path"; then
+           ! "${NFA_PRIV[@]}" mkdir -p -- "$(dirname "$stage_path")"; then
             "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
             return 1
         fi
+        if is_history_folder "$relative"; then
+            link_or_copy_folder "$source_path" "$stage_path" "${NFA_PRIV[@]}"
+        else
+            "${NFA_PRIV[@]}" cp -a "${CP_REFLINK_ARGS[@]}" -- "$source_path" "$stage_path"
+        fi || {
+            "${NFA_PRIV[@]}" rm -rf "$stage_dir" 2>/dev/null || true
+            return 1
+        }
     done
 
     # The full-run authority remains byte-for-byte unchanged in a scoped run.

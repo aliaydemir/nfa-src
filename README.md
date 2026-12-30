@@ -3150,6 +3150,11 @@ JSON files can carry `.sha256` sidecars so validation proves the exact bytes
 without re-parsing hundreds of MB; a missing/mismatched sidecar falls back to
 the full JSON parse.
 
+The optical, BER and PFC/ECN histories are most of the results of a large
+fabric: about 4 GB with 570 switches. When `~/nfa` and the web root are on one
+filesystem, a run links them instead of copying them, so they take their space
+once and are written once.
+
 Before a full monitor run spends time collecting, it estimates the temporary
 space needed to stage a rollback-safe web publication. Insufficient space
 marks the pipeline stale with a `disk_full:` reason and preserves the

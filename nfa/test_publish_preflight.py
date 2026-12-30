@@ -37,6 +37,7 @@ class PublishPreflightTests(unittest.TestCase):
     def setUpClass(cls):
         source = MONITOR.read_text(encoding="utf-8")
         cls.functions = "\n".join(_extract(source, name) for name in FUNCTIONS)
+        cls.folders = next(line for line in source.splitlines() if line.startswith("HISTORY_FOLDERS=("))
 
     def _run_preflight(self, avail_kb, du_fails=False):
         root = Path(self.tmp.name)
@@ -74,7 +75,7 @@ class PublishPreflightTests(unittest.TestCase):
         env["FAKE_AVAIL_KB"] = str(avail_kb)
         result = subprocess.run(
             ["/bin/bash", "-c",
-             assignments + "\n" + self.functions + "\npreflight_publish_disk_space"],
+             assignments + "\n" + self.folders + "\n" + self.functions + "\npreflight_publish_disk_space"],
             env=env, check=False, capture_output=True, text=True,
         )
         marker = script_dir / ".nfa-stale"
@@ -84,6 +85,25 @@ class PublishPreflightTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+
+    def test_histories_that_are_linked_need_no_space(self):
+        """4 of the 5 GB of 570 switches."""
+        def needed(**more):
+            program = 'SCRIPT_DIR="%s"; WEB_ROOT="%s"\n%s\n%s\nestimate_publish_requirement_kb' % (
+                self.tmp.name + "/app", self.tmp.name + "/web", self.folders, self.functions)
+            return int(subprocess.run(["/bin/bash", "-c", program], env=dict(os.environ, **more), capture_output=True, text=True, check=True).stdout)
+        results = Path(self.tmp.name) / "app" / "monitor-results"
+        (results / "pfc-ecn-history").mkdir(parents=True)
+        (results / "pfc-ecn-history" / "leaf-01.json").write_bytes(b"x" * 4 * 1024 * 1024)
+        (results / "bgp.html").write_bytes(b"x" * 1024 * 1024)
+        (Path(self.tmp.name) / "web").mkdir()
+        self.assertTrue(1000 < needed() < 1300, needed())
+        # The web folder on another filesystem: copied, and counted
+        shims = Path(self.tmp.name) / "other"
+        shims.mkdir()
+        (shims / "stat").write_text("#!/bin/sh\necho $$\n")
+        (shims / "stat").chmod(0o755)
+        self.assertGreater(needed(PATH=f"{shims}:{os.environ['PATH']}"), 5000)
 
     def test_insufficient_space_refuses_with_disk_full_reason(self):
         result, marker, failures = self._run_preflight(avail_kb=10)

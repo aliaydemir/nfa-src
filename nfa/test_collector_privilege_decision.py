@@ -483,14 +483,18 @@ class PublicationTransactionUnchangedTests(unittest.TestCase):
         start = _require(
             "publish_full_monitor_results() {", MONITOR, "nfa/monitor.sh"
         )
-        body = MONITOR[start : start + 1200]
+        body = MONITOR[start : start + 2000]
         stage = _require(
             '"${NFA_PRIV[@]}" mktemp -d "$WEB_ROOT/.monitor-results.new.XXXXXXXXXX"',
             body,
             "publish_full_monitor_results()",
         )
-        copy = _require('"${NFA_PRIV[@]}" cp -a', body, "publish_full_monitor_results()")
-        self.assertLess(stage, copy)
+        for needle in (
+            'link_or_copy_folder "$source_dir/$folder" "$stage_dir/$folder" "${NFA_PRIV[@]}"',
+            '"${NFA_PRIV[@]}" find "$source_dir/" -mindepth 1 -maxdepth 1',
+        ):
+            with self.subTest(needle=needle):
+                self.assertLess(stage, _require(needle, body, "publish_full_monitor_results()"))
 
     def test_the_scoped_publish_still_guards_the_protected_authority(self) -> None:
         _require(

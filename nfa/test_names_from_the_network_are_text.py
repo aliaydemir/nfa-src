@@ -8,6 +8,7 @@ in the second one stopped the map and the cable check of the whole fabric.
 """
 
 import html
+import json
 import re
 import subprocess
 import sys
@@ -91,7 +92,7 @@ class PortNameTests(unittest.TestCase):
     """The name of a port is what the switch sends, too."""
     NAME = "swp9<img/src=x/onerror=alert(1)>"
 
-    def page(self, module, function, folder, text):
+    def page(self, module, function, folder, text, neighbors=None):
         with tempfile.TemporaryDirectory() as root:
             data = Path(root, "monitor-results", folder)
             data.mkdir(parents=True)
@@ -100,6 +101,8 @@ class PortNameTests(unittest.TestCase):
                 "DEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\nleaf-01 192.0.2.1 aa S M R 2d OK now\n")
             for name, content in text.items():
                 (data / name).write_text(content)
+            Path(root, "lldp-results").mkdir()
+            Path(root, "lldp-results/lldp_neighbors.json").write_text(json.dumps({"neighbors": {"leaf-01": neighbors or {}}}))
             done = subprocess.run([sys.executable, "-B", "-c", f"import {module}; {module}.{function}()"], cwd=root,
                                   env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
             pages = [path.read_text() for path in Path(root, "monitor-results").glob("*.html")]
@@ -121,6 +124,16 @@ class PortNameTests(unittest.TestCase):
                 for name in ("swp1", self.NAME))})
         self.assertIn(f"<td>{html.escape(self.NAME)}</td>", page)
         # In the data of its script "<img" is a string
+        self.assertNotIn("<img", re.sub(r"<script>.*?</script>", "", page, flags=re.S))
+
+    def test_the_neighbor_on_the_ber_page(self):
+        """Every server that is plugged in sends an LLDP name and the name of its port."""
+        counters = "Inter-|   Receive  |  Transmit\n face |bytes packets errs\n" + "".join(
+            f"  {port}: 1000000 1000 0 0 0 0 0 0 1000000 1000 0 0 0 0 0 0\n" for port in ("swp1", "swp2"))
+        page = self.page("process_ber_data", "process_ber_data_files", "ber-data", {
+            "leaf-01_interface_errors.txt": counters,
+        }, neighbors={"swp1": {"device": self.NAME, "port": "eth0"}, "swp2": {"device": "srv-01", "port": self.NAME}})
+        self.assertEqual(page.count(f"<td>{html.escape(self.NAME)}</td>"), 2)
         self.assertNotIn("<img", re.sub(r"<script>.*?</script>", "", page, flags=re.S))
 
 

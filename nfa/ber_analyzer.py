@@ -2336,9 +2336,9 @@ class BERAnalyzer:
 
                 html_content += f"""
             <div class="anomaly-card {severity_class}{hidden_class}" data-device-key="{anomaly_device_key}" onclick="filterFromAnomaly(this)" title="Click to show this device in the table below">
-                <h4>{anomaly['device']}:{anomaly['interface']}</h4>
+                <h4>{html.escape(f"{anomaly['device']}:{anomaly['interface']}")}</h4>
                 {meta_html}
-                <p>{anomaly['message']}</p>
+                <p>{html.escape(str(anomaly['message']))}</p>
                 <p><strong>Action:</strong> {anomaly['action']}</p>
             </div>
 """
@@ -2501,8 +2501,9 @@ class BERAnalyzer:
             port_key = html.escape(str(port_name), quote=True)
 
             nbr = lldp_neighbor.get(_neighbor_key(device, interface))
-            nbr_device_display = canonical(nbr[0]) if nbr else "—"
-            nbr_port_display = nbr[1] if nbr else "—"
+            # A server and a switch choose what they call themselves and their ports
+            nbr_device_display = html.escape(str(canonical(nbr[0]))) if nbr else "—"
+            nbr_port_display = html.escape(str(nbr[1])) if nbr else "—"
 
             # Numeric sort keys so composite/text cells sort correctly.
             sym_sort = str(sym_delta) if isinstance(sym_delta, int) else ''
@@ -2570,7 +2571,7 @@ class BERAnalyzer:
             row_html = f"""
                 <tr class="ber-row" data-device-key="{device_key}" data-status="{status.lower()}"{idle_attr} data-port="{port_key}" onclick="toggleBerDetails(this)">
                     <td>{canonical(device)}</td>
-                    <td>{interface}</td>
+                    <td>{html.escape(str(interface))}</td>
                     <td>{nbr_device_display}</td>
                     <td>{nbr_port_display}</td>
                     <td{status_filter}><span class="{badge_class}">{badge_label}</span>{graded_html}</td>

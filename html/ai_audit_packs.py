@@ -47,7 +47,7 @@ PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("links-mtu", "ip link show"),
         ("routes-v4", "ip route show"),
         ("neighbors", "ip neigh show"),
-        ("lldp-peers", "lldpctl -f keyvalue"),
+        ("lldp-peers", "sudo lldpctl -f keyvalue"),
     ),
     "pfc": (
         ("roce-config", "nv show qos roce"),

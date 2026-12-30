@@ -14,7 +14,7 @@ HTML = ROOT / "html"
 sys.path.insert(0, str(HTML))
 
 import ai_audit_packs  # noqa: E402
-from ai_command_policy import leave_modules_alone, validate_ai_readonly_command  # noqa: E402
+from ai_command_policy import as_root, leave_modules_alone, validate_ai_readonly_command  # noqa: E402
 
 
 class ReadOnlyPolicyTest(unittest.TestCase):
@@ -99,6 +99,30 @@ class ReadOnlyPolicyTest(unittest.TestCase):
         self.assert_allowed("nv show system")
 
 
+class RightsTests(unittest.TestCase):
+    """"bridge fdb show" was "command not found" on every switch, and the journal of switchd always empty."""
+
+    def test_what_a_switch_gives_only_root_is_asked_with_sudo(self):
+        for command in ("bridge fdb show", "/sbin/bridge vlan show", "ethtool -S swp1", "lldpctl", "lldpctl -f keyvalue", "smonctl",
+                        "decode-syseeprom", "cl-resource-query", "vtysh -c 'show bgp summary'", "l1-show swp1", "dmesg -T",
+                        "journalctl --no-pager -n 200 -u switchd"):
+            with self.subTest(command):
+                self.assertEqual(as_root(command), "sudo -n " + command)
+                # Nothing that the policy does not allow with sudo in front.
+                for form in (command, "sudo " + command):
+                    self.assertEqual(validate_ai_readonly_command(form), (True, ""))
+
+    def test_other_commands_are_as_they_were(self):
+        for command in ("nv show interface", "nv config diff", "ip -d link show swp1", "sudo l1-show swp1", "sudo clagctl", "clagctl", "nvt",
+                        "sensors", "uptime", "cat /sys/class/net/swp1/mtu"):
+            self.assertEqual(as_root(command), command)
+
+    def test_a_pack_asks_for_nothing_that_needs_it_without_sudo(self):
+        for pack, entries in ai_audit_packs.PACKS.items():
+            for _section, command in entries:
+                self.assertEqual(as_root(command), command, pack)
+
+
 class ModulesTests(unittest.TestCase):
     """The hourly analysis read modules where that can crash switchd (5.11.0 to 5.11.4)."""
 
@@ -133,7 +157,7 @@ class ModulesTests(unittest.TestCase):
 
     def test_the_server_puts_it_in_front_of_both_kinds_of_questions(self):
         api = (HTML / "fabric-api.sh").read_text(encoding="utf-8")
-        self.assertIn("execution_command = leave_modules_alone(command, nfa_conf.get('READ_OPTICS_ON_5_11'))", api)
+        self.assertIn("execution_command = leave_modules_alone(as_root(command), nfa_conf.get('READ_OPTICS_ON_5_11'))", api)
         self.assertIn("command = build_compound(pack, nfa_conf.get('READ_OPTICS_ON_5_11'))", api)
 
 

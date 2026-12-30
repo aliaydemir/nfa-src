@@ -325,6 +325,18 @@ def validate_ai_readonly_command(command: str) -> Tuple[bool, str]:
     return _result(True)
 
 
+# /usr/sbin is not on the path of the account NFA logs in with, and these answer
+# root alone or, like the journal, show any other account only its own lines:
+# "-- No entries --", without an error.
+_FOR_ROOT = re.compile(r"(?:/sbin/)?(?:bridge|ethtool|lldpctl|smonctl|decode-syseeprom|cl-resource-query|"
+                       r"vtysh|l1-show|journalctl|dmesg)\b")
+
+
+def as_root(command: str) -> str:
+    """*command* with the sudo that the policy allows and a model leaves out."""
+    return "sudo -n " + command if _FOR_ROOT.match(command) else command
+
+
 # What reads an optical module: NVUE does it for the counters of a port too.
 _READS_A_MODULE = re.compile(r"\bl1-show\b|\bnvt\b|\btransceiver\b|\bethtool\b.*\s(?:-m|--module-info)\b|"
                              r"\bnv show interface \S+ (?:counters|qos|pluggable)\b")
@@ -346,4 +358,4 @@ def leave_modules_alone(command: str, read_anyway: object = "") -> str:
             f"*) {command};; esac")
 
 
-__all__ = ["leave_modules_alone", "validate_ai_readonly_command"]
+__all__ = ["as_root", "leave_modules_alone", "validate_ai_readonly_command"]

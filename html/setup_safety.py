@@ -528,11 +528,11 @@ def normalize_aliases(value, *, editor_read=False) -> dict[str, dict[str, str]]:
             key = raw_key.strip()
             alias = raw_value.strip()
             if not key or not alias:
-                raise SetupSafetyError(f"aliases.{section} contains an empty key or alias")
+                raise SetupSafetyError(f"aliases.{section} contains an empty key or alias: {key or alias!r}")
             if len(key) > key_limit or len(alias) > value_limit:
                 raise SetupSafetyError(
                     f"aliases.{section} limits are {key_limit} characters for names and "
-                    f"{value_limit} for aliases"
+                    f"{value_limit} for aliases: {key[:80]!r}, {alias[:80]!r}"
                 )
             if any(ord(c) < 32 or ord(c) == 127 for c in key + alias):
                 raise SetupSafetyError(f"aliases.{section} contains unsupported control characters")

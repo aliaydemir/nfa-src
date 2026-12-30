@@ -1420,7 +1420,7 @@ function collectAliasRows(section) {
         const real = row.querySelector('.alias-real').value.trim();
         const label = row.querySelector('.alias-label').value.trim();
         if (!real && !label) continue;
-        if (!real || !label) throw new Error('Complete or remove every ' + info.title + ' alias row.');
+        if (!real || !label) throw new Error('Complete or remove every ' + info.title + ' alias row: "' + (real || label) + '" stands alone.');
         const folded = real.toLowerCase();
         if (seen.has(folded)) throw new Error('Duplicate ' + info.title + ' canonical name: "' + real + '".');
         seen.set(folded, real);
@@ -1533,12 +1533,13 @@ async function saveAliases() {
 }
 
 function splitAliasBulkLine(line) {
-    // Split on the FIRST separator only (tab, else comma, else whitespace) and
+    // Split on the FIRST separator only (tab, else comma or semicolon, which Excel
+    // writes where the comma is the decimal sign, else whitespace) and
     // keep the remainder intact — a limited String.split() would silently drop
     // everything after the second field and import wrong label/canonical pairs.
     let sep;
     if (line.indexOf('\t') >= 0) sep = /\t/;
-    else if (line.indexOf(',') >= 0) sep = /\s*,\s*/;
+    else if (/[,;]/.test(line)) sep = /\s*[,;]\s*/;
     else sep = /\s+/;
     const m = sep.exec(line);
     if (!m) return null;

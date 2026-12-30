@@ -815,15 +815,25 @@
         // the customer P2P table), or the other way round where NFA knows the names.
         // Replaces the section's rows.
         function importAliasRows(containerId, textareaId) {
-            const txt = document.getElementById(textareaId).value || '';
-            const lines = txt.split('\n').map(l => l.trim()).filter(Boolean);
-            const box = document.getElementById(containerId);
-            box.replaceChildren();
-            const rows = lines.map(line => line.split(/[\s,]+/).filter(Boolean)).filter(parts => parts.length >= 2);
+            const area = document.getElementById(textareaId), status = document.getElementById('aliasStatus');
+            // A label may hold a space. Excel writes a semicolon where the comma is the decimal sign.
+            // An empty column, or a sign at the end of a line, is no name.
+            const names = line => ['\t', /[,;]/, /[\s,;]+/].map(sign => line.split(sign).map(part => part.trim()).filter(Boolean)).find(parts => parts.length > 1);
+            const rows = [], leftOut = [];
+            (area.value || '').split('\n').forEach((line, index) => {
+                const parts = names(line);
+                if (parts) rows.push(parts);
+                else if (line.trim()) leftOut.push(index + 1);
+            });
+            const lines = (leftOut.length > 1 ? 'Lines ' : 'Line ') + leftOut.slice(0, 5).join(', ') + (leftOut.length > 5 ? ' and more' : '');
+            status.style.color = '#ffb74d';
+            status.textContent = leftOut.length === 0 ? '' : lines + ' without two names: '
+                + (rows.length ? 'left out.' : 'nothing was imported.');
+            if (rows.length === 0) return;
+            document.getElementById(containerId).replaceChildren();
             const real = realNameFirst(rows, aliasKnown[containerId === 'deviceAliasRows' ? 'devices' : 'interfaces']) ? 0 : 1;
             rows.forEach(parts => addAliasRow(containerId, parts[real], parts[1 - real], '', ''));
-            if (rows.length === 0) addAliasRow(containerId, '', '', '', '');
-            document.getElementById(textareaId).value = '';
+            area.value = '';
             markAliasEditorDirty();
         }
         function publishLldpAliasUpdate() {

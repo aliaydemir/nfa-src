@@ -11,7 +11,7 @@ const between = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(
 const known = { devices: ['dc1-leaf-01', 'DC1-Leaf-02', 'gpu-7'], interfaces: ['swp1', 'swp2', 'enP22p3s0f0np0'] };
 
 function page(name) {
-    const rows = [], area = { value: '' }, box = { replaceChildren() { rows.length = 0; }, appendChild: row => rows.push(row) };
+    const rows = [], area = { value: '' }, box = { style: {}, replaceChildren() { rows.length = 0; }, appendChild: row => rows.push(row) };
     const context = vm.createContext({
         document: { getElementById: id => (/bulk/i.test(id) ? area : box) }, console,
         aliasesKnown: known, aliasKnown: known, markAliasEditorDirty() {}, markAliasesDirty() {}, setStatus() {}, collectAliasRows() {},
@@ -25,11 +25,12 @@ function page(name) {
         return (section, text) => { area.value = text; context.importAliasBulk(section); return rows.map(row => [...row]); };
     }
     vm.runInContext(between(read(name), 'function realNameFirst(rows, known)', 'function publishLldpAliasUpdate()'), context);
-    return (section, text) => {
+    const paste = (section, text) => {
         area.value = text;
         context.importAliasRows(section === 'devices' ? 'deviceAliasRows' : 'portAliasRows', 'bulk');
         return rows.map(row => [...row]);
     };
+    return Object.assign(paste, { said: () => box.textContent, left: () => area.value });
 }
 
 for (const name of ['setup.html', 'lldp.html']) {
@@ -42,6 +43,32 @@ for (const name of ['setup.html', 'lldp.html']) {
         assert.deepEqual(paste('interfaces', 'swp1,P1\nswp2,P2'), [['swp1', 'P1'], ['swp2', 'P2']]);
     });
 }
+
+test('a table from Excel with semicolons, and labels with a space', () => {
+    const rows = [['dc1-leaf-01', 'LEAF 01'], ['dc1-leaf-02', 'RACK 5 LEAF 2']];
+    for (const name of ['setup.html', 'lldp.html']) {
+        for (const sign of [';', '\t', ',', ' ; ', ', ']) {
+            for (const table of [rows, rows.map(row => [...row].reverse())]) {
+                assert.deepEqual(page(name)('devices', table.map(row => row.join(sign)).join('\r\n')), rows, name + JSON.stringify(sign));
+            }
+        }
+        assert.deepEqual(page(name)('interfaces', 'swp1 P1'), [['swp1', 'P1']]);
+    }
+});
+
+test('Results takes a table with an empty column or a comma at the line ends, and never empties the list without a word', () => {
+    const paste = page('lldp.html'), rows = [['dc1-leaf-01', 'L1'], ['dc1-leaf-02', 'L2']];
+    for (const table of ['L1\t\tdc1-leaf-01\nL2\t\tdc1-leaf-02', 'L1 dc1-leaf-01,\nL2 dc1-leaf-02,', 'L1,,dc1-leaf-01,\r\nL2,,dc1-leaf-02,\r\n', '\tL1\tdc1-leaf-01\n\tL2\tdc1-leaf-02']) {
+        assert.deepEqual(paste('devices', table), rows, JSON.stringify(table));
+        assert.deepEqual([paste.said(), paste.left()], ['', '']);
+    }
+    // Only names: the rows stay, and so does the text
+    assert.deepEqual(paste('devices', 'dc1-leaf-01\n\ngpu-7'), rows);
+    assert.deepEqual([paste.said(), paste.left()], ['Lines 1, 3 without two names: nothing was imported.', 'dc1-leaf-01\n\ngpu-7']);
+    assert.deepEqual(paste('devices', 'names\nG7\tgpu-7'), [['gpu-7', 'G7']]);
+    assert.equal(paste.said(), 'Line 1 without two names: left out.');
+    assert.deepEqual(paste('devices', ''), [['gpu-7', 'G7']]);
+});
 
 test('each page keeps its order for names that NFA does not know', () => {
     assert.deepEqual(page('setup.html')('devices', 'a\tb\nc\td'), [['a', 'b'], ['c', 'd']]);

@@ -1144,6 +1144,12 @@ sys.stdin.read()
             self.assertFalse(payload["success"])
             self.assertIn("busy", payload["error"])
 
+    def test_an_alias_that_is_too_long_is_named(self):
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, "32 for aliases: 'swp7', 'GPU server rack 12"):
+            SAFETY.normalize_aliases({"interfaces": {"swp1": "P1", "swp7": "GPU server rack 12 unit 07 port M217"}})
+        with self.assertRaisesRegex(SAFETY.SetupSafetyError, "empty key or alias: 'swp7'"):
+            SAFETY.normalize_aliases({"interfaces": {"swp1": "P1", "swp7": " "}})
+
     def test_read_devices_takes_shared_bounded_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

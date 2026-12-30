@@ -599,8 +599,9 @@ class ContainerCronLineTests(unittest.TestCase):
         cron = self.cron.replace("$NFA_CRON", "*/10 * * * *").replace(
             "$GETCONF_CRON", "0 */12 * * *")
         validate = runpy.run_path(str(ROOT / "bin" / "nfa-config"))["validate_cron_schedule"]
-        rendered = backup_import._render_cron(
+        rendered, missing = backup_import._render_cron(
             {"NFA_CRON": "*/5 * * * *", "GETCONF_CRON": "0 0 * * *"}, cron, validate)
+        self.assertEqual(missing, [])
         self.assertIn(self.line + "\n", rendered)
         self.assertIn("*/5 * * * * nfa ", rendered)
         self.assertNotIn("*/10 * * * * nfa ", rendered)

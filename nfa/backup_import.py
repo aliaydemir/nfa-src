@@ -1472,13 +1472,18 @@ def _cron_command(parts):
 
 
 def _render_cron(values, original, validate_cron):
+    """The cron file with the schedules of the bundle, and the commands that have no line in it.
+
+    A bundle names both schedules. Where somebody took a line out of the file, that is no
+    reason to refuse the rest of the restore.
+    """
     def clean(value):
         return value.strip().strip('"').strip("'") if value else None
 
     nfa_cron = clean(values.get("NFA_CRON"))
     getconf_cron = clean(values.get("GETCONF_CRON"))
     if not nfa_cron and not getconf_cron:
-        return None
+        return original, []
     if (
         nfa_cron
         and not validate_cron(nfa_cron)
@@ -1509,11 +1514,8 @@ def _render_cron(values, original, validate_cron):
             found_getconf = True
         else:
             output.append(line)
-    if not found_nfa or not found_getconf:
-        raise BackupImportError(
-            "Required NFA cron entry is missing; run install.sh first"
-        )
-    return "".join(output)
+    missing = [name for name, found in (("nfa", found_nfa), ("get-conf", found_getconf)) if not found]
+    return "".join(output), missing
 
 
 # The same as in topology_edges.py.
@@ -2559,7 +2561,8 @@ def _parse_bundle(raw, allowed, key_names, pref_keys, validate_cron, nfa_dir):
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
             total_size = 0
             for member in archive.getmembers():
-                name = member.name.replace("\\", "/")
+                # "tar czf bundle.tgz ." writes ./devices.yaml.
+                name = member.name.replace("\\", "/").removeprefix("./")
                 parts = pathlib.PurePosixPath(name).parts
                 if name.startswith("/") or ".." in parts:
                     raise BackupImportError("Archive contains an unsafe path")
@@ -2918,6 +2921,7 @@ def restore_bundle(
 
     root_entries = []
     cleared_keys = []
+    no_cron_line = []
     if pref_values:
         conf_logical = "/etc/nfa.conf"
         conf_target = _safe_root_config_target(conf_logical, nfa_dir)
@@ -2962,7 +2966,7 @@ def restore_bundle(
                 original_cron = cron_snapshot["content"].decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise BackupImportError("NFA cron file is not valid UTF-8") from exc
-            rendered_cron = _render_cron(pref_values, original_cron, validate_cron)
+            rendered_cron, no_cron_line = _render_cron(pref_values, original_cron, validate_cron)
             root_entries.append(
                 {
                     "kind": "root-cron",
@@ -3135,6 +3139,8 @@ def restore_bundle(
         # Credentials blanked because the restored AI endpoint is not the one
         # they were entered for.
         "cleared_keys": cleared_keys,
+        # Schedules that the cron file has no line for.
+        "no_cron_line": no_cron_line,
     }
 
 

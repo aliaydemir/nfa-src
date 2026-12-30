@@ -1040,6 +1040,15 @@ NFA_PREF_KEYS = (
     'AI_FALLBACK_CONTEXT_WINDOW_TOKENS', 'AI_PROXY_URL', 'AI_SEARCH_MODEL',
     'AI_SEARCH_URL',
 )
+# What Setup shows where nfa.conf has no line for a setting, as in a new container. A backup
+# names these too: what it did not name, a restore left as it had been changed since.
+NFA_PREF_DEFAULTS = {
+    'NFA_HOSTNAME': 'nfa', 'CABLE_CHECK': 'true', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS': '300',
+    **dict.fromkeys((key for key in NFA_PREF_KEYS if key.startswith('SKIP_')), 'false'), 'READ_OPTICS_ON_5_11': 'false',
+    **dict.fromkeys(('MONITOR_MAX_PARALLEL', 'LLDP_MAX_PARALLEL', 'ASSETS_MAX_PARALLEL', 'GET_CONFIGS_MAX_PARALLEL'), '100'),
+    'TRANSCEIVER_FW_SKIP_MODELS': '', 'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY': 'skip', 'TRANSCEIVER_FW_MAX_PARALLEL': '10',
+    'TRANSCEIVER_FW_MIN_INTERVAL': '1800', 'TRANSCEIVER_FW_SSH_TIMEOUT': '300',
+}
 NFA_HOSTNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 action = post_data.get('action', 'setup')
 
@@ -2981,8 +2990,8 @@ def cron_command(parts):
 
 
 # ─── Action: Read cron schedules for nfa (auto-run) and get-conf (config collection) ───
-if action == 'get-schedules':
-    ensure_configuration_lock()
+def read_schedules():
+    """The cron file, and the expressions of the collection and of get-conf in it."""
     cron_file = '/etc/cron.d/nfa' if os.path.exists('/etc/cron.d/nfa') else '/etc/crontab'
     nfa_expr = ''
     getconf_expr = ''
@@ -2998,6 +3007,19 @@ if action == 'get-schedules':
                     getconf_expr = ' '.join(parts[:5])
     except Exception:
         pass
+    return cron_file, nfa_expr, getconf_expr
+
+def settings_in_force():
+    """The settings that a backup names, with the values that count now."""
+    stored = read_conf()
+    values = dict(NFA_PREF_DEFAULTS)
+    values.update((key, stored[key]) for key in NFA_PREF_KEYS if key in stored)
+    values.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
+    return values
+
+if action == 'get-schedules':
+    ensure_configuration_lock()
+    cron_file, nfa_expr, getconf_expr = read_schedules()
 
     def _mins(e):
         if e == CRON_OFF:
@@ -3395,6 +3417,11 @@ if action == 'backup-export':
                 conf_lines = open('/etc/nfa.conf').read().splitlines()
             except Exception:
                 conf_lines = []
+            if conf_lines:
+                # The last line of a key counts, so a stored value wins.
+                in_force = dict(NFA_PREF_DEFAULTS)
+                in_force.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
+                conf_lines = ['%s=%s' % (key, shlex.quote(value)) for key, value in in_force.items()] + conf_lines
             pref_lines = backup_tools.export_preferences(
                 conf_lines, PREF_KEYS, valid_cron_schedule, left_out
             )
@@ -3436,6 +3463,7 @@ if action == 'backup-import':
     designs_only_error = ''
     try:
         importer = load_backup_import_helper('nfa_backup_import')
+        before = settings_in_force()
         result = importer.restore_bundle(
             b64, nfa_user=nfa_user, nfa_dir=nfa_dir, web_root=web_root,
             pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule,
@@ -3453,6 +3481,10 @@ if action == 'backup-import':
     # versions afterwards, and a design that cannot be stored leaves the
     # restored configuration as it is.
     if isinstance(result, dict) and result.get('success'):
+        after = settings_in_force()
+        result['changed'] = [key for key in NFA_PREF_KEYS if before.get(key, '') != after.get(key, '')]
+        if 'CABLE_CHECK' in result['changed']:
+            result['cable_check'] = after['CABLE_CHECK'].casefold() not in CABLE_CHECK_OFF_VALUES
         try:
             import base64
             if web_root not in sys.path:

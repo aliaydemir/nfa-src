@@ -642,9 +642,9 @@
                 <!-- Step 9: Backup & Restore -->
                 <div class="su-panel" data-step-key="backup">
                     <h2>9. Backup &amp; Restore <span class="p-file">config bundle</span></h2>
-                    <p class="p-desc">Export NFA config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; the <strong>Inventory designs</strong> in use (P2P cabling, IP allocation, Rack / Unit Mapping), plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate NFA to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten.</p>
+                    <p class="p-desc">Export NFA config &mdash; <code>devices.yaml</code>, <code>tracking.yaml</code>, <code>bmc.yaml</code>, <code>topology.dot</code>, <code>topology_config.yaml</code>, <code>notifications.yaml</code>, <code>display-aliases.json</code> &mdash; the <strong>Inventory designs</strong> in use (P2P cabling, IP allocation, Rack / Unit Mapping), plus your tunable <strong>settings</strong> (schedules, parallelism, toggles) and (optionally) the collector <strong>SSH key</strong>, as one <code>.tar.gz</code> to migrate NFA to another host or keep as a restore point. On restore, settings are merged back <em>by key</em> &mdash; host paths &amp; secrets (e.g. AI key) are never carried or overwritten. <strong>Not in it:</strong> the web users, and what <strong>Provision</strong> stores: MAC addresses, serial numbers, DHCP and the ZTP script.</p>
                     <div class="sched-card">
-                        <label style="display:flex;align-items:center;gap:8px;color:#d4d4d4;font-size:13px;cursor:pointer;margin-bottom:10px;"><input type="checkbox" id="bk-include-key" checked style="width:16px;height:16px;accent-color:#76b900;"> Include the collector SSH key &mdash; complete set for migration <strong style="color:#ffb74d;">(adds the private key)</strong></label>
+                        <label style="display:flex;align-items:center;gap:8px;color:#d4d4d4;font-size:13px;cursor:pointer;margin-bottom:10px;"><input type="checkbox" id="bk-include-key" checked style="width:16px;height:16px;accent-color:#76b900;"> Include the collector SSH key, so that the restored NFA reaches the switches <strong style="color:#ffb74d;">(adds the private key)</strong></label>
                         <div class="p-toolbar">
                             <button class="btn primary" onclick="backupExport()"><svg viewBox="0 0 24 24"><use href="#i-download"/></svg>Download bundle</button>
                             <span class="status info" id="bk-export-msg"></span>
@@ -2823,7 +2823,7 @@ async function checkContainerStorage() {
     guide.href = 'https://github.com/aliaydemir/nfa-src/blob/main/DOCKER.md#persistent-deployment';
     guide.target = '_blank'; guide.rel = 'noopener'; guide.style.color = '#76b900';
     guide.textContent = 'Persistent deployment';
-    note.append(lead, ' No volume is mounted for them, so creating the container again, as an update does, discards them. Export a bundle under Backup & Restore first, and see ', guide, ' in DOCKER.md.');
+    note.append(lead, ' No volume is mounted for them, so creating the container again, as an update does, discards them. Export a bundle under Backup & Restore first; the web users and what Provision stores are not in it. See ', guide, ' in DOCKER.md.');
 }
 
 /* ---- Docker detection for the Update step ----
@@ -3358,6 +3358,20 @@ async function backupExport(){
     }catch(e){ setStatus('bk-export-msg','Export failed: '+e.message,'err'); }
 }
 
+// What a restore did beside the files, each with a blank in front.
+function restoreNotes(d){
+    const names={NFA_HOSTNAME:'dashboard name', NFA_CRON:'schedule of the collection', GETCONF_CRON:'schedule of get-conf', FABRIC_SCAN_MIN_INTERVAL_SECONDS:'interval of the fabric scan'};
+    const changed=(d.changed||[]).filter(key=>key!=='CABLE_CHECK').map(key=>names[key]||key);
+    const aside=(d.set_aside||[]).filter(name=>!/\.pub$/.test(name));
+    const notes=[];
+    if(typeof d.cable_check==='boolean') notes.push(d.cable_check ? 'Cable Check is on now: the login page offers it without a password.' : 'Cable Check is off now.');
+    if(changed.length) notes.push('Settings with another value than before: '+changed.slice(0,8).join(', ')+(changed.length>8 ? ' and '+(changed.length-8)+' more' : '')+'.');
+    if((d.no_cron_line||[]).length) notes.push('cron has no line for '+d.no_cron_line.join(' and ')+', so that schedule is not in force: run install.sh again, or restart the container.');
+    if((d.cleared_keys||[]).length) notes.push('The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.');
+    if(aside.length) notes.push('The SSH key that the NFA account had is kept as ~/.ssh/'+aside.join(' and ~/.ssh/')+'.');
+    return notes.map(note=>' '+note).join('');
+}
+
 async function backupImport(){
     const fi=document.getElementById('bk-file'); const f=fi&&fi.files&&fi.files[0];
     if(!f){ setStatus('bk-import-msg','Choose a .tar.gz bundle first.','err'); return; }
@@ -3376,15 +3390,12 @@ async function backupImport(){
             var parts=(d.restored||[]).slice();
             if((d.keys||[]).length) parts.push('SSH key');
             if((d.prefs||[]).length) parts.push('settings ('+d.prefs.length+')');
-            var cleared=(d.cleared_keys||[]).length ? ' The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.' : '';
-            var aside=(d.set_aside||[]).filter(function(name){ return !/\.pub$/.test(name); });
-            if(aside.length) cleared+=' The other SSH key of the NFA account is kept as ~/.ssh/'+aside[0]+'.';
             // Inventory designs are stored as versions; listing them publishes the ones now in use.
             var designs=(d.inventory||[]).length ? ' Inventory: '+d.inventory.join('; ')+'.' : '';
             if(designs) fetch('/inventory-api.sh?action=list').catch(function(){});
             // A backup of designs only restores no configuration file.
             if(!parts.length && designs) setStatus('bk-import-msg','Restored the Inventory designs of the backup \u2713; it holds no configuration file.'+designs,'ok');
-            else setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+designs+cleared,'ok');
+            else setStatus('bk-import-msg','Restored: '+(parts.join(', ')||'nothing')+' \u2713 \u2014 run Step 8 (Run NFA) to apply.'+restoreNotes(d)+designs,'ok');
             fi.value='';
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');

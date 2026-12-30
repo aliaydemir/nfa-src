@@ -176,6 +176,10 @@ class RestoreTests(InventoryCase):
         self.assertTrue(notes[1].startswith("IP allocation not restored: "))
         self.assertFalse((self.state / "p2p").exists() and self.versions("p2p"))
 
+    def test_a_bundle_that_was_unpacked_and_packed_again(self):
+        """tar czf bundle.tgz . writes ./inventory/p2p.json: the files came back, the designs did not."""
+        self.assertEqual(self.restore({"./inventory/p2p.json": wrapper("p2p", P2P)}), ["P2P cabling restored and in use"])
+
     def test_a_bundle_without_designs_says_nothing(self):
         self.assertEqual(self.restore({"devices.yaml": b"devices: {}\n"}), [])
 

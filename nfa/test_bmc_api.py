@@ -331,6 +331,7 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
                 "ensure_restore_locks": acquire_lock,
                 "ensure_configuration_lock": lambda: None,
                 "valid_cron_schedule": lambda _schedule: True,
+                "settings_in_force": dict,
             }
             output = io.StringIO()
             with redirect_stdout(output), self.assertRaises(SystemExit) as stopped:

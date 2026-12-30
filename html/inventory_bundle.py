@@ -198,9 +198,9 @@ def _write(path, text):
 
 def _design(archive, kind, validate_locations):
     """The wrapper of one bundle entry, checked; None when the bundle has none."""
-    try:
-        member = archive.getmember(member_name(kind))
-    except KeyError:
+    # "tar czf bundle.tgz ." writes ./inventory/p2p.json.
+    member = {entry.name.removeprefix("./"): entry for entry in archive.getmembers()}.get(member_name(kind))
+    if member is None:
         return None
     if not member.isfile() or member.size > MAX_DESIGN_BYTES:
         raise ValueError("the bundle entry is not a regular file of a usable size")

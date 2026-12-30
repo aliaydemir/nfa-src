@@ -142,13 +142,30 @@ test('Backup export without warnings shows the line it always did', async () => 
     }
 });
 
+test('a restore cannot be started a second time while it runs', async () => {
+    // The second one found nothing to change, and its answer took the place of "Cable Check is on now".
+    const { context, status, element } = setupPage({ 'backup-import': { success: true, restored: ['devices.yaml'], changed: ['CABLE_CHECK'], cable_check: true } });
+    Object.assign(context, { hasUnsavedSetupChanges: () => false, invalidateSetupCachesAfterRestore() {},
+        FileReader: class { readAsDataURL(file) { this.result = 'data:;base64,eA=='; setImmediate(() => file.broken ? this.onerror(new Error('gone')) : this.onload()); } } });
+    vm.runInContext(fragment('// What a restore did beside the files', 'function invalidateSetupCachesAfterRestore(){'), context);
+    const file = element('bk-file'), button = element('bk-import-btn');
+    for (const [chosen, said] of [[{}, /Cable Check is on now/], [{ broken: true }, /Could not read file/]]) {
+        file.files = [chosen];
+        const restoring = context.backupImport();
+        assert.equal(button.disabled, true);
+        await restoring;
+        assert.equal(button.disabled, false);
+        assert.match(status.at(-1).message, said);
+    }
+});
+
 test('a restore says what it changed beside the files, Cable Check first', () => {
     const { context } = setupPage({});
     vm.runInContext(fragment('// What a restore did beside the files', 'async function backupImport(){'), context);
     assert.equal(context.restoreNotes({ success: true, restored: ['devices.yaml'] }), '');
     const all = context.restoreNotes({ changed: ['NFA_CRON', 'SKIP_L1', 'CABLE_CHECK'], cable_check: true, no_cron_line: ['get-conf'], cleared_keys: ['AI_API_KEY'],
         set_aside: ['id_ed25519.before-restore', 'id_ed25519.before-restore.pub', 'id_rsa.before-restore'] });
-    assert.match(all, /^ Cable Check is on now: the login page offers it without a password\. Settings with another value than before: schedule of the collection, SKIP_L1\. cron has no line for get-conf/);
+    assert.match(all, /^ Cable Check is on now: the login page offers it without a password\. Settings with another value than before: schedule of the collection, SKIP_L1\. cron has no line for get-conf that Setup can change/);
     assert.match(all, /API key saved on this server was cleared.*kept as ~\/\.ssh\/id_ed25519\.before-restore and ~\/\.ssh\/id_rsa\.before-restore\.$/);
     assert.equal(context.restoreNotes({ changed: ['CABLE_CHECK'], cable_check: false }), ' Cable Check is off now.');
     assert.match(context.restoreNotes({ changed: [...'ABCDEFGHIJ'] }), /A, B, C, D, E, F, G, H and 2 more\.$/);

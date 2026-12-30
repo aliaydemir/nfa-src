@@ -129,6 +129,9 @@ class SettingsInForceTests(unittest.TestCase):
         self.assertEqual(restore("SKIP_LLDP=false\nMONITOR_MAX_PARALLEL=50\n"), ([], None))
         self.assertEqual(restore("CABLE_CHECK=true\nSKIP_L1=false\n", schedules.replace("*/15", "*/10")), (["NFA_CRON", "SKIP_L1", "CABLE_CHECK"], True))
         self.assertEqual(restore("CABLE_CHECK=off\n", self.files["/etc/crontab"]), (["CABLE_CHECK"], False))
+        # The owner wrote "on" and "yes", their own backup says true: "Cable Check is on now"
+        self.files["/etc/nfa.conf"] = CONF + "CABLE_CHECK=on\nSKIP_L1=yes\nSKIP_ROUTES=1\nSKIP_ALERTS=No\n"
+        self.assertEqual(restore("CABLE_CHECK=true\nSKIP_L1=true\nSKIP_ROUTES=true\nSKIP_ALERTS=false\n", self.files["/etc/crontab"]), ([], None))
 
     def test_a_schedule_without_its_line_does_not_hold_up_the_restore(self):
         """A bundle names both schedules, and one line taken out of the cron file refused all of it."""

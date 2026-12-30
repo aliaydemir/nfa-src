@@ -140,10 +140,14 @@ class RestoreKeepsSshKeysTests(unittest.TestCase):
         first = make_key(self.ssh, "id_rsa", "rsa")
         names = ["id_rsa.before-restore", "id_rsa.before-restore.pub"]
         self.assertEqual(self.restore()["set_aside"], names)
-        # The same pair again: it is there already.
+        # The same pair again: its copy is there already, and is named. A restore that fails leaves it.
         for name, content in zip(("id_rsa", "id_rsa.pub"), first):
             (self.ssh / name).write_bytes(content)
-        self.assertEqual(self.restore()["set_aside"], [])
+        with mock.patch.object(backup_import, "_commit_recovery_authority", side_effect=backup_import.BackupImportError("disk full")):
+            with self.assertRaises(backup_import.BackupImportError):
+                self.restore()
+        self.assertEqual([(self.ssh / name).read_bytes() for name in names], list(first))
+        self.assertEqual(self.restore()["set_aside"], names)
         self.assert_new_key_is_in(*names)
         # Another pair gets a name of its own.
         second = make_key(self.ssh, "id_rsa", "rsa")

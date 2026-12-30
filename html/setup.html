@@ -3397,7 +3397,7 @@ function restoreNotes(d){
     const notes=[];
     if(typeof d.cable_check==='boolean') notes.push(d.cable_check ? 'Cable Check is on now: the login page offers it without a password.' : 'Cable Check is off now.');
     if(changed.length) notes.push('Settings with another value than before: '+changed.slice(0,8).join(', ')+(changed.length>8 ? ' and '+(changed.length-8)+' more' : '')+'.');
-    if((d.no_cron_line||[]).length) notes.push('cron has no line for '+d.no_cron_line.join(' and ')+', so that schedule is not in force: run install.sh again, or restart the container.');
+    if((d.no_cron_line||[]).length) notes.push('cron has no line for '+d.no_cron_line.join(' and ')+' that Setup can change, so the schedule of the backup is not in force: run install.sh again, or restart the container.');
     if((d.cleared_keys||[]).length) notes.push('The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.');
     if(aside.length) notes.push('The SSH key that the NFA account had is kept as ~/.ssh/'+aside.join(' and ~/.ssh/')+'.');
     return notes.map(note=>' '+note).join('');
@@ -3407,11 +3407,13 @@ async function backupImport(){
     const fi=document.getElementById('bk-file'); const f=fi&&fi.files&&fi.files[0];
     if(!f){ setStatus('bk-import-msg','Choose a .tar.gz bundle first.','err'); return; }
     if(hasUnsavedSetupChanges() && !window.confirm('Restore will replace server configuration and discard unsaved Setup editor changes. Continue?')) return;
+    // A second restore finds nothing to change, and its answer would hide what the first one did.
+    const button=document.getElementById('bk-import-btn'); button.disabled=true;
     setStatus('bk-import-msg','Reading\u2026','info');
     let b64;
     try{
         b64=await new Promise((res,rej)=>{ const rd=new FileReader(); rd.onload=()=>res(String(rd.result).split(',')[1]||''); rd.onerror=rej; rd.readAsDataURL(f); });
-    }catch(e){ setStatus('bk-import-msg','Could not read file.','err'); return; }
+    }catch(e){ setStatus('bk-import-msg','Could not read file.','err'); button.disabled=false; return; }
     setStatus('bk-import-msg','Restoring\u2026','info');
     try{
         const r=await fetch('/setup-api.sh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'backup-import',data:b64})});
@@ -3431,6 +3433,7 @@ async function backupImport(){
         }
         else setStatus('bk-import-msg', d.error||'Restore failed','err');
     }catch(e){ setStatus('bk-import-msg','Restore failed: '+e.message,'err'); }
+    finally{ button.disabled=false; }
 }
 
 function invalidateSetupCachesAfterRestore(){

@@ -2797,8 +2797,9 @@ def _set_lost_keys_aside(entries, *, ssh_dir, user):
     On a native server the account of NFA is often that of a person, whose key
     may open other doors. SSH does not try it under that name. Nothing is
     replaced: a pair set aside earlier stays, and the next one gets a number.
+    Returns the copies made now, and the names of all copies of what goes.
     """
-    made = []
+    made, names = [], []
     try:
         for name in ("id_ed25519", "id_rsa"):
             pair = {entry["name"].endswith(".pub"): entry for entry in entries if entry["name"] in (name, name + ".pub")}
@@ -2813,6 +2814,7 @@ def _set_lost_keys_aside(entries, *, ssh_dir, user):
                 if not any(copy["present"] for copy in beside.values()):
                     break
                 if all(beside[public].get("content") == content for public, content in there.items()):
+                    names += [os.path.basename(kept) + ".pub" * public for public in there]
                     there = {}      # this very pair, set aside by an earlier restore
                     break
             else:
@@ -2820,13 +2822,14 @@ def _set_lost_keys_aside(entries, *, ssh_dir, user):
             for public, content in there.items():
                 path = kept + ".pub" * public
                 made.append(path)
+                names.append(os.path.basename(path))
                 _install_bytes_as_collector(
                     content, path,
                     *_canonical_service_metadata("key-public" if public else "key-private", name, user), user=user)
     except Exception:
         _drop_copies(made, user)
         raise
-    return made
+    return made, names
 
 
 def _drop_copies(paths, user):
@@ -3024,11 +3027,11 @@ def restore_bundle(
         )
 
     # Stage and verify every service-owned file before the first activation.
-    set_aside = []
+    set_aside, aside_names = [], []
     try:
         if has_keys:
             _as_collector(nfa_user, ["mkdir", "-p", ssh_dir])
-            set_aside = _set_lost_keys_aside(entries, ssh_dir=ssh_dir, user=nfa_user)
+            set_aside, aside_names = _set_lost_keys_aside(entries, ssh_dir=ssh_dir, user=nfa_user)
         for entry in entries:
             if entry["kind"] == "key-remove":
                 continue
@@ -3135,7 +3138,7 @@ def restore_bundle(
             if entry["kind"] in ("key-private", "key-public")
         ),
         "prefs": sorted(pref_values),
-        "set_aside": sorted(os.path.basename(path) for path in set_aside),
+        "set_aside": sorted(aside_names),
         # Credentials blanked because the restored AI endpoint is not the one
         # they were entered for.
         "cleared_keys": cleared_keys,

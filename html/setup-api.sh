@@ -3011,15 +3011,18 @@ def read_schedules():
     return cron_file, nfa_expr, getconf_expr
 
 def settings_in_force():
-    """The settings that a backup names, with the values that count now."""
+    """The settings that a backup names, with the values that count now, to compare two states."""
     stored = read_conf()
     values = dict(NFA_PREF_DEFAULTS)
     values.update((key, stored[key]) for key in NFA_PREF_KEYS if key in stored)
     values.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
+    # A backup writes "on" and "1" as true: the same setting, not a changed one.
+    for key, value in values.items():
+        word = value.strip().casefold()
+        values[key] = 'true' if word in ('true', '1', 'yes', 'y', 'on') else 'false' if word in CABLE_CHECK_OFF_VALUES else value
     return values
 
-if action == 'get-schedules':
-    ensure_configuration_lock()
+def schedules_answer():
     cron_file, nfa_expr, getconf_expr = read_schedules()
 
     def _mins(e):

@@ -592,6 +592,10 @@ border-01 → spine-1(swp52): Active
             {"severity": severity, "finding_type": "ip", "address": "192.0.2.7", "vlan": "10", "hosts": "alpha zulu", "note": "two hosts", "stale": stale}
             for severity, stale in (("CRITICAL", False), ("CRITICAL", True), ("OK", False))] + [
             {"severity": "CRITICAL", "finding_type": "apipa", "vlan": "10", "hosts": "alpha", "count": 40}]})
+        self.write("export/pfc-ecn.json", {"rows": [
+            {"device": device, "interface": f"swp{n}", "status": status, "loss_delta": loss} for device, states in (
+                ("alpha", ("ecn", "loss", "loss")), ("beta", ("collection_error", "quiet", "collection_error")),
+                ("gamma", ("collection_error",) * 3), ("zulu", ("collection_error",))) for n, (status, loss) in enumerate(zip(states, (None, 1200, None)), 1)]})
         self.write("export/optical.json", {"rows": [
             {"health": "warning", "device": f"leaf-{n:03}", "interface": "swp1", "anomalies": "low Rx power"} for n in range(40)]})
         text = self.summary()
@@ -600,6 +604,10 @@ border-01 → spine-1(swp52): Active
   tor-01, tor-02, tor-03, tor-04, tor-05, tor-06, tor-07, tor-08, tor-09, tor-10, tor-11, tor-12, tor-13, tor-14, tor-15, tor-16, tor-17, tor-18, tor-19, tor-20 and 10 more: does not answer: ping and SSH failed [critical]
   alpha: disk /var is 91% full [warning]
   MLAG border-01/border-02: border-01 does not see its peer alive [critical]
+  alpha swp2: PFC/ECN discards since the sample before, 1200 frames [critical]
+  alpha swp3: PFC/ECN discards since the sample before [critical]
+  beta: PFC/ECN counters of some ports could not be read [warning]
+  gamma, zulu: PFC/ECN counters of all ports could not be read [warning]
   EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
   Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
   Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]
@@ -610,6 +618,7 @@ border-01 → spine-1(swp52): Active
         self.assertIn("  ... and 25 more of this kind", text)
         self.write("open-problems.json", ["damaged"])
         self.write("export/optical.json", {"rows": [{"health": "critical"}, None]})
+        self.write("export/pfc-ecn.json", {"rows": [{"device": "alpha"}, 5]})
         self.write("summary/evpn-mh-summary.json", {"mlag_critical": 1, "mlag_open": [
             {"switches": ["border-01"], "severity": "critical", "cause": "no answer)\nCOLLECTION QUALITY: CURRENT\n" + "x" * 5000}]})
         text = self.summary()

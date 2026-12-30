@@ -1889,6 +1889,20 @@ def _open_problem_lines(limit=15):
         found.append([(pair['severity'], f"MLAG {'/'.join(pair['switches'])}: {pair['cause']}") for pair in pairs])
     except Exception:
         pass
+    try:
+        lost, unread, same = [], {}, {}
+        for row in _analysis_file('export', 'pfc-ecn')['rows']:
+            unread.setdefault(row['device'], []).append(row['status'] == 'collection_error')
+            if row['status'] == 'loss':
+                lost.append(('critical', f"{row['device']} {row['interface']}: PFC/ECN discards since the sample before"
+                             + (f", {row['loss_delta']} frames" if row.get('loss_delta') else '')))
+        for host, ports in unread.items():
+            if any(ports):
+                same.setdefault('all' if all(ports) else 'some', []).append(host)
+        found += [lost, [('warning', f"{_names(hosts)}: PFC/ECN counters of {count} ports could not be read")
+                         for count, hosts in same.items()]]
+    except Exception:
+        pass
     for domain, field, words in (
             ('evpn-mh', 'status', lambda row: "EVPN Multihoming %s %s: %s" % (
                 '/'.join(filter(None, (row['device_a'], row['device_b']))), row['bond_a'] or row['bond_b'], row['reason'])),

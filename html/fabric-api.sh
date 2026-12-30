@@ -2040,14 +2040,15 @@ def _port_users(_ports):
         _advice.append("choose another native VLAN in port profile " + ", ".join(sorted(set(_p["profile"] for _p in _trunks))))
     return _text, _advice
 
-def _host_vlan_users(_cfg, _port_profiles, _vids):
+def _host_vlan_users(_cfg, _port_profiles, _vids, _new_vrf=None):
     # Where ONE host still uses the VLAN ids _vids, as (ports, services).
     # ports: interfaces/bonds whose sw_port_profile is an access profile on
     # one of the ids (by the ACCESS_VLAN_<id> name when the profile cannot be
     # looked up), or a trunk whose untagged VLAN is one of them ("untagged").
     # The allowed list of a trunk is not counted: it is routinely a superset
     # of what one device defines. services: DHCP relay/server entries that
-    # list the vlan<id> SVI.
+    # list the vlan<id> SVI. With _new_vrf, to which the SVI is about to move,
+    # only those of another VRF.
     _vids = set(int(_v) for _v in _vids)
     _ports = []
     _services = []
@@ -2087,7 +2088,7 @@ def _host_vlan_users(_cfg, _port_profiles, _vids):
         if not isinstance(_lst, list):
             continue
         for _i, _e in enumerate(_lst):
-            if not hasattr(_e, "get"):
+            if not hasattr(_e, "get") or _new_vrf is not None and str(_e.get("vrf") or "default") == str(_new_vrf):
                 continue
             _found = set(_names(_e.get("interfaces")) + _names(_e.get("upstream")) + _names(_e.get("giaddr")))
             _sg = _e.get("server_groups")
@@ -2100,7 +2101,7 @@ def _host_vlan_users(_cfg, _port_profiles, _vids):
     _lst = _cfg.get("dhcp_server")
     if isinstance(_lst, list):
         for _i, _e in enumerate(_lst):
-            if hasattr(_e, "get"):
+            if hasattr(_e, "get") and (_new_vrf is None or str(_e.get("vrf") or "default") != str(_new_vrf)):
                 for _n in sorted(set(_names(_e.get("interface"))) & _svis):
                     _services.append("dhcp_server[" + str(_i) + "] (" + _n + ")")
     return _ports, _services
@@ -7563,9 +7564,12 @@ try:
                               + ('' if vrr_vip or even_ip or odd_ip else 'With no VRR address left it is the only address of the SVI. ')
                               + 'Edit it in inventory/group_vars/all/vlan_profiles.yaml.')
         _keeps_svi = bool(svi_enabled and ((vrr_vip or even_ip or odd_ip or _kept_ip) if vrr_enabled else gateway_ip))
+        # A relay of the VRF that the SVI leaves names an interface of another
+        # one then, which the switch refuses
+        _new_vrf = vrf if svi_enabled and not l3_lock and _keeps_svi and _vrf_moved else None
         # A VLAN both dialogs showed without an SVI loses nothing while the
         # box stays unticked
-        if _had_svi and not _keeps_svi and not l3_lock and (svi_enabled or _shown_svi):
+        if _had_svi and not l3_lock and (_new_vrf is not None or not _keeps_svi and (svi_enabled or _shown_svi)):
             # A device can also have the profile from a group_vars list
             _group_lists = _group_vlan_template_lists(inventory_base, yaml, original_name)
             _svi_users = []
@@ -7576,7 +7580,7 @@ try:
                     _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], original_name, _group_lists).get(vlan_id)
                     if not _via:
                         continue
-                _svc = _host_vlan_users(_hcfg, {}, {vlan_id})[1]
+                _svc = _host_vlan_users(_hcfg, {}, {vlan_id}, _new_vrf)[1]
                 if _svc:
                     _svi_users.append({'device': _h, 'services': _svc})
                     if _via:
@@ -7586,10 +7590,11 @@ try:
                            + ', '.join(_u['services']) for _u in _svi_users]
                 print(json.dumps({
                     'success': False,
-                    'error': (f'Cannot save VLAN {vlan_id} (profile {original_name}) without an SVI address: ' if svi_enabled
+                    'error': (f'Cannot move VLAN {vlan_id} (profile {original_name}) to VRF {vrf}: ' if _new_vrf is not None
+                              else f'Cannot save VLAN {vlan_id} (profile {original_name}) without an SVI address: ' if svi_enabled
                               else f'Cannot turn off the SVI of VLAN {vlan_id} (profile {original_name}): ')
                              + f'interface vlan{vlan_id} is still used by ' + _ref_summary(_labels)
-                             + ('. Enter an address, or take' if svi_enabled else '. Take')
+                             + ('. Enter an address, or take' if svi_enabled and _new_vrf is None else '. Take')
                              + ' the SVI out of the DHCP entries first.',
                     'references': _svi_users
                 }))

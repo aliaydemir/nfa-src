@@ -97,6 +97,23 @@ class SviOffDhcpUsersTest(UpdateVlanTest):
         self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610]["description"], "renamed")
         self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610]["vrr_vip"], "198.51.100.1/24")
 
+    def test_a_move_to_another_vrf_while_a_relay_of_the_old_one_uses_the_svi(self):
+        """The relay stayed in VRF mgt and named an interface of VRF blue. Generate passed, the switch refuses it."""
+        vrfs = "vrfs:\n  mgt: {l3vni: 104060}\n  blue: {l3vni: 104061}\n"
+        self.host("tor1.yaml", "vlan_templates:\n  - V4_VNI\n" + vrfs + RELAY)
+        vlan_id, fields = self.unchanged_form("V4_VNI")
+        fields["vrf"] = "blue"
+        before = self.file.read_bytes()
+        result = self.post("V4_VNI", vlan_id, **fields)
+        self.assertEqual((result["success"], result["error"]), (
+            False, "Cannot move VLAN 610 (profile V4_VNI) to VRF blue: interface vlan610 is still used by tor1 dhcp_relay[0] (vlan610). "
+                   "Take the SVI out of the DHCP entries first."))
+        self.assertEqual(self.file.read_bytes(), before)
+        # One of the VRF it goes to is what the VLAN needs there
+        self.host("tor1.yaml", "vlan_templates:\n  - V4_VNI\n" + vrfs + RELAY.replace("vrf: mgt", "vrf: blue"))
+        self.assertTrue(self.post("V4_VNI", vlan_id, **fields)["success"])
+        self.assertEqual(self.profiles()["V4_VNI"]["vlans"][610]["vrf"], "blue")
+
     def test_device_without_the_profile_does_not_count(self):
         self.host("tor1.yaml", "vlan_templates:\n  - L2_ONLY\n" + RELAY)
         result = self.post("V4_VNI", 610, **SVI_OFF)

@@ -667,7 +667,7 @@
                             <input type="file" id="bk-file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" style="flex:1;min-width:240px;padding:8px;background:#1a1a1a;color:#d4d4d4;border:1px solid #404040;border-radius:6px;font-size:13px;">
                             <button class="btn secondary" id="bk-import-btn" onclick="backupImport()"><svg viewBox="0 0 24 24"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M13,13V18H10V13H7L12,8L17,13H13Z"/></svg>Upload &amp; restore</button>
                         </div>
-                        <div class="note">Bundles can contain notification webhooks and, optionally, the collector private key; always store them securely. Before a restore this page says what it would replace, and asks. The configuration as it was stays in the home directory of the NFA account as <code>nfa-before-restore-DATE.tar.gz</code>, the last three of them; restoring that file brings it back. Run Step&nbsp;8 (Run NFA) afterwards to apply.</div>
+                        <div class="note">Bundles can contain notification webhooks and, optionally, the collector private key; always store them securely. Before a restore this page says what it would replace, and asks. The configuration as it was stays on the server as <code>nfa-before-restore-DATE.tar.gz</code>, the last three of them; to go back, fetch that file and restore it here. Run Step&nbsp;8 (Run NFA) afterwards to apply.</div>
                         <div class="status info" id="bk-import-msg"></div>
                     </div>
                 </div>
@@ -3461,22 +3461,31 @@ async function backupExport(){
 }
 
 // What a restore of this backup replaces, asked before it does.
+function restoredSetting(key){
+    return {NFA_HOSTNAME:'dashboard name', NFA_CRON:'schedule of the collection', GETCONF_CRON:'schedule of get-conf', FABRIC_SCAN_MIN_INTERVAL_SECONDS:'interval of the fabric scan'}[key]||key;
+}
 function restoreQuestion(found, unsaved){
     const count=(number, one)=>number+' '+one+(number===1?'':'s');
     const lines=(found.files||[]).filter(name=>name!=='devices.yaml');
     if((found.files||[]).includes('devices.yaml')) lines.unshift('devices.yaml: '+count(found.devices,'device')+' in the backup'
         +(typeof found.devices_now==='number' ? ', '+found.devices_now+' on this server' : ''));
     if(found.key) lines.push('the SSH key with which NFA signs in to the switches');
-    if(found.settings) lines.push(count(found.settings,'setting')+' of step 8');
-    if(!lines.length) return 'The backup has designs of the Inventory only. They are added as new versions. Continue?'+(unsaved ? '\n\nUnsaved changes in the editors of Setup are lost.' : '');
+    // Only the settings that get another value. These two open pages or close them.
+    const settings={...found.settings};
+    if('CABLE_CHECK' in settings) lines.push(settings.CABLE_CHECK==='false' ? 'Cable Check: it is switched off' : 'Cable Check: it is switched on, for everybody without a password');
+    if('PUBLIC_EXPORTS' in settings) lines.push(settings.PUBLIC_EXPORTS==='false' ? 'the exports: they need a session then' : 'the exports: they answer without a session then');
+    const others=Object.keys(settings).filter(key=>key!=='CABLE_CHECK'&&key!=='PUBLIC_EXPORTS').map(restoredSetting);
+    if(others.length) lines.push(count(others.length,'setting')+' with another value: '+others.slice(0,6).join(', ')+(others.length>6 ? ' and '+(others.length-6)+' more' : ''));
+    if((found.clears||[]).length) lines.push('the API key of Ask-AI: it is removed, because the backup names another endpoint. The copy has no such key');
+    if((found.designs||[]).length) return 'The backup has designs of the Inventory only. They are added as new versions. Continue?'+(unsaved ? '\n\nUnsaved changes in the editors of Setup are lost.' : '');
+    if(!lines.length) return 'The backup has nothing that is different here. Restore it all the same?';
     return 'The restore replaces at once:\n\n'+lines.map(line=>'\u2022 '+line).join('\n')
         +'\n\nWhat is here now is kept on the server.'+(unsaved ? ' Unsaved changes in the editors of Setup are lost.' : '')+' Continue?';
 }
 
 // What a restore did beside the files, each with a blank in front.
 function restoreNotes(d){
-    const names={NFA_HOSTNAME:'dashboard name', NFA_CRON:'schedule of the collection', GETCONF_CRON:'schedule of get-conf', FABRIC_SCAN_MIN_INTERVAL_SECONDS:'interval of the fabric scan'};
-    const changed=(d.changed||[]).filter(key=>key!=='CABLE_CHECK'&&key!=='PUBLIC_EXPORTS').map(key=>names[key]||key);
+    const changed=(d.changed||[]).filter(key=>key!=='CABLE_CHECK'&&key!=='PUBLIC_EXPORTS').map(restoredSetting);
     const aside=(d.set_aside||[]).filter(name=>!/\.pub$/.test(name));
     const notes=[];
     if(typeof d.cable_check==='boolean') notes.push(d.cable_check ? 'Cable Check is on now: the login page offers it without a password.' : 'Cable Check is off now.');
@@ -3485,7 +3494,13 @@ function restoreNotes(d){
     if((d.no_cron_line||[]).length) notes.push('cron has no line for '+d.no_cron_line.join(' and ')+' that Setup can change, so the schedule of the backup is not in force: run install.sh again, or restart the container.');
     if((d.cleared_keys||[]).length) notes.push('The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.');
     if(aside.length) notes.push('The SSH key that the NFA account had is kept as ~/.ssh/'+aside.join(' and ~/.ssh/')+'.');
-    if(d.kept&&d.kept.name) notes.push('What was here before is kept as ~/'+d.kept.name+' in the home of the NFA account.');
+    if(d.kept&&d.kept.name){
+        notes.push('What was here before is kept as '+(d.kept.folder||'~')+'/'+d.kept.name+' on the server. To go back, fetch that file and restore it here.');
+        // What going back would not bring back
+        const lacking=(d.kept.lacking||[]).slice();
+        if((d.kept.new||[]).length) lacking.push(d.kept.new.join(', ')+(d.kept.new.length===1 ? ' was' : ' were')+' not here before and '+(d.kept.new.length===1 ? 'stays' : 'stay')+'.');
+        if(lacking.length) notes.push('What that copy does not bring back: '+lacking.join(' '));
+    }
     else if(d.kept&&d.kept.error) notes.push('There is no copy of what was here before: '+d.kept.error+'.');
     return notes.map(note=>' '+note).join('');
 }
@@ -3505,8 +3520,13 @@ async function backupImport(){
         if(!found.success){ setStatus('bk-import-msg', found.error||'Restore failed','err'); return; }
         if(!window.confirm(restoreQuestion(found, hasUnsavedSetupChanges()))){ setStatus('bk-import-msg','Nothing was changed.','info'); return; }
         setStatus('bk-import-msg','Restoring\u2026','info');
-        const r=await fetch('/setup-api.sh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'backup-import',data:b64})});
-        const d=await r.json().catch(()=>({}));
+        const restore=async more=>(await fetch('/setup-api.sh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'backup-import',data:b64,...more})})).json().catch(()=>({}));
+        let d=await restore({});
+        // The question promised a copy. A full disk can be the reason why somebody restores.
+        if(!d.success&&d.no_copy){
+            if(!window.confirm('What is here now cannot be kept: '+d.no_copy+'.\n\nRestore without a copy? There is no way back then.')){ setStatus('bk-import-msg','Nothing was changed.','info'); return; }
+            d=await restore({without_copy:true});
+        }
         if(d.success){
             invalidateSetupCachesAfterRestore();
             var parts=(d.restored||[]).slice();

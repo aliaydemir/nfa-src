@@ -123,7 +123,8 @@ class SettingsInForceTests(unittest.TestCase):
                 return {"success": True, "prefs": ["CABLE_CHECK"]}
 
             answer = self.run_action("backup-import", part("CABLE_CHECK_OFF_VALUES", "\n\nif action") + "\n" + part("if action == 'backup-import':", "\n# ─── Action"),
-                                     post_data={"data": "eA=="}, load_backup_import_helper=lambda name: types.SimpleNamespace(
+                                     # The copy of what was here before has its own tests
+                                     post_data={"data": "eA==", "without_copy": True}, load_backup_import_helper=lambda name: types.SimpleNamespace(
                                          restore_bundle=apply, inspect_bundle=lambda *_arguments, **_options: {}),
                                      ensure_restore_locks=None)
             return answer["changed"], answer.get("cable_check")

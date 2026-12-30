@@ -208,6 +208,13 @@ def _design(archive, kind, validate_locations):
     return _checked_design(wrapper, kind, validate_locations)
 
 
+def kinds_in(raw):
+    """The designs that a bundle has, by the names of its entries."""
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+        names = {entry.name.removeprefix("./") for entry in archive.getmembers()}
+    return [kind for kind in KINDS if member_name(kind) in names]
+
+
 def validate_ipam_structure(data):
     """Reject unreadable record collections before publishing or backing up."""
     fields = ("fabric", "hosts", "subnets", "l3_links")

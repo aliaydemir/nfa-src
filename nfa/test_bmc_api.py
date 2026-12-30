@@ -311,13 +311,15 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
         source = (REPO / "html/setup-api.sh").read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
         self.handlers = {}
         body = ast.parse(source).body
-        shared = [node for node in body if isinstance(node, ast.FunctionDef) and node.name == "config_bundle"]
+        shared = [node for node in body if isinstance(node, ast.FunctionDef) and node.name in ("config_bundle", "same_setting")]
         for node in body:
             if isinstance(node, ast.If) and isinstance(node.test, ast.Compare):
                 if isinstance(node.test.left, ast.Name) and node.test.left.id == "action":
                     action = ast.literal_eval(node.test.comparators[0])
                     if action in ("backup-export", "backup-inspect", "backup-import"):
                         self.handlers[action] = compile(ast.Module(body=[*shared, node], type_ignores=[]), "setup-backup-handler", "exec")
+
+    settings = {}       # those in force, under the keys that a backup may name
 
     def call_setup(self, action, body):
         with ExitStack() as locks:
@@ -332,14 +334,15 @@ class BMCSetupBackupRoundTripTest(unittest.TestCase):
                 "subprocess": SimpleNamespace(run=lambda *_arguments, **_options: SimpleNamespace(returncode=1, stdout=b"")),
                 "action": action, "post_data": body, "json": json, "sys": sys,
                 "nfa_dir": str(self.application), "web_root": str(self.web),
-                "nfa_user": self.account.pw_name, "NFA_PREF_KEYS": set(),
+                "nfa_user": self.account.pw_name, "NFA_PREF_KEYS": set(self.settings),
+                "CABLE_CHECK_OFF_VALUES": ("false", "0", "no", "n", "off"),
                 "INVENTORY_STATE_DIR": str(self.inventory_state),
                 "load_backup_import_helper": lambda _name: backup_import,
                 "ensure_backup_locks": acquire_lock,
                 "ensure_restore_locks": acquire_lock,
                 "ensure_configuration_lock": lambda: None,
                 "valid_cron_schedule": lambda _schedule: True,
-                "settings_in_force": dict,
+                "settings_in_force": lambda: dict(self.settings),
             }
             output = io.StringIO()
             with redirect_stdout(output), self.assertRaises(SystemExit) as stopped:

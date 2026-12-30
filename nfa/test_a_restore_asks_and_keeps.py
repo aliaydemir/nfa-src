@@ -8,6 +8,7 @@ way back. Setup says now what the backup would replace, and a copy of what is th
 import base64
 import hashlib
 import io
+import json
 import os
 import re
 import sys
@@ -29,7 +30,9 @@ def bundle(**files):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for name, content in files.items():
-            backup_import.add_regular_tar_member(archive, name.replace("__", "/").replace("_yaml", ".yaml"), content.encode())
+            for one, other in (("__json", ".json"), ("__conf", ".conf"), ("__txt", ".txt"), ("_yaml", ".yaml"), ("__", "/")):
+                name = name.replace(one, other)
+            backup_import.add_regular_tar_member(archive, name, content.encode())
     return base64.b64encode(buffer.getvalue()).decode()
 
 
@@ -50,7 +53,7 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
 
     def test_what_the_backup_would_replace(self):
         self.assertEqual(self.call_setup("backup-inspect", {"data": bundle(devices_yaml=DEVICES, tracking_yaml=TRACKING)}),
-                         {"success": True, "files": ["devices.yaml", "tracking.yaml"], "devices": 1, "devices_now": 2, "settings": 0, "key": False})
+                         {"success": True, "files": ["devices.yaml", "tracking.yaml"], "devices": 1, "devices_now": 2, "settings": {}, "clears": [], "key": False})
         self.assertEqual(self.inventory.read_text(), MORE)
         self.assertEqual(self.kept(), [])
         for data, problem in (("eA==", "gzip"), (bundle(devices_yaml="devices: [\n"), "devices.yaml")):
@@ -63,7 +66,7 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
         self.assertTrue(restored["success"], restored)
         self.assertEqual(self.inventory.read_text(), DEVICES)
         (copy,) = self.kept()
-        self.assertEqual((restored["kept"], copy.stat().st_mode & 0o777), ({"name": copy.name}, 0o600))
+        self.assertEqual((restored["kept"], copy.stat().st_mode & 0o777), ({"name": copy.name, "folder": str(self.home), "lacking": [], "new": []}, 0o600))
         self.assertTrue(self.call_setup("backup-import", {"data": base64.b64encode(copy.read_bytes()).decode()})["success"])
         self.assertEqual(self.inventory.read_text(), MORE)
 
@@ -79,13 +82,86 @@ class RestoreTests(fixture.BMCSetupBackupRoundTripTest):
 
     def test_a_broken_file_is_a_reason_to_restore_and_none_against_a_copy(self):
         self.inventory.write_text("devices: [\n")
-        restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})
+        restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES, tracking_yaml="# of the backup\n" + TRACKING)})
         self.assertTrue(restored["success"], restored)
         with tarfile.open(self.kept()[0]) as archive:
-            self.assertEqual(archive.extractfile("devices.yaml").read(), b"devices: [\n")
-        with mock.patch.object(backup_import, "keep_before_restore", side_effect=OSError("disk full")):
-            restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=MORE)})
-        self.assertEqual((restored["success"], restored["kept"]), (True, {"error": "disk full"}))
+            self.assertEqual(archive.extractfile("unreadable/devices.yaml").read(), b"devices: [\n")
+        self.assertEqual(len(restored["kept"]["lacking"]), 1)
+        self.assertRegex(restored["kept"]["lacking"][0], r"^devices\.yaml cannot be read \(.+\) and is in it as unreadable/devices\.yaml\.$")
+        # The one broken file made the whole copy one that was refused
+        back = self.call_setup("backup-import", {"data": base64.b64encode(self.kept()[0].read_bytes()).decode()})
+        self.assertEqual((back["success"], back["restored"]), (True, ["tracking.yaml"]), back)
+        self.assertEqual((self.application / "tracking.yaml").read_text(), TRACKING)
+
+    def test_without_a_copy_it_asks_again(self):
+        """The question had promised one; it was given up in the last line of a restore that was done."""
+        full = mock.patch.object(backup_import, "keep_before_restore", side_effect=OSError("disk full"))
+        with full:
+            refused = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})
+        self.assertEqual((refused["success"], refused["no_copy"], self.inventory.read_text()), (False, "disk full", MORE))
+        with full:
+            restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES), "without_copy": True})
+        self.assertEqual((restored["success"], restored["kept"], self.inventory.read_text()), (True, {"error": "disk full"}, DEVICES))
+
+    def test_a_damaged_key_costs_the_key_and_not_the_copy(self):
+        keys = lambda *arguments, **_options: fixture.SimpleNamespace(
+            returncode=int("ssh-keygen" in arguments[0]), stdout=b"-----BEGIN OPENSSH PRIVATE KEY-----" if str(arguments[0][-1]).endswith("id_rsa") else b"")
+        with mock.patch.object(fixture, "SimpleNamespace", side_effect=lambda **names: type("Run", (), {"run": staticmethod(keys)}) if "run" in names
+                               else type("Answer", (), names)):
+            restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})
+        self.assertEqual((restored["success"], restored["kept"]["lacking"]), (True, ["~/.ssh/id_rsa is damaged and not in it."]), restored)
+        with tarfile.open(self.kept()[0]) as archive:
+            self.assertEqual(sorted(archive.getnames()), ["devices.yaml", "tracking.yaml"])
+
+    def test_what_was_not_here_before_stays(self):
+        self.inventory.write_text("devices: {}\n")
+        restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES, notifications_yaml="notifications: {enabled: false}\n", tracking_yaml=TRACKING)})
+        self.assertTrue(restored["success"], restored)
+        self.assertEqual((restored["kept"]["lacking"], restored["kept"]["new"]),
+                         (["devices.yaml was left out of the bundle: it has no devices."], ["notifications.yaml"]))
+
+    def test_a_file_that_is_no_backup(self):
+        """It asked about "designs of the Inventory only" and ended with "name 'before' is not defined"."""
+        for action in ("backup-inspect", "backup-import"):
+            refused = self.call_setup(action, {"data": bundle(readme__txt="hello")})
+            self.assertEqual((refused["success"], refused["error"]), (False, "Backup restore failed: No recognized config files inside the archive"), action)
+        self.assertEqual(self.kept(), [])
+
+    def test_a_backup_of_designs_only(self):
+        sys.path.insert(0, str(REPO / "html"))
+        import device_locations
+        design = {"kind": "locations", "filename": "racks.json", "summary": {}, "data": {
+            "format": device_locations.FORMAT, "locations": [{"hostname": "leaf-01", "rack": "R1", "unit": "10"}]}}
+        for name in ("inventory_bundle.py", "device_locations.py"):
+            if not (self.web / name).exists():
+                (self.web / name).symlink_to(REPO / "html" / name)
+        data = bundle(inventory__locations__json=json.dumps(design)).encode().decode()
+        asked = self.call_setup("backup-inspect", {"data": data})
+        self.assertEqual((asked["success"], asked["files"], asked["designs"]), (True, [], ["locations"]), asked)
+        restored = self.call_setup("backup-import", {"data": data})
+        self.assertTrue(restored["success"], restored)
+        self.assertRegex(restored["inventory"][0], r"^Rack / Unit Mapping")
+        self.assertEqual((restored["restored"], self.kept()), ([], []))
+
+    def test_only_the_settings_that_get_another_value(self):
+        self.settings = {"SKIP_L1": "true", "CABLE_CHECK": "false", "AI_PROVIDER": "nvidia", "NFA_HOSTNAME": "nfa"}
+        data = bundle(prefs__nfa__conf="SKIP_L1=yes\nCABLE_CHECK=true\nAI_PROVIDER=openai\nNFA_HOSTNAME=nfa\n")
+        self.assertEqual(self.call_setup("backup-inspect", {"data": data})["settings"], {"CABLE_CHECK": "true", "AI_PROVIDER": "openai"})
+
+    def test_the_key_of_ask_ai_that_goes(self):
+        conf = self.home / "nfa.conf"
+        conf.write_text("AI_PROVIDER=nvidia\nAI_API_KEY=x\n")
+        ask = lambda provider: backup_import.inspect_bundle(bundle(prefs__nfa__conf=f"AI_PROVIDER={provider}\n"), nfa_dir=str(self.application), web_root=str(self.web),
+                                                            pref_keys=["AI_PROVIDER"], validate_cron=lambda _value: True, conf=str(conf))["clears"]
+        self.assertEqual((ask("openai"), ask("nvidia")), (["AI_API_KEY"], []))
+
+    def test_a_container_keeps_the_copy_on_its_volume(self):
+        """Its home is part of the image: the copy was gone with the next one."""
+        volume = self.application / "config"
+        volume.mkdir()
+        with mock.patch.object(os.path, "ismount", side_effect=lambda path: path == str(volume)):
+            restored = self.call_setup("backup-import", {"data": bundle(devices_yaml=DEVICES)})
+        self.assertEqual((restored["kept"]["folder"], len(list(volume.glob("nfa-before-restore-*"))), self.kept()), (str(volume), 1, []))
 
     def test_a_backup_that_is_refused_leaves_no_copy(self):
         self.assertFalse(self.call_setup("backup-import", {"data": bundle(devices_yaml="devices: [\n")})["success"])

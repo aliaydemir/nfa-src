@@ -2866,28 +2866,38 @@ def _decoded_bundle(encoded_data):
     return raw
 
 
-def inspect_bundle(encoded_data, *, nfa_dir, web_root, pref_keys, validate_cron):
-    """What a restore of the bundle would replace: its files, the number of its devices, a key, its settings."""
+def inspect_bundle(encoded_data, *, nfa_dir, web_root, pref_keys, validate_cron, conf="/etc/nfa.conf"):
+    """What a restore of the bundle would replace: its files, the number of its devices, a key, its
+    settings, and the keys of this server that go because the bundle names another endpoint."""
     entries, settings = _parse_bundle(
         _decoded_bundle(encoded_data), _config_places(nfa_dir, web_root), KEY_NAMES,
         set(pref_keys), validate_cron, nfa_dir)
     files = {entry["name"]: entry["content"] for entry in entries if entry["kind"] == "config"}
     devices = _load_yaml_mapping(files["devices.yaml"].decode("utf-8"), "devices.yaml") if "devices.yaml" in files else {}
-    return {"files": sorted(files), "devices": len(devices.get("devices") or ()), "settings": len(settings),
+    try:
+        with open(conf, encoding="utf-8") as handle:
+            clears = sorted(_keys_outside_restored_endpoints(handle.read(), settings)) if settings else []
+    except (OSError, UnicodeDecodeError):
+        clears = []
+    return {"files": sorted(files), "devices": len(devices.get("devices") or ()),
+            "settings": {key: _conf_value(value) for key, value in settings.items()}, "clears": clears,
             "key": any(entry["kind"] == "key-private" for entry in entries)}
 
 
-def keep_before_restore(user, name, content, keep=3):
-    """Put the bundle ``name`` into the home of the collector; only the newest ``keep`` of them stay."""
-    path = os.path.join(os.path.expanduser(f"~{user}"), name)
+def keep_before_restore(user, nfa_dir, name, content, keep=3):
+    """Put the bundle ``name`` where it stays, readable for the collector's account only, and return the
+    folder: its home, in a container the volume with the configuration. The newest ``keep`` stay."""
+    volume = os.path.join(nfa_dir, "config")
+    folder = volume if os.path.ismount(volume) else os.path.expanduser(f"~{user}")
+    path = os.path.join(folder, name)
     _secure_write(user, path, content)
     _collector_shell(
         user,
         'cd -- "$1" && ls -1 nfa-before-restore-????????-??????.tar.gz 2>/dev/null'
         ' | sort | head -n "-$2" | while IFS= read -r old; do rm -f -- "$old"; done',
-        os.path.dirname(path), str(keep),
+        folder, str(keep),
     )
-    return path
+    return folder
 
 
 def restore_bundle(

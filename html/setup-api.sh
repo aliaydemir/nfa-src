@@ -3042,11 +3042,12 @@ def settings_in_force():
     values = dict(NFA_PREF_DEFAULTS)
     values.update((key, stored[key]) for key in NFA_PREF_KEYS if key in stored)
     values.update((key, value) for key, value in zip(('NFA_CRON', 'GETCONF_CRON'), read_schedules()[1:]) if value)
-    # A backup writes "on" and "1" as true: the same setting, not a changed one.
-    for key, value in values.items():
-        word = value.strip().casefold()
-        values[key] = 'true' if word in ('true', '1', 'yes', 'y', 'on') else 'false' if word in CABLE_CHECK_OFF_VALUES else value
-    return values
+    return {key: same_setting(value) for key, value in values.items()}
+
+def same_setting(value):
+    """A backup writes "on" and "1" as true: the same setting, not a changed one."""
+    word = value.strip().casefold()
+    return 'true' if word in ('true', '1', 'yes', 'y', 'on') else 'false' if word in CABLE_CHECK_OFF_VALUES else value
 
 def schedules_answer():
     cron_file, nfa_expr, getconf_expr = read_schedules()
@@ -3325,8 +3326,9 @@ if action == 'test-alert':
 def config_bundle(include_key, before_restore=False):
     """The configuration as it is now, as a bundle: (bytes, members, whether a key is in it, secret members, what was left out).
 
-    ``before_restore``: the copy that a restore keeps of what it replaces. Also a file that
-    this release would refuse is in it as it stands, and a missing key is no error.
+    ``before_restore``: the copy that a restore keeps of what it replaces. A file that this
+    release would refuse is in it as unreadable/NAME, so that the others can be restored, and
+    a key that is missing or damaged is no error. What a restore of it will not bring back is named.
     """
     import io, tarfile
     wanted = [('devices.yaml', nfa_dir), ('tracking.yaml', nfa_dir),
@@ -3369,10 +3371,15 @@ def config_bundle(include_key, before_restore=False):
             # Never return a successful bundle that this same release will
             # reject during restore. This catches hand-edited/legacy drift
             # across every managed config, not only display aliases.
-            if not before_restore:
+            try:
                 backup_tools.validate_config_for_bundle(
                     fn, content, nfa_dir=nfa_dir
                 )
+            except Exception as exc:
+                if not before_restore:
+                    raise
+                left_out.append(f"{fn} cannot be read ({' '.join(str(exc).split())[:160]}) and is in it as unreadable/{fn}.")
+                fn = 'unreadable/' + fn
             if fn == 'display-aliases.json' and not before_restore:
                 try:
                     aliases_value = json.loads(content.decode('utf-8'))
@@ -3425,6 +3432,9 @@ def config_bundle(include_key, before_restore=False):
                         capture_output=True, timeout=10
                     )
                     if derived.returncode != 0 or not derived.stdout.strip():
+                        if before_restore:
+                            left_out.append(f'~/.ssh/{key_name} is damaged and not in it.')
+                            continue
                         raise RuntimeError('Could not validate/derive public key for ' + key_name)
                     backup_tools.add_regular_tar_member(
                         tar, 'ssh/%s' % key_name, r.stdout, mode=0o600
@@ -3511,10 +3521,18 @@ if action == 'backup-inspect':
             pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
     except Exception as exc:
         # Designs of the Inventory alone replace nothing: they become versions
-        if type(exc).__name__ != 'EmptyBundleError':
+        found = {'files': [], 'devices': 0, 'settings': {}, 'key': False, 'clears': []}
+        if type(exc).__name__ == 'EmptyBundleError':
+            import base64
+            if web_root not in sys.path:
+                sys.path.insert(0, web_root)
+            import inventory_bundle
+            found['designs'] = inventory_bundle.kinds_in(base64.b64decode(post_data['data'], validate=True))
+        if not found.get('designs'):
             print(json.dumps({'success': False, 'error': 'Backup restore failed: ' + str(exc)[:300]}))
             sys.exit(0)
-        found = {'files': [], 'devices': 0, 'settings': 0, 'key': False}
+    now = settings_in_force()
+    found['settings'] = {key: value for key, value in found['settings'].items() if same_setting(value) != now.get(key, '')}
     try:
         import yaml
         with open(os.path.join(nfa_dir, 'devices.yaml'), encoding='utf-8') as current:
@@ -3533,20 +3551,23 @@ if action == 'backup-import':
         sys.exit(0)
     designs_only_error = ''
     kept = None
+    before = settings_in_force()
     try:
         importer = load_backup_import_helper('nfa_backup_import')
         # What is here now, before it is replaced. A server whose files cannot
-        # be copied is one that needs the restore: it is told and goes on.
+        # be copied is one that needs the restore: it goes on when it is asked to.
         importer.inspect_bundle(b64, nfa_dir=nfa_dir, web_root=web_root,
                                 pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule)
         try:
-            copy = config_bundle(True, before_restore=True)[0]
+            copy, held, _has_key, _sensitive, lacking = config_bundle(True, before_restore=True)
             name = 'nfa-before-restore-%s.tar.gz' % _t.strftime('%Y%m%d-%H%M%S')
-            importer.keep_before_restore(nfa_user, name, copy)
-            kept = {'name': name}
+            kept = {'name': name, 'folder': importer.keep_before_restore(nfa_user, nfa_dir, name, copy), 'lacking': lacking}
         except Exception as exc:
+            if post_data.get('without_copy') is not True:
+                print(json.dumps({'success': False, 'no_copy': str(exc)[:200],
+                                  'error': 'Nothing was changed: what is here now cannot be kept (' + str(exc)[:200] + ')'}))
+                sys.exit(0)
             kept = {'error': str(exc)[:200]}
-        before = settings_in_force()
         result = importer.restore_bundle(
             b64, nfa_user=nfa_user, nfa_dir=nfa_dir, web_root=web_root,
             pref_keys=NFA_PREF_KEYS, validate_cron=valid_cron_schedule,
@@ -3589,6 +3610,9 @@ if action == 'backup-import':
                 sys.exit(0)
             result['inventory'] = ['Inventory designs not restored: ' + str(exc)[:200]]
         if kept:
+            if kept.get('name'):
+                kept['new'] = [name for name in result.get('restored') or () if name not in held
+                               and not any(line.startswith(name + ' ') for line in kept['lacking'])]
             result['kept'] = kept
     print(json.dumps(result))
     sys.exit(0)

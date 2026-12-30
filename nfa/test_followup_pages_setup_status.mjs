@@ -162,7 +162,8 @@ test('a restore cannot be started a second time while it runs', async () => {
 });
 
 test('nothing is replaced before the answer to the question what will be', async () => {
-    const found = { success: true, files: ['devices.yaml', 'notifications.yaml', 'topology.dot'], devices: 1, devices_now: 55, key: true, settings: 12 };
+    const found = { success: true, files: ['devices.yaml', 'notifications.yaml', 'topology.dot'], devices: 1, devices_now: 55, key: true,
+        settings: { NFA_CRON: '*/5 * * * *', SKIP_L1: 'true', PUBLIC_EXPORTS: 'true', CABLE_CHECK: 'false' }, clears: ['AI_API_KEY'] };
     const asked = [], replies = { 'backup-inspect': found, 'backup-import': { success: true, restored: ['devices.yaml'], kept: { name: 'nfa-before-restore-20261230-180000.tar.gz' } } };
     const { context, status, element, requests } = setupPage(replies);
     let answer = false;
@@ -172,20 +173,40 @@ test('nothing is replaced before the answer to the question what will be', async
     element('bk-file').files = [{}];
     await context.backupImport();
     assert.equal(asked[0], 'The restore replaces at once:\n\n• devices.yaml: 1 device in the backup, 55 on this server\n• notifications.yaml\n• topology.dot\n'
-        + '• the SSH key with which NFA signs in to the switches\n• 12 settings of step 8\n\n'
+        + '• the SSH key with which NFA signs in to the switches\n• Cable Check: it is switched off\n• the exports: they answer without a session then\n'
+        + '• 2 settings with another value: schedule of the collection, SKIP_L1\n'
+        + '• the API key of Ask-AI: it is removed, because the backup names another endpoint. The copy has no such key\n\n'
         + 'What is here now is kept on the server. Unsaved changes in the editors of Setup are lost. Continue?');
     assert.equal(status.at(-1).message, 'Nothing was changed.');
     assert.deepEqual(requests.map(request => request.action), ['backup-inspect']);
     answer = true;
     await context.backupImport();
-    assert.match(status.at(-1).message, /What was here before is kept as ~\/nfa-before-restore-20261230-180000\.tar\.gz in the home of the NFA account\.$/);
+    assert.match(status.at(-1).message, /What was here before is kept as ~\/nfa-before-restore-20261230-180000\.tar\.gz on the server\. To go back, fetch that file and restore it here\.$/);
+    // The copy that was promised cannot be written: nothing has changed yet, and it is asked again
+    replies['backup-import'] = { success: false, no_copy: 'disk full', error: 'x' };
+    let answers = [true, false];
+    context.window.confirm = text => { asked.push(text); return answers.shift(); };
+    element('bk-file').files = [{}];
+    await context.backupImport();
+    assert.match(asked.pop(), /^What is here now cannot be kept: disk full\.\n\nRestore without a copy\? There is no way back then\.$/);
+    assert.equal(status.at(-1).message, 'Nothing was changed.');
+    answers = [true, true];
+    await context.backupImport();
+    assert.deepEqual(requests.slice(-2).map(request => request.without_copy), [undefined, true]);
+    asked.splice(1);
+    asked.push('');
+    context.window.confirm = text => { asked.push(text); return true; };
     // A backup that cannot be read is refused before the question
     replies['backup-inspect'] = { success: false, error: 'Backup restore failed: not a gzip file' };
     element('bk-file').files = [{}];
     await context.backupImport();
     assert.deepEqual([asked.length, status.at(-1).message], [2, 'Backup restore failed: not a gzip file']);
-    assert.match(context.restoreQuestion({ files: [], settings: 0 }, false), /designs of the Inventory only\. They are added as new versions\. Continue\?$/);
+    assert.match(context.restoreQuestion({ files: [], settings: {}, designs: ['p2p'] }, false), /designs of the Inventory only\. They are added as new versions\. Continue\?$/);
+    assert.equal(context.restoreQuestion({ files: [], settings: {} }, false), 'The backup has nothing that is different here. Restore it all the same?');
     assert.match(context.restoreNotes({ kept: { error: 'disk full' } }), /There is no copy of what was here before: disk full\.$/);
+    assert.match(context.restoreNotes({ kept: { name: 'x.tar.gz', folder: '/home/nfa/nfa/config', new: ['bmc.yaml'],
+        lacking: ['devices.yaml cannot be read (line 1) and is in it as unreadable/devices.yaml.'] } }), new RegExp('kept as /home/nfa/nfa/config/x\\.tar\\.gz on the server.*'
+        + 'What that copy does not bring back: devices\\.yaml cannot be read \\(line 1\\) and is in it as unreadable/devices\\.yaml\\. bmc\\.yaml was not here before and stays\\.$'));
 });
 
 test('a restore says what it changed beside the files, Cable Check first', () => {

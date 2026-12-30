@@ -336,7 +336,7 @@ class CgiWorkerPoolGuideTests(unittest.TestCase):
         self.assertIsNone(directive(gate, 'fastcgi_read_timeout'))
         for scope in (server, parse_nginx(SITE)):
             self.assertEqual([statement for statement in scope.statements
-                              if statement.startswith('fastcgi_')], [])
+                              if statement.startswith('fastcgi_') and 'hide_header' not in statement], [])
         self.assertIn('fcgiwrap, as does the look at the switch of the exports; while that '
                       'service is down they answer 500. While every '
                       'fcgiwrap worker is busy the request waits, and it answers 500 when no '

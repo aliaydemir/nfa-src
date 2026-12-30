@@ -45,7 +45,7 @@ IMAGE_LEVEL = (ROOT / 'docker' / 'IMAGE_LEVEL').read_text(encoding='utf-8')
 # avoided, raise docker/IMAGE_LEVEL as well, so that the refusal names the
 # image.
 BASE_LEVEL = '2\n'
-BASE_FINGERPRINT = '204d66a4ef83e9cf037c3f39ccd35b7e1f3c9b39c5c85554384b071f75731587'
+BASE_FINGERPRINT = '003d02257fa60ef5d4992392d8a786c46b9e62d688fb92c38ff24b337a773337'
 
 # What the Dockerfile copies that is no part of a release's files.
 BASE_COPIES = {
@@ -186,14 +186,13 @@ class RecipeMirrorsDockerfileTest(unittest.TestCase):
 
     def test_what_the_image_downloads_at_build_time_is_carried_from_the_container(self):
         carried = [line[1] for line in recipe_lines() if line[0] == 'carry']
-        self.assertEqual(carried, ['/var/www/html/monaco', '/var/www/html/css/js-yaml.min.js'])
+        self.assertEqual(carried, ['/var/www/html/monaco'])
         monaco = next(arguments for keyword, arguments in dockerfile_instructions()
                       if keyword == 'RUN' and 'monaco-editor' in arguments)
-        for path in ('/var/www/html/monaco', '/var/www/html/css/js-yaml.min.js'):
-            self.assertIn(path, monaco)
-        # They are carried before the step that sets the modes of the web root.
+        self.assertIn('/var/www/html/monaco', monaco)
+        # It is carried before the step that sets the modes of the web root.
         lines = recipe_lines()
-        self.assertLess(lines.index(('carry', '/var/www/html/css/js-yaml.min.js')),
+        self.assertLess(lines.index(('carry', '/var/www/html/monaco')),
                         lines.index(('step', 'web_permissions')))
 
 
@@ -294,9 +293,10 @@ class LayoutTest(unittest.TestCase):
                      'inventory.json'):
             self.assertEqual((web / name).read_text(), '{}\n')
             self.assertEqual(self.mode(f'var/www/html/{name}'), 0o664)
-        # What the image downloads when it is built comes from the container.
+        # What the image downloads when it is built comes from the container. The YAML
+        # check was one of these files: an update must not keep that of the old image.
         self.assertEqual((web / 'monaco/vs/loader.js').read_text(), '// monaco\n')
-        self.assertEqual((web / 'css/js-yaml.min.js').read_text(), '// js-yaml\n')
+        self.assertEqual((web / 'css/js-yaml.min.js').read_bytes(), (ROOT / 'html/css/js-yaml.min.js').read_bytes())
         self.assertEqual(self.mode('var/www/html/css/js-yaml.min.js'), 0o664)
         for name in ('hstr', 'configs', 'monitor-results', 'generated_config_folder',
                      'provision-uploads'):
@@ -427,13 +427,11 @@ class RefusalTest(unittest.TestCase):
             (source / 'docker' / name).write_text('#!/bin/sh\n')
         return source
 
-    def live_root(self, *, monaco=True, js_yaml=True):
+    def live_root(self, *, monaco=True):
         live = self.base / 'live'
         (live / 'var/www/html/css').mkdir(parents=True)
         if monaco:
             (live / 'var/www/html/monaco').mkdir()
-        if js_yaml:
-            (live / 'var/www/html/css/js-yaml.min.js').write_text('// js-yaml\n')
         return live
 
     def test_a_small_release_is_laid_out(self):
@@ -467,9 +465,9 @@ class RefusalTest(unittest.TestCase):
 
     def test_a_container_without_the_editor_of_its_image_stops_the_layout(self):
         result = self.run_layout(self.small_release(), self.base / 'stage',
-                                 self.live_root(js_yaml=False))
+                                 self.live_root(monaco=False))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('missing in this container: /var/www/html/css/js-yaml.min.js', result.stderr)
+        self.assertIn('missing in this container: /var/www/html/monaco', result.stderr)
 
     def test_a_failing_step_stops_the_layout(self):
         source = self.small_release()

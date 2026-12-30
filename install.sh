@@ -48,7 +48,7 @@
 # │ COMMON (both modes):                                     │
 # │   • Copy etc/* → /etc/        (nginx config)             │
 # │   • Copy html/* → /var/www/html/  (web UI)               │
-# │   • Monaco + js-yaml check (download if missing)         │
+# │   • Monaco check (download if missing)                   │
 # │   • Copy bin/* → /usr/local/bin/  (CLI tools)            │
 # │   • Copy nfa/* → $NFA_INSTALL_DIR (core scripts)    │
 # │   • Restore preserved configs + .git (update only)       │
@@ -6180,8 +6180,8 @@ sudo rm -rf -- "$WEB_ROOT/__pycache__"
 sudo rm -f -- "$WEB_ROOT/handover.html"
 
 # Ensure Monaco Editor exists (may have been deleted or never downloaded). The
-# pages are down here: behind a firewall that drops them these downloads would
-# wait for minutes. One that fails within ten seconds is tried again.
+# pages are down here: behind a firewall that drops it this download would wait
+# for minutes. One that fails within ten seconds is tried again.
 MONACO_DIR="$WEB_ROOT/monaco"
 if [[ ! -d "$MONACO_DIR" && "${NFA_OFFLINE_UPDATE:-0}" != "1" ]]; then
     echo "  - Downloading Monaco Editor..."
@@ -6197,22 +6197,6 @@ if [[ ! -d "$MONACO_DIR" && "${NFA_OFFLINE_UPDATE:-0}" != "1" ]]; then
         echo "    [!] Monaco Editor download failed: the Fabric Editor page needs it (README, dependency management)"
     fi
     rm -rf "$TMP_DIR"
-fi
-
-echo "  - Verifying js-yaml..."
-JSYAML_VERSION="4.1.0"
-if [[ ! -f "$WEB_ROOT/css/js-yaml.min.js" && "${NFA_OFFLINE_UPDATE:-0}" != "1" ]]; then
-    # -f + temp staging: without them an HTTP error page would be installed as
-    # the artifact and the [[ ! -f ]] guard would make the corruption permanent.
-    _jsyaml_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-js-yaml.XXXXXX")
-    if curl -fsSL --connect-timeout 10 --retry 2 --retry-all-errors --retry-max-time 10 "https://cdn.jsdelivr.net/npm/js-yaml@${JSYAML_VERSION}/dist/js-yaml.min.js" \
-        -o "$_jsyaml_tmp"; then
-        sudo install -m 0644 -- "$_jsyaml_tmp" "$WEB_ROOT/css/js-yaml.min.js"
-        echo "    js-yaml installed"
-    else
-        echo "    [!] js-yaml download failed (will work without offline validation)"
-    fi
-    rm -f "$_jsyaml_tmp"
 fi
 
 echo "  - Copying VERSION to $WEB_ROOT/"

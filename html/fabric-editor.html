@@ -2165,7 +2165,8 @@
             }
             
             try {
-                jsyaml.load(content);
+                // Its limit on merged keys is meant for foreign files: 500 ports that share a mapping are more.
+                jsyaml.load(content, { maxTotalMergeKeys: Infinity });
                 return { valid: true, error: null };
             } catch (e) {
                 return { 

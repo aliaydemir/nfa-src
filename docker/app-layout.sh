@@ -5,8 +5,8 @@
 #
 # Setup → Update NFA in a container runs this from the release it was given:
 # <source> is that release, <stage-root> an empty directory, <live-root> the
-# container's own / (the image's Monaco editor and js-yaml are taken from it;
-# they are downloaded when the image is built and are no part of a release).
+# container's own / (the image's Monaco editor is taken from it; it is
+# downloaded when the image is built and is no part of a release).
 # What is built is put in place by docker/inplace-update.py when the
 # container starts again.
 #
@@ -203,7 +203,6 @@ recipe() {
     copy README.md /var/www/html/guide/
     copy DOCKER.md /var/www/html/guide/
     carry /var/www/html/monaco
-    carry /var/www/html/css/js-yaml.min.js
     copy nfa/ /home/nfa/nfa/
     copy bin/ /usr/local/bin/
     copy etc/nginx/sites-available/nfa /etc/nginx/sites-available/nfa

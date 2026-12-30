@@ -2,8 +2,8 @@
 """What the installer downloads for the Fabric Editor cannot hold an update.
 
 The web pages are down at that point. Behind a firewall that drops the
-connection curl waited more than two minutes for each of the two files, in
-every update, because they were still missing; an offline update tried it, too.
+connection curl waited more than two minutes for a file, in every update,
+because it was still missing; an offline update tried it, too.
 
 A download that failed at once was not tried again: two of ninety installations
 with a good connection were left without one of the files.
@@ -43,7 +43,7 @@ class DownloadsTests(unittest.TestCase):
 
     def test_a_connection_is_not_waited_for(self):
         said, asked = self.run_block("0")
-        self.assertEqual(len(asked), 2)
+        self.assertEqual(len(asked), 1)
         for line in asked:
             self.assertIn(" --connect-timeout 10 ", line)
             self.assertIn(" --retry-max-time 10 ", line)
@@ -58,7 +58,7 @@ class DownloadsTests(unittest.TestCase):
         class Registry(BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append(self.path)
-                body = package.getvalue() if self.path.endswith(".tgz") else b"yaml"
+                body = package.getvalue()
                 self.send_response(200 if seen.count(self.path) > 1 else 503)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -72,8 +72,8 @@ class DownloadsTests(unittest.TestCase):
             site = f"http://127.0.0.1:{server.server_port}/"
             said, asked = self.run_block("0", f'command curl --noproxy "*" "${{@/https:*\\//{site}}}"')
             server.shutdown()
-        self.assertEqual(len(asked), 2)
-        self.assertEqual(self.installed, ["js-yaml.min.js", "loader.js"], said)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.installed, ["loader.js"], said)
 
     def test_an_offline_update_asks_nobody(self):
         self.assertEqual(self.run_block("1")[1], [])

@@ -57,8 +57,8 @@ first_installation() {
     ! systemctl is-enabled --quiet isc-dhcp-server || wrong "a DHCP server nobody asked for would start with the next boot" ~/install.log
     [ -z "$(systemctl list-units --failed --no-legend 'isc-dhcp-server*')" ] || wrong "a DHCP server nobody asked for is a failed unit" ~/install.log
     login admin && ok "signed in" || wrong "the default login does not work"
-    grep -A 3 -E 'Downloading Monaco|Verifying js-yaml' ~/install.log > ~/downloads.log
-    [ -s /var/www/html/monaco/vs/loader.js ] && [ -s /var/www/html/css/js-yaml.min.js ] ||
+    grep -A 3 'Downloading Monaco' ~/install.log > ~/downloads.log
+    [ -s /var/www/html/monaco/vs/loader.js ] ||
         wrong "what the Fabric Editor needs was not downloaded" ~/downloads.log
     # The groups of this shell are older than the installation.
     sudo -H -u "$USER" nfa > ~/run.log 2>&1 || true

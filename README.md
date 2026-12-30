@@ -3255,21 +3255,19 @@ On an air-gapped host, install those packages and the standard runtime
 dependencies from the local OS repository before running the installation or the
 offline update. The offline updater does not contact apt, pip, or GitHub.
 
-The installer downloads two files for the Fabric Editor page: the editor itself
-(Monaco) and the YAML check. Without internet NFA is installed without them, and
-that page says so. Take both to the server; updates keep them:
+The installer downloads the editor of the Fabric Editor page (Monaco). Without
+internet NFA is installed without it, and that page says so. Take it to the server;
+updates keep it:
 
 ```bash
 # on a computer with internet
 curl -fLO https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.45.0.tgz
-curl -fLO https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js
 
-# on the NFA server, in the folder with the two files
+# on the NFA server, in the folder with the file
 mkdir monaco && tar -xzf monaco-editor-0.45.0.tgz -C monaco --strip-components=1
 sudo mkdir -p /var/www/html/monaco && sudo cp -r monaco/min/vs /var/www/html/monaco/
-sudo cp js-yaml.min.js /var/www/html/css/
-sudo chown -R "$USER:www-data" /var/www/html/monaco /var/www/html/css/js-yaml.min.js
-sudo chmod -R a+rX /var/www/html/monaco /var/www/html/css/js-yaml.min.js
+sudo chown -R "$USER:www-data" /var/www/html/monaco
+sudo chmod -R a+rX /var/www/html/monaco
 ```
 
 ## [07] disk usage
@@ -3913,6 +3911,10 @@ name, not per port, so two NFAs on one host (a container published on
 another port next to a native installation, say) keep separate sessions
 this way. A script sends back the cookie it was given, with a cookie jar as
 above, instead of building the name.
+
+Every answer carries `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options:
+nosniff`, and none names the version of nginx. A page of another address, such as
+a portal, cannot show NFA in a frame; let it open NFA in a tab.
 
 ### login attempt limit:
 

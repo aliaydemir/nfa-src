@@ -30,6 +30,15 @@ server {
 
         server_name _;
 
+        # No page of another site may show NFA in a frame, no answer is taken for another
+        # type than its own, and none names the version of nginx. A location with an
+        # add_header of its own does not inherit these two: it repeats them.
+        server_tokens off;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header X-Content-Type-Options nosniff always;
+        # Some CGIs send it themselves, for a server with another site file.
+        fastcgi_hide_header X-Content-Type-Options;
+
         # Analysis reports and their JSON payloads reach tens of MB at fabric
         # scale. Their responses remain no-store; compression reduces their
         # transfer size. text/html is always included when gzip is on.
@@ -53,6 +62,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # Static assets can be retained and conditionally revalidated (304),
@@ -63,12 +74,16 @@ server {
             etag on;
             if_modified_since exact;
             add_header Cache-Control "public, no-cache";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
         location ~ ^/(?:p2p-alias|lifecycle-scope)\.js$ {
             try_files $uri =404;
             etag on;
             if_modified_since exact;
             add_header Cache-Control "public, no-cache";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
         # The Guide (guide.html) reads README.md and DOCKER.md, which an
         # install and the image copy to guide/. .md has no mime.types mapping
@@ -81,6 +96,8 @@ server {
             etag on;
             if_modified_since exact;
             add_header Cache-Control "public, no-cache";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # Every page omitted from the operator menu is also admin-gated when
@@ -161,6 +178,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
             location ~ \.(?:sh|pyc?)$ {
                 return 404;
             }
@@ -169,6 +188,8 @@ server {
                 add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
                 add_header Pragma "no-cache";
                 add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+                add_header X-Frame-Options SAMEORIGIN always;
+                add_header X-Content-Type-Options nosniff always;
             }
         }
         location ^~ /hstr/ {
@@ -185,6 +206,8 @@ server {
                 add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
                 add_header Pragma "no-cache";
                 add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+                add_header X-Frame-Options SAMEORIGIN always;
+                add_header X-Content-Type-Options nosniff always;
             }
         }
         location ^~ /monitor-results/ {
@@ -196,6 +219,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
             # The pages ask for this marker again and again to learn whether a
             # collection is running or its results are stale. While there is
             # none the answer is 404, which is how they read "current": no
@@ -219,6 +244,8 @@ server {
                 add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
                 add_header Pragma "no-cache";
                 add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+                add_header X-Frame-Options SAMEORIGIN always;
+                add_header X-Content-Type-Options nosniff always;
             }
         }
 
@@ -226,6 +253,8 @@ server {
         location = /no-report.html {
             internal;
             add_header Cache-Control "no-store" always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # What everybody may read until PUBLIC_EXPORTS in /etc/nfa.conf is switched off
@@ -245,6 +274,8 @@ server {
         location @nfa_exports_closed {
             default_type application/json;
             add_header Cache-Control "no-store" always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
             return 401 '{"success": false, "error": "The exports of this NFA need a session. Sign in first."}';
         }
         location ~ ^/(?:topology\.dot|topology_config\.yaml|display-aliases\.json)$ {
@@ -254,6 +285,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
         location = /topology/topology.js {
             auth_request /nfa-export-gate;
@@ -262,6 +295,8 @@ server {
             etag on;
             if_modified_since exact;
             add_header Cache-Control "public, no-cache";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # Session check behind the three locations above (auth_request
@@ -291,6 +326,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
             add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # ZTP scripts must be served as static files for ONIE/Cumulus.
@@ -482,6 +519,8 @@ server {
         location @nfa_login_throttled {
             default_type application/json;
             add_header Retry-After 10 always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
             return 429 '{"success": false, "error": "Too many login attempts. Wait a few seconds and try again."}';
         }
         
@@ -689,6 +728,8 @@ server {
             charset utf-8;
             charset_types application/json;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
         location ~ ^/(?<nfa_export_domain>bgp|evpn-mh|duplicate|flap|optical|ber|pfc-ecn|hardware|log|config-drift|routes|fabric-check)/export_csv$ {
             auth_request /nfa-export-gate;
@@ -700,6 +741,8 @@ server {
             charset_types text/csv;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
             add_header Content-Disposition 'attachment; filename="nfa_${nfa_export_domain}_export.csv"';
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # Transceiver inventory export (published by collect-transceiver-fw.sh)
@@ -712,6 +755,8 @@ server {
             charset utf-8;
             charset_types application/json;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
         location = /transceiver/export_csv {
             auth_request /nfa-export-gate;
@@ -723,6 +768,8 @@ server {
             charset_types text/csv;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
             add_header Content-Disposition 'attachment; filename="nfa_transceiver_export.csv"';
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 
         # Predictive health analysis export (published by predictive_analyzer.py)
@@ -735,5 +782,7 @@ server {
             charset utf-8;
             charset_types application/json;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
         }
 }

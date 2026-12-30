@@ -141,7 +141,18 @@ class LeakTargetsTest(unittest.TestCase):
         self.assertEqual(self.leaked(), {"10.99.100.0/29": {
             "target_vrf": "infra", "target_vrfs": ["bare", "infra", "tenant2"],
             "target_sources": {"bare": [], "infra": ["exit", "exit2", "storage"], "tenant2": ["exit2", "storage"]},
-            "route_map": "IMPORT_X"}})
+            "route_map": "IMPORT_X", "not_on": ["edge-2"]}})
+
+    def test_each_device_has_a_prefix_list_of_its_own(self):
+        """The list of the first file in the directory stood for all: "-" beside a leak, or a leak that is none."""
+        host = "vrfs:\n  infra:\n    bgp:\n      bgp_profile: SHARED\npolicies:\n  prefix_list:\n    IMPORT_X:\n      type: ipv4\n"
+        entry = "      10:\n        match: 10.99.100.0/29\n"
+        for first, second in ((host + entry, host), (host, host + entry)):
+            for name, text in (("edge-1", first), ("edge-2", second), ("edge-3", "vrfs: {}\npolicies:\n")):
+                (self.host_vars / f"{name}.yaml").write_text(text)
+            self.assertEqual(self.leaked()["10.99.100.0/29"]["not_on"], ["edge-2" if first.endswith(entry) else "edge-1"])
+        (self.host_vars / "edge-1.yaml").write_text(host + entry)
+        self.assertNotIn("not_on", self.leaked()["10.99.100.0/29"])
 
     def test_prefix_list_no_vrf_imports_through_is_not_a_leak(self):
         (self.host_vars / "edge-1.yaml").write_text(

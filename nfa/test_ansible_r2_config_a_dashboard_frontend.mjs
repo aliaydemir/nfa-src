@@ -603,6 +603,13 @@ test('Leak To shows every VRF that imports through the route-map of the leak', a
     // The answer of a server that names one target only
     p = await open(reply(config, { vlan_profiles: profiles }), leaked({ target_vrf: 'BLUE', route_map: 'IMPORT_X' }));
     assert.ok([...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].some(m => m[1] === 'BLUE'));
+
+    // Another device leaks it, and this one has no entry in its own prefix-list
+    for (const [devices, here] of [[['other'], true], [['other', p.run('selectedDevice')], false]]) {
+        p = await open(reply(config, { vlan_profiles: profiles }), leaked({ target_vrf: 'BLUE', route_map: 'IMPORT_X', not_on: devices }));
+        assert.equal([...content(p).matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].some(m => m[1] === 'BLUE'), here);
+        assert.equal(content(p).includes('title="Other devices leak this subnet to BLUE. The prefix-list IMPORT_X of this one has no entry for it.">not on this device</span>'), !here);
+    }
 });
 
 test('Leak To names only the VRFs that import from the VRF of the VLAN', async () => {

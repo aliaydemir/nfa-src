@@ -475,6 +475,9 @@ test('report: Leak To names every VRF the leak reaches', () => {
     assert.ok(!html.includes('>oob</span>'));
     ({ p, html } = render({}));
     assert.ok(!html.includes('>infra</span>'));
+    // The prefix-list of each device is its own: whoever lacks the subnet is named
+    ({ p, html } = render({ '10.99.100.0/29': { target_vrf: 'infra', route_map: 'IMPORT_X', not_on: ['edge-2', 'edge<3>'] } }));
+    assert.match(html, />infra<\/span> <span style="color: #ffb74d;" title="No entry for this subnet in the prefix-list of edge-2, edge&lt;3&gt;">not on 2<\/span><\/td>/);
 });
 
 test('report: a multi-VLAN profile lists the leak targets of each VLAN in the expanded row', () => {

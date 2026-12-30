@@ -1626,7 +1626,9 @@
                 const ipCell = d => d.ip !== '-' ? `<span class="badge badge-blue">${escapeHtml(d.ip)}</span>` : '-';
                 const vrfCell = v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`;
                 const l2vniCell = d => d.l2vni !== '-' ? escapeHtml(d.l2vni) : '-';
-                const leakCell = d => leakTargets(d).length ? leakTargets(d).map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ') : '-';
+                // One device can have the subnet in its prefix-list and another one not
+                const leakGap = d => (leakedSubnets[d.subnet].not_on || []).length ? ` <span style="color: #ffb74d;" title="${escapeHtml('No entry for this subnet in the prefix-list of ' + deviceNames(leakedSubnets[d.subnet].not_on))}">not on ${leakedSubnets[d.subnet].not_on.length}</span>` : '';
+                const leakCell = d => leakTargets(d).length ? leakTargets(d).map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ') + leakGap(d) : '-';
                 const localDevices = hostVlanDevices(rows.length ? rows.map(r => r.vlanId) : [details.vlanId]);
                 
                 const vlanNameEsc = escapeHtml(vlanName);

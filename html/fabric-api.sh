@@ -8713,7 +8713,8 @@ try:
     route_map_to_targets = {}  # route_map -> every VRF that imports through it
     route_map_sources = {}  # route_map -> {such a VRF: the VRFs it imports from}
     leaked_subnets = {}
-    all_prefix_lists = {}  # Store prefix lists for second pass
+    leaking_hosts = {}  # prefix-list -> {subnet: the devices whose list has it}, for the second pass
+    route_map_hosts = {}  # route_map -> the devices with a VRF that imports through it
     
     # Single pass: collect both route_map mapping AND prefix_lists
     # (host_vars may use either extension; .yaml wins when both exist)
@@ -8740,6 +8741,8 @@ try:
                         ipv4_af = profile.get('ipv4_unicast_af', {})
                         route_import = ipv4_af.get('route_import', {})
                         route_map = route_import.get('route_map', '')
+                        if route_map:
+                            route_map_hosts.setdefault(route_map, set()).add(_stem)
                         if route_map and route_map not in route_map_to_target:
                             route_map_to_target[route_map] = vrf_name
                         if route_map and vrf_name not in route_map_to_targets.setdefault(route_map, []):
@@ -8751,26 +8754,23 @@ try:
                                 if str(_src) not in _sources:
                                     _sources.append(str(_src))
             
-            # Collect prefix_lists from policies
-            policies = device_data.get('policies', {})
-            prefix_lists = policies.get('prefix_list', {})
+            # Collect prefix_lists from policies: each device has its own.
+            # Tolerate empty prefix-lists and non-dict bookkeeping entries
+            # such as 'type' (ipv6 lists), as check-subnet-leak does.
+            prefix_lists = (device_data.get('policies') or {}).get('prefix_list') or {}
             for pl_name, pl_entries in prefix_lists.items():
-                if pl_name not in all_prefix_lists:
-                    all_prefix_lists[pl_name] = pl_entries
+                for entry in pl_entries.values() if isinstance(pl_entries, dict) else ():
+                    if isinstance(entry, dict) and entry.get('match'):
+                        leaking_hosts.setdefault(pl_name, {}).setdefault(entry['match'], set()).add(_stem)
         except:
             continue
     
     # Now match prefix_lists with route_maps (no file I/O needed).
-    # Same shape guards as check-subnet-leak: tolerate empty prefix-lists
-    # and non-dict bookkeeping entries such as 'type' (ipv6 lists).
-    for pl_name, pl_entries in all_prefix_lists.items():
-        if pl_name in route_map_to_target and isinstance(pl_entries, dict):
+    for pl_name, subnets in leaking_hosts.items():
+        if pl_name in route_map_to_target:
             target_vrf = route_map_to_target[pl_name]
-            for seq, entry in pl_entries.items():
-                if not isinstance(entry, dict):
-                    continue
-                subnet = entry.get('match', '')
-                if subnet and subnet not in leaked_subnets:
+            for subnet, hosts in subnets.items():
+                if subnet not in leaked_subnets:
                     leaked_subnets[subnet] = {
                         'target_vrf': target_vrf,
                         # One prefix-list entry leaks to every VRF that
@@ -8783,6 +8783,10 @@ try:
                         'target_sources': {_t: sorted(_s) for _t, _s in sorted((route_map_sources.get(pl_name) or {}).items())},
                         'route_map': pl_name
                     }
+                    # The devices that import through it and whose own
+                    # prefix-list does not have the subnet
+                    if route_map_hosts[pl_name] - hosts:
+                        leaked_subnets[subnet]['not_on'] = sorted(route_map_hosts[pl_name] - hosts)
     
     print(json.dumps({'success': True, 'leaked_subnets': leaked_subnets}))
 except Exception as e:

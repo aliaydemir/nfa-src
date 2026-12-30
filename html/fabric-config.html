@@ -1941,7 +1941,9 @@
                             // One prefix-list entry serves every VRF that imports
                             // through the route-map from the VRF of this VLAN
                             const leakTargets = leakTargetsFor(leakedSubnets[subnetForLeak], vp.vrf || 'default');
-                            if (leakTargets.length) {
+                            if (leakTargets.length && (leakedSubnets[subnetForLeak].not_on || []).includes(selectedDevice)) {
+                                leakToDisplay = `<span style="color: #ffb74d;" title="${escapeHtml('Other devices leak this subnet to ' + leakTargets.join(', ') + '. The prefix-list ' + leakedSubnets[subnetForLeak].route_map + ' of this one has no entry for it.')}">not on this device</span>`;
+                            } else if (leakTargets.length) {
                                 leakToDisplay = leakTargets
                                     .map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ');
                             }

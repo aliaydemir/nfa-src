@@ -199,6 +199,18 @@ class NumbersOfServerVlansTest(_Inventory):
         for number, name in enumerate(("SWP1", "vlans", "lo-blue"), 1):
             self.assertTrue(self.single(vrf_name=name, l3vni=104090 + number)["success"], name)
 
+    def test_the_name_of_a_bond_of_the_device_is_refused(self):
+        """A bond has a name of its own choice, in the file of the device or in that of its group."""
+        for place, text in ((self.host_vars / "leaf2.yaml", LEAF2 + "    bonds:\n      hv-01: {bond_members: [swp5]}\n"),
+                            (self.group_all / "bonds.yaml", "bonds:\n  hv-01: {bond_members: [swp5]}\n")):
+            place.write_text(textwrap.dedent(text))
+            before = self.files()
+            for create in (self.bulk, self.single):
+                with self.subTest(place=place.name, create=create.__name__):
+                    self.assert_refused(create(vrf_name="hv-01"), before, "leaf2 has an interface with the name hv-01 already; choose another name for the VRF")
+            place.write_text(textwrap.dedent(LEAF2) if place.name == "leaf2.yaml" else "bonds: '{{ bonds_of_hall_3 }}'\n")
+        self.assertTrue(self.single(vrf_name="hv-01")["success"])
+
 
 class CreateVrfBulkNameAndProfileTest(_Inventory):
     def test_built_in_vrf_names_are_refused(self):

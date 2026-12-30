@@ -211,6 +211,9 @@ def _v_new_bond_name_error(_name, _host_data):
     _ifaces = _host_data.get("interfaces") if hasattr(_host_data, "get") else None
     if hasattr(_ifaces, "keys") and _name in _ifaces:
         return "Bond name " + _name + " is already used by an interface on this device"
+    _vrfs = _host_data.get("vrfs") if hasattr(_host_data, "get") else None
+    if hasattr(_vrfs, "keys") and _name in _vrfs:
+        return "Bond name " + _name + " is already used by a VRF on this device"
     return None
 
 def _v_evpn_mh_id(_raw, _bond_name, _bonds):
@@ -1535,6 +1538,15 @@ def _with_group_relays(_inventory_base, _device, _host):
                  if _sure and _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"))
     _vars.update(_host if hasattr(_host, "keys") else {})
     return _vars
+
+def _vrf_name_taken(_inventory_base, _device, _host, _vrf):
+    # Why a device cannot have a VRF of this name, else None. A bond has a name
+    # of its own choice (_v_interface_vrf knows the others).
+    for _key in ("bonds", "interfaces"):
+        _ports = _host_var(_inventory_base, _device, _host, _key)
+        if hasattr(_ports, "keys") and str(_vrf) in _ports:
+            return "{} has an interface with the name {} already; choose another name for the VRF".format(_device, _vrf)
+    return None
 
 def _inherited_problem(_inventory_base, _device, _host, _key):
     # Why _key cannot be added to the file of a device that has it from a group:
@@ -3576,7 +3588,7 @@ if vrf_name in host_data['vrfs']:
     print(json.dumps({'success': False, 'error': f'VRF {vrf_name} already exists on this device'}))
     sys.exit(0)
 
-_l3vni_error = _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
+_l3vni_error = _vrf_name_taken(os.path.join(ansible_dir, 'inventory'), device, host_data, vrf_name) or _l3vni_conflict_error(os.path.join(ansible_dir, 'inventory'), vrf_name, l3vni)
 if not _l3vni_error:
     _group_vxlan_int = _device_vxlan_int(os.path.join(ansible_dir, 'inventory'), device,
                                          _load_group_vxlan_int(os.path.join(ansible_dir, 'inventory')))
@@ -3881,6 +3893,10 @@ for device in devices:
         if vrf_name in host_data['vrfs']:
             devices_skipped.append(device)
             continue
+
+        _name_error = _vrf_name_taken(os.path.join(ansible_dir, 'inventory'), device, host_data, vrf_name)
+        if _name_error:
+            raise ValueError(_name_error)
 
         _its_vxlan_int = _device_vxlan_int(os.path.join(ansible_dir, 'inventory'), device, _group_vxlan_int)
         _vlan_error = (_vrf_number_error(_owners, l3vni, vxlan_int, _its_vxlan_int[0].get(str(vrf_name)))
@@ -4280,6 +4296,9 @@ def _assign(device):
                 'success': False,
                 'error': f'VRF "{vrf_name}" is not defined on any device (it may have been deleted). Reload the page and try again.'
             }
+        _name_error = _vrf_name_taken(os.path.join(ansible_dir, 'inventory'), device, host_data, vrf_name)
+        if _name_error:
+            return {'success': False, 'error': f'Nothing was assigned to {device}. {_name_error}'}
         _usable, _blocked = [], []
         for _src, _cfg, _src_vars in all_vrf_configs[vrf_name]:
             _b = _vrf_copy_blockers(_cfg, _src_vars, _dst_vars, device)

@@ -4978,8 +4978,8 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 |-------|-----------------|
 | VLAN | a VRF that one of its devices does not have; another VRF, or no address, while a DHCP relay of a device uses its SVI; an even IP without an odd IP, or an odd one without an even one; addresses in different subnets, or without a prefix length; the VNI of an L3VNI; the VLAN ID of an L3VNI that its device has |
 | Delete or unassign a VLAN | when a port needs it as its access VLAN or as the untagged VLAN of its trunk |
-| VRF | a name of more than 15 characters, or that of a port or another interface; the VLAN ID or the VNI of a VLAN for servers, also a VLAN ID that `vxlan_int` in `group_vars` gives it; assigned, a VLAN of its L3VNI that the device has for servers |
-| Bond | a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
+| VRF | a name of more than 15 characters, or that of a port, a bond or another interface; the VLAN ID or the VNI of a VLAN for servers, also a VLAN ID that `vxlan_int` in `group_vars` gives it; assigned, a VLAN of its L3VNI that the device has for servers |
+| Bond | the name of a port or a VRF of the device; a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
 | Port or subinterface | a VLAN profile on an uplink; an address of another port, or one in the subnet of a VLAN of the switch; a breakout that is taken away while its ports are configured, or given to a member of a bond |
 | Fabric Exit peer | an address outside the subnet of the local IP, unless its peer group has `multihop_ttl`. Without a prefix length the local IP is a /31, with IPv6 a /127 |
 | Another name, or a deletion | of a profile, while its name stands in a file that NFA cannot write (a key that is there twice, a tab) or may not read; of a peer group that a peer, an override or a listen range of a device names |

@@ -156,6 +156,8 @@ class BondNameTest(_BondCase):
     def test_create_refuses_the_name_of_an_interface_of_the_device(self):
         self._assert_refused(self._create("uplink1"),
                              "Bond name uplink1 is already used by an interface on this device")
+        self.host_file.write_text(self.fixture + "vrfs:\n  RED: {l3vni: 104001}\n", encoding="utf-8")
+        self.assertEqual(self._create("RED"), {"success": False, "error": "Bond name RED is already used by a VRF on this device"})
 
     def test_create_of_an_existing_bond_keeps_its_message(self):
         self._assert_refused(self._create("bond_srv01"), "Bond bond_srv01 already exists")

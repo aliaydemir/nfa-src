@@ -399,6 +399,7 @@ load_nfa_config() {
             SKIP_EVPN_MH|SKIP_PFC_ECN|SKIP_CONFIG_DRIFT|SKIP_ROUTES|\
             SKIP_FABRIC_CHECK|SKIP_PREDICTIVE|SKIP_ASSETS|SKIP_LLDP|SKIP_MONITOR|\
             READ_OPTICS_ON_5_11|SKIP_FABRIC_SCAN|SKIP_ALERTS|MONITOR_TIMING|CABLE_CHECK|\
+            PUBLIC_EXPORTS|\
             MONITOR_MAX_PARALLEL|MONITOR_COMMAND_TIMEOUT_SECONDS|\
             MONITOR_DATA_MAX_AGE_MINUTES|PFC_ECN_MAX_PARALLEL|\
             PFC_ECN_COLLECTION_BUDGET_SECONDS|PFC_ECN_PORT_TIMEOUT_SECONDS|\
@@ -6094,6 +6095,7 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     _SAVE_TELEMETRY_COLLECTOR_IP="${TELEMETRY_COLLECTOR_IP:-}"
     _SAVE_DISCOVERY_RANGE="${DISCOVERY_RANGE:-}"
     _SAVE_CABLE_CHECK="${CABLE_CHECK:-}"
+    _SAVE_PUBLIC_EXPORTS="${PUBLIC_EXPORTS:-}"
     _SAVE_MONITOR_DATA_MAX_AGE_MINUTES="${MONITOR_DATA_MAX_AGE_MINUTES:-}"
     _SAVE_SCAN_INTERVAL="${SCAN_INTERVAL:-300}"
     _SAVE_GET_CONFIGS_SSH_TIMEOUT="${GET_CONFIGS_SSH_TIMEOUT:-60}"
@@ -7102,6 +7104,13 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
             echo "CABLE_CHECK=false" | tee -a "$_nfa_conf_render" > /dev/null ;;
         true|1|yes|y|on)
             echo "CABLE_CHECK=true" | tee -a "$_nfa_conf_render" > /dev/null ;;
+    esac
+    # and the switch of the exports, which are open without a session by default.
+    case "${_SAVE_PUBLIC_EXPORTS,,}" in
+        false|0|no|n|off)
+            echo "PUBLIC_EXPORTS=false" | tee -a "$_nfa_conf_render" > /dev/null ;;
+        true|1|yes|y|on)
+            echo "PUBLIC_EXPORTS=true" | tee -a "$_nfa_conf_render" > /dev/null ;;
     esac
     # Replace preserved values as data. Never interpolate group-writable config
     # into a sed program: GNU sed's `e` flag could otherwise turn a crafted

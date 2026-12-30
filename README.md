@@ -872,11 +872,9 @@ systems; no browser session is required.
 > **Public-data boundary:** every endpoint in this section is deliberately
 > unauthenticated. Exports can contain device names, neighbors, addresses,
 > interfaces, serial numbers, log messages and AI-generated operational
-> analysis. Restrict the NFA web service with network ACLs/TLS, or remove the
-> export nginx locations if this disclosure is not acceptable. An update writes
-> `/etc/nginx/sites-available/nfa` again and so opens them again: it names the
-> copy it kept of your file (`nfa.before-update` beside it), and the change has to
-> be repeated. No CORS headers are added, so cross-origin browser JavaScript is
+> analysis. Restrict the NFA web service with network ACLs/TLS, or
+> [close the exports](#close-the-exports) if this disclosure is not acceptable.
+> No CORS headers are added, so cross-origin browser JavaScript is
 > not enabled by default.
 
 The exports of this section are public. Everything under `/configs/`,
@@ -893,6 +891,25 @@ serial numbers), and what ONIE and ZTP fetch (`/cumulus-ztp.sh`, the OS images w
 `onie-installer` aliases, `/serial-mapping.txt`, `/generated_config_folder/`
 with the complete NVUE start-up configuration of each device,
 `/provision-uploads/`).
+
+### Close the exports
+
+Clear **Offer the exports without a sign-in** under **Setup → Run NFA → Exports**
+and save (or set `PUBLIC_EXPORTS=false` in `/etc/nfa.conf`). It counts from the next
+request on. All endpoints of this section, the two files with LLDP neighbor data and
+the four with the topology that are named above then need the session of an account
+and answer HTTP 401 without one. A script signs in once and keeps the cookie, as for
+the [login-protected paths](#login-protected-paths).
+
+- NetAgent and monitoring systems that read these addresses without a session get
+  nothing any more.
+- What ONIE and ZTP fetch stays open: a new switch cannot sign in.
+- [Cable Check](#cable-check) goes on showing its five views, and to its session the
+  files they read stay open: `/lldp_results.ini`, `/problems-lldp_results.ini`,
+  `/display-aliases.json`, `/topology/topology.js`, `/ber/export_json` and
+  `/flap/export_json`. It has a switch of its own.
+
+The switch is on after an installation, is kept by an update and travels in a backup.
 
 ### Discover available exports
 
@@ -2251,7 +2268,9 @@ portable Setup preferences.
 
 The **Cable Check** card of the same step switches the login page's entry
 without a password on and off (`CABLE_CHECK`, on by default); see
-[cable check](#cable-check).
+[cable check](#cable-check). The **Exports** card does the same for the exports,
+which other programs read without a session (`PUBLIC_EXPORTS`, on by default); see
+[close the exports](#close-the-exports).
 
 The same step edits collection/get-config schedules and the Monitor, LLDP,
 Assets and Get Configs SSH parallelism. Presets cover 5–30 minute collection,
@@ -3867,13 +3886,14 @@ curl -fsS -b jar 'http://<host>/configs/<device>.txt'
 ```
 
 The [machine-readable exports](#02j-machine-readable-exports-public-api) stay
-public. So does the Guide (`/guide.html` and the three files it reads under
-`/guide/`): it is this README and the Docker guide, which say nothing about
-the installation. A link to one of the three directories that is followed
-from another site (chat, wiki, web mail) arrives without the session cookie
-(`SameSite=Strict`): the login page appears and then leads to `/`. A bookmark
-or a typed address works. The session check for these paths runs through
-fcgiwrap; while that service is down they answer 500. While every fcgiwrap
+public until they are [closed](#close-the-exports). The Guide (`/guide.html` and
+the three files it reads under `/guide/`) always is: it is this README and the
+Docker guide, which say nothing about the installation. A link to one of the
+three directories that is followed from another site (chat, wiki, web mail)
+arrives without the session cookie (`SameSite=Strict`): the login page appears
+and then leads to `/`. A bookmark or a typed address works. The session check
+for these paths runs through fcgiwrap, as does the look at the switch of the
+exports; while that service is down they answer 500. While every fcgiwrap
 worker is busy the request waits, and it answers 500 when no worker has
 answered the check within 60 seconds. The **Commands** page and the Verify
 step of **Fabric Migration** run three device commands at a time, so four

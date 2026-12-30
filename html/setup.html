@@ -367,6 +367,16 @@
                     </div>
 
                     <div class="sched-card">
+                        <div class="key-row"><span class="k">Exports (/export_json)</span></div>
+                        <label class="key-lbl">Other programs, NetAgent among them, read the reports of this NFA at <a href="guide.html#readme/02j-machine-readable-exports-public-api" target="_blank" rel="noopener" style="color:#76b900;">these addresses</a>: names, addresses and serial numbers of the network. While this is off, the exports, the LLDP results and the topology files need the session of an account. What switches fetch for ZTP stays open, or no new switch could be installed. Cable Check has its own switch above.</label>
+                        <label style="display:flex;align-items:center;gap:6px;color:#d4d4d4;font-size:13px;cursor:pointer;"><input type="checkbox" id="public-exports-enabled" style="width:15px;height:15px;accent-color:#76b900;"> Offer the exports without a sign-in</label>
+                        <div class="p-toolbar" style="margin-top:10px;">
+                            <button class="btn secondary" id="save-public-exports-btn" onclick="savePublicExports()"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Save exports</button>
+                            <span class="status info" id="public-exports-status" style="margin-top:0;"></span>
+                        </div>
+                    </div>
+
+                    <div class="sched-card">
                         <div class="key-row">
                             <span class="k">Auto-run NFA (collection)</span>
                             <select id="sched-nfa" class="sched-sel">
@@ -837,10 +847,11 @@ let schedLoaded = false;     // cron schedules fetched once on entering the run 
 let parallelLoaded = false;  // parallelism fetched once on entering the run step
 let hostnameLoaded = false;  // dashboard instance name fetched once on entering run
 let cableCheckLoaded = false;    // Cable Check switch fetched once on entering run
+let publicExportsLoaded = false; // switch of the exports fetched once on entering run
 let collectOptsLoaded = false;   // skip toggles fetched once on entering run
 let transceiverFwLoaded = false; // transceiver-FW settings fetched once on entering run
 // The cards of the Run step, by their Save button: each has its own unsaved edits.
-const RUN_CARDS = ['save-hostname-btn', 'save-cable-check-btn', 'save-sched-btn', 'save-parallel-btn', 'save-collect-btn', 'save-tfw-btn'];
+const RUN_CARDS = ['save-hostname-btn', 'save-cable-check-btn', 'save-public-exports-btn', 'save-sched-btn', 'save-parallel-btn', 'save-collect-btn', 'save-tfw-btn'];
 const runDirty = new Set();
 const runStored = {};        // what the fields of a card held when they were read or last saved
 let ansibleLoaded = false;   // ansible status fetched once on entering its step
@@ -1023,6 +1034,7 @@ function goStep(i) {
     if (key === 'run' && (!runLogShown || (!runActive && !runPollTimer))) { runLogShown = true; showRunLog(); }
     if (key === 'run' && !hostnameLoaded) { hostnameLoaded = true; loadHostname(); }
     if (key === 'run' && !cableCheckLoaded) { cableCheckLoaded = true; loadCableCheck(); }
+    if (key === 'run' && !publicExportsLoaded) { publicExportsLoaded = true; loadPublicExports(); }
     if (key === 'run' && !schedLoaded) { schedLoaded = true; loadSchedules(); }
     if (key === 'run' && !parallelLoaded) { parallelLoaded = true; loadParallel(); }
     if (key === 'run' && !collectOptsLoaded) { collectOptsLoaded = true; loadCollectionOptions(); }
@@ -3173,6 +3185,42 @@ async function saveCableCheck() {
     } catch (e) { setStatus('cable-check-status', 'Save failed: ' + e.message, 'err'); }
 }
 
+/* ---- The exports without a session (Run step) ---- */
+async function loadPublicExports() {
+    try {
+        const r = await fetch('/setup-api.sh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'get-public-exports' }) });
+        const d = await r.json().catch(() => ({}));
+        if (!d.success) throw new Error(d.error || 'could not read the current value');
+        document.getElementById('public-exports-enabled').checked = d.enabled === true;
+        runCardRead('save-public-exports-btn', true);
+        setStatus('public-exports-status', '', 'info');
+    } catch (e) {
+        // Never save over the stored switch from an unknown state; retry on re-entry.
+        publicExportsLoaded = false;
+        runCardRead('save-public-exports-btn', false);
+        setStatus('public-exports-status', 'Could not read the current value (' + e.message + '). Reopen this step to retry.', 'err');
+    }
+}
+async function savePublicExports() {
+    const save = document.getElementById('save-public-exports-btn');
+    if (save && save.disabled) {
+        setStatus('public-exports-status', 'Reopen this step to load the current value before saving.', 'err');
+        return;
+    }
+    const sent = runCardValues('save-public-exports-btn');
+    const enabled = sent['public-exports-enabled'];
+    setStatus('public-exports-status', 'Saving…', 'info');
+    try {
+        const d = await runCardSend('save-public-exports-btn', { action: 'set-public-exports', enabled: enabled });
+        if (d.success) {
+            runCardSaved('save-public-exports-btn', sent, function () { document.getElementById('public-exports-enabled').checked = enabled; runCardRead('save-public-exports-btn', true); });
+            setStatus('public-exports-status', enabled
+                ? 'Saved ✓ — the exports answer without a sign-in.'
+                : 'Saved ✓ — the exports need a session from now on.', 'ok');
+        } else setStatus('public-exports-status', d.error || 'Save failed', 'err');
+    } catch (e) { setStatus('public-exports-status', 'Save failed: ' + e.message, 'err'); }
+}
+
 /* ---- Collection options: skip toggles (Run step) ---- */
 const COLLECTION_SKIP_IDS = {
     skip_optical: 'co-skip-optical',
@@ -3428,10 +3476,11 @@ function restoreQuestion(found, unsaved){
 // What a restore did beside the files, each with a blank in front.
 function restoreNotes(d){
     const names={NFA_HOSTNAME:'dashboard name', NFA_CRON:'schedule of the collection', GETCONF_CRON:'schedule of get-conf', FABRIC_SCAN_MIN_INTERVAL_SECONDS:'interval of the fabric scan'};
-    const changed=(d.changed||[]).filter(key=>key!=='CABLE_CHECK').map(key=>names[key]||key);
+    const changed=(d.changed||[]).filter(key=>key!=='CABLE_CHECK'&&key!=='PUBLIC_EXPORTS').map(key=>names[key]||key);
     const aside=(d.set_aside||[]).filter(name=>!/\.pub$/.test(name));
     const notes=[];
     if(typeof d.cable_check==='boolean') notes.push(d.cable_check ? 'Cable Check is on now: the login page offers it without a password.' : 'Cable Check is off now.');
+    if(typeof d.public_exports==='boolean') notes.push(d.public_exports ? 'The exports answer without a sign-in now.' : 'The exports need a session now.');
     if(changed.length) notes.push('Settings with another value than before: '+changed.slice(0,8).join(', ')+(changed.length>8 ? ' and '+(changed.length-8)+' more' : '')+'.');
     if((d.no_cron_line||[]).length) notes.push('cron has no line for '+d.no_cron_line.join(' and ')+' that Setup can change, so the schedule of the backup is not in force: run install.sh again, or restart the container.');
     if((d.cleared_keys||[]).length) notes.push('The backup points Ask-AI at another endpoint, so the API key saved on this server was cleared: enter the key for that endpoint in AI settings.');
@@ -3486,7 +3535,7 @@ function invalidateSetupCachesAfterRestore(){
     aliasesLoadSeq++; aliasesOpSeq++; aliasesLoaded=false; aliasesDirty=false; aliasesRevision=null;
     notifLoadSeq++; notifOpSeq++; notifLoaded=false; notifDirty=false; notificationsReady=false; notifRevision=null;
     ansibleLoadSeq++; ansibleOpSeq++; ansibleLoaded=false; ansibleDirty=false; ansibleBusy=false;
-    keyInfoLoaded=false; hostnameLoaded=false; cableCheckLoaded=false; schedLoaded=false; parallelLoaded=false; collectOptsLoaded=false; transceiverFwLoaded=false; maintLoaded=false;
+    keyInfoLoaded=false; hostnameLoaded=false; cableCheckLoaded=false; publicExportsLoaded=false; schedLoaded=false; parallelLoaded=false; collectOptsLoaded=false; transceiverFwLoaded=false; maintLoaded=false;
     // The cards of step 8 show what was before the restore, until the step is opened again.
     runDirty.clear(); RUN_CARDS.forEach(id => runCardRead(id, false));
     publishAliasUpdate(null);

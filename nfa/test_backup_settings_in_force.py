@@ -40,7 +40,7 @@ EXPORT = BUNDLE + "\n" + part("if action == 'backup-export':", "\n# ─── Ac
 SCHEDULES = part("def cron_command(parts):", "\nif action == 'get-schedules':")
 GETTERS = {
     "get-hostname": "\n# ─── Action: set dashboard", "get-parallel": "\n# ─── Action: set collection", "get-collection-options": "\nif action == 'set-",
-    "get-transceiver-fw": "\nif action == 'set-", "get-cable-check": "\nif action == 'set-", "get-schedules": "\n# ─── Action: Change cron",
+    "get-transceiver-fw": "\nif action == 'set-", "get-cable-check": "\nif action == 'set-", "get-public-exports": "\nif action == 'set-", "get-schedules": "\n# ─── Action: Change cron",
 }
 
 
@@ -71,7 +71,7 @@ class SettingsInForceTests(unittest.TestCase):
         """What the cards of step 8 show with the present files."""
         answers = {}
         for action, end in GETTERS.items():
-            before = {"get-collection-options": "COLLECTION_SKIP_KEYS = {", "get-cable-check": "CABLE_CHECK_OFF_VALUES",
+            before = {"get-collection-options": "COLLECTION_SKIP_KEYS = {", "get-cable-check": "CABLE_CHECK_OFF_VALUES", "get-public-exports": "CABLE_CHECK_OFF_VALUES",
                       "get-parallel": "def parallel_answer():", "get-transceiver-fw": "def transceiver_fw_answer():"}.get(action)
             before = part(before, "\nif action") if before else ""
             answers[action] = self.run_action(action, before + "\n" + part(f"if action == '{action}':", end))

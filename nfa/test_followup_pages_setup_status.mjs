@@ -197,5 +197,8 @@ test('a restore says what it changed beside the files, Cable Check first', () =>
     assert.match(all, /^ Cable Check is on now: the login page offers it without a password\. Settings with another value than before: schedule of the collection, SKIP_L1\. cron has no line for get-conf that Setup can change/);
     assert.match(all, /API key saved on this server was cleared.*kept as ~\/\.ssh\/id_ed25519\.before-restore and ~\/\.ssh\/id_rsa\.before-restore\.$/);
     assert.equal(context.restoreNotes({ changed: ['CABLE_CHECK'], cable_check: false }), ' Cable Check is off now.');
+    // A backup of before the exports were closed opens them again.
+    assert.equal(context.restoreNotes({ changed: ['PUBLIC_EXPORTS'], public_exports: true }), ' The exports answer without a sign-in now.');
+    assert.equal(context.restoreNotes({ changed: ['PUBLIC_EXPORTS'], public_exports: false }), ' The exports need a session now.');
     assert.match(context.restoreNotes({ changed: [...'ABCDEFGHIJ'] }), /A, B, C, D, E, F, G, H and 2 more\.$/);
 });

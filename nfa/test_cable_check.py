@@ -351,7 +351,7 @@ class CableSwitchTests(StateDirectory):
         for path in (AUTH_GUARD, AUTH_API):
             source = path.read_text(encoding="utf-8")
             with self.subTest(script=path.name):
-                self.assertRegex(source, r'flock -s "\$NFA(?:_GUARD)?_CONFIG_LOCK" awk -F= "\$program"')
+                self.assertRegex(source, r'flock -s "\$NFA(?:_GUARD)?_CONFIG_LOCK" awk -F= (?:-v key="\$1" )?"\$program"')
         (self.state / "nfa.conf.lock").touch()
         self.configure("CABLE_CHECK=false\n")
         self.assertFalse(self.guard_says_on())
@@ -643,8 +643,9 @@ class SiteFileTests(SiteFile):
         self.assertIn("internal", gate.statements)
         self.assertEqual(
             [s for s in gate.statements if "NFA_GATE_URI" in s and "$request_uri" not in s], [])
-        # Only the gate is given one: a CGI cannot be told another line.
-        self.assertEqual(self.text.count("NFA_GATE_URI"), 1)
+        # Only the gates are given one: a CGI cannot be told another line.
+        self.assertEqual(self.text.count("NFA_GATE_URI $request_uri;"), 2)
+        self.assertEqual(self.text.count("NFA_GATE_URI"), 2)
 
     def test_the_files_of_the_views_are_behind_the_gate_and_the_pages_are_not(self):
         for uri in CABLE_FILES:
@@ -793,7 +794,7 @@ class SwitchSettingTests(unittest.TestCase):
     def test_what_an_update_and_setup_write_is_what_the_guard_reads_as_off(self):
         # Setup's writer puts a string between double quotes.
         program = AUTH_GUARD.read_text(encoding="utf-8")
-        function = program[program.index("_guard_cable_check_enabled() {"):]
+        function = program[program.index("_guard_switch_on() {"):]
         function = function[:function.index("\n}\n") + 3]
         for line, on in (('CABLE_CHECK="false"\n', False), ("CABLE_CHECK=false\n", False),
                          ('CABLE_CHECK="true"\n', True), ("CABLE_CHECK=true\n", True)):
@@ -802,7 +803,7 @@ class SwitchSettingTests(unittest.TestCase):
                 conf.write_text("NFA_HOSTNAME=lab\n" + line, encoding="utf-8")
                 result = subprocess.run(
                     ["bash", "-c", function + f'NFA_GUARD_CONFIG_FILE="{conf}"\n'
-                     f'NFA_GUARD_CONFIG_LOCK="{conf}.lock"\n_guard_cable_check_enabled'],
+                     f'NFA_GUARD_CONFIG_LOCK="{conf}.lock"\n_guard_switch_on CABLE_CHECK'],
                     env={"PATH": os.environ["PATH"]}, capture_output=True, timeout=15, check=False)
                 self.assertEqual(result.returncode == 0, on)
 

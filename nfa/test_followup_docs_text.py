@@ -337,7 +337,8 @@ class CgiWorkerPoolGuideTests(unittest.TestCase):
         for scope in (server, parse_nginx(SITE)):
             self.assertEqual([statement for statement in scope.statements
                               if statement.startswith('fastcgi_')], [])
-        self.assertIn('fcgiwrap; while that service is down they answer 500. While every '
+        self.assertIn('fcgiwrap, as does the look at the switch of the exports; while that '
+                      'service is down they answer 500. While every '
                       'fcgiwrap worker is busy the request waits, and it answers 500 when no '
                       'worker has answered the check within 60 seconds.', LOGIN_PATHS)
         self.assertIn(f'The **Commands** page and the Verify step of **Fabric Migration** run '
@@ -447,7 +448,10 @@ class PathsServedWithoutLoginTests(unittest.TestCase):
             self.assertIn(f'"{asset}"', login)
 
         # The location nginx answers each of them from has no session check,
-        # hands nothing to a CGI and does not refuse the request.
+        # hands nothing to a CGI and does not refuse the request. The first six
+        # can be closed in Setup: test_exports_can_be_closed.py.
+        closable = ('/lldp_results.ini', '/problems-lldp_results.ini', '/topology.dot',
+                    '/topology_config.yaml', '/display-aliases.json', '/topology/topology.js')
         server = site_server()
         served = (['/login.html', '/lldp_results.ini', '/problems-lldp_results.ini',
                    '/topology.dot', '/topology_config.yaml', '/display-aliases.json',
@@ -461,7 +465,9 @@ class PathsServedWithoutLoginTests(unittest.TestCase):
             with self.subTest(uri=uri):
                 chain, _ = select_location(server, uri)
                 self.assertTrue(chain)
-                for name in ('auth_request', 'fastcgi_pass', 'proxy_pass', 'return'):
+                self.assertEqual(directive(chain, 'auth_request'),
+                                 '/nfa-export-gate' if uri in closable else None)
+                for name in ('fastcgi_pass', 'proxy_pass', 'return'):
                     self.assertIsNone(directive(chain, name), name)
         for uri in ('/configs/leaf01.txt', '/hstr/Problems-1.ini',
                     '/monitor-results/export/bgp.json'):

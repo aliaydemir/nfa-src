@@ -102,6 +102,7 @@ test('every card sends only what was changed on this page, and keeps what was ch
         ['loadParallel', 'saveParallel', 'save-parallel-btn', 'par-lldp', { value: '250' }, { action: 'set-parallel', lldp: 250 }, ['par-monitor', { value: '50' }]],
         ['loadTransceiverFw', 'saveTransceiverFw', 'save-tfw-btn', 'tfw-min-interval', { value: '60' }, { action: 'set-transceiver-fw', min_interval: 60 }, ['tfw-skip-models', { value: 'SN2700 SN5600' }]],
         ['loadCableCheck', 'saveCableCheck', 'save-cable-check-btn', 'cable-check-enabled', { checked: false }, { action: 'set-cable-check', enabled: false }, ['cable-check-enabled', { checked: true }]],
+        ['loadPublicExports', 'savePublicExports', 'save-public-exports-btn', 'public-exports-enabled', { checked: false }, { action: 'set-public-exports', enabled: false }, ['public-exports-enabled', { checked: true }]],
         ['loadHostname', 'saveHostname', 'save-hostname-btn', 'nfa-hostname', { value: 'core' }, { action: 'set-hostname', hostname: 'core' }, ['nfa-hostname', { value: 'core-2' }]],
     ]) {
         const h = harness([stored, { ...stored, hostname: 'core' }, { success: false, error: 'busy' }]);

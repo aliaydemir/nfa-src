@@ -1032,7 +1032,7 @@ NFA_PREF_KEYS = (
     'GET_CONFIGS_MAX_PARALLEL', 'GET_CONFIGS_SSH_TIMEOUT',
     'SEND_CMD_MAX_PARALLEL', 'TELEMETRY_MAX_PARALLEL',
     'FABRIC_SCAN_MAX_PARALLEL', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS',
-    'AUTO_BASE_CONFIG', 'AUTO_ZTP_DISABLE', 'AUTO_SET_HOSTNAME', 'CABLE_CHECK',
+    'AUTO_BASE_CONFIG', 'AUTO_ZTP_DISABLE', 'AUTO_SET_HOSTNAME', 'CABLE_CHECK', 'PUBLIC_EXPORTS',
     'TRANSCEIVER_FW_SKIP_MODELS', 'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY',
     'TRANSCEIVER_FW_MAX_PARALLEL', 'TRANSCEIVER_FW_MIN_INTERVAL', 'TRANSCEIVER_FW_SSH_TIMEOUT',
     'TELEMETRY_ENABLED', 'PROMETHEUS_URL', 'AI_PROVIDER', 'AI_MODEL', 'AI_API_URL', 'OLLAMA_URL',
@@ -1043,7 +1043,7 @@ NFA_PREF_KEYS = (
 # What Setup shows where nfa.conf has no line for a setting, as in a new container. A backup
 # names these too: what it did not name, a restore left as it had been changed since.
 NFA_PREF_DEFAULTS = {
-    'NFA_HOSTNAME': 'nfa', 'CABLE_CHECK': 'true', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS': '300',
+    'NFA_HOSTNAME': 'nfa', 'CABLE_CHECK': 'true', 'PUBLIC_EXPORTS': 'true', 'FABRIC_SCAN_MIN_INTERVAL_SECONDS': '300',
     **dict.fromkeys((key for key in NFA_PREF_KEYS if key.startswith('SKIP_')), 'false'), 'READ_OPTICS_ON_5_11': 'false',
     **dict.fromkeys(('MONITOR_MAX_PARALLEL', 'LLDP_MAX_PARALLEL', 'ASSETS_MAX_PARALLEL', 'GET_CONFIGS_MAX_PARALLEL'), '100'),
     'TRANSCEIVER_FW_SKIP_MODELS': '', 'TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY': 'skip', 'TRANSCEIVER_FW_MAX_PARALLEL': '10',
@@ -1924,23 +1924,24 @@ if action == 'set-hostname':
         print(json.dumps({'success': False, 'error': 'Failed to write config'}))
     sys.exit(0)
 
-# ─── Actions: Cable Check (Run step) ───
+# ─── Actions: Cable Check and the exports (Run step) ───
 # The login page's entry without a password: the LLDP, Link Flap, BER and
-# Hardware views for cabling work. On unless the configuration switches it
-# off; html/auth-guard.sh and html/auth-api.sh read the key the same way.
+# Hardware views for cabling work. And the exports, the LLDP results and the
+# topology files without a session. Each is on unless the configuration switches
+# it off; html/auth-guard.sh and html/auth-api.sh read the keys the same way.
 CABLE_CHECK_OFF_VALUES = ('false', '0', 'no', 'n', 'off')
 
-if action == 'get-cable-check':
-    value = read_conf().get('CABLE_CHECK', 'true').strip().casefold()
+def answer_switch(key):
+    value = read_conf().get(key, 'true').strip().casefold()
     print(json.dumps({'success': True, 'enabled': value not in CABLE_CHECK_OFF_VALUES}))
     sys.exit(0)
 
-if action == 'set-cable-check':
+def set_switch(key):
     value = post_data.get('enabled')
     if not isinstance(value, bool):
         print(json.dumps({'success': False, 'error': 'Invalid value for enabled'}))
         sys.exit(0)
-    conf_status = write_conf({'CABLE_CHECK': 'true' if value else 'false'})
+    conf_status = write_conf({key: 'true' if value else 'false'})
     if conf_status:
         print(json.dumps({'success': True, 'enabled': value}))
     elif conf_status is None:
@@ -1948,6 +1949,18 @@ if action == 'set-cable-check':
     else:
         print(json.dumps({'success': False, 'error': 'Failed to write config'}))
     sys.exit(0)
+
+if action == 'get-cable-check':
+    answer_switch('CABLE_CHECK')
+
+if action == 'set-cable-check':
+    set_switch('CABLE_CHECK')
+
+if action == 'get-public-exports':
+    answer_switch('PUBLIC_EXPORTS')
+
+if action == 'set-public-exports':
+    set_switch('PUBLIC_EXPORTS')
 
 # The cards of the Run step send only what was changed on the page. A save answers
 # with all values of its card as they are now, as the get action does: somebody else
@@ -3553,8 +3566,9 @@ if action == 'backup-import':
     if isinstance(result, dict) and result.get('success'):
         after = settings_in_force()
         result['changed'] = [key for key in NFA_PREF_KEYS if before.get(key, '') != after.get(key, '')]
-        if 'CABLE_CHECK' in result['changed']:
-            result['cable_check'] = after['CABLE_CHECK'].casefold() not in CABLE_CHECK_OFF_VALUES
+        for key in ('CABLE_CHECK', 'PUBLIC_EXPORTS'):
+            if key in result['changed']:
+                result[key.lower()] = after[key].casefold() not in CABLE_CHECK_OFF_VALUES
         try:
             import base64
             if web_root not in sys.path:

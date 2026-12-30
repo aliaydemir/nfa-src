@@ -100,11 +100,11 @@ _guard_is_cable() {
     [[ "$NFA_AUTH_ROLE" == "$NFA_GUARD_CABLE_ROLE" ]]
 }
 
-# CABLE_CHECK in /etc/nfa.conf: on unless a line switches it off. A file that
-# is there and cannot be read counts as off; so does one line that says off
-# among several.
-_guard_cable_check_enabled() {
-    local program='$1 == "CABLE_CHECK" {
+# CABLE_CHECK or PUBLIC_EXPORTS in /etc/nfa.conf: on unless a line switches it
+# off. A file that is there and cannot be read counts as off; so does one line
+# that says off among several.
+_guard_switch_on() {
+    local program='$1 == key {
             value = tolower(substr($0, index($0, "=") + 1))
             gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
             if (value ~ /^(false|0|no|n|off)$/) off = 1
@@ -113,15 +113,15 @@ _guard_cable_check_enabled() {
     [ -e "$NFA_GUARD_CONFIG_FILE" ] || return 0
     [ -r "$NFA_GUARD_CONFIG_FILE" ] || return 1
     if [ -e "$NFA_GUARD_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
-        flock -s "$NFA_GUARD_CONFIG_LOCK" awk -F= "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
+        flock -s "$NFA_GUARD_CONFIG_LOCK" awk -F= -v key="$1" "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
     else
-        awk -F= "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
+        awk -F= -v key="$1" "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
     fi
 }
 
 # What a Cable Check session may read behind the session gate: the three
 # reports that stand next to the LLDP page, and the files the pages
-# load. The request is matched as the client sent it, before nginx decodes
+# load, the last six of them where the exports need a session. The request is matched as the client sent it, before nginx decodes
 # and normalises it: an encoded or dotted path that nginx would resolve to
 # one of these names is not in the list.
 _guard_cable_may_read() {
@@ -133,7 +133,13 @@ _guard_cable_may_read() {
         /monitor-results/active-p2p.json|\
         /monitor-results/transceiver_inventory.json|\
         /monitor-results/.nfa-stale|\
-        /monitor-results/.nfa-current.json)
+        /monitor-results/.nfa-current.json|\
+        /lldp_results.ini|\
+        /problems-lldp_results.ini|\
+        /display-aliases.json|\
+        /topology/topology.js|\
+        /ber/export_json|\
+        /flap/export_json)
             return 0 ;;
     esac
     # The BER page reads the history of one device when a row is opened.
@@ -158,23 +164,27 @@ require_admin() {
 # Cable Check session while Cable Check is on.
 require_auth_or_cable() {
     _guard_load_session
-    if _guard_is_cable && ! _guard_cable_check_enabled; then
+    if _guard_is_cable && ! _guard_switch_on CABLE_CHECK; then
         _guard_deny 401 "Cable Check is switched off"
     fi
 }
 
 # Run directly instead of sourced: the nginx auth_request subrequest for the
-# session-gated static directories (/configs/, /hstr/, /monitor-results/).
+# session-gated static directories (/configs/, /hstr/, /monitor-results/), and
+# with NFA_GATE_PUBLIC for the exports, the LLDP results and the topology files,
+# which everybody may read while PUBLIC_EXPORTS is not switched off.
 # The guard answers 401 itself; a valid session gets an empty 204 and nginx
 # then serves the requested file. A Cable Check session gets it only for the
 # files named above (nginx passes the request line as NFA_GATE_URI) and 403
 # for every other one.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    _guard_load_session
-    if _guard_is_cable; then
-        _guard_cable_check_enabled || _guard_deny 401 "Cable Check is switched off"
-        _guard_cable_may_read "${NFA_GATE_URI:-}" \
-            || _guard_deny 403 "Not available to a Cable Check session"
+    if [[ "${NFA_GATE_PUBLIC:-}" != 1 ]] || ! _guard_switch_on PUBLIC_EXPORTS; then
+        _guard_load_session
+        if _guard_is_cable; then
+            _guard_switch_on CABLE_CHECK || _guard_deny 401 "Cable Check is switched off"
+            _guard_cable_may_read "${NFA_GATE_URI:-}" \
+                || _guard_deny 403 "Not available to a Cable Check session"
+        fi
     fi
     echo "Status: 204 No Content"
     echo ""

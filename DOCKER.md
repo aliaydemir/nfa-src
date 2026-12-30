@@ -509,7 +509,9 @@ below for that workflow. See Docker's
 > **Cable Check**: the LLDP, Matrix, Link Flap, BER and Hardware views and the LLDP
 > check, without a login, to anyone who reaches the page; where that is not
 > wanted, switch it off under **Setup → Run NFA → Cable Check** (see
-> [cable check](README.md#cable-check)). Do not submit login or switch
+> [cable check](README.md#cable-check)). The reports are open to other programs
+> without a login, too, until you clear the box under **Setup → Run NFA → Exports**
+> (see [close the exports](README.md#close-the-exports)). Do not submit login or switch
 > credentials over plaintext HTTP on an untrusted or routed network. Publishing
 > on every interface as shown above reaches as far as the host's own firewall or
 > ACL allows, so restrict the port to trusted management sources, or bind the

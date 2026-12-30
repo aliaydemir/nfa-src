@@ -56,8 +56,10 @@ ALLOWED_KEYS = frozenset({
     "SKIP_FABRIC_SCAN",
     "SKIP_ALERTS",
     "READ_OPTICS_ON_5_11",
-    # The login page's entry without a password (html/auth-guard.sh).
+    # The login page's entry without a password, and the exports without a
+    # session (html/auth-guard.sh).
     "CABLE_CHECK",
+    "PUBLIC_EXPORTS",
     "MONITOR_TIMING",
     "MONITOR_MAX_PARALLEL",
     "MONITOR_COMMAND_TIMEOUT_SECONDS",

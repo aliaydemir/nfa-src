@@ -149,7 +149,7 @@ server {
         # taking a URI out of these trees and answering it without the
         # session check; the nested blocks keep those three rules in force.
         # The public /<domain>/export_* locations at the end of this file
-        # alias single files out of monitor-results/ and stay unauthenticated.
+        # alias single files out of monitor-results/ and have a gate of their own.
         location ^~ /configs/ {
             auth_request /nfa-session-gate;
             error_page 401 /login.html;
@@ -228,6 +228,42 @@ server {
             add_header Cache-Control "no-store" always;
         }
 
+        # What everybody may read until PUBLIC_EXPORTS in /etc/nfa.conf is switched off
+        # (Setup, step 8): the exports at the end of this file, the LLDP results and the
+        # topology files. The same guard answers; it asks for a session only then. What
+        # ONIE and ZTP fetch has no such gate: a new switch cannot sign in.
+        location = /nfa-export-gate {
+            internal;
+            fastcgi_pass unix:/var/run/fcgiwrap.socket;
+            fastcgi_param SCRIPT_FILENAME /var/www/html/auth-guard.sh;
+            fastcgi_param HTTP_COOKIE $http_cookie;
+            fastcgi_param NFA_GATE_URI $request_uri;
+            fastcgi_param NFA_GATE_PUBLIC 1;
+            fastcgi_pass_request_body off;
+        }
+        # For programs, like the answers that they get with a session
+        location @nfa_exports_closed {
+            default_type application/json;
+            add_header Cache-Control "no-store" always;
+            return 401 '{"success": false, "error": "The exports of this NFA need a session. Sign in first."}';
+        }
+        location ~ ^/(?:topology\.dot|topology_config\.yaml|display-aliases\.json)$ {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
+            try_files $uri =404;
+            add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
+            add_header Pragma "no-cache";
+            add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+        }
+        location = /topology/topology.js {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
+            try_files $uri =404;
+            etag on;
+            if_modified_since exact;
+            add_header Cache-Control "public, no-cache";
+        }
+
         # Session check behind the three locations above (auth_request
         # subrequest, not reachable from outside). auth-guard.sh run directly
         # answers 204 for a valid session cookie and 401 otherwise. A Cable
@@ -249,6 +285,8 @@ server {
         # Problems-*.ini) are monitoring data: text/plain, compressed, never
         # cached. Exact-match guards above (e.g. /assets.ini) still win.
         location ~* \.ini$ {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             default_type text/plain;
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
             add_header Pragma "no-cache";
@@ -590,7 +628,8 @@ server {
         }
 
         # ── Public machine-readable exports ─────────────────────────────
-        # DELIBERATELY UNAUTHENTICATED (external automation: curl | jq).
+        # DELIBERATELY UNAUTHENTICATED (external automation: curl | jq),
+        # as long as Setup does not say otherwise: see /nfa-export-gate.
         # The monitor-domain exports are static files written inside the
         # monitor publish transaction; index/LLDP/AI render via fcgiwrap.
         # A missing static export (pre-first-run) returns the nginx 404;
@@ -598,6 +637,8 @@ server {
 
         # Export discovery index
         location = /export_json {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/export-api.sh;
             fastcgi_param QUERY_STRING $query_string;
@@ -606,6 +647,8 @@ server {
 
         # LLDP wiring results (exact URLs requested by external consumers)
         location = /lldp_results/export_json {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/lldp-export-api.sh;
             fastcgi_param NFA_EXPORT_FORMAT json;
@@ -613,6 +656,8 @@ server {
             fastcgi_param REQUEST_METHOD $request_method;
         }
         location = /lldp_results/export_csv {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/lldp-export-api.sh;
             fastcgi_param NFA_EXPORT_FORMAT csv;
@@ -622,6 +667,8 @@ server {
 
         # Latest AI analysis (JSON passthrough of the AI state file)
         location = /ai/export_json {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             fastcgi_pass unix:/var/run/fcgiwrap.socket;
             fastcgi_param SCRIPT_FILENAME /var/www/html/ai-export-api.sh;
             fastcgi_param QUERY_STRING $query_string;
@@ -634,6 +681,8 @@ server {
         # string exactly, so an embedded charset would silently disable
         # compression for these fabric-scale exports.
         location ~ ^/(?<nfa_export_domain>bgp|evpn-mh|duplicate|flap|optical|ber|pfc-ecn|hardware|log|config-drift|routes|fabric-check)/export_json$ {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             alias /var/www/html/monitor-results/export/$nfa_export_domain.json;
             types { }
             default_type application/json;
@@ -642,6 +691,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
         }
         location ~ ^/(?<nfa_export_domain>bgp|evpn-mh|duplicate|flap|optical|ber|pfc-ecn|hardware|log|config-drift|routes|fabric-check)/export_csv$ {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             alias /var/www/html/monitor-results/export/$nfa_export_domain.csv;
             types { }
             default_type text/csv;
@@ -653,6 +704,8 @@ server {
 
         # Transceiver inventory export (published by collect-transceiver-fw.sh)
         location = /transceiver/export_json {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             alias /var/www/html/monitor-results/transceiver-export.json;
             types { }
             default_type application/json;
@@ -661,6 +714,8 @@ server {
             add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
         }
         location = /transceiver/export_csv {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             alias /var/www/html/monitor-results/transceiver-export.csv;
             types { }
             default_type text/csv;
@@ -672,6 +727,8 @@ server {
 
         # Predictive health analysis export (published by predictive_analyzer.py)
         location = /predictive/export_json {
+            auth_request /nfa-export-gate;
+            error_page 401 = @nfa_exports_closed;
             alias /var/www/html/monitor-results/export/predictive.json;
             types { }
             default_type application/json;

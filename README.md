@@ -3150,6 +3150,24 @@ Predictive reads the histories of a large fabric with up to eight processors of
 the server. With 570 switches and RoCE traffic that part of a scan took seven
 minutes, with four processors it takes three.
 
+### NFA 0.1.86 upgrade notes
+
+This version is about the Ansible pages. After a save they told to run **Deploy**,
+which sends the file that **Generate** has written: without Generate the old one went
+out, and the page said "Deploy Complete". Deploy asks now. If changes of the last
+months were deployed that way, run **Generate** and **Diff** for all devices once:
+what Diff shows has not reached the switches.
+
+**Validate** compares a chosen device with all others. Until now devices were compared
+only when none was chosen: it can name a loopback that two switches share for the
+first time.
+
+A save is refused in more cases than before, see
+[From a save to the switch](#from-a-save-to-the-switch). What the inventory holds
+already stays as it is.
+
+A switch that gets another name in **Provision → Inventory** keeps its BMC mappings.
+
 ## [06] dependency management
 
 `install.sh` checks and installs nginx, fcgiwrap, ISC DHCP components and the
@@ -4748,6 +4766,40 @@ sudo setfacl -m u:www-data:x,u:nfa:x /home/OWNER    # when that home is closed
 sudo -u OWNER bash -s DIRECTORY www-data < ~/nfa/open-project.sh
 sudo -u OWNER bash -s DIRECTORY nfa < ~/nfa/open-project.sh
 ```
+
+### From a save to the switch
+
+A save on these pages changes the files of the inventory only. **Generate** writes
+the configuration of a switch from them, **Diff** compares it with the running one,
+**Deploy** sends it. Fabric Config and Fabric Deploy ask before a Deploy whose
+generated file is older than the variables, and **Diff** and **Validate** say it with
+their result.
+
+A VLAN or a port profile belongs to the fabric: a change of it reaches every device
+that has it. The page names these devices, and each of them needs Generate and Deploy.
+
+**Validate** checks the generated files of the chosen devices and compares them with
+those of all other devices of the inventory. A system MAC, or a loopback IP that is a
+router ID or a VTEP address, is an error when another device has it as well. A shared
+loopback IP beside an address of its own, such as that of a rendezvous point, is a
+warning. One device with another L3VNI for a VRF than the rest is an error; two groups
+of devices can be two fabrics and get a warning.
+
+A save is refused, and nothing is written, when a switch or the fabric cannot use it:
+
+| Where | What is refused |
+|-------|-----------------|
+| VLAN | a VRF that one of its devices does not have; an even IP without an odd IP, or an odd one without an even one; addresses in different subnets, or without a prefix length; the VNI of an L3VNI; the VLAN ID of an L3VNI that its device has |
+| Delete or unassign a VLAN | when a port needs it as its access VLAN or as the untagged VLAN of its trunk |
+| VRF | a name of more than 15 characters; the VLAN ID or the VNI of a VLAN for servers; assigned, a VLAN of its L3VNI that the device has for servers |
+| Bond | a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
+| Port or subinterface | a VLAN profile on an uplink; an address of another port, or one in the subnet of a VLAN of the switch; a breakout that is taken away while its ports are configured, or given to a member of a bond |
+| Fabric Exit peer | an address outside the subnet of the local IP, unless its peer group has `multihop_ttl`. Without a prefix length the local IP is a /31, with IPv6 a /127 |
+
+What is in the inventory already is not refused: an edit is checked for what it changes,
+the addresses of a VLAN as a whole. A device can have its VLANs from a `vlan_templates`
+list in `group_vars`. An edit that such a device cannot use is saved, and the answer
+says it.
 
 ### Playbook output NFA reads
 

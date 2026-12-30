@@ -2663,6 +2663,27 @@
             setStatus('Ready');
         }
         
+        // Validate, Diff and Deploy read the file that Generate has written. After a change it is
+        // old: they said "Valid", "Synchronized" and "Deploy Complete", and the switch lacked the change.
+        function oldFileNote(host, state) {
+            const old = state && (state.stale_devices || []).includes(host), missing = state && (state.missing_devices || []).includes(host);
+            if (!old && !missing) return '';
+            return `<div style="padding: 12px; margin-bottom: 15px; border: 1px solid #ff9800; border-radius: 8px; color: #ff9800;">` +
+                (missing ? `<strong>${escapeHtml(host)}</strong> has no generated file yet.`
+                    : `The generated file of <strong>${escapeHtml(host)}</strong> is older than the variables it is made of: the latest changes are not in it.`) +
+                ` Run <strong>Generate</strong> first.</div>`;
+        }
+
+        async function readOldFileNote(host) {
+            try {
+                const response = await fetch(`/edit-config?action=validate&devices=${encodeURIComponent(host)}`);
+                const data = await response.json();
+                return oldFileNote(host, data.generate_state || (data.needs_generate ? { missing_devices: [host] } : null));
+            } catch (e) {
+                return '';      // advice only: the run itself says what is wrong
+            }
+        }
+
         // Run Validate
         async function runValidate() {
             const host = getTargetHost();
@@ -2686,7 +2707,8 @@
                 }
                 
                 const result = data.result;
-                let html = '<div style="font-family: monospace; font-size: 13px;">';
+                const note = oldFileNote(host, data.generate_state);
+                let html = note + '<div style="font-family: monospace; font-size: 13px;">';
                 
                 // Summary
                 const summary = result.summary;
@@ -2755,9 +2777,9 @@
                 html += '</div>';
                 
                 showOutputModal(
-                    isValid ? 'Validation Passed' : 'Validation Results',
+                    isValid ? (note ? 'Old File Validated' : 'Validation Passed') : 'Validation Results',
                     html,
-                    isValid ? 'success' : 'warning',
+                    isValid && !note ? 'success' : 'warning',
                     true
                 );
                 
@@ -2924,7 +2946,7 @@
         // The diff playbook also exits 0 when it could not reach the switch,
         // so "Synchronized" is said only when the summary of the run itself
         // counts the device as compared.
-        function showDiffResult(output, host) {
+        function showDiffResult(output, host, note = '') {
             const outcome = parseDiffOutcome(output, host);
             if (!outcome) {
                 showOutputModal(`Diff Finished - ${host}`, `The diff finished but printed no summary this page can read, so it does not say whether ${host} is synchronized. Check the log below.\n\n${output}`, 'warning');
@@ -2933,7 +2955,7 @@
             } else if (outcome.noResultCount > 0) {
                 showOutputModal(`Not Checked - ${host}`, `${host} answered but the diff did not complete, so its running configuration was not compared. It is NOT known to be synchronized. Check the log below.\n\n${output}`, 'warning');
             } else {
-                showDiffSummaryModal(output, outcome.changes, host);
+                showDiffSummaryModal(output, outcome.changes, host, note);
             }
         }
 
@@ -2973,11 +2995,12 @@
             setStatus('Comparing...');
             
             try {
+                const note = await readOldFileNote(host);
                 const result = await ansibleApiCall('diff', { host });
                 const output = result.output || result.error || '';
                 
                 if (result.success) {
-                    showDiffResult(output, host);
+                    showDiffResult(output, host, note);
                 } else {
                     showOutputModal('Diff Failed', output, 'error');
                 }
@@ -3036,25 +3059,29 @@
         }
         
         // Show Diff Summary Modal (special formatting)
-        function showDiffSummaryModal(output, changesCount, host = '') {
+        function showDiffSummaryModal(output, changesCount, host = '', note = '') {
             const hasChanges = changesCount > 0;
-            const statusColor = hasChanges ? '#ff9800' : '#76b900';
-            const statusIcon = hasChanges ? '⚠' : '✓';
+            const attention = hasChanges || !!note;
+            const statusColor = attention ? '#ff9800' : '#76b900';
+            const statusIcon = attention ? '⚠' : '✓';
+            // "With changes" counts devices. How many changes this one has is in its own line:
+            // "✗ hostname: N changes", with "(+X -Y)" and the changed lines below it in some projects.
+            const deviceLine = /[✗✓]\s+(\S+):\s*(\d+)\s*changes?(?:\s*\(([^)]+)\))?/;
+            const own = output.split('\n').map(line => line.match(deviceLine)).find(match => match && match[1] === host);
             
-            let html = '<div style="font-family: monospace; font-size: 13px;">';
+            let html = note + '<div style="font-family: monospace; font-size: 13px;">';
             
             // Summary header
-            html += `<div style="padding: 15px; background: ${hasChanges ? 'rgba(255,152,0,0.1)' : 'rgba(118,185,0,0.1)'}; border-radius: 8px; margin-bottom: 15px; border: 1px solid ${statusColor};">`;
-            html += `<div style="font-size: 18px; color: ${statusColor}; margin-bottom: 10px;">${statusIcon} ${hasChanges ? 'Changes Detected' : 'No Changes - Synchronized'}</div>`;
+            html += `<div style="padding: 15px; background: ${attention ? 'rgba(255,152,0,0.1)' : 'rgba(118,185,0,0.1)'}; border-radius: 8px; margin-bottom: 15px; border: 1px solid ${statusColor};">`;
+            html += `<div style="font-size: 18px; color: ${statusColor}; margin-bottom: 10px;">${statusIcon} ${hasChanges ? 'Changes Detected' : note ? 'No Changes Against the Old File' : 'No Changes - Synchronized'}</div>`;
             html += `<div style="color: #ccc;">`;
             html += `<div>Device: <span style="color: #4fc3f7; font-weight: bold;">${escapeHtml(host)}</span></div>`;
             if (hasChanges) {
-                html += `<div>Pending Changes: <span style="color: #ff9800; font-weight: bold;">${changesCount}</span></div>`;
+                html += `<div>Pending Changes: <span style="color: #ff9800; font-weight: bold;">${own ? own[2] : 'see the log'}</span></div>`;
             }
             html += '</div></div>';
             
             // Parse NVUE YAML diff content
-            // Format: ✗ hostname: N changes (+X -Y) followed by YAML diff
             const lines = output.split('\n');
             let deviceDiffs = {};
             let currentDevice = '';
@@ -3078,13 +3105,12 @@
                 }
                 
                 if (inDiffSection) {
-                    // Device header: ✗ hostname: N changes (+X -Y)
-                    const deviceMatch = line.match(/[✗✓]\s+(\S+):\s*(\d+)\s*changes?\s*\(([^)]+)\)/);
+                    const deviceMatch = line.match(deviceLine);
                     if (deviceMatch) {
                         currentDevice = deviceMatch[1];
-                        const changeInfo = deviceMatch[3]; // e.g., "+0 -1"
+                        const changeInfo = deviceMatch[3] ? ` (${deviceMatch[3]})` : ''; // e.g., "+0 -1"
                         deviceDiffs[currentDevice] = {
-                            header: `${currentDevice}: ${deviceMatch[2]} change(s) (${changeInfo})`,
+                            header: `${currentDevice}: ${deviceMatch[2]} change(s)${changeInfo}`,
                             lines: []
                         };
                         inDeviceDiff = true;
@@ -3141,15 +3167,19 @@
                     }
                 });
             }
+            // The playbook prints the changed lines somewhere else in its log.
+            if (hasChanges && !deviceNames.some(device => deviceDiffs[device].lines.length)) {
+                html += `<div style="white-space: pre-wrap;">${ansiToHtml(output)}</div>`;
+            }
             
             html += '</div>';
             
-            const title = hasChanges ? `Changes Detected - ${host}` : `Synchronized - ${host}`;
-            showOutputModal(title, html, hasChanges ? 'warning' : 'success', true);
+            const title = hasChanges ? `Changes Detected - ${host}` : note ? `Old File Compared - ${host}` : `Synchronized - ${host}`;
+            showOutputModal(title, html, attention ? 'warning' : 'success', true);
         }
         
         // Run Deploy
-        function runDeploy() {
+        async function runDeploy() {
             const host = getTargetHost();
             if (!host) {
                 showOutputModal('Error', 'Please select a device first', 'error');
@@ -3157,9 +3187,12 @@
             }
             
             // Confirm deployment with custom modal
+            showLoading(true, `Checking the generated file of ${host}...`);
+            const note = await readOldFileNote(host);
+            showLoading(false);
             showConfirm(
-                'Confirm Deploy',
-                `Are you sure you want to deploy configuration to <strong>${escapeHtml(host)}</strong>?<br><br>This will apply changes to the live network device.`,
+                note ? 'Deploy an Old File?' : 'Confirm Deploy',
+                `${note}Are you sure you want to deploy configuration to <strong>${escapeHtml(host)}</strong>?<br><br>This will apply changes to the live network device.`,
                 () => executeDeployment(host)
             );
         }
@@ -3386,7 +3419,7 @@
                 if (result.success) {
                     showOutputModal('VLAN Removed',
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(profileName)}" removed from ${escapeHtml(selectedDevice)}</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                     selectDevice(selectedDevice);
                 } else {
@@ -3803,7 +3836,7 @@
                     if (result.warning) {
                         msg += `<div style="color: #ffb74d; margin-bottom: 10px;">Note: ${escapeHtml(result.warning)}</div>`;
                     }
-                    msg += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
+                    msg += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     showOutputModal('VLAN Updated', msg, 'success', true);
                     if (selectedDevice) selectDevice(selectedDevice);
                 } else if (result.conflict) {
@@ -3994,7 +4027,7 @@
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vlansToAssign.length} VLAN(s) assigned to ${escapeHtml(selectedDevice)}!</div>` +
                         `<div style="color: #ccc;">` +
                         `<p>Assigned: ${vlansToAssign.map(v => escapeHtml(v)).join(', ')}</p>` +
-                        `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
+                        `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
                         `</div>`,
                         'success', true);
                     
@@ -4043,7 +4076,7 @@
                                 `<p style="color: #888;">A port profile that is no longer needed can be deleted in VLAN Report under Port Profiles.</p>`
                             : '') +
                         (leakNote ? `<p style="color: #ffb74d;">Note: the leak was not removed. ${escapeHtml(leakNote)} Remove the entry from the device policies by hand, or it applies again when the subnet is reused.</p>` : '') +
-                        `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
+                        `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
                         `</div>`,
                         'success', true);
                     
@@ -4234,7 +4267,7 @@
                         if (assignError) {
                             msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
                         }
-                        msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes.</p>` +
+                        msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
                             `</div>`;
                         showOutputModal(assignError ? 'VLANs Created, Not Assigned' : 'VLANs Created', msg, assignError ? 'warning' : 'success', true);
                         if (selectedDevice) {
@@ -4391,7 +4424,7 @@
                     if (leakingMsg) {
                         msg += leakingMsg;
                     }
-                    msg += '<p style="margin-top: 15px; color: #888;">Run <strong>Deploy</strong> to apply changes to devices.</p>' +
+                    msg += '<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes to devices.</p>' +
                         '</div>';
                     showOutputModal(assignError ? 'VLAN Created, Not Assigned' : 'VLAN Created', msg, assignError ? 'warning' : 'success', true);
                     
@@ -4611,7 +4644,7 @@
                         message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(result.warning)}</div>`;
                     }
                     
-                    message += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
+                    message += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     
                     // Refresh current device if selected
                     if (selectedDevice) {
@@ -4825,7 +4858,7 @@
                     showOutputModal('VRFs Assigned', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vrfs.length} VRF(s) assigned to ${selectedDevice}</div>` +
                         (copied.length > 0 ? `<div style="color: #888; margin-bottom: 15px;">${copied.join('<br>')}</div>` : '') +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     // The blocks of a first question say what to choose. The
@@ -4898,7 +4931,7 @@
                     } else if (result.warning) {
                         message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(String(result.warning))}</div>`;
                     }
-                    message += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
+                    message += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     
                     showOutputModal('VRF Removed', message, (result.warning || result.leaking_cleanup_failed) ? 'warning' : 'success', true);
                 } else {
@@ -5038,7 +5071,7 @@
                     if (result.leaking_removed) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Leaking references also removed</div>`;
                     }
-                    message += `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`;
+                    message += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     
                     showOutputModal('VRF Deleted', message, 'success', true);
                     
@@ -5233,7 +5266,7 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('Subinterface Created', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ Subinterface ${escapeHtml(parentIf)}.${escapeHtml(subifId)} created successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -5529,7 +5562,7 @@
                     const typeLabel = ifType === 'bond' ? 'Bond' : 'Subinterface';
                     showOutputModal(`${typeLabel} Deleted`, 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${escapeHtml(ifName)} deleted successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -5624,7 +5657,7 @@
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ ${ifType === 'bond' ? 'Bond' : 'Interface'} ${escapeHtml(ifName)} updated successfully</div>` +
                         (ifType === 'bond' && data.bond_members.length === 0
                             ? `<div style="color: #ffc107;">${BOND_NO_MEMBERS_HINT}</div>`
-                            : `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`),
+                            : `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`),
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -5974,7 +6007,7 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('DHCP Relay Saved', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ DHCP Relay ${wasEdit ? 'updated' : 'created'} successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -6040,7 +6073,7 @@
                     await selectDevice(selectedDevice);
                     showOutputModal('DHCP Relay Deleted', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ DHCP Relay deleted successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -6142,7 +6175,7 @@
 <strong>⚠️ Important:</strong> Please create bond interfaces with <code>evpn_mh_id</code> to complete the configuration.<br>
 Without bonds, the EVPN Multihoming configuration will be incomplete.
                         </div>` +
-                        `<div style="color: #888; margin-top: 10px;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888; margin-top: 10px;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));
@@ -6175,7 +6208,7 @@ Without bonds, the EVPN Multihoming configuration will be incomplete.
                     refreshDevice();
                     showOutputModal('EVPN Multihoming Deleted', 
                         `<div style="color: #76b900; margin-bottom: 15px;">✓ EVPN Multihoming deleted successfully</div>` +
-                        `<div style="color: #888;">Run <strong>Deploy</strong> to apply changes.</div>`,
+                        `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                 } else {
                     showAlert('Error: ' + escapeHtml(result.error || 'Unknown error'));

@@ -81,7 +81,7 @@ test('Fabric Config shows the warning of a successful VRF removal as text', asyn
         '⚠ VRF is still defined in group_vars; leaking references were kept: group_vars/edge/&lt;b&gt;x&lt;/b&gt;.yaml'));
     assert.ok(!modal.content.includes('<b>'));
     assert.ok(!modal.content.includes('Leaking references also removed'));
-    assert.ok(modal.content.includes('Run <strong>Deploy</strong> to apply changes.'));
+    assert.ok(modal.content.includes('Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.'));
 });
 
 test('Fabric Config does not call the leaking references removed when the clean-up failed', async () => {

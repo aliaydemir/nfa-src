@@ -2043,7 +2043,7 @@
                         msg += '!';
                         if (result.warning) msg += `\nWarning: ${result.warning}`;
                         if (failedDevices.length > 0) msg += `\nFailed to assign on: ${failedDevices.join(', ')}`;
-                        msg += '\nRun Deploy to apply changes.';
+                        msg += '\nRun Generate, then Deploy, to apply changes.';
                         alert(msg);
                         await loadData();
                         return;    // the button can belong to the next VLAN by now
@@ -2181,7 +2181,7 @@
                         : `VLAN created successfully!${leakingMsg}`;
                     if (result.warning) msg += `\nWarning: ${result.warning}`;
                     if (failedDevices.length > 0) msg += `\nFailed to assign on: ${failedDevices.join(', ')}`;
-                    msg += (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') + 'Run Deploy to apply changes.';
+                    msg += (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') + 'Run Generate, then Deploy, to apply changes.';
                     alert(msg);
                     await loadData();
                     return;
@@ -2540,7 +2540,7 @@
                     closeEditModal();
                     alert(`VLAN updated successfully!${leakingMsg}` +
                         (leakingWarn ? `\nWarning: Leaking was NOT configured: ${leakingWarn}\n` : ' ') +
-                        'Run Deploy to apply changes.' +
+                        'Run Generate, then Deploy, to apply changes.' +
                         (result.warning ? `\nNote: ${result.warning}` : ''));
                     await loadData();
                 } else if (result.conflict) {
@@ -2650,7 +2650,7 @@
                     // when nothing else needs it; one it leaves in place is named
                     const keptProfiles = (result.port_profiles_kept || [])
                         .map(k => `Port profile ${k.profile} was kept: ${k.reason}.`);
-                    alert('VLAN deleted successfully! Run Deploy to apply changes.' +
+                    alert('VLAN deleted successfully! Run Generate, then Deploy, to apply changes.' +
                         (keptProfiles.length
                             ? '\nNote: ' + keptProfiles.join(' ') +
                                 ' A port profile that is no longer needed can be deleted under Port Profiles.'

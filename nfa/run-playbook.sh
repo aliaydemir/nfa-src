@@ -42,8 +42,27 @@ if [ -n "$bounce" ]; then
 fi
 
 deploy_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-play "$playbook"
-rc=$?
+if [[ "$playbook" == *generate_switch_nvue_yaml_configs.yaml ]]; then
+    # Ansible does not write a file that would stay the same, and its time tells
+    # the pages whether it is older than the variables: after a save that changes
+    # nothing for this switch, or a "git checkout", it stayed old for good. The
+    # file of every host that the run has finished gets the time of the run.
+    run=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$run"' EXIT
+    : > "$run/started"
+    play "$playbook" | tee "$run/log"
+    rc=${PIPESTATUS[0]}
+    sed 's/\x1b\[[0-9;]*m//g; 0,/^PLAY RECAP/d' "$run/log" |
+        sed -nE 's/^([^[:space:]]+)[[:space:]]*:[[:space:]]*ok=[1-9][0-9]* .*unreachable=0 .*failed=0 .*/\1/p' |
+        while IFS= read -r host; do
+            for file in "files/generated_config_folder/$host.yaml" "files/generated_config_folder/$host.yml"; do
+                [ ! -f "$file" ] || [ "$file" -nt "$run/started" ] || touch -c -r "$run/started" -- "$file" 2>/dev/null || touch -c -- "$file"
+            done
+        done
+else
+    play "$playbook"
+    rc=$?
+fi
 if [ "$rc" -ne 0 ] && [ ! -w . ]; then
     echo "[!] $(id -un), the account that runs the playbooks, cannot write in $project. This opens it:"
     if [ -e /usr/local/share/nfa/image-level ]; then     # the container has no ACLs

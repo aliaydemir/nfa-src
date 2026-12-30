@@ -238,7 +238,7 @@ test('Fabric Config keeps the message of a successful Assign VRFs', async () => 
     assert.deepEqual(page.events, ['closeAssignVrfModal', 'selectDevice']);
     assert.equal(page.modals[0].title, 'VRFs Assigned');
     assert.ok(page.modals[0].content.includes('✓ 1 VRF(s) assigned to leaf-a'));
-    assert.ok(page.modals[0].content.includes('Run <strong>Deploy</strong> to apply changes.'));
+    assert.ok(page.modals[0].content.includes('Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.'));
 });
 
 test('Fabric Config sends the VRF it was asked to remove from the device', async () => {

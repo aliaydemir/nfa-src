@@ -177,7 +177,7 @@ test('an access port save still posts L2 with its profile', async () => {
         device: DEVICE, interface_name: 'swp1', interface_type: 'l2', description: 'server-01 (moved)',
         profile: 'ACCESS_VLAN_102', previous_bond: '',
     }]);
-    assert.match(outputText(p), /Run Deploy to apply changes\./);
+    assert.match(outputText(p), /Run Generate, then Deploy, to apply changes\./);
 });
 
 test('a sub-interface edit shows and posts its own description', async () => {
@@ -349,7 +349,7 @@ test('a bond saved without members gets the hint, one with members the Deploy li
         bond_members: ['swp1', 'swp2'], evpn_mh_id: '4', lacp_bypass: true,
     }]);
     assert.match(outputText(p), /Bond bond_srv01 updated successfully/);
-    assert.match(outputText(p), /Run Deploy to apply changes\./);
+    assert.match(outputText(p), /Run Generate, then Deploy, to apply changes\./);
     assert.doesNotMatch(outputText(p), /no member interfaces/);
 
     p.context.openBondEditModal('bond_srv01', '', 'srv', cfg(bond));
@@ -357,7 +357,7 @@ test('a bond saved without members gets the hint, one with members the Deploy li
     await p.context.saveInterfaceEdit();
     assert.deepEqual(bodies(p, 'update-interface')[1].bond_members, []);
     assert.match(outputText(p), /This bond has no member interfaces yet\./);
-    assert.doesNotMatch(outputText(p), /Run Deploy to apply changes\./);
+    assert.doesNotMatch(outputText(p), /Run Generate, then Deploy, to apply changes\./);
 });
 
 test('the bond forms state the limits the server enforces', () => {

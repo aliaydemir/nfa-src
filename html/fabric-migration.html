@@ -2303,6 +2303,19 @@
         pollDeployStatus(saved.job_id);
     }
 
+    // Deploy sends what Generate has written: without it, the ports as they were before this plan.
+    async function devicesWithOldFiles(devs) {
+        try {
+            const response = await fetch('/edit-config?action=validate&state=only', { method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `devices=${encodeURIComponent(devs.join(','))}` });
+            const data = await response.json();
+            const state = data.generate_state || (data.needs_generate ? { missing_devices: devs } : {});
+            return [...(state.stale_devices || []), ...(state.missing_devices || [])];
+        } catch (e) {
+            return [];      // advice only: the run itself says what is wrong
+        }
+    }
+
     async function runDeploy() {
         const devs = planDevices();
         if (!devs.length) return;
@@ -2316,10 +2329,13 @@
         // the plan on the deploy hosts, once per host
         const bouncePorts = devs.reduce((sum, d) =>
             sum + new Set((submittedPlan?.changes?.[d]?.applied || []).map(e => e.name)).size, 0);
+        const old = await devicesWithOldFiles(devs);
         const ok = await confirmAsync(
+            (old.length ? `The generated files of ${old.length} device(s) are older than the variables, or not there: ${old.slice(0, 10).join(', ')}` +
+                `${old.length > 10 ? ` and ${old.length - 10} more` : ''}. This plan is not in them. Run Generate first.\n\n` : '') +
             `Deploy to ${devs.length} device(s)?\n\n${devs.join('\n')}\n\nThis will apply the new access VLANs on live switches!` +
             (bounce ? `\n\nPort bounce is ON: after a successful deploy, ${bouncePorts} migrated port(s) on these device(s) are taken down (ifdown), held for 7 s and brought back up (ifup). Endpoints on those ports lose link during the bounce.` : ''),
-            'Confirm Deploy');
+            old.length ? 'Deploy Old Files?' : 'Confirm Deploy');
         if (!ok) return;
         clearTerm('deploy-term');
         termAppend('deploy-term', `=== DEPLOY: ${devs.join(', ')} ===`, 'hdr');
@@ -2519,7 +2535,7 @@
             `Revert ${n} port-profile change(s)?` +
             (removals ? `\n(${removals} of them were first-time assignments; rollback removes their sw_port_profile again.)` : '') +
             (reassigns ? `\n(${reassigns} of them were removals; rollback re-assigns the removed profile.)` : '') +
-            `\n\nAfter the rollback is written you still need to Diff + Deploy it.`,
+            `\n\nAfter the rollback is written you still need to Generate, Diff and Deploy it.`,
             'Confirm Rollback');
         if (!ok) return;
         showLoading(true, 'Writing rollback...');
@@ -2583,9 +2599,9 @@
             if (missed > 0) {
                 showAlert(`Rollback written for ${data.total_applied} of ${n} port(s) (plan ${data.plan_id || 'n/a'}).\n\n` +
                     `${missed} port(s) were NOT reverted:\n` + notReverted.join('\n') +
-                    `\n\nNow run Diff + Deploy in Step 4 to push the reverted ports to the switches.`, 'Rollback Partially Applied');
+                    `\n\nNow run Generate, Diff and Deploy in Step 4 to push the reverted ports to the switches.`, 'Rollback Partially Applied');
             } else {
-                showAlert(`Rollback written (${data.total_applied} changes, plan ${data.plan_id || 'n/a'}).\n\nNow run Diff + Deploy in Step 4 to push it to the switches.`, 'Rollback Applied');
+                showAlert(`Rollback written (${data.total_applied} changes, plan ${data.plan_id || 'n/a'}).\n\nNow run Generate, Diff and Deploy in Step 4 to push it to the switches.`, 'Rollback Applied');
             }
             goStep(4);
         } catch (e) {

@@ -231,7 +231,7 @@ test('create: closing the dialog while it waits for another job ends the job', a
     const p = await createWhileLocked(Infinity, page => { page.run('closeCreateModal()'); assert.ok(isOpen(page)); });
     assert.deepEqual([p.posts('assign-vlans').length, p.posts('add-subnet-leak').length, isOpen(p)], [1, 0, false]);
     assert.equal(p.alerts.at(-1), 'VLAN created successfully!\nFailed to assign on: edge-1 (stopped), edge-2 (stopped)' +
-        '\nWarning: Leaking was NOT configured: stopped.\nRun Deploy to apply changes.');
+        '\nWarning: Leaking was NOT configured: stopped.\nRun Generate, then Deploy, to apply changes.');
     p.element('create-modal').classList.add('visible');
     p.run('closeCreateModal()');
     assert.equal(isOpen(p), false);
@@ -265,43 +265,43 @@ test('create: a refused leak is shown, not dropped', async () => {
     const p = await createVlan({ 'add-subnet-leak': NO_PREFIX_LIST });
     assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.33.0.0/24', route_map: 'IMPORT_X' }]);
     assert.equal(p.alerts.at(-1), 'VLAN created and assigned to 1 device(s)!\n' +
-        'Warning: Leaking was NOT configured: ' + NO_PREFIX_LIST.error + '\nRun Deploy to apply changes.');
+        'Warning: Leaking was NOT configured: ' + NO_PREFIX_LIST.error + '\nRun Generate, then Deploy, to apply changes.');
 });
 
 test('create: a leak refused as already leaked elsewhere is shown', async () => {
     const error = 'Subnet 10.33.0.0/24 is already leaked to green via prefix-list IMPORT_Y';
     const p = await createVlan({ 'add-subnet-leak': { success: false, error, devices_updated: [] } }, { devices: [] });
     assert.equal(p.alerts.at(-1), 'VLAN created successfully!\nWarning: Leaking was NOT configured: ' + error +
-        '\nRun Deploy to apply changes.');
+        '\nRun Generate, then Deploy, to apply changes.');
 });
 
 test('create: a leak request that fails is shown', async () => {
     const p = await createVlan({ 'add-subnet-leak': new Error('Failed to fetch') }, { devices: [] });
     assert.equal(p.alerts.at(-1), 'VLAN created successfully!\n' +
-        'Warning: Leaking was NOT configured: Failed to fetch\nRun Deploy to apply changes.');
+        'Warning: Leaking was NOT configured: Failed to fetch\nRun Generate, then Deploy, to apply changes.');
 });
 
 test('create: messages without a leak problem read as before', async () => {
     let p = await createVlan({ 'add-subnet-leak': { success: true, devices_updated: ['edge-1', 'edge-2'], count: 2 } });
     assert.equal(p.alerts.at(-1),
-        'VLAN created and assigned to 1 device(s)! Leaking configured on 2 device(s). Run Deploy to apply changes.');
+        'VLAN created and assigned to 1 device(s)! Leaking configured on 2 device(s). Run Generate, then Deploy, to apply changes.');
     // count 0 with success: the subnet is already in the prefix-list
     p = await createVlan({ 'add-subnet-leak': { success: true, devices_updated: [], count: 0, already_present: ['edge-1'] } });
-    assert.equal(p.alerts.at(-1), 'VLAN created and assigned to 1 device(s)! Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN created and assigned to 1 device(s)! Run Generate, then Deploy, to apply changes.');
     p = await createVlan({ 'add-subnet-leak': NO_PREFIX_LIST }, { leak: false, devices: [] });
-    assert.equal(p.alerts.at(-1), 'VLAN created successfully! Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN created successfully! Run Generate, then Deploy, to apply changes.');
     assert.deepEqual(p.posts('add-subnet-leak'), []);
 });
 
 test('create: a ticked leak that is never attempted is reported', async () => {
     let p = await createVlan({}, { target: '', devices: [] });
     assert.equal(p.alerts.at(-1), 'VLAN created successfully!\n' +
-        'Warning: Leaking was NOT configured: no target VRF was selected.\nRun Deploy to apply changes.');
+        'Warning: Leaking was NOT configured: no target VRF was selected.\nRun Generate, then Deploy, to apply changes.');
     assert.deepEqual(p.posts('add-subnet-leak'), []);
     p = await createVlan({}, { gateway: '10.33.0.1', devices: [] });
     assert.equal(p.alerts.at(-1), 'VLAN created successfully!\n' +
         'Warning: Leaking was NOT configured: the SVI address is missing or has no /prefix length.\n' +
-        'Run Deploy to apply changes.');
+        'Run Generate, then Deploy, to apply changes.');
     assert.deepEqual(p.posts('add-subnet-leak'), []);
 });
 
@@ -327,22 +327,22 @@ async function saveEditedLeak(leakReply, { locked = false, target = 'blue' } = {
 test('edit: a refused leak is shown, a confirmed one reads as before', async () => {
     let p = await saveEditedLeak(NO_PREFIX_LIST);
     assert.equal(p.alerts.at(-1), 'VLAN updated successfully!\nWarning: Leaking was NOT configured: ' +
-        NO_PREFIX_LIST.error + '\nRun Deploy to apply changes.');
+        NO_PREFIX_LIST.error + '\nRun Generate, then Deploy, to apply changes.');
     p = await saveEditedLeak({ success: true, devices_updated: ['edge-1'], count: 1 });
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Leaking configured on 1 device(s). Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Leaking configured on 1 device(s). Run Generate, then Deploy, to apply changes.');
     p = await saveEditedLeak(NO_PREFIX_LIST, { target: '' });
     assert.equal(p.alerts.at(-1), 'VLAN updated successfully!\n' +
-        'Warning: Leaking was NOT configured: no target VRF was selected.\nRun Deploy to apply changes.');
+        'Warning: Leaking was NOT configured: no target VRF was selected.\nRun Generate, then Deploy, to apply changes.');
 });
 
 test('edit: saving an already leaked VLAN stays quiet', async () => {
     // The locked checkbox re-posts the leak; the subnet is already there
     let p = await saveEditedLeak({ success: true, devices_updated: [], count: 0, already_present: ['edge-1'] }, { locked: true });
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
     assert.equal(p.posts('add-subnet-leak').length, 1);
     // A locked leak whose target is not in the list is not a new request
     p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, target: '' });
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
     assert.deepEqual(p.posts('add-subnet-leak'), []);
 });
 
@@ -413,11 +413,11 @@ test('edit: a note from the backend is added to the success message', async () =
     let p = editDialog({ success: true, warning: 'W' });
     await p.run('editVlan("V6")');
     await p.run('saveVlanEdit()');
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Deploy to apply changes.\nNote: W');
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.\nNote: W');
     p = editDialog();
     await p.run('editVlan("V4")');
     await p.run('saveVlanEdit()');
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Deploy to apply changes.');
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
 });
 
 test('edit: an SVI that is only an even/odd pair is shown as on and saved back', async () => {

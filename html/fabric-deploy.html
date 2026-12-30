@@ -1999,7 +1999,7 @@
             return parts.join('; ');
         }
 
-        function showDiffModal(output, changesCount, deviceList = [], outcome = null) {
+        function showDiffModal(output, changesCount, deviceList = [], outcome = null, note = '') {
             // Remove existing modal if any
             const existing = document.getElementById('diff-popup-modal');
             if (existing) existing.remove();
@@ -2008,15 +2008,16 @@
             const uncheckedCount = outcome ? outcome.uncheckedCount : 0;
             // No changes found, but some devices were never compared
             const incomplete = !hasChanges && uncheckedCount > 0;
-            const statusColor = (hasChanges || incomplete) ? '#ff9800' : '#76b900';
-            const statusIcon = (hasChanges || incomplete) ? '⚠' : '✓';
-            const headerClass = (hasChanges || incomplete) ? 'warning' : 'success';
+            const attention = hasChanges || incomplete || !!note;
+            const statusColor = attention ? '#ff9800' : '#76b900';
+            const statusIcon = attention ? '⚠' : '✓';
+            const headerClass = attention ? 'warning' : 'success';
             
-            let html = '<div style="font-family: monospace; font-size: 13px;">';
+            let html = note + '<div style="font-family: monospace; font-size: 13px;">';
             
             // Summary header
-            html += `<div style="padding: 15px; background: ${(hasChanges || incomplete) ? 'rgba(255,152,0,0.1)' : 'rgba(118,185,0,0.1)'}; border-radius: 8px; margin-bottom: 15px; border: 1px solid ${statusColor};">`;
-            html += `<div style="font-size: 18px; color: ${statusColor}; margin-bottom: 10px;">${statusIcon} ${hasChanges ? 'Changes Detected' : (incomplete ? 'Not All Devices Checked' : 'All Devices Synchronized')}</div>`;
+            html += `<div style="padding: 15px; background: ${attention ? 'rgba(255,152,0,0.1)' : 'rgba(118,185,0,0.1)'}; border-radius: 8px; margin-bottom: 15px; border: 1px solid ${statusColor};">`;
+            html += `<div style="font-size: 18px; color: ${statusColor}; margin-bottom: 10px;">${statusIcon} ${hasChanges ? 'Changes Detected' : (incomplete ? 'Not All Devices Checked' : note ? 'No Changes Against Old Files' : 'All Devices Synchronized')}</div>`;
             html += `<div style="color: #ccc;">`;
             html += `<div>Devices Checked: <span style="color: #fff;">${uncheckedCount > 0 ? `${Math.max(0, deviceList.length - uncheckedCount)} of ${deviceList.length}` : deviceList.length}</span></div>`;
             if (hasChanges) {
@@ -2059,13 +2060,13 @@
                     }
                     
                     if (inDiffSection) {
-                        // Device header: ✗ hostname: N changes (+X -Y)
-                        const deviceMatch = line.match(/[✗✓]\s+(\S+):\s*(\d+)\s*changes?\s*\(([^)]+)\)/);
+                        // Device header: ✗ hostname: N changes, in some projects with (+X -Y)
+                        const deviceMatch = line.match(/[✗✓]\s+(\S+):\s*(\d+)\s*changes?(?:\s*\(([^)]+)\))?/);
                         if (deviceMatch) {
                             currentDevice = deviceMatch[1];
-                            const changeInfo = deviceMatch[3];
+                            const changeInfo = deviceMatch[3] ? ` (${deviceMatch[3]})` : '';
                             deviceDiffs[currentDevice] = {
-                                header: `${currentDevice}: ${deviceMatch[2]} change(s) (${changeInfo})`,
+                                header: `${currentDevice}: ${deviceMatch[2]} change(s)${changeInfo}`,
                                 lines: []
                             };
                             inDeviceDiff = true;
@@ -2089,7 +2090,10 @@
                 const deviceNames = Object.keys(deviceDiffs);
                 deviceNames.forEach(device => {
                     const diff = deviceDiffs[device];
-                    if (diff.lines.length > 0) {
+                    if (diff.lines.length === 0) {
+                        // The playbook prints the changed lines somewhere else in the log.
+                        html += `<div style="color: #f44336; margin-bottom: 6px; font-weight: bold;">✗ ${escapeHtml(diff.header)}</div>`;
+                    } else {
                         html += `<div style="background: #2a2a2a; border-radius: 6px; padding: 12px; margin-bottom: 10px;">`;
                         html += `<div style="color: #f44336; margin-bottom: 8px; font-weight: bold;">✗ ${escapeHtml(diff.header)}</div>`;
                         html += '<div style="background: #1a1a1a; border-radius: 4px; padding: 8px; overflow-x: auto; font-family: monospace; font-size: 12px;">';
@@ -2124,7 +2128,7 @@
             // Use the validate modal for consistent styling
             const modal = document.getElementById('validate-modal');
             const header = document.getElementById('validate-modal-header');
-            document.getElementById('validate-modal-title').textContent = hasChanges ? 'Diff Results - Changes Detected' : (incomplete ? 'Diff Results - Incomplete' : 'Diff Results - Synchronized');
+            document.getElementById('validate-modal-title').textContent = hasChanges ? 'Diff Results - Changes Detected' : (incomplete ? 'Diff Results - Incomplete' : note ? 'Diff Results - Old Files' : 'Diff Results - Synchronized');
             document.getElementById('validate-modal-body').innerHTML = html;
             header.className = 'validate-modal-header ' + headerClass;
             modal.classList.add('visible');
@@ -2396,7 +2400,8 @@
                 
                 const result = data.result;
                 const summary = result.summary;
-                let html = '<div style="font-family: monospace; font-size: 13px;">';
+                const note = oldFilesNote(data.generate_state);
+                let html = note + '<div style="font-family: monospace; font-size: 13px;">';
                 
                 // Summary
                 const isValid = result.valid;
@@ -2462,9 +2467,9 @@
                 html += '</div>';
                 
                 showValidateModal(
-                    isValid ? 'Validation Passed' : 'Validation Results',
+                    isValid ? (note ? 'Old Files Validated' : 'Validation Passed') : 'Validation Results',
                     html,
-                    isValid ? 'success' : 'warning'
+                    isValid && !note ? 'success' : 'warning'
                 );
                 
             } catch (e) {
@@ -2487,6 +2492,7 @@
             appendOutput(`Devices: ${hosts}\n`);
             
             try {
+                const note = oldFilesNote(await checkGenerateState(hosts));
                 const result = await runAnsibleJob('diff', hosts);
 
                 if (result.success) {
@@ -2507,6 +2513,8 @@
                     
                     if (changesCount > 0) {
                         appendOutput(`Found changes on ${changesCount} device(s)`, 'warning');
+                    } else if (note) {
+                        appendOutput('No changes against files that are older than the variables, or not there. Run Generate first.', 'warning');
                     } else if (outcome.uncheckedCount === 0) {
                         appendOutput('All devices are synchronized!', 'success');
                     } else {
@@ -2519,7 +2527,7 @@
                     appendFormattedOutput(output);
                     
                     // Show diff modal popup with nice formatting
-                    showDiffModal(output, changesCount, selected, outcome);
+                    showDiffModal(output, changesCount, selected, outcome, note);
                 } else {
                     appendOutput('Diff failed!', 'error');
                     appendJobFailure(result);
@@ -2655,17 +2663,27 @@
             updateLastUpdated();
         }
         
+        // Validate and Diff read the files that Generate has written. "All Devices Synchronized" was
+        // said of a change that is not in them yet.
+        function oldFilesNote(state) {
+            const names = (list, text) => !Array.isArray(list) || !list.length ? '' :
+                `<div>${list.length} ${text}: ${escapeHtml(list.slice(0, 10).join(', '))}${list.length > 10 ? ` and ${list.length - 10} more` : ''}</div>`;
+            const rows = state ? names(state.stale_devices, 'generated file(s) are older than the variables they are made of, so the latest changes are not in them') +
+                names(state.missing_devices, 'device(s) have no generated file yet') : '';
+            return rows && `<div style="padding: 12px; margin-bottom: 15px; border: 1px solid #ff9800; border-radius: 8px; color: #ff9800;">${rows}` +
+                '<div>Run <strong>Generate</strong> first.</div></div>';
+        }
+
         // Ask the validator whether the generated dir is missing/stale before deploying.
         // Advisory only (matches the mtime-based backend gate) - returns generate_state or null.
         async function checkGenerateState(hosts) {
-            // The answer comes with a full validation, too slow to wait for
-            // before a whole-fabric deploy, so skip this advisory probe there.
-            if (hosts && hosts.length > 2048) {
-                console.warn('[checkGenerateState] host list too long; skipping advisory check');
-                return null;
-            }
             try {
-                const response = await fetch(`/edit-config?action=validate&devices=${encodeURIComponent(hosts)}`);
+                // The list of a whole fabric does not fit in a URL
+                const response = await fetch('/edit-config?action=validate&state=only', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `devices=${encodeURIComponent(hosts)}`
+                });
                 const data = await response.json();
                 if (data) {
                     const state = (data.result && data.result.generate_state) || data.generate_state || null;

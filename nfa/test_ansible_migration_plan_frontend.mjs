@@ -90,7 +90,7 @@ test('rollback names every port it could not revert', async () => {
         'Rollback written for 1 of 3 port(s) (plan plan-2).\n\n' +
         '2 port(s) were NOT reverted:\n' +
         `leaf1 swp2: ${DRIFT}\nleaf1 swp3: ${DRIFT}\n\n` +
-        'Now run Diff + Deploy in Step 4 to push the reverted ports to the switches.');
+        'Now run Generate, Diff and Deploy in Step 4 to push the reverted ports to the switches.');
     assert.equal(context.appliedPlan.id, 'plan-2');
     assert.deepEqual(Array.from(context.appliedPlan.changes.leaf1.applied, e => e.name), ['swp1']);
     assert.deepEqual(steps, [4]);
@@ -127,7 +127,7 @@ test('rollback reports a device whose host_vars could not be edited once', async
     assert.equal(alerts[0].message,
         'Rollback written for 1 of 3 port(s) (plan plan-2).\n\n2 port(s) were NOT reverted:\n' +
         'leaf2: Cannot parse host_vars: while parsing a flow mapping\n\n' +
-        'Now run Diff + Deploy in Step 4 to push the reverted ports to the switches.');
+        'Now run Generate, Diff and Deploy in Step 4 to push the reverted ports to the switches.');
     assert.deepEqual(Array.from(context.planDevices()), ['leaf1']);
 });
 
@@ -137,30 +137,44 @@ test('a complete rollback keeps its message', async () => {
     ], {appliedPlan: applied('swp1', 'swp2')});
     await context.rollbackPlan();
     assert.deepEqual(alerts, [{title: 'Rollback Applied', message:
-        'Rollback written (2 changes, plan plan-2).\n\nNow run Diff + Deploy in Step 4 to push it to the switches.'}]);
+        'Rollback written (2 changes, plan plan-2).\n\nNow run Generate, Diff and Deploy in Step 4 to push it to the switches.'}]);
     assert.equal(context.appliedPlan.id, 'plan-2');
     assert.deepEqual(steps, [4]);
 });
 
-function deployConfirm(bounce) {
+function deployConfirm(bounce, state = {}, titles = []) {
     const confirms = [];
     const context = vm.createContext({
+        fetch: async (url, options) => {
+            assert.deepEqual([url, options.method, options.body], ['/edit-config?action=validate&state=only', 'POST', 'devices=leaf1%2Cleaf2']);
+            return {json: async () => state};
+        },
         appliedPlan: {id: 'plan-1', changes: {
             leaf1: {applied: [{section: 'interfaces', name: 'swp1'}, {section: 'interfaces', name: 'swp2'}, {section: 'bonds', name: 'bond1'}]},
             leaf2: {applied: [{section: 'interfaces', name: 'swp1'}]},
             leaf3: {applied: []}}},
         $: () => ({checked: bounce}), planDevices: () => ['leaf1', 'leaf2'],
-        confirmAsync: async message => { confirms.push(message); return false; },
+        confirmAsync: async (message, title) => { confirms.push(message); titles.push(title); return false; },
         clearTerm() {}, termAppend() {}, showLoading() {},
         ansibleApiCall: async () => { throw new Error('deploy must not start'); },
     });
-    vm.runInContext(fragment('    async function runDeploy()', '    // ---------- Step 5:'), context);
+    vm.runInContext(fragment('    // Deploy sends what Generate has written', '    // ---------- Step 5:'), context);
     return context.runDeploy().then(() => confirms);
 }
 const DEPLOY = 'Deploy to 2 device(s)?\n\nleaf1\nleaf2\n\nThis will apply the new access VLANs on live switches!';
 
 test('deploy confirmation without bounce is unchanged', async () => {
     assert.deepEqual(await deployConfirm(false), [DEPLOY]);
+});
+
+test('deploy confirmation names files that Generate has not written since the plan', async () => {
+    // A rollback was deployed without Generate: the old file went out, and the switches kept the plan.
+    for (const [state, names] of [[{generate_state: {stale_devices: ['leaf2'], missing_devices: ['leaf1']}}, '2 device(s) are older than the variables, or not there: leaf2, leaf1'],
+        [{success: false, needs_generate: true}, '2 device(s) are older than the variables, or not there: leaf1, leaf2']]) {
+        const titles = [];
+        assert.deepEqual(await deployConfirm(false, state, titles), [`The generated files of ${names}. This plan is not in them. Run Generate first.\n\n` + DEPLOY]);
+        assert.deepEqual(titles, ['Deploy Old Files?']);
+    }
 });
 
 test('deploy confirmation names the bounce and its port count', async () => {

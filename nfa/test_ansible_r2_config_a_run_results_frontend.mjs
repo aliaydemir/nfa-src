@@ -149,8 +149,48 @@ test('Diff: a compared device with changes shows them', async () => {
     const modal = await diff({ success: true, output: diffLog({ changes: 1 }) });
     assert.equal(modal.title, `Changes Detected - ${HOST}`);
     assert.equal(modal.type, 'warning');
-    assert.match(modal.text, /Pending Changes: 1/);
+    assert.match(modal.text, /Pending Changes: 3/);
     assert.match(modal.text, new RegExp(`${HOST}: 3 change\\(s\\) \\(\\+2 -1\\)`));
+    assert.doesNotMatch(modal.text, /CONFIG DIFF SUMMARY/);
+});
+
+test('Diff: the short form of the README shows the number of changes and the log with the changed lines', async () => {
+    const lines = `TASK [Show the difference]\n${HOST}\n-  description: old\n+  description: new <b>\n`;
+    const modal = await diff({ success: true, output: lines + diffLog({ changes: 1 }).replace(/: 3 changes .*\n.*\n.*\n/, ': 63 changes\n') });
+    assert.equal(modal.title, `Changes Detected - ${HOST}`);
+    assert.match(modal.text, /Pending Changes: 63/);
+    assert.match(modal.text, /\+  description: new <b>/);
+});
+
+// ---- A change that Generate has not seen -------------------------------------------
+
+const OLD = 'older than the variables it is made of: the latest changes are not in it. Run Generate first.';
+const valid = { valid: true, files: [], summary: { total_files: 1, valid_files: 1, invalid_files: 0, total_errors: 0, total_warnings: 0 } };
+const state = names => ({ success: true, valid: true, generate_state: { stale_devices: names, missing_devices: [], needs_generate: names.length > 0 }, result: valid });
+
+test('Validate and Diff of an old file do not say that all is well', async () => {
+    for (const [names, titles, type] of [[[HOST], ['Old File Validated', `Old File Compared - ${HOST}`], 'warning'], [['leaf-b2'], ['Validation Passed', `Synchronized - ${HOST}`], 'success']]) {
+        const p = loadPage(action => action === 'validate' ? state(names) : { success: true, output: diffLog({ noChanges: 1 }) });
+        for (const [i, run] of ['runValidate()', 'runDiff()'].entries()) {
+            await p.run(run);
+            assert.deepEqual([p.modal().title, p.modal().type, p.modal().text.includes(OLD)], [titles[i], type, type === 'warning']);
+        }
+    }
+});
+
+test('Deploy asks about an old file, and about one that is not there', async () => {
+    for (const [answer, title, note] of [
+        [state([HOST]), 'Deploy an Old File?', OLD],
+        [{ success: false, needs_generate: true, error: 'Generated config directory not found.' }, 'Deploy an Old File?', `${HOST} has no generated file yet. Run Generate first.`],
+        [state([]), 'Confirm Deploy', ''], [{ success: false, error: 'busy' }, 'Confirm Deploy', '']]) {
+        const p = loadPage(() => answer);
+        await p.run('runDeploy()');
+        const question = p.run("document.getElementById('confirm-modal-message').innerHTML").replace(/<[^>]+>/g, '');
+        assert.equal(p.run("document.getElementById('confirm-modal-title').textContent"), title);
+        assert.ok(question.includes(note) && question.includes('Are you sure you want to deploy'), question);
+        assert.equal(question.startsWith('Are you sure'), !note);
+        assert.deepEqual(p.calls, [['validate', 'GET']], 'nothing is deployed before the answer');
+    }
 });
 
 test('Diff: a failed run is Diff Failed with its output', async () => {

@@ -201,27 +201,31 @@ def gen_path(dev):
     return None
 
 
-def src_mtime(dev):
+def newest(paths):
     mt = 0.0
-    for ext in ('.yaml', '.yml'):
-        p = os.path.join(hostvars_dir, dev + ext)
-        if os.path.isfile(p):
-            try:
-                mt = max(mt, os.path.getmtime(p))
-            except OSError:
-                pass
+    for p in paths:
+        try:
+            mt = max(mt, os.path.getmtime(p))
+        except OSError:
+            pass
     return mt
 
 
-global_mt = 0.0
-if groupvars_dir and os.path.isdir(groupvars_dir):
-    for root, _dirs, files in os.walk(groupvars_dir):
+def var_files(folder):
+    # Ansible reads .yaml, .yml and .json, and a file without an extension
+    for root, _dirs, files in os.walk(folder):
         for fn in files:
-            if fn.endswith(('.yaml', '.yml')):
-                try:
-                    global_mt = max(global_mt, os.path.getmtime(os.path.join(root, fn)))
-                except OSError:
-                    pass
+            if fn.endswith(('.yaml', '.yml', '.json')) or '.' not in fn:
+                yield os.path.join(root, fn)
+
+
+def src_mtime(dev):
+    # The variables of a device are a file or a folder
+    p = os.path.join(hostvars_dir, dev)
+    return newest([p + ext for ext in ('.yaml', '.yml', '.json')] + list(var_files(p)))
+
+
+global_mt = newest(var_files(groupvars_dir)) if groupvars_dir else 0.0
 
 if req:
     devices = [d.strip() for d in req.split(',') if d.strip()]

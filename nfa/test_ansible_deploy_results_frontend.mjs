@@ -341,6 +341,29 @@ test('a fully checked diff keeps its wording and modal', async () => {
     assert.ok(failed.output().includes('[error] Diff failed!'));
 });
 
+test('Diff and Validate name the files that are older than the variables', async () => {
+    // Both read what Generate has written: a change that is not in it was "All Devices Synchronized".
+    const hosts = Array.from({ length: 12 }, (_, n) => 'leaf' + (n + 1));
+    const state = { needs_generate: true, stale_devices: hosts.slice(0, 11), missing_devices: ['<b>leaf12'] };
+    const summary = { total_files: 1, valid_files: 1, invalid_files: 0, total_errors: 0, total_warnings: 0 };
+    for (const [answer, titles] of [[state, ['Diff Results - Old Files', 'Old Files Validated']], [{ needs_generate: false, stale_devices: [], missing_devices: [] }, ['Diff Results - Synchronized', 'Validation Passed']]]) {
+        const page = loadPage();
+        page.context.setDevices(hosts);
+        Object.assign(page.context, { getSelectedDevices: () => hosts, runAnsibleJob: async () => jobResult(true, diffLog({ inSync: 12 })),
+            fetch: async () => ({ json: async () => ({ success: true, generate_state: answer, result: { valid: true, summary, files: [] } }) }) });
+        for (const [run, title] of [['runDiff', titles[0]], ['runValidate', titles[1]]]) {
+            await page.context[run]();
+            assert.equal(page.elements['validate-modal-title'].textContent, title);
+            const old = answer === state;
+            assert.equal(page.elements['validate-modal-header'].className, 'validate-modal-header ' + (old ? 'warning' : 'success'));
+            assert.equal(/11 generated file\(s\) are older than the variables they are made of.*: leaf1, leaf2, .*leaf10 and 1 more/.test(page.bodyText()), old, page.bodyText());
+            assert.equal(page.elements['validate-modal-body'].innerHTML.includes('1 device(s) have no generated file yet: &lt;b&gt;leaf12'), old);
+            assert.equal(page.bodyText().includes('Synchronized'), !old && run === 'runDiff');
+        }
+        assert.equal(page.output().some(line => line.includes('All devices are synchronized!')), answer !== state);
+    }
+});
+
 test('a diff without a summary says so and opens no result modal', async () => {
     const page = await runDiff(diffLog({ summary: false }), ['leaf1', 'leaf2']);
     assert.ok(page.output().includes('[warning] The diff finished but printed no summary, so nothing can be said about these devices.'));

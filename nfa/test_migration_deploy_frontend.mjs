@@ -13,6 +13,7 @@ test('bounce and selected plan are submitted once and stay fixed through confirm
         appliedPlan: {id: 'plan-1', changes: {leaf1: {applied: [{name: 'swp1'}]}}},
         $: () => checkbox, planDevices: () => ['leaf1'],
         confirmAsync: () => new Promise(resolve => {confirm = resolve;}),
+        devicesWithOldFiles: async () => [],
         clearTerm() {}, termAppend() {}, showLoading() {},
         ansibleApiCall: async (...args) => { submissions.push(args); return {started: true, job_id: 'job-1'}; },
         localStorage: {setItem: (...args) => saved.push(args)}, DEPLOY_JOB_KEY: 'job',
@@ -22,6 +23,7 @@ test('bounce and selected plan are submitted once and stay fixed through confirm
     const deploying = context.runDeploy();
     context.appliedPlan = {id: 'plan-2', changes: {leaf2: {applied: [{name: 'swp2'}]}}};
     checkbox.checked = false;
+    await new Promise(resolve => setImmediate(resolve));
     confirm(true);
     await deploying;
     assert.equal(submissions.length, 1);

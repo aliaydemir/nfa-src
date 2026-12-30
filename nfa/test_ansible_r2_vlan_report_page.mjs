@@ -222,7 +222,7 @@ test('edit: a rename-only save shows the backend note', async () => {
     assert.deepEqual(p.posts('update-vlan'), [{ original_name: 'TRANSIT', profile_name: 'RENAMED', vlan_id: null,
         description: '', l2vni: null, svi_enabled: false, vrr_enabled: false }]);
     assert.deepEqual(p.posts('add-subnet-leak'), []);
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Deploy to apply changes.\nNote: ' + RENAME_ONLY_NOTE);
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.\nNote: ' + RENAME_ONLY_NOTE);
 });
 
 test('edit: the name-only lock is gone when a single-VLAN profile is opened next', async () => {
@@ -551,7 +551,7 @@ const DELETE_NOTE_UNASSIGNED = 'Subnet 198.51.100.0/24 of this VLAN profile is l
     'Deleting the profile does not remove a leak. To remove it first, cancel, assign the profile to a device and untick ' +
     '"Add Subnet to Leaking" for this VLAN in Fabric Config; otherwise remove the entry from the device policies ' +
     'by hand after the delete.';
-const DELETED = 'VLAN deleted successfully! Run Deploy to apply changes.';
+const DELETED = 'VLAN deleted successfully! Run Generate, then Deploy, to apply changes.';
 
 function deleteDialog(leakedSubnets, vlanProfiles = PROFILES, vlanDeviceMap = { V4: ['tor1'] }) {
     const p = open({ 'delete-vlan': { success: true, port_profile: 'ACCESS_VLAN_610', port_profile_deleted: true },

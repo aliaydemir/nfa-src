@@ -45,6 +45,8 @@ if "private" in sys.argv[1]:
     os.chmod("files/generated_config_folder", 0o755)
     for name, mode in (("leaf1", 0o600), ("leaf2", 0o644)):
         os.close(os.open("files/generated_config_folder/%s.yaml" % name, os.O_CREAT | os.O_WRONLY, mode))
+if os.path.exists("recap"):
+    print(open("recap", encoding="utf-8").read())
 sys.exit(int(open("exit-code").read()) if os.path.exists("exit-code") else 0)
 """
 
@@ -101,6 +103,30 @@ class PlaybookAccountTests(unittest.TestCase):
             "HOME": str(self.home), "LC_ALL": "C.UTF-8", "ANSIBLE_FORCE_COLOR": "true", "OF_THE_WEB_SERVER": None,
             "ANSIBLE_COLLECTIONS_PATH":
                 "%s/collections:%s/.ansible/collections:/usr/share/ansible/collections" % (self.project, self.home)}}
+
+    def test_generate_confirms_a_file_that_stays_the_same(self):
+        """Ansible does not touch an equal file: "older than the variables, run Generate first", after every Generate."""
+        folder = self.project / "files/generated_config_folder"
+        folder.mkdir(parents=True)
+        names = ("leaf1.yaml", "Leaf.02.dc1.yml", "leaf3.yaml", "leaf4.yaml", "leaf5.yaml")
+        for name in names:
+            (folder / name).write_text("- set: {}\n")
+            os.utime(folder / name, (1_700_000_000, 1_700_000_000))
+        colour = "\x1b[0;32m%s\x1b[0m : \x1b[0;32mok=%s   \x1b[0m \x1b[0;33mchanged=0    \x1b[0m unreachable=%s    failed=%s    skipped=0    rescued=0    ignored=0   \n"
+        recap = [("leaf1", 3, 0, 0), ("Leaf.02.dc1", 2, 0, 0), ("leaf3", 1, 0, 1), ("leaf4", 0, 1, 0), ("localhost", 3, 0, 0), ("gone", 3, 0, 0)]
+        (self.project / "recap").write_text("ok: [leaf5] : ok=1 changed=0 unreachable=0 failed=0 skipped=0\nPLAY RECAP *****\n" + "".join(colour % row for row in recap))
+        started = time.time()
+        code, log = self.job("generate", "playbooks/generate_switch_nvue_yaml_configs.yaml", "''")
+        self.assertEqual(code, "0")
+        self.assertIn("PLAY RECAP", log)
+        self.assertEqual([name for name in names if (folder / name).stat().st_mtime >= started - 1], ["leaf1.yaml", "Leaf.02.dc1.yml"])
+        self.assertEqual(sorted(os.listdir(folder)), sorted(names))
+        # A diff confirms nothing, and the code of a Generate that failed stays its own
+        os.utime(folder / "leaf1.yaml", (1_700_000_000, 1_700_000_000))
+        self.job("diff", "playbooks/diff_switch_configs.yaml", "leaf1")
+        self.assertEqual((folder / "leaf1.yaml").stat().st_mtime, 1_700_000_000)
+        (self.project / "exit-code").write_text("2")
+        self.assertEqual(self.job("generate", "playbooks/generate_switch_nvue_yaml_configs.yaml", "leaf1")[0], "2")
 
     def test_a_job_runs_in_the_project_as_the_account_of_nfa(self):
         code, log = self.job("diff", "playbooks/x.yaml", "leaf1,localhost")

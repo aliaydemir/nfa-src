@@ -207,7 +207,7 @@ test('a choice is sent with its variant and the result says where the VRF came f
     assert.ok(shown.html.includes('>blue copied from leaf-1</div>'), shown.html);
     // red was copied without a question, so it is not reported
     assert.ok(!shown.html.includes('red copied from'), shown.html);
-    assert.ok(shown.html.includes('Run <strong>Deploy</strong> to apply changes.'), shown.html);
+    assert.ok(shown.html.includes('Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.'), shown.html);
     assert.equal(p.sources().innerHTML, '');
     assert.equal(p.button().textContent, 'Assign Selected');
 });

@@ -283,7 +283,7 @@ test('port profile table: the flags are shown as the role reads them', () => {
 // ---------------------------------------------------------------------------
 
 const VLANS = { V20: { vlans: { 20: { description: 'twenty', l2vni: 100020 } } } };
-const DELETED = 'VLAN deleted successfully! Run Deploy to apply changes.';
+const DELETED = 'VLAN deleted successfully! Run Generate, then Deploy, to apply changes.';
 
 async function deleteVlan(reply) {
     const p = open({ 'delete-vlan': reply,
@@ -393,7 +393,7 @@ test('edit VLAN: the note update-vlan returns about that ip is shown after the s
     const p = await editVlanDialog('STANDALONE', { success: true, warning });
     p.element('edit-vlan-vrr-vip').value = '192.0.2.253/24';
     await p.run('saveVlanEdit()');
-    assert.deepEqual(p.alerts, ['VLAN updated successfully! Run Deploy to apply changes.\nNote: ' + warning]);
+    assert.deepEqual(p.alerts, ['VLAN updated successfully! Run Generate, then Deploy, to apply changes.\nNote: ' + warning]);
 });
 
 test('edit VLAN: the description is shown as it is stored', async () => {

@@ -350,7 +350,7 @@ async function firstDialog(selected, validateAnswer) {
         console: { log() {}, warn() {}, error() {} }, encodeURIComponent,
         getSelectedDevices: () => selected, getHiddenSelectedDevices: () => [],
         document: { getElementById: () => ({ value: '' }) },
-        fetch: async url => { requests.push(url); return { json: async () => validateAnswer }; },
+        fetch: async (url, options) => { requests.push([url, options.method, options.body]); return { json: async () => validateAnswer }; },
         confirmAsync: async (message, title) => { dialogs.push({ title, message }); return false; },
         ansibleApiCall: async () => { throw new Error('nothing is deployed in this test'); },
         showAlert() {}, showLoading() {}, clearOutput() {}, appendOutput() {},
@@ -358,7 +358,8 @@ async function firstDialog(selected, validateAnswer) {
     vm.runInContext(fragment('        async function checkGenerateState(hosts)', '        // Parse the ansible PLAY RECAP') +
         fragment('        async function runDeploy()', '        // Custom Alert Modal'), context);
     await context.runDeploy();
-    assert.deepEqual(requests, [`/edit-config?action=validate&devices=${encodeURIComponent(selected.join(','))}`]);
+    // In the body: the names of 100 switches did not fit in the address, and nobody was asked
+    assert.deepEqual(requests, [['/edit-config?action=validate&state=only', 'POST', `devices=${encodeURIComponent(selected.join(','))}`]]);
     assert.equal(dialogs.length, 1);
     return dialogs[0];
 }

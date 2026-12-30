@@ -7,6 +7,7 @@ Recovery must run before reading inventory, never after building new payloads.
 import base64
 import collections
 import difflib
+import functools
 import io
 import json
 import os
@@ -522,6 +523,8 @@ def yaml11_guard(yaml):
             raise
         for warning in caught:
             _warn_again(warning, stream)
+        if document is None and isinstance(text, str):
+            document = _only_comments(yaml, text)
         places = {}
         own = directives()
         opened = _open_blocks(document)
@@ -533,7 +536,8 @@ def yaml11_guard(yaml):
         if isinstance(getattr(stream, "name", None), str):
             kept.append((_SOURCE_NAME, os.path.basename(stream.name)))
         if isinstance(text, str):
-            kept.append((_SOURCE_TEXT, text))
+            if not isinstance(document, _blank_map()):
+                kept.append((_SOURCE_TEXT, text))
             kept.append((_SOURCE_STYLE, _file_style(text)))
             # A text stream hands \r\n over as \n and tells which it read
             if getattr(stream, "newlines", None) == "\r\n":
@@ -638,6 +642,36 @@ def yaml11_guard(yaml):
     yaml.load, yaml.dump = guarded_load, guarded_dump
     yaml._nfa_yaml11_guarded = True
     return yaml
+
+
+@functools.lru_cache(maxsize=None)
+def _blank_map():
+    from ruamel.yaml.comments import CommentedMap
+
+    class BlankMap(CommentedMap):
+        """An empty document with comments. True, so that load(f) or {} keeps it."""
+
+        def __bool__(self):
+            return True
+
+    return BlankMap
+
+
+def _only_comments(yaml, text):
+    """The mapping to add to in a file that has only comments so far, None for any other empty document.
+
+    ruamel returns None for such a file. A writer begins with a mapping of its own then, and with
+    the first key all that the comments said was gone ("ask the NOC before you enter it").
+    """
+    lines = [line for line in text.splitlines() if line.strip() not in ("---", "...")]
+    if not any(line.strip() for line in lines) or any(line.strip() and not line.lstrip().startswith("#") for line in lines):
+        return None
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+    document = _blank_map()()
+    document.ca.comment = [None, [CommentToken("\n".join(lines).strip("\n") + "\n", CommentMark(0), None)]]
+    yaml.representer.add_representer(_blank_map(), type(yaml.representer).represent_dict)
+    return document
 
 
 def _file_style(text):

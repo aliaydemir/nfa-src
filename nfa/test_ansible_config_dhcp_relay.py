@@ -448,6 +448,14 @@ class SaveDhcpRelayTest(unittest.TestCase):
         self.assertEqual(again, {"success": False, "error":
                                  "A DHCP relay for VRF MGMT already exists on this device; edit that entry instead"})
 
+    def test_what_was_typed_twice_is_there_once(self):
+        """The role writes each server and interface as a key: a second one stopped Generate."""
+        self._write("h_name: tor-01\n")
+        self.assertTrue(self._save(servers=["198.51.100.10", "2001:db8::1", "198.51.100.11", "198.51.100.10", "2001:DB8:0::1"],
+                                   interfaces=["vlan103", "vlan104", "vlan103"], upstream=["swp51", "swp51"])["success"])
+        (relay,) = self._relays()
+        self.assertEqual((relay["interfaces"], relay["upstream"], relay["servers"]), (["vlan103", "vlan104"], ["swp51"], ["198.51.100.10", "2001:db8::1", "198.51.100.11"]))
+
     def test_stale_index_keeps_its_message(self):
         self._write(FLAT)
         for index in (7, True):

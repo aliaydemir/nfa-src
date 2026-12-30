@@ -1217,10 +1217,10 @@
                         `<option value="${escapeHtml(p.name)}" ${p.name === 'OVERLAY_LEAF' ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
                     ).join('');
                 } else {
-                    profileSelect.innerHTML = '<option value="OVERLAY_LEAF">OVERLAY_LEAF</option>';
+                    profileSelect.innerHTML = `<option value="">${data.success ? 'No BGP profile yet: create one under BGP Profiles' : 'BGP profiles could not be loaded'}</option>`;
                 }
             } catch (e) {
-                profileSelect.innerHTML = '<option value="OVERLAY_LEAF">OVERLAY_LEAF</option>';
+                profileSelect.innerHTML = '<option value="">BGP profiles could not be loaded</option>';
             }
             
             // Load devices

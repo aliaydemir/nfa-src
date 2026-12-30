@@ -4561,10 +4561,10 @@
                         `<option value="${escapeHtml(p.name)}" ${p.name === 'OVERLAY_LEAF' ? 'selected' : ''}>${escapeHtml(p.name)}</option>`
                     ).join('');
                 } else {
-                    select.innerHTML = '<option value="OVERLAY_LEAF">OVERLAY_LEAF</option>';
+                    select.innerHTML = `<option value="">${data.success ? 'No BGP profile yet: create one in VRF Report' : 'BGP profiles could not be loaded'}</option>`;
                 }
             } catch (e) {
-                select.innerHTML = '<option value="OVERLAY_LEAF">OVERLAY_LEAF</option>';
+                select.innerHTML = '<option value="">BGP profiles could not be loaded</option>';
             }
             
             document.getElementById('vrf-modal').classList.add('visible');

@@ -1814,6 +1814,25 @@ def _load_group_all(_inventory_base, _yaml, _fname, _key):
     _val = _data.get(_key) if hasattr(_data, "get") else None
     return _val if hasattr(_val, "get") else {}
 
+def _profile_missing(_bgp_file, _yaml, _name):
+    # Why a VRF cannot have the BGP profile _name, None when it can. Without the
+    # file the profiles can stand in another group_vars file, or nowhere yet.
+    import os as _ros
+    if _ros.path.exists(_bgp_file):
+        with open(_bgp_file, "r") as _rf:
+            _cfg = _yaml.load(_rf) or {}
+        _known = _cfg.get("bgp_profiles") if hasattr(_cfg, "get") else None
+        if isinstance(_name, str) and hasattr(_known, "get") and _name in _known:
+            return None
+        return "BGP profile \"{}\" is not defined in bgp_profiles.yaml".format(_name)
+    for _p in _ansible_var_files(_ros.path.dirname(_ros.path.dirname(_bgp_file)), True):
+        try:
+            if "bgp_profiles" in _load_inventory_yaml(_p):
+                return None
+        except Exception:
+            return None
+    return "BGP profile \"{}\" is not defined: this project has no BGP profiles yet. Create one in VRF Report, under BGP Profiles, first".format(_name)
+
 def _ref_summary(_items, _limit=8, _sep="; "):
     # Join labels for one error line; a long list ends in "and N more"
     _items = [str(_i) for _i in _items]
@@ -3548,12 +3567,10 @@ if leaking_enabled and leak_from_vrf:
         sys.exit(0)
 
 # A profile name that is not defined only fails later, in the role preflight
-if bgp_profile and os.path.exists(bgp_profiles_file):
-    with open(bgp_profiles_file, 'r') as f:
-        _bgp_cfg = yaml.load(f) or {}
-    _known_profiles = _bgp_cfg.get('bgp_profiles') if hasattr(_bgp_cfg, 'get') else None
-    if not isinstance(bgp_profile, str) or not hasattr(_known_profiles, 'get') or bgp_profile not in _known_profiles:
-        print(json.dumps({'success': False, 'error': f"BGP profile '{bgp_profile}' is not defined in bgp_profiles.yaml"}))
+if bgp_profile:
+    _no_profile = _profile_missing(bgp_profiles_file, yaml, bgp_profile)
+    if _no_profile:
+        print(json.dumps({'success': False, 'error': _no_profile}))
         sys.exit(0)
 
 # Create VRF entry
@@ -3742,12 +3759,10 @@ if leaking_enabled and leak_from_vrf:
         leaking_error = str(e)
 
 # A profile name that is not defined only fails later, in the role preflight
-if bgp_profile and os.path.exists(bgp_profiles_file):
-    with open(bgp_profiles_file, 'r') as f:
-        _bgp_cfg = yaml.load(f) or {}
-    _known_profiles = _bgp_cfg.get('bgp_profiles') if hasattr(_bgp_cfg, 'get') else None
-    if not isinstance(bgp_profile, str) or not hasattr(_known_profiles, 'get') or bgp_profile not in _known_profiles:
-        print(json.dumps({'success': False, 'error': f"BGP profile '{bgp_profile}' is not defined in bgp_profiles.yaml"}))
+if bgp_profile:
+    _no_profile = _profile_missing(bgp_profiles_file, yaml, bgp_profile)
+    if _no_profile:
+        print(json.dumps({'success': False, 'error': _no_profile}))
         sys.exit(0)
 
 # Create VRF entry
@@ -5233,8 +5248,9 @@ PYTHON
 get_bgp_profiles() {
     local bgp_file="$ANSIBLE_DIR/inventory/group_vars/all/bgp_profiles.yaml"
     
-    if [[ ! -f "$bgp_file" ]]; then
-        echo '{"success": false, "error": "BGP profiles file not found"}'
+    # A project that has only just begun: the first profile writes the file
+    if [[ ! -e "$bgp_file" ]]; then
+        echo '{"success": true, "profiles": [], "bgp_profiles": {}, "bgp_profiles_revision": "", "infra_vrfs": ["default"]}'
         return
     fi
     
@@ -5299,6 +5315,7 @@ create_bgp_profile() {
     export POST_DATA
     python3 << PYTHON
 $NFA_MODE_FLOOR_DEF
+$NFA_VALIDATORS_DEF
 import json
 import os
 import re
@@ -5348,10 +5365,13 @@ ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 
 try:
-    with open(bgp_file, 'r') as f:
-        config = yaml.load(f) or {}
+    config = {}
+    if os.path.exists(bgp_file):
+        with open(bgp_file, 'r') as f:
+            config = yaml.load(f) or {}
+    os.makedirs(os.path.dirname(bgp_file), exist_ok=True)
     
-    if 'bgp_profiles' not in config:
+    if not hasattr(config.get('bgp_profiles'), 'items'):
         config['bgp_profiles'] = {}
     
     if profile_name in config['bgp_profiles']:
@@ -5379,7 +5399,8 @@ try:
                 pg_val.pop('enable_evpn', None)
         profile_entry['peer_groups'] = peer_groups
 
-    config['bgp_profiles'][profile_name] = profile_entry
+    # In front of the comment lines that introduce what follows the profiles
+    _yaml_set(config['bgp_profiles'], profile_name, profile_entry)
     
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(bgp_file), suffix='.tmp')
     _nfa_mode_floor(_tmp_fd, bgp_file)
@@ -9339,6 +9360,11 @@ for _u in upstream:
     if not re.match(r'^[A-Za-z0-9_./-]+$', _u):
         print(json.dumps({'success': False, 'error': f'Invalid upstream interface: {_u}'}))
         sys.exit(0)
+# The role renders each of them as a key: one that is there twice stops Generate
+interfaces, upstream = list(dict.fromkeys(interfaces)), list(dict.fromkeys(upstream))
+import ipaddress
+_addresses = [ipaddress.ip_address(_s) for _s in servers]
+servers = [_s for _i, _s in enumerate(servers) if _addresses[_i] not in _addresses[:_i]]
 # The names are rendered unquoted as well: true, on or 123 would be quoted
 # here and still reach the device config as a boolean or a number
 for _n in [vrf, giaddr] + interfaces + upstream:

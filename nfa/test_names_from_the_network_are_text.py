@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Names that others choose stay text, whatever is in them.
 
-A BGP neighbor sends its own host name. On the page of a switch it was written
-into the HTML as it came: a neighbor could run a script in the browser of an
-administrator.
+A BGP neighbor sends its own host name, a server its LLDP name. On the page of
+a switch the first one was written into the HTML as it came: a neighbor could
+run a script in the browser of an administrator. A digit like the two in "m²"
+in the second one stopped the map and the cable check of the whole fabric.
 """
 
 import re
@@ -71,6 +72,16 @@ class PageOfASwitchTests(unittest.TestCase):
     def test_the_page_is_made_with_it(self):
         self.assertIn('! keep_own_tags "$bundle_stage/html.body" >> "$html_temp"', MONITOR)
         self.assertNotRegex(MONITOR, r'cat "\$bundle_stage/html\.body"')
+
+
+class MapTests(unittest.TestCase):
+    def test_a_name_with_a_digit_that_is_no_number(self):
+        for module in ("generate_topology", "generate_topology_full"):
+            source = (ROOT / f"{module}.py").read_text(encoding="utf-8")
+            rule = re.search(r'topology_data\["nodes"\]\.sort\(key=(lambda .*)\)\n', source)[1]
+            names = [{"name": name} for name in ("srv-10", "leaf-1²", "srv-9", "①", "srv-٣", "Leaf-2", "leaf-1", "x²y3")]
+            self.assertEqual([row["name"] for row in sorted(names, key=eval(rule, {"re": re}))][:3],
+                             ["leaf-1", "leaf-1²", "Leaf-2"])
 
 
 if __name__ == "__main__":

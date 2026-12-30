@@ -9,6 +9,7 @@ peerlink bond.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -769,6 +770,33 @@ class TracepathResolutionTests(unittest.TestCase):
             border["routes"]["red"][0] = dict(ecmp("10.0.0.32"), prefix="0.0.0.0/0")
             f.write("border-01", border)
             self.assertEqual(hop_devices(f.trace("10.1.1.10", "8.8.8.8", "red"))[-3], "border-02")
+
+    def test_a_port_that_nobody_answers_on_is_no_gap_in_the_data(self):
+        """One server that was off somewhere made every path of the fabric "Partial"."""
+        with Fabric() as f:
+            lldp = Path(f.env["WEB_ROOT"]) / "lldp_results.ini"
+            whole = lldp.read_text()
+            row = "swp40 No-Info server-09 eth0 None None UP\nswp41 Fail server-10 eth0 None None DOWN\n"
+            sections = re.split(r"(?m)^(?==+ )", whole)
+            lldp.write_text("".join(section.rstrip("\n") + "\n" + row + "\n" if section.startswith("=") else section
+                                    for section in sections))
+            self.assertNotEqual(lldp.read_text(), whole)
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), [])
+            # A switch that heard nobody: its LLDP was not read
+            silent = {name: "".join(re.sub(r"(?m)^(swp\S+ Pass \S+ \S+) \S+ \S+", r"\1 None None", section)
+                                    if f" {name} " in section[:40] else section for section in sections)
+                      for name in ("leaf-01", "leaf-03")}
+            for name, expected in (("leaf-01", ["partial_lldp_snapshot"]), ("leaf-03", [])):
+                with self.subTest(silent=name):
+                    lldp.write_text(silent[name])
+                    result = f.trace("10.1.1.10", "10.1.2.10", "red")
+                    self.assertEqual(warning_codes(result), expected)
+                    self.assertEqual([warning.get("devices") for warning in result["warnings"]], [[name]] if expected else [])
+            lldp.write_text(whole + "swp1 cut off\n")
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), ["partial_lldp_snapshot"])
+            # Without a topology file a switch that was not read has its name in the report and no line
+            lldp.write_text("".join(section.split("\n", 1)[0] + "\n\n" if " leaf-01 " in section[:40] else section for section in sections))
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), ["partial_lldp_snapshot"])
 
     def test_data_of_the_last_scan_is_not_called_old(self):
         def age(f, minutes):

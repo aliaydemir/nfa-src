@@ -2032,12 +2032,15 @@ def load_lldp_data(all_data):
         reported = {}
         ambiguous = set()
         down_ports = set()
+        heard = {}
 
         state_rank = {'up': 0, 'fail': 1, 'down': 2}
         for line in content.split('\n'):
             m = re.match(r'^=+\s+(\S+)\s+=+$', line)
             if m:
                 current_device = scan_name(m.group(1))
+                # Without a topology file a switch that was not read has no row
+                heard.setdefault(current_device, 0)
                 neighbors.setdefault(current_device, set())
                 port_neighbors.setdefault(current_device, {})
                 continue
@@ -2064,8 +2067,11 @@ def load_lldp_data(all_data):
                     ambiguous.add(local)
                     continue
                 if act_nbr_raw.lower() in invalid_neighbor_values:
-                    quality['invalid_rows'] += 1
+                    # What the row says, not a gap in it: nearly every fabric
+                    # has a port that nobody answers on
+                    heard.setdefault(current_device, 0)
                     continue
+                heard[current_device] = heard.get(current_device, 0) + 1
 
                 act_nbr = scan_name(act_nbr_raw)
                 quality['rows'] += 1
@@ -2096,6 +2102,7 @@ def load_lldp_data(all_data):
             elif parts and not stripped.startswith('='):
                 quality['invalid_rows'] += 1
 
+        quality['silent_devices'] = sorted(device for device, count in heard.items() if not count)
         disputed = ambiguous | {port for port, peers in partners.items() if len(peers) > 1}
         if disputed:
             quality['conflicting_ports'] = len(disputed)
@@ -2448,7 +2455,7 @@ try:
     if lldp_quality.get('invalid_rows', 0):
         add_warning(
             'partial_lldp_snapshot',
-            'Some LLDP rows were incomplete or had no usable actual neighbor.',
+            'Some LLDP rows were incomplete.',
             invalid_rows=lldp_quality['invalid_rows'],
         )
 
@@ -3803,6 +3810,17 @@ try:
 
     def devices_of(hop):
         return ', '.join(hop.get('devices') or [hop['device']])
+
+    # LLDP of a switch on this path that heard nobody was not read, or does not run
+    silent = sorted({base(name) for hop in path for name in (hop.get('devices') or [hop.get('device') or ''])}
+                    & set(lldp_quality.get('silent_devices') or ()))
+    if silent:
+        add_warning(
+            'partial_lldp_snapshot',
+            'No LLDP neighbor is known of ' + ', '.join(silent[:5]) + (', ...' if len(silent) > 5 else '') +
+            '; transit-hop coverage may be incomplete.',
+            devices=silent,
+        )
 
     result = {
         "path": path,

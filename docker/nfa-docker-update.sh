@@ -373,11 +373,20 @@ for marker in Path('/home/nfa/.nfa-state').glob('*.active'):
           'Check ' + marker.name + ' in Setup. Wait for the job to finish or reopen its log '
           'after two minutes to clear an interrupted launch, then retry.')
     print('Expired reservation ' + marker.name + '. Reopen its log in Setup to clear it.', file=sys.stderr)
-for line in subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True).splitlines():
-    pid, _, cmd = line.strip().partition(' ')
-    if pid != str(os.getpid()) and not re.search(r'sh -c .*sleep 30 .*fabric-scan', cmd):
-        check(not re.search(r'(?:^|[ /])(?:monitor\.sh|check_alerts\.py|/usr/local/bin/nfa|check-lldp\.sh|get-configs\.sh|get-conf|ansible-playbook|collect-transceiver-fw\.sh|nfa-provision-runner|provision-worker|upgrade-worker|--(?:upgrade|discovery|deploy)-worker|assets\.sh|fabric-scan\.sh|inventory-api\.sh|setup-api\.sh|nfa-provision-scheduler)(?: |$)', cmd),
-              'NFA work is active. Wait for jobs to finish and retry')
+def work():
+    for line in subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True).splitlines():
+        pid, _, cmd = line.strip().partition(' ')
+        if (pid != str(os.getpid()) and not re.search(r'sh -c .*sleep 30 .*fabric-scan', cmd)
+                and re.search(r'(?:^|[ /])(?:monitor\.sh|check_alerts\.py|/usr/local/bin/nfa|check-lldp\.sh|get-configs\.sh|get-conf|ansible-playbook|collect-transceiver-fw\.sh|nfa-provision-runner|provision-worker|upgrade-worker|--(?:upgrade|discovery|deploy)-worker|assets\.sh|fabric-scan\.sh|inventory-api\.sh|setup-api\.sh|nfa-provision-scheduler)(?: |$)', cmd)):
+            return True
+    return False
+# Cron's scheduler is there for a second of every minute, and an update that looked just then was refused
+for _look in range(6):
+    if not work():
+        break
+    time.sleep(2)
+else:
+    check(False, 'NFA work is active. Wait for jobs to finish and retry')
 for ext in ('bin', 'img', 'iso'):
     for path in glob.glob('/var/www/html/*.' + ext):
         check(os.path.islink(path), 'Move legacy provisioning images into provision-uploads first')

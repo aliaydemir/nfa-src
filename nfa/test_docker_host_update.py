@@ -342,7 +342,9 @@ def source_probe(updater, tmp_path, monkeypatch, capsys):
             code = code.replace("'" + prefix, "'" + str(tmp_path) + prefix)
         with monkeypatch.context() as patch:
             patch.setattr('sys.argv', ['-c', '[[],[]]'])
-            patch.setattr('subprocess.check_output', Mock(return_value=getattr(probe, 'ps', '')))
+            seen = getattr(probe, 'ps', '')
+            patch.setattr('subprocess.check_output', Mock(side_effect=seen) if isinstance(seen, list) else Mock(return_value=seen))
+            patch.setattr('time.sleep', lambda _seconds: None)
             exec(code, {})
         return capsys.readouterr().out
 
@@ -568,6 +570,16 @@ def test_retry_reconciles_only_tags_in_the_verified_archive(updater, tmp_path, h
 ])
 def test_update_refuses_scheduled_alert_stage(updater, source_probe, command):
     updater['docker'].ps = '99 ' + command
+    with pytest.raises(SystemExit, match='NFA work is active'):
+        source_probe()
+
+
+def test_the_scheduler_of_every_minute_is_waited_for(updater, source_probe):
+    """One update in fifty began in its second, and ended with "NFA work is active"."""
+    scheduler = '99 /bin/bash /usr/local/bin/nfa-provision-scheduler'
+    updater['docker'].ps = [scheduler, scheduler, '100 cron -f']
+    source_probe()
+    updater['docker'].ps = [scheduler] * 6
     with pytest.raises(SystemExit, match='NFA work is active'):
         source_probe()
 

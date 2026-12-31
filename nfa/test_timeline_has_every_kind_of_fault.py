@@ -126,6 +126,9 @@ class TimelineTests(unittest.TestCase):
                 self.assertEqual([self.scan(**first), self.scan(**then), self.scan(**then)], [[]] * 3)
                 self.assertEqual({(event[2], event[4]) for event in self.scan()}, {(leaf, ended) for leaf in ("leaf-02", *("leaf-01",)[:ended == "link-matches"])})
                 self.assertEqual({event[4] for _scan in range(2) for event in self.scan(**then)}, {began})
+        # What was missing in the first scan alone is on no page: it has no end either
+        self.setUp()
+        self.assertEqual([self.scan(once=[VLAN]), self.scan(), self.scan()], [[]] * 3)
 
     def test_a_switch_or_a_port_without_a_reading_ends_nothing(self):
         self.scan()

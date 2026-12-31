@@ -136,7 +136,8 @@ def _fabric_check(checks, state, tell):
     def read(results, lldp):
         summary = _load(results / "summary/fabric-check-summary.json")
         waits = {(kind, *end) for kind, ends in summary.get("open_checks") or () for end in ends}
-        waits |= {("vlan-missing", host, port) for host, port, _since in summary.get("vlans_seen") or ()}      # seen once: the next scan says it
+        once = {("vlan-missing", host, port) for host, port, _since in summary.get("vlans_seen") or ()}      # the next scan says it
+        waits |= once
         wiring = _load(lldp / "lldp_neighbors.json"); ports, neighbors = wiring.get("ports") or {}, wiring.get("neighbors") or {}
         samples = {device: ({}, set(), set(checks), set()) for device in ports}
         def compared(kind, device, port):
@@ -154,7 +155,10 @@ def _fabric_check(checks, state, tell):
         for kind, host, port in waits:
             # The first look at a switch: a VLAN counts at the second one, and of a link one end was not read. Both can be weeks old
             if kind in checks and host in names and names[host] not in known:
-                samples[names[host]][0].setdefault(f"{kind} {port}", ("critical", f"{port}: from before the first look"))
+                if (kind, host, port) in once:      # it is on no page yet, and may be there again: the next scan is the first look
+                    samples.pop(names[host], None)
+                elif names[host] in samples:
+                    samples[names[host]][0].setdefault(f"{kind} {port}", ("critical", f"{port}: from before the first look"))
         for device, open_parts in known.items():
             for part in open_parts if device in samples else ():
                 found, good, _complete, unread = samples[device]

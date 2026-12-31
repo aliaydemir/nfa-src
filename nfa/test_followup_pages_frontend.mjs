@@ -341,6 +341,9 @@ test('Delete All PCAP leaves the file of a capture that is running', async () =>
     const busy = `812 sudo timeout 30 tcpdump -U -i eth0 -nnnn -w ${THEIRS} port 22\n814 tcpdump -U -i eth0 -nnnn -w ${THEIRS} port 22\n`;
     assert.deepEqual(await remove({ success: true, output: busy }), ['All PCAP files deleted but 1: a capture is running on this switch',
         ['find /tmp -name "capture_*.pcap"', `sudo rm -f "${MINE}"`]]);
+    // One made by hand: the server refuses to delete it by its name, and those behind it stayed too
+    assert.deepEqual(await remove({ success: true, output: busy }, { success: true, output: `/tmp/capture_by-hand.pcap\r\n${MINE}\r\n${THEIRS}\r\n` }),
+        ['All PCAP files deleted but 1: a capture is running on this switch. 1 with another name can go when it is over', ['find /tmp -name "capture_*.pcap"', `sudo rm -f "${MINE}"`]]);
     assert.deepEqual(await remove({ success: false, error: 'ssh: no route to host', exit_code: 255 }), ['Error: ssh: no route to host', []]);
     // "All PCAP files deleted but 1", and all of them were still there: the switch had been busy when it was asked for the list
     assert.deepEqual(await remove({ success: true, output: busy }, { success: false, error_code: 'device_busy', error: 'busy' }), ['Error: busy', ['find /tmp -name "capture_*.pcap"']]);

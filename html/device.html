@@ -3931,14 +3931,17 @@
                 const running = await runOnDevice(requestContext.device, 'pgrep -af tcpdump');
                 if (!running.success && running.exit_code !== 1) throw new Error(running.error || 'Unknown error');
                 const inUse = new Set(files(running.output));
-                let data = { success: true };
+                let data = { success: true }, others = 0;
                 if (!inUse.size) {
                     data = await runOnDevice(requestContext.device, 'sudo rm -f /tmp/capture_*.pcap');
                 } else {
                     const listed = await runOnDevice(requestContext.device, 'find /tmp -name "capture_*.pcap"');
                     if (listed.error_code || listed.exit_code === 255) throw new Error(listed.error);
+                    // One by one the server deletes only those that NFA named for this switch
+                    const own = `/tmp/capture_${requestContext.device.replace(/[^A-Za-z0-9-]/g, '_')}_`;
                     for (const file of new Set(files(listed.output))) {
-                        if (data.success && !inUse.has(file)) data = await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
+                        if (!inUse.has(file) && !file.startsWith(own)) others += 1;
+                        else if (data.success && !inUse.has(file)) data = await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
                     }
                 }
                 if (!isCurrentOperation()) return false;
@@ -3948,7 +3951,7 @@
                     document.getElementById('captureOutput').style.display = 'none';
                     capturePcapPath = null;
                     capturePcapSourceDevice = null;
-                    const kept = inUse.size ? ` but ${inUse.size}: a capture is running on this switch` : '';
+                    const kept = (inUse.size ? ` but ${inUse.size}: a capture is running on this switch` : '') + (others ? `. ${others} with another name can go when it is over` : '');
                     statusEl.textContent = `All PCAP files deleted${kept}`;
                     statusEl.style.color = '#76b900';
                     showNotification(`All PCAP files deleted from device${kept}`, 'info');

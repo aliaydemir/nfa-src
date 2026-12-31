@@ -272,6 +272,13 @@ class MessageTests(faults.Site):
                 (two, "VLAN Missing on a Port", r"^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102: configured, and not on the ports\. The hosts behind them do not reach those VLANs\. See"),
                 ({**two, "open_checks": [*two["open_checks"], link], "mtu_mismatches": 1}, "Fabric Link Mismatches",
                  r"^MTU mismatches: 1; .*; ports without a VLAN of their configuration: 2\. .*Open checks: mtu-mismatch leaf-01/swp1 ↔ spine-01/swp3; vlan-missing leaf-02/bond7;"),
+                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0; ports without a VLAN of their configuration: 0\. "),
+                (one, "VLAN Missing on a Port", "^leaf-02/swp21 VLAN 102"),
+                ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again\. See the Fabric-Check analysis page\.$"),
+                (two, "VLAN Missing on a Port", "^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102"),
+                ({"open_checks": [], "vlans_missing": 0, "devices_covered": 1}, "VLAN Back on the Port",
+                 r"^leaf-02/bond7, leaf-02/swp21 have the VLANs of their configuration again\. .* Only 1 of 2 devices were collected"),
+                ({"open_checks": [link], "mtu_mismatches": 1}, "Fabric Link Mismatches", "^MTU mismatches: 1; "),
                 ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0\. ")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
             now = time.time()
@@ -283,7 +290,7 @@ class MessageTests(faults.Site):
                 self.assertTrue(checker.check_fabric_check_alerts())
             self.assertEqual(sent[-1][0], title)
             self.assertRegex(sent[-1][1], text)
-        self.assertEqual(len(sent), 4)
+        self.assertEqual(len(sent), 10)
 
     def test_of_four_ports_that_are_repaired_one_by_one_the_last_one_is_told(self):
         """Each repair was one more critical message."""

@@ -4482,9 +4482,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         previous_state = self.get_alert_state("_fabric", "fabric_check")
         graded = lambda found: {json.dumps(check): grade for check, grade in self._graded_links(stats, found)}
         try:
-            before = graded(json.loads(previous_state.split(":", 6)[6]))
+            told_checks = json.loads(previous_state.split(":", 6)[6])
+            before = graded(told_checks)
         except (IndexError, ValueError):
-            before = {}
+            told_checks, before = [], {}
         news, told_now = self._news("_fabric", "fabric_check", graded(checks), before)
         if severity == "OK" and (previous_state == "UNKNOWN" or stats.get("checks_retired")):
             # A device or configured MTU rule left scope. No measurement
@@ -4500,7 +4501,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             f"MTU mismatches: {mtu}; speed mismatches: {speed}; FEC "
             f"mismatches: {fec}; autoneg mismatches: {autoneg}; configured "
             f"vs running MTU: {config}"
-            + (f"; ports without a VLAN of their configuration: {len(vlans)}" if vlans else "")
+            + (f"; ports without a VLAN of their configuration: {len(vlans)}"
+               if vlans or any(kind == "vlan-missing" for kind, _ends in told_checks) else "")
             + ". See the Fabric-Check analysis page."
         )
         if vlans and len(vlans) == len(checks):
@@ -4515,6 +4517,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 kind + " " + self._link_text(ends) for kind, ends in self._open_links(stats)[:3])
             if len(checks) > 3:
                 message += f" (+{len(checks) - 3} more)"
+        elif {kind for kind, _ends in told_checks} == {"vlan-missing"}:
+            ports = [self._link_text(ends) for _kind, ends in told_checks]
+            title = "VLAN Back on the Port"
+            message = (f"{self._names_text(ports)} {'have the VLANs of their' if len(ports) > 1 else 'has the VLANs of its'} "
+                       "configuration again. See the Fabric-Check analysis page.")
         if coverage != "current":
             message += self._partial_coverage_note(stats, "devices_covered")
         if severity == "OK":

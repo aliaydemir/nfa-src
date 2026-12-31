@@ -259,7 +259,9 @@ class EventIdentityTests(AlertSiteTestCase):
 
         one = ("8001", "10.0.20.5")
         two = ("8001", "10.0.20.6")
-        self.assertEqual(poll([one, two])[0][0], "CRITICAL")
+        (told,) = poll([one, two])
+        self.assertEqual(told[0], "CRITICAL")
+        self.assertIn("conflicts: 2 (10.0.20.5 in VNI 8001, 10.0.20.6 in VNI 8001);", str(told))
         self.assertEqual(poll([two, one]), [])
         self.assertEqual(poll([two, ("8001", "10.0.20.7")])[0][0], "CRITICAL")
         self.assertEqual(poll([two, ("8002", "10.0.20.7")])[0][0], "CRITICAL")

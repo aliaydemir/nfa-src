@@ -2218,8 +2218,9 @@ class DuplicateAnalyzer:
         confirmed_ips = [r for r in self.ip_dups.values() if self._is_confirmed_ip(r)]
         # Sequence deltas and row order change between polls. The incident
         # identity is the set of active authoritative VNI/address pairs.
-        active_keys = sorted((str(r["vni"]), r["ip"]) for r in confirmed_ips
-                             if r.get("severity") == "CRITICAL")
+        active_ips = {(str(r["vni"]), r["ip"]): f"{r['ip']} in " + (f"VLAN {r['vlan']}" if r["vni"] in self.vni_to_vlan else f"VNI {r['vni']}")
+                      for r in confirmed_ips if r.get("severity") == "CRITICAL"}
+        active_keys = sorted(active_ips)
         ip_active = len(active_keys)
         ip_quiesced = sum(1 for r in confirmed_ips if r.get("severity") == "WARNING")
         # An anycast/VRR gateway address answered by several switch interfaces is
@@ -2266,6 +2267,7 @@ class DuplicateAnalyzer:
             "confirmed_ip_active": ip_active,
             "active_ip_signature": (hashlib.sha256(json.dumps(active_keys).encode()).hexdigest()
                                     if active_keys else ""),
+            "active_ips": [active_ips[key] for key in active_keys],
             # Cross-device ARP evidence without an authoritative FRR row is a
             # distinct, lower-confidence class; it never inflates ip_active/
             # ip_quiesced/ip_total.
@@ -3006,7 +3008,9 @@ class DuplicateAnalyzer:
             "generated_at": generated_at,
             "collection_status": collection_status,
             **summary_counts,
-            # For the alerts: a loop is over when its switches were read without it
+            # For the alerts: the active ones by name, none of thousands
+            "active_ips": s["active_ips"] if len(s["active_ips"]) <= 500 else [],
+            # A loop is over when its switches were read without it
             "open_loops": self.open_loops(),
             "loops_read": sorted(self.coverage.get("loop_current", self._mac_current_hosts())),
         }) + "\n")

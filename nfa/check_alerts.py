@@ -3351,8 +3351,9 @@ class NFAAlerts:
 
         if not duplicate_skipped:
             if duplicate_stats['active'] > 0:
+                names = duplicate_stats.get("active_ips")
                 critical_issues.append(
-                    f"Duplicate IP: {duplicate_stats['active']} active conflicts"
+                    f"Duplicate IP: {duplicate_stats['active']} active conflicts" + (f" ({self._names_text(names)})" if names else "")
                 )
             if duplicate_stats['quiesced'] > 0:
                 warning_issues.append(
@@ -3433,11 +3434,18 @@ class NFAAlerts:
         # The same with a name for each, for what comes and goes (_summary_due); "number 7"
         # is one that the summary does not show, or names one by one
         words = ["", "hardware warnings", "critical hardware issues", "hardware without telemetry", "", "critical log entries", "log warnings", "log errors", "",
-                 "", "BGP warnings", "critical BGP neighbors", "", "", "", "", "", "", "BER warnings", "critical BER", "", "link flaps", "critical link flaps", "",
-                 *([""] if optical_skipped else ["optical warnings", "critical optics", "optics without light", "unplugged optics", "", ""]), "", "", "",
+                 "", "BGP warnings", "critical BGP neighbors", "", "", "", "number failed", "", "", "BER warnings", "critical BER", "", "link flaps", "critical link flaps", "",
+                 *([""] if optical_skipped else ["optical warnings", "critical optics", "optics without light", "unplugged optics", "", ""]), "number lldp failed", "number lldp warnings", "number lldp unknown",
                  *(["", ""] if duplicate_skipped else ["duplicate addresses", "quiesced duplicate addresses"])]
         items = {(words[place:place + 1] or [""])[0] or (f"number {place}" if part.isdecimal() else f"number {part}"): int(part) if part.isdecimal() else 1
                  for place, part in enumerate(re.split("[_:]", summary_signature)) if part != "0"}
+
+        def named(names, *counts):
+            """With names for all of them their number is no news of its own: three of four that come and go."""
+            for count in counts if names else ():
+                items.pop(count, None)
+            return names
+
         if bgp_stats.get("unresolved", 0):
             items["number unresolved"] = bgp_stats["unresolved"]
             summary_signature += f"_bgp_unresolved_{bgp_stats['unresolved']}"
@@ -3445,7 +3453,8 @@ class NFAAlerts:
             items["number lldp empty"] = 1
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
-            items.update({f"LLDP {port}": grade for port, grade in (lldp_stats.get("issue_grades") or {}).items()})
+            items.update(named({f"LLDP {port}": grade for port, grade in (lldp_stats.get("issue_grades") or {}).items()},
+                               "number lldp failed", "number lldp warnings", "number lldp unknown"))
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
@@ -3461,8 +3470,11 @@ class NFAAlerts:
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
         items.update((f"no prefixes {' '.join(row[:4])}", 1) for row in silences)
         items.update((f"{what} on {device}", 2 if severity == "CRITICAL" else 1) for (severity, what), names in stopped.items() for device in names)
-        items.update((f"{device} unreachable", 2) for device in unreachable_names)
+        items.update(named({f"{device} unreachable": 2 for device in unreachable_names}, *["number failed"] * (len(unreachable_names) == asset_stats["failed"])))
         items.update({f"routes of {name}": grade for name, grade in self._lost_routes(route_stats).items()})
+        if duplicate_stats:
+            items.update(named({f"duplicate address {name}": 2 for name in duplicate_stats.get("active_ips") or ()},
+                               "duplicate addresses", "number " + duplicate_stats.get("active_ip_signature", "")))
         due, told_now, away = self._summary_due(items)
         if away:
             # Without this line the summary would say that they are over
@@ -3968,6 +3980,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if active and stats.get("active_ip_signature"):
             state += ":" + stats["active_ip_signature"]
         previous_state = self.get_alert_state("_fabric", "duplicate_ip")
+        items = {**dict.fromkeys(stats.get("active_ips") or (), 2), **({"quiesced": 1} if quiesced else {}), **({"partial": 1} if partial else {})}
+        news, told_now = set(), None
+        if stats.get("active_ips") or not active:
+            news, told_now = self._news("_fabric", "duplicate_ip", items, items if state == previous_state else None)
+            if items and not news and self._state_severity_rank(previous_state) and self._nothing_new("_fabric", "duplicate_ip", state, previous_state):
+                return True
 
         if severity == "OK":
             # Inventory growth and shrinkage change the coverage counts,
@@ -3978,14 +3996,16 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 )
             if previous_state.startswith("WARNING:0:0:"):
                 title = "Duplicate IP Coverage Restored"
-        if not self.should_send_alert("_fabric", "duplicate_ip", state):
+        if not self.should_send_alert("_fabric", "duplicate_ip", state, news=bool(news)):
             return True
 
         coverage = (
             f"{stats.get('coverage_current')}/{stats.get('coverage_expected')}"
         )
+        # What nobody was told of stands first
+        names = sorted(stats.get("active_ips") or (), key=lambda name: name not in news)
         message = (
-            f"Active duplicate IP conflicts: {active}; "
+            f"Active duplicate IP conflicts: {active}{f' ({self._names_text(names)})' if names else ''}; "
             f"quiesced conflicts: {quiesced}; collection coverage: {coverage}."
         )
         if severity == "OK":
@@ -4002,7 +4022,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
-            "duplicate_ip", state,
+            "duplicate_ip", state, after=told_now,
         )
 
     def _domain_ran(self, domain):
@@ -5505,8 +5525,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             or failures > 0
             or current < expected
         )
+        names = (self._load_domain_summary("duplicate-summary.json") or {}).get("active_ips") or []
         return {
             "active": active,
+            # Like "10.1.0.5 in VLAN 102"; none of hundreds, or of an older analyzer
+            "active_ips": names if len(names) == active else [],
             "active_ip_signature": signature if active and re.fullmatch(r"[a-f0-9]{64}", signature) else "",
             "quiesced": quiesced,
             "coverage_expected": expected,

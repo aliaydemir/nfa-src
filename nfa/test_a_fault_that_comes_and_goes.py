@@ -64,8 +64,9 @@ class Site(unittest.TestCase):
         checker.send_notification = lambda title, message, severity, device, alert_type="": (self.sent.append(
             (minute, severity, message.partition("Open Issues:\n")[2].splitlines() if "Total Devices" in message else message)) or True)
         with mock.patch("time.time", lambda: now + next(clock) / 1000), contextlib.redirect_stdout(io.StringIO()):
-            if mode in ("immediate", "fabric"):
-                self.assertTrue(checker.check_vni_alerts() if mode == "immediate" else checker.check_fabric_check_alerts())
+            if mode in ("immediate", "fabric", "duplicate"):
+                checker.get_duplicate_stats = lambda: defaultdict(int, coverage_current=8, coverage_expected=8, **(stats or {}).get("duplicate", {}))
+                self.assertTrue({"immediate": checker.check_vni_alerts, "fabric": checker.check_fabric_check_alerts, "duplicate": checker.check_duplicate_alerts}[mode]())
             else:
                 checker.run_manifest = {"pipeline_complete": True, "skipped": ["optical"], "analyses": ["routes", "fabric-check"]}
                 zero = lambda name: defaultdict(int, total=2, **(stats or {}).get(name, {}))
@@ -217,6 +218,26 @@ class ComesAndGoesTests(Site):
                     self.scan(minute, **(more if minute // 10 % 2 else {}))
                 self.scan(60, stats={"log": {"critical": 1}})
                 self.assertEqual(self.sent[-1][2][-1], f"[WARNING] Comes and goes, not there in this scan: {name}")
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_duplicate_addresses_that_come_and_go(self):
+        """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""
+        twice = lambda *hosts: {"duplicate": {"active": len(hosts), "active_ips": [f"10.1.0.{host} in VLAN 102" for host in hosts], "active_ip_signature": f"{sum(hosts):064}"}} if hosts else {}
+        for mode, line in (("summary", "[CRITICAL] Duplicate IP: 2 active conflicts (10.1.0.5 in VLAN 102, 10.1.0.7 in VLAN 102)"), ("duplicate", "10.1.0.5 in VLAN 102")):
+            with self.subTest(mode):
+                self.sent.clear()
+                for scan in range(1, 145):
+                    self.scan(10 * scan, mode=mode, stats=twice(*(host for host, every in ((5, 2), (7, 3)) if scan % every == 0)))
+                self.assertLessEqual(len(self.sent), 7)
+                self.assertIn(line, str([text for _minute, _severity, text in self.sent]))
+                self.sent.clear()
+                for minute in range(1450, 1530, 10):
+                    self.scan(minute, mode=mode)
+                self.assertEqual([severity for _minute, severity, _text in self.sent], ["INFO" if mode == "summary" else "RECOVERED"])
+                self.scan(1600, mode=mode, stats=twice(5))
+                self.assertEqual(len(self.scan(1640, mode=mode, stats=twice(5, 9))), 1)
+                self.assertRegex(str(self.sent[-1][2]), r"\(10\.1\.0\.5 in VLAN 102, 10\.1\.0\.9 in VLAN 102\)" if mode == "summary" else r"conflicts: 2 \(10\.1\.0\.9 in VLAN 102, 10\.1\.0\.5 ")
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 

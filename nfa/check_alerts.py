@@ -1229,6 +1229,7 @@ class NFAAlerts:
             # Missing/unknown readings cannot clear an existing fault. After
             # a day without any there is no fault to go on waiting for.
             if gone and not failed:
+                self._alert_marker_file(device, alert_type, "known").unlink(missing_ok=True)
                 self.record_state_without_delivery(device, alert_type, 'OK')
             return
         rechecked = evidence['complete'] and failed.issubset(observed)
@@ -1241,6 +1242,7 @@ class NFAAlerts:
             if ((previous in (None, '', 'UNKNOWN')
                     and not self._unconfirmed_incident(device, alert_type))
                     or not self.config.get('frequency', {}).get('send_recovery', True)):
+                self._news(device, alert_type, {})      # what comes back within the hour is known (_remember)
                 self.record_state_without_delivery(device, alert_type, 'OK')
                 return
             if gone:
@@ -1271,7 +1273,7 @@ class NFAAlerts:
             if rechecked and previous.startswith("CRITICAL"):
                 self.record_state_without_delivery(device, alert_type, state)
             return
-        if state != 'OK' and not news and rank(previous):
+        if state != 'OK' and not news:
             if failed <= components and rank(state) >= rank(previous):
                 # The same, or one that was told is back
                 self.set_alert_state(device, alert_type, state)
@@ -3760,7 +3762,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return self.record_state_without_delivery(
                 "_fabric", "lldp_topology", state
             )
-        if items and not news and self._state_severity_rank(previous_state) and self._nothing_new("_fabric", "lldp_topology", state, previous_state):
+        if items and not news and self._nothing_new("_fabric", "lldp_topology", state, previous_state):
             return True
         if not self.should_send_alert("_fabric", "lldp_topology", state, news=bool(news)):
             return True
@@ -3992,7 +3994,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         news, told_now = set(), None
         if stats.get("active_ips") or not active:
             news, told_now = self._news("_fabric", "duplicate_ip", items, items if state == previous_state else None)
-            if items and not news and self._state_severity_rank(previous_state) and self._nothing_new("_fabric", "duplicate_ip", state, previous_state):
+            if items and not news and self._nothing_new("_fabric", "duplicate_ip", state, previous_state):
                 return True
 
         if severity == "OK":

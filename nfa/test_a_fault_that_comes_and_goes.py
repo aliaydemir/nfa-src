@@ -41,6 +41,8 @@ def isolated(*leaves):
 class Site(unittest.TestCase):
     """One scan after the other, each at its minute; the program of the alerts is the real one."""
 
+    recovery = "true"
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -52,7 +54,7 @@ class Site(unittest.TestCase):
         """The messages of the scan: [(minute, severity, the lines or the text)]"""
         (self.root / "notifications.yaml").write_text(
             "notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\n"
-            f"alert_strategy: {{mode: {mode}}}\nfrequency: {{min_interval_minutes: 30, retry_interval_minutes: 5, send_recovery: true}}\n")
+            f"alert_strategy: {{mode: {mode}}}\nfrequency: {{min_interval_minutes: 30, retry_interval_minutes: 5, send_recovery: {self.recovery}}}\n")
         now = self.start + 60 * minute
         for name, report in {**QUIET, **(reports or {})}.items():
             (self.root / f"monitor-results/summary/{name}-summary.json").write_text(json.dumps({"collection_status": "current", "generated_at": now, **report}))
@@ -64,9 +66,11 @@ class Site(unittest.TestCase):
         checker.send_notification = lambda title, message, severity, device, alert_type="": (self.sent.append(
             (minute, severity, message.partition("Open Issues:\n")[2].splitlines() if "Total Devices" in message else message)) or True)
         with mock.patch("time.time", lambda: now + next(clock) / 1000), contextlib.redirect_stdout(io.StringIO()):
-            if mode in ("immediate", "fabric", "duplicate"):
+            if mode in ("immediate", "fabric", "duplicate", "lldp"):
                 checker.get_duplicate_stats = lambda: defaultdict(int, coverage_current=8, coverage_expected=8, **(stats or {}).get("duplicate", {}))
-                self.assertTrue({"immediate": checker.check_vni_alerts, "fabric": checker.check_fabric_check_alerts, "duplicate": checker.check_duplicate_alerts}[mode]())
+                checker.get_lldp_stats_from_ini = lambda: {"total": 20, "failed": 0, "warnings": 0, "no_info": 0, **(stats or {}).get("lldp", {})}
+                self.assertTrue({"immediate": checker.check_vni_alerts, "fabric": checker.check_fabric_check_alerts, "duplicate": checker.check_duplicate_alerts,
+                                 "lldp": checker.check_lldp_alerts}[mode]())
             else:
                 checker.run_manifest = {"pipeline_complete": True, "skipped": ["optical"], "analyses": ["routes", "fabric-check"]}
                 zero = lambda name: defaultdict(int, total=2, **(stats or {}).get(name, {}))
@@ -276,6 +280,20 @@ class ComesAndGoesTests(Site):
                 self.assertRegex(str(self.sent[-1][2]), r"\(10\.1\.0\.5 in VLAN 102, 10\.1\.0\.9 in VLAN 102\)" if mode == "summary" else r"conflicts: 2 \(10\.1\.0\.9 in VLAN 102, 10\.1\.0\.5 ")
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
+
+    def test_without_messages_about_the_end(self):
+        """send_recovery off: the end was noted without a word, and each return sent the message again, 72 a day."""
+        self.recovery = "false"
+        port = {"failed": 1, "issue_signature": "s1", "issue_grades": {"leaf-01/swp1": 2}}
+        address = {"active": 1, "active_ip_signature": "s1", "active_ips": ["10.1.1.9 in VLAN 101"]}
+        link = {"open_checks": [["mtu-mismatch", [["leaf-01", "swp1"], ["spine-01", "swp3"]]]], "mtu_mismatches": 1}
+        for mode, reports, stats in (("lldp", {}, {"lldp": port}), ("duplicate", {}, {"duplicate": address}), ("immediate", isolated("leaf-03"), {}), ("fabric", {"fabric-check": link}, {})):
+            with self.subTest(mode):
+                self.sent.clear()
+                self.scan(0, mode=mode)
+                for minute in range(10, 1440, 10):
+                    self.scan(minute, *((reports, mode, stats) if minute // 10 % 2 else (None, mode)))
+                self.assertEqual(len(self.sent), 1)
 
     def test_a_switch_that_comes_and_goes_with_change_only(self):
         """"Online devices changed: 12 -> 11" in every second scan: 49 summaries a day."""

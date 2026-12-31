@@ -122,11 +122,14 @@ class PageTests(unittest.TestCase):
 
 
 class AlertTests(rules.AlertSite):
+    recovery = True
+
     def scan(self, **services):
         folder = self.root / "monitor-results" / "hardware-data"
         folder.mkdir(exist_ok=True)
         (folder / "leaf-01_hardware.txt").write_text(sample(**services))
         checker = self.alerts()
+        checker.config.setdefault("frequency", {})["send_recovery"] = self.recovery
         checker.send_notification = lambda title, message, severity, device, alert_type="": (self.sent.append((severity, title, message)) or True)
         before = len(self.sent)
         checker.check_system_alerts("leaf-01")
@@ -141,6 +144,16 @@ class AlertTests(rules.AlertSite):
         self.assertEqual(self.scan(nvued=STOPPED), [])
         self.assertEqual(self.scan(nvued=STOPPED, frr=STOPPED), [("CRITICAL", "Switch Service Critical", "frr is not running; nvued is not running")])
         self.assertEqual(self.scan(), [("RECOVERED", "Switch Services Recovered", "All services run")])
+
+    def test_one_that_comes_and_goes_without_messages_about_the_end(self):
+        """send_recovery off: the end was noted without a word, and each return sent the message again, 72 a day."""
+        self.recovery = False
+        self.assertEqual([len(self.scan(**({} if scan % 2 else {"frr": STOPPED}))) for scan in range(8)], [1] + [0] * 7)
+        # Another one is news, and so is the same one when it was well for an hour
+        self.assertEqual(self.scan(frr=STOPPED, nvued=STOPPED), [("CRITICAL", "Switch Service Critical", "frr is not running; nvued is not running")])
+        self.assertEqual(self.scan(), [])
+        self.pass_time("leaf-01", "services", 61)
+        self.assertEqual(self.scan(frr=STOPPED), [("CRITICAL", "Switch Service Critical", "frr is not running")])
 
 
 if __name__ == "__main__":

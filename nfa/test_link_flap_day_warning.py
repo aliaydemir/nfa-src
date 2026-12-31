@@ -190,7 +190,7 @@ class AlertTests(unittest.TestCase):
                 self.assertTrue(analyzer.save_flap_history())
                 report = analyzer.get_port_flap_status(PORT)
             checker = object.__new__(check_alerts.NFAAlerts)
-            checker.monitor_results = Path(root)
+            checker.monitor_results, checker.state_dir = Path(root), Path(root)
             checker.config = {"frequency": {"send_recovery": True}}
             checker.had_error = False
             checker._flap_history_loaded = False

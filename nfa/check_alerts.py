@@ -1702,6 +1702,11 @@ class NFAAlerts:
                 current_state = "OK"
             
             send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
+            # A port that flaps now and then is one fault (_news)
+            last = self.get_alert_state(device, "link_flaps")
+            before = self._flap_incident_ports(device) or set() if self._state_severity_rank(last) else set()
+            items = {**dict.fromkeys(affected_ports, 1), **dict.fromkeys(critical_ports, 2)}
+            news, told_now = self._news(device, "link_flaps", items, dict.fromkeys(before, int(self._state_severity_rank(last))) or None, before - flap_counts.keys())
             if not self._accept_flap_observation(
                     device, current_state, critical_ports or affected_ports, flap_counts):
                 # Retained events age out even when the port has not been
@@ -1710,18 +1715,20 @@ class NFAAlerts:
             elif current_state == "OK" and (
                     not send_recovery or self._flap_incident_retired(device, flap_counts)):
                 self.record_state_without_delivery(device, "link_flaps", current_state)
-            elif self.should_send_alert(device, "link_flaps", current_state):
+            elif items and not news and self._nothing_new(device, "link_flaps", current_state, last):
+                pass
+            elif self.should_send_alert(device, "link_flaps", current_state, news=bool(news)):
                 if current_state == "CRITICAL":
                     self.send_stateful_notification(
                         f"⚡ Critical Link Flapping",
                         f"Interfaces with excessive flaps: {', '.join(critical_flap_interfaces)}",
-                        "CRITICAL", device, "link_flaps", current_state
+                        "CRITICAL", device, "link_flaps", current_state, after=told_now
                     )
                 elif current_state == "WARNING":
                     self.send_stateful_notification(
                         f"⚠️ High Link Flapping",
                         f"Interfaces with high flaps: {', '.join(high_flap_interfaces)}",
-                        "WARNING", device, "link_flaps", current_state
+                        "WARNING", device, "link_flaps", current_state, after=told_now
                     )
                 elif current_state == "OK":
                     self.send_stateful_notification(

@@ -21,7 +21,7 @@ import process_routes_data as routes
 
 def checker(root):
     obj = object.__new__(check_alerts.NFAAlerts)
-    obj.monitor_results = Path(root)
+    obj.monitor_results = obj.state_dir = Path(root)
     obj.config = {"frequency": {"send_recovery": True}}
     obj.had_error = False
     obj._flap_history_loaded = False

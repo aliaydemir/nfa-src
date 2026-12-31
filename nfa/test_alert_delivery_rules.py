@@ -720,6 +720,30 @@ class UpdateStormTests(AlertSite):
         self.assertEqual(rates, {"default/swp1": 110.0, "default/swp2": 15.0, "default/swp3": 55.0})
 
 
+class LinkFlapTests(AlertSite):
+    def scan(self, **flaps):
+        checker = self.alerts()
+        checker.config["frequency"] = {"min_interval_minutes": 30, "send_recovery": True}
+        checker._flap_unavailable_devices = set()
+        checker.get_device_bgp_status = lambda _device: "unknown"
+        checker.get_device_flap_counts = lambda *_args, **_more: {"swp1": 0, "swp2": 0, **flaps}
+        checker.get_device_flap_day_warnings, checker.check_processed_network_alerts = lambda _device: {}, lambda _device: True
+        before = len(self.sent)
+        checker.check_network_alerts(HOST)
+        if (self.root / "alert-states" / f"{HOST}_link_flaps.known").is_file():
+            self.pass_time(HOST, "link_flaps", 10)
+        return [severity for severity, *_ in self.sent[before:]]
+
+    def test_a_port_that_flaps_now_and_then(self):
+        """A message each time, and one that it is over each time: 72 a day."""
+        self.scan()
+        self.assertEqual([self.scan(swp1=0 if turn % 2 else 12) for turn in range(144)], [["WARNING"], *[[]] * 143])
+        # Another port is another fault, and the same one gets worse
+        self.assertEqual([self.scan(swp1=12, swp2=15), self.scan(swp1=12, swp2=15), self.scan(swp1=30), self.scan(swp1=30)], [["WARNING"], [], ["CRITICAL"], []])
+        # Its end is told when nothing flapped for an hour
+        self.assertEqual([self.scan() for _ in range(8)], [*[[]] * 5, ["RECOVERED"], [], []])
+
+
 class BgpWarningTests(AlertSite):
     def test_a_warning_names_its_neighbors(self):
         """"Processed BGP analysis reports that a neighbor is in a warning state", of a switch with 34 of them."""

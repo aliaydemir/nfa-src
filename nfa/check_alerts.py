@@ -2428,8 +2428,8 @@ class NFAAlerts:
         of its cables and tenants, and the report has room for twenty."""
         def server(line):
             peer = re.search(r"neighbor ([^\s(]+)(?:\((?!Unknown\))([^)]+)\))?", line)
-            if peer:        # its port, or its name when it has an address for each tenant
-                return peer[2] or peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0]
+            if peer:        # its name: it can have an address for each tenant, or a session on each cable. Else its port
+                return peer[2] or (peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0])
             bond = re.match(r"kernel: (?!swp\d)([^\s:]+): ", line)
             return bond[1] if bond else re.search(r"\bswp\w+", line)[0]
         times = []
@@ -2449,7 +2449,7 @@ class NFAAlerts:
             return "links"
         peer = re.search(r"%ADJCHANGE: neighbor ([^\s(]+)(?:\(([^)]*)\))? .*\bDown\b", line)
         host = (peer[2] or "").partition(".")[0].lower() if peer else ""
-        if not peer or host in switches:
+        if not peer or host in switches or "Neighbor deleted" in line:      # somebody took it out, no host does that
             return None
         if re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[1], re.I):
             return "sessions with hosts" if host else None
@@ -3449,17 +3449,20 @@ class NFAAlerts:
         # as numbers a second one was told at nine in the morning
         said, passing = self._summary_said(), {}
 
-        def named(texts, often=None):
+        clock = lambda at: time.strftime("%H:%M ", time.localtime(at)) if at else ""
+
+        def named(texts, often=None, when=None):
             passing.update(dict.fromkeys(texts, 2))
-            texts = [text if len(text) <= 120 else text[:119] + "…" for told in (False, True)
+            texts = [clock((when or {}).get(text)) + (text if len(text) <= 120 else text[:119] + "…") for told in (False, True)
                      for text in rarest_first([text for name, text in texts.items() if (name in said) == told], device=True, often=often)]
             return f" ({'; '.join(texts[:2])}{f' (+{len(texts) - 2} more)' if len(texts) > 2 else ''})" if texts else ""
 
         if log_stats.get('critical', 0) > 0:
             # What servers that reboot leave behind all day is one line of the whole network, after
             # the others: LLDP, BGP and MLAG name the link or session that matters. A rack that
-            # goes dark has a line of its own for each of its switches
-            lines, everyday, began, often = {}, {}, {}, {}
+            # goes dark has a line of its own for each of its switches. A line stays for three hours: without
+            # its time "neighbor ... Down" was read as one of now, of a session that had long been up again
+            lines, everyday, began, often, when = {}, {}, {}, {}, {}
             switches = {device.lower().partition(".")[0] for device in devices}
             for device in devices:
                 own = {}
@@ -3469,6 +3472,7 @@ class NFAAlerts:
                         own.setdefault(what, []).append((began[device, kind][1], line))
                     else:
                         lines[f"{device}: {kind}"] = (began[device, kind][0], f"{device}: {line}")
+                        when[f"{device}: {line}"] = began[device, kind][1]
                 for what, down in own.items():
                     together, down = self._at_once(down)
                     for rack in together:
@@ -3476,18 +3480,20 @@ class NFAAlerts:
                         # reboot again and again, or one after the other, were a message every forty minutes. "+": the collector
                         # and the report have room for some lines only
                         lines[f"{what} of {device}"] = (rack[0][0], f"{device}: {len(rack)}+ {what}, as {rack[-1][1]}")
+                        when[lines[f"{what} of {device}"][1]] = rack[0][0]
                     everyday.setdefault(what, []).extend((at, f"{device}: {line}") for at, line in down)
             for what, down in sorted(everyday.items()):
                 # Also when all are in lines of their own: what is left of them after three hours is no news
                 passing[self.PASSING["critical log entries"] + what] = 2
                 if not down:
                     continue
-                newest = max(down)[1]
-                lines[what] = (min(down)[0], f"{len(down)} {what}, as {newest}" if len(down) > 1 else newest)
+                at, newest = max(down)
+                lines[what] = (min(down)[0], f"{len(down)} {what}, as {clock(at)}{newest}" if len(down) > 1 else newest)
                 often[lines[what][1]] = len(down)
+                when[lines[what][1]] = at if len(down) == 1 else 0      # of many the example has it
             # The cause is on one switch, and what followed from it on its neighbors: the oldest first
             critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named({
-                self.PASSING["critical log entries"] + name: text for name, (_at, text) in sorted(lines.items(), key=lambda row: row[1][0])}, often))
+                self.PASSING["critical log entries"] + name: text for name, (_at, text) in sorted(lines.items(), key=lambda row: row[1][0])}, often, when))
         if log_stats.get('warnings', 0) > 0:
             warning_issues.append(f"Logs: {log_stats['warnings']} warning entries")
         if log_stats.get('errors', 0) > 0:

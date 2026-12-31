@@ -16,6 +16,7 @@ import io
 import itertools
 import json
 import random
+import re
 import sys
 import tempfile
 import time
@@ -92,14 +93,14 @@ class SecondCriticalTests(Site):
 
     DOWN, OOM = "bgpd[7]: neighbor swp{} Down", "kernel: Out of memory: Killed process {} (switchd)"
 
-    def told(self, minute, lines=None, flaps=None, at=None):
-        """The line about them of the summary that this scan sends, or None. *at*: when each line was written."""
+    def told(self, minute, lines=None, flaps=None, at=None, clock=False):
+        """The line about them of the summary that this scan sends, or None. *at*: when each line was written, *clock*: with these times."""
         lines, flaps = lines or {}, flaps or {}
         recent = {leaf: [f"[CRITICAL] Dec 31 03:0{number}:00 {leaf} {text}" for number, text in enumerate(texts)] for leaf, texts in lines.items()}
         with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent, "recent_at": at or {}}), \
                 mock.patch.object(check_alerts.NFAAlerts, "get_device_flap_counts", lambda _self, device, **_more: flaps.get(device, {})):
             sent = self.scan(minute, stats={"log": {"critical": sum(map(len, lines.values()))}, "link-flap": {"critical": sum(map(len, flaps.values()))}})
-        return next((line for _minute, _severity, text in sent for line in text if "Logs:" in line or "Link Flap:" in line), "over") if sent else None
+        return next((line if clock else re.sub(r"\b\d\d:\d\d (?=[a-z]+-\d+: )", "", line) for _minute, _severity, text in sent for line in text if "Logs:" in line or "Link Flap:" in line), "over") if sent else None
 
     def test_another_line_of_the_log(self):
         self.scan(0)
@@ -113,6 +114,18 @@ class SecondCriticalTests(Site):
         self.assertEqual([self.told(minute, lines) for minute, lines in ((190, {"leaf-01": [self.DOWN.format(2)], "leaf-02": [two]}), (230, {"leaf-02": [two]}), (290, {}), (330, {}))],
                          [None, None, "over", None])
         self.assertEqual(self.told(400, {"leaf-02": [two]}), f"[CRITICAL] Logs: 1 critical log entries (leaf-02: {two})")
+
+    def test_a_line_says_when_it_was_written(self):
+        """It is in the report for three hours: "neighbor ... (isp-a) Down" stood in the summary of 23:33, of a session that was up again since 22:45."""
+        link, now = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave", int(time.time())
+        written = lambda ago: time.strftime("%H:%M", time.localtime(now - 60 * ago))
+        self.scan(0)
+        one = {"leaf-01": [self.DOWN.format(1)], "leaf-02": [link.format(4)], "leaf-03": [link.format(5)]}
+        self.assertEqual(self.told(10, one, at={"leaf-01": [now - 60 * 71], "leaf-02": [now - 60 * 40], "leaf-03": [now - 60 * 9]}, clock=True),
+                         f"[CRITICAL] Logs: 3 critical log entries ({written(71)} leaf-01: {self.DOWN.format(1)}; 2 links, as {written(9)} leaf-03: {link.format(5)})")
+        rack = {**one, "leaf-04": [link.format(number) for number in range(1, 9)]}
+        self.assertIn(f"({written(8)} leaf-04: 8+ links, as {link.format(8)}; ",
+                      self.told(90, rack, at={"leaf-04": [now - 60 * (9 - number) for number in range(1, 9)]}, clock=True))
 
     def test_another_port_that_flaps(self):
         self.scan(0)
@@ -172,7 +185,9 @@ class SecondCriticalTests(Site):
         """Eight lines are two servers with four cables each, or one with a session for each tenant: 12 red summaries a day where nothing was wrong."""
         link = "kernel: bond{0}: (slave swp{1}): link status definitely down, disabling slave"
         session = "bgpd[7]: %ADJCHANGE: neighbor swp{0}.10{1}(server-{0}) in vrf tenant{1} Down BFD down initiated"
-        two = {"cables": [link.format(server, 4 * server + cable) for server in (1, 2) for cable in range(4)], "tenants": [session.format(server, tenant) for server in (1, 2) for tenant in range(1, 9)]}
+        two = {"cables": [link.format(server, 4 * server + cable) for server in (1, 2) for cable in range(4)], "tenants": [session.format(server, tenant) for server in (1, 2) for tenant in range(1, 9)],
+               # BGP on each of its cables, and no bond: one GPU server was a rack, 25 red summaries a day
+               "ports": [f"bgpd[7]: %ADJCHANGE: neighbor swp{8 * server + port}(server-{server}) in vrf default Down BFD down initiated" for server in (1, 2) for port in range(8)]}
         for what, texts in two.items():
             with self.subTest(what):
                 self.scan(0)
@@ -201,6 +216,14 @@ class SecondCriticalTests(Site):
             seen = [number for number in range(60 * (minute - 180), 60 * minute, 150) if number >= 24000]       # one every 150 seconds, in the three hours of the report
             sent.append(self.told(minute, {"leaf-07": [link.format(number // 150 % 16) for number in seen][-16:]} if seen else {}, at={"leaf-07": seen[-16:]}))
         self.assertEqual([line and line.partition(" log entries ")[2][:22] for line in sent], [None, "(leaf-07: 13+ links, a"] + [None] * 13)
+
+    def test_a_neighbor_that_somebody_removes(self):
+        """The wrong line of a change: the provider was gone, no report has a neighbor that is not configured, and so it was "sessions with hosts"."""
+        down, deleted = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated", "bgpd[7]: %ADJCHANGE: neighbor 203.0.113.5(isp-b) in vrf INTERNET Down Neighbor deleted"
+        self.scan(0)
+        with mock.patch.object(check_alerts.NFAAlerts, "_configured_peers", lambda _self, _device: {"192.0.2.1"}):
+            self.told(10, {"leaf-01": [down.format("swp3(server-3)")]})
+            self.assertIn(f"(leaf-02: {deleted}; ", self.told(50, {"leaf-01": [down.format("swp3(server-3)")], "leaf-02": [down.format("swp4(server-4)"), deleted]}))
 
     def test_the_provider_beside_a_spine_that_reboots(self):
         """leaf-01 stands for a spine here: its sessions and one with the provider, all in the same ten minutes, and the provider was in no message."""

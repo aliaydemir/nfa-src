@@ -153,9 +153,16 @@ class DeleteVlanTest(GuardTestBase):
                 self.assertNotIn("VLAN_20", self.load(leaf).get("vlan_templates") or [])
                 self.assertNotIn("VLAN_20", self.load(self.group_all / "vlan_profiles.yaml")["vlan_profiles"])
 
-    def test_unreadable_host_file_does_not_block(self):
-        self.host("broken.yaml", "vlan_templates: [VLAN_20\n")
+    def test_a_broken_host_file_blocks_only_what_it_names(self):
         self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
+        broken = self.host("broken.yaml", "vlan_templates: [VLAN_20\n")
+        before = self.inventory_bytes()
+        self.assertEqual(self.delete(), {
+            "success": False,
+            "error": "VLAN profile VLAN_20 was not deleted. It stands in a file that is no valid YAML, and may be in use there: "
+                     "host_vars/broken.yaml (line 2). Correct it in Fabric Editor first."})
+        self.assertEqual(self.inventory_bytes(), before)
+        broken.write_text("vlan_templates: [VLAN_10\n")
         self.assertTrue(self.delete()["success"])
 
     def test_access_vlan_profile_in_use_is_kept_and_does_not_block(self):

@@ -2026,6 +2026,17 @@ def _begin_problem(_file, _key):
                 "Move them there first, in Fabric Editor").format(_key, _rel, _ros.path.basename(_file))
     return None
 
+def _kept_elsewhere(_file, _key):
+    # For a page whose list is empty because NFA has no file of _key: where this
+    # project keeps them, "" when it has none yet
+    import os as _ros
+    try:
+        if not _ros.path.exists(_file) and _defined_elsewhere(_file, _key):
+            return _begin_problem(_file, _key).replace(" first", "") + "."
+    except OSError:
+        pass
+    return ""
+
 def _begin_file(_file, _key):
     # The folder for the first entry of a file in group_vars/all, or an error
     import os as _ros
@@ -5314,6 +5325,7 @@ _resp = {
     'success': True,
     'vlan_profiles': vlan_profiles,
     'vlan_profiles_revision': vlan_profiles_revision,
+    'elsewhere': _kept_elsewhere(vlan_file, 'vlan_profiles'),
     'vlan_device_map': vlan_device_map,
     'host_vlans': sorted(host_vlans, key=lambda v: (int(v['vlan_id']) if v['vlan_id'].isdigit() else 0, v['device'], v['group'])),
     'device_count': len(unique_devices),
@@ -5429,13 +5441,25 @@ print(json.dumps(_resp, default=str))
 PYTHON
 }
 
+# The answer of a list whose file is not there: this project has only just begun,
+# and the first profile writes the file, or it keeps them in another one
+answer_without_file() {
+    POST_DATA="$1" python3 << PYTHON
+$NFA_REF_SCAN_DEF
+import json
+import os
+_key, _answer = json.loads(os.environ['POST_DATA'])
+_answer['elsewhere'] = _kept_elsewhere(os.path.join(os.environ['ANSIBLE_DIR'], 'inventory', 'group_vars', 'all', _key + '.yaml'), _key)
+print(json.dumps(_answer))
+PYTHON
+}
+
 # Get port profiles
 get_port_profiles() {
     local port_file="$ANSIBLE_DIR/inventory/group_vars/all/sw_port_profiles.yaml"
     
-    # A project that has only just begun: the first profile writes the file
     if [[ ! -e "$port_file" ]]; then
-        echo '{"success": true, "port_profiles": {}, "port_profiles_revision": ""}'
+        answer_without_file '["sw_port_profiles", {"success": true, "port_profiles": {}, "port_profiles_revision": ""}]'
         return
     fi
     
@@ -5504,9 +5528,8 @@ PYTHON
 get_bgp_profiles() {
     local bgp_file="$ANSIBLE_DIR/inventory/group_vars/all/bgp_profiles.yaml"
     
-    # A project that has only just begun: the first profile writes the file
     if [[ ! -e "$bgp_file" ]]; then
-        echo '{"success": true, "profiles": [], "bgp_profiles": {}, "bgp_profiles_revision": "", "infra_vrfs": ["default"]}'
+        answer_without_file '["bgp_profiles", {"success": true, "profiles": [], "bgp_profiles": {}, "bgp_profiles_revision": "", "infra_vrfs": ["default"]}]'
         return
     fi
     

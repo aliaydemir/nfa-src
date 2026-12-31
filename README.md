@@ -3362,6 +3362,8 @@ above a port without information (`NO INFO`), as on the page.
 - **Fabric Config**: the first bond, port, DHCP relay or EVPN multihoming of a device that
   has no file in `host_vars` yet makes that file. A host that the inventory names in a range
   (`leaf[01:04]`) can get its VRFs, and the relay dialog offers those of its groups.
+- **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
+  a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
 
 ## [06] dependency management
 

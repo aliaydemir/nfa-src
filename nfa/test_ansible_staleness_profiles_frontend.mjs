@@ -341,3 +341,29 @@ test('Fabric Config Edit VLAN sends no revision when the backend returned none',
     await settle();
     assert.equal('expected_revision' in p.posts('update-vlan')[0], false);
 });
+
+test('an empty list says where the project keeps its profiles', async () => {
+    // "No VLAN profiles found" on a project that has them in vlan_profiles.yml
+    const kept = key => `The ${key} of this project stand in group_vars/all/<${key}>.yml, and NFA reads another file.`;
+    for (const known of [true, false]) {
+        const elsewhere = key => (known ? { elsewhere: kept(key) } : {});
+        const vlans = open('vlan-report.html', {
+            'get-vlan-report': { success: true, vlan_profiles: {}, vlan_device_map: {}, host_vlans: [], ...elsewhere('vlan_profiles') },
+            'get-port-profiles': { success: true, port_profiles: {}, ...elsewhere('sw_port_profiles') },
+            'get-all-leaked-subnets': { success: true, leaked_subnets: {} },
+        });
+        await vlans.context.loadData();
+        const vrfs = open('vrf-report.html', {
+            'get-bgp-profiles': { success: true, profiles: [], bgp_profiles: {}, ...elsewhere('bgp_profiles') },
+            'get-vrf-report': { success: true, vrfs: {} },
+        });
+        await vrfs.context.loadData();
+        for (const [page, id, key, none] of [[vlans, 'content-area', 'vlan_profiles', 'No VLAN profiles found.'],
+            [vlans, 'port-profiles-content', 'sw_port_profiles', 'No port profiles configured'],
+            [vrfs, 'bgp-profiles-content', 'bgp_profiles', 'No BGP profiles defined (UNDERLAY profiles are hidden).']]) {
+            const html = page.element(id).innerHTML;
+            assert.ok(decode(html).includes(known ? kept(key) : none), html);
+            assert.ok(!html.includes('<' + key), html);
+        }
+    }
+});

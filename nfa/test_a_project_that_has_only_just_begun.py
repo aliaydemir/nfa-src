@@ -20,7 +20,7 @@ from ruamel.yaml import YAML
 import fabric_transactions
 from test_fabric_api_integrity import _heredoc_body, run_action
 
-BODIES = {name: _heredoc_body(name + "() {") for name in ("create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile", "create_vlan", "bulk_create_vlans")}
+BODIES = {name: _heredoc_body(name + "() {") for name in ("answer_without_file", "get_vlan_report", "create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile", "create_vlan", "bulk_create_vlans")}
 BODIES["get_bgp_profiles"] = _heredoc_body("get_bgp_profiles() {", opener="python3 << 'PYTHON'\n")
 FIRST = {   # what the first one of each kind is saved with, and where
     "create_bgp_profile": ("bgp_profiles", {"profile_name": "EXIT", "peer_groups": {}}),
@@ -144,6 +144,26 @@ class NewProjectTests(unittest.TestCase):
                         f"The {key} of this project stand in group_vars/{name}, and NFA reads and writes those of group_vars/all/{key}.yaml only. "
                         "Move them there first, in Fabric Editor. Nothing was saved"))
                     self.assertEqual(sorted(self.inventory.rglob("*")), before)
+                    shutil.rmtree(self.inventory / "group_vars")
+
+    def test_the_pages_say_where_the_others_stand(self):
+        """"No VLAN profiles found" for a project that has them in vlan_profiles.yml."""
+        def shown(key):
+            return (run_action(BODIES["get_vlan_report"], {}, self.root) if key == "vlan_profiles" else run_action(BODIES["answer_without_file"], [key, {"success": True}], self.root))
+
+        for key in ("vlan_profiles", "sw_port_profiles", "bgp_profiles"):
+            for name in ("all/base.yml", "leaf.yaml"):
+                with self.subTest(key, file=name):
+                    file = self.inventory / "group_vars" / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("ntp_servers: [192.0.2.1]\n")
+                    self.assertEqual((shown(key)["success"], shown(key)["elsewhere"]), (True, ""))      # none yet
+                    file.write_text(f"{key}: {{OLD: {{}}}}\n")
+                    self.assertEqual(shown(key)["elsewhere"], f"The {key} of this project stand in group_vars/{name}, and NFA reads and writes those of "
+                                                              f"group_vars/all/{key}.yaml only. Move them there, in Fabric Editor.")
+                    (self.inventory / f"group_vars/all/{key}.yaml").parent.mkdir(exist_ok=True)
+                    (self.inventory / f"group_vars/all/{key}.yaml").write_text(f"{key}: {{}}\n")
+                    self.assertEqual(shown(key)["elsewhere"], "")
                     shutil.rmtree(self.inventory / "group_vars")
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")

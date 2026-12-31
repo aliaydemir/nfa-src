@@ -790,6 +790,7 @@
         // State
         let vrfData = {};
         let bgpProfiles = {};
+        let bgpProfilesElsewhere = '';  // the project keeps them in a file NFA does not read
         // sha256 of bgp_profiles.yaml as the page last read it, and as it was
         // when the open Edit BGP Profile form was filled. A save posts the
         // form's one, so the backend refuses a form filled from an older file
@@ -886,6 +887,7 @@
                         }
                         bgpProfiles = configData.bgp_profiles || {};
                         bgpProfilesRevision = typeof configData.bgp_profiles_revision === 'string' ? configData.bgp_profiles_revision : null;
+                        bgpProfilesElsewhere = configData.elsewhere || '';
                         renderBgpProfilesTable();
                     } else {
                         bgpProfiles = {};
@@ -1789,7 +1791,7 @@
             const filteredProfiles = profiles.filter(([name, _]) => !name.includes('UNDERLAY'));
             
             if (filteredProfiles.length === 0) {
-                container.innerHTML = '<div style="color: #888; padding: 20px; text-align: center;">No BGP profiles defined (UNDERLAY profiles are hidden).</div>';
+                container.innerHTML = `<div style="color: #888; padding: 20px; text-align: center;">${escapeHtml(bgpProfilesElsewhere || 'No BGP profiles defined (UNDERLAY profiles are hidden).')}</div>`;
                 return;
             }
             

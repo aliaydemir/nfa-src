@@ -194,6 +194,14 @@ test('a plan without a cable replaces the active one only after a question', asy
     assert.equal(p.calls[1].action, 'activate');
 });
 
+test('a plan with warnings alone is not green', async () => {
+    for (const [severities, expected] of [[[], 'status ok'], [['warning', 'warning'], 'status info'], [['warning', 'error'], 'status err']]) {
+        const p = plans({ validate: { report: { issues: severities.map(severity => ({ severity, kind: 'x', message: 'y' })), counts: { total_records: 3 }, warnings: [] } } });
+        await p.context.runValidate();
+        assert.equal(p.element('st-val').className, expected);
+    }
+});
+
 test('another plan takes the report of the one before away, and an empty one is not called valid', async () => {
     const report = counts => ({ report: { issues: [], counts, warnings: ['no cabling sheet was recognised'] } });
     const p = plans({ validate: report({ total_records: 0 }), activate: { warnings: ['the unit is no unit'], conflicts: [{ message: 'two places for leaf-01' }] } });

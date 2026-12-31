@@ -627,7 +627,7 @@ async function runValidate() {
     document.getElementById('val-report').innerHTML = html;
     const errs = issues.filter(i => i.severity === 'error').length;
     setStatus('st-val', (errs ? errs + ' error(s) found' : issues.length + ' issue(s)') + (warns.length ? ', ' + warns.length + ' parser warning(s)' : ''),
-        errs || nothing ? 'err' : warns.length ? 'info' : 'ok');
+        errs || nothing ? 'err' : issues.length || warns.length ? 'info' : 'ok');
     document.getElementById('btn-clear-val').style.display = '';
 }
 function clearValidate() {

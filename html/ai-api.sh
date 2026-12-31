@@ -7350,9 +7350,9 @@ def run_ipam_lookup(target):
         return 'usage: [IPAM: <ip>|<host>]'
     src = data.get('source_file', '') if isinstance(data, dict) else ''
     header = 'ACTIVE IPAM DESIGN%s' % ((' (%s)' % src) if src else '')
-    # Treat the term as an address when it parses, otherwise as a hostname.
+    # Treat the term as an address when it parses (also as a switch prints it, 10.0.0.1/31), otherwise as a hostname.
     try:
-        ipaddress.ip_address(term)
+        term = str(ipaddress.ip_interface(term).ip)
         is_ip = True
     except ValueError:
         is_ip = False
@@ -7375,6 +7375,8 @@ def run_ipam_lookup(target):
                             _fmt_design_kv(sorted(rec.items()))))
         for subnet in res.get('subnets', [])[:10]:
             lines.append('- subnet %s' % _fmt_design_kv(sorted(subnet.items())))
+        for link in res.get('l3_links', [])[:10]:
+            lines.append('- link %s' % _fmt_design_kv(sorted(link.items())))
         if len(lines) == 1:
             lines.append('  (no design record matches this IP)')
     else:
@@ -7384,10 +7386,14 @@ def run_ipam_lookup(target):
             return 'IPAM lookup failed: ' + redact_secrets(str(exc))
         lines.append('%s — host %s:' % (header, term))
         for host in res.get('hosts', [])[:20]:
-            for assignment in host.get('assignments', [])[:20]:
-                lines.append('- %s' % _fmt_design_kv(sorted(assignment.items())))
+            for assignment in host.get('assignments', [])[:80]:
+                lines.append('- %s %s' % (host.get('hostname', ''), _fmt_design_kv(sorted(assignment.items()))))
+            if len(host.get('assignments', [])) > 80:
+                lines.append('- ... and %d more address(es) of %s' % (len(host['assignments']) - 80, host.get('hostname', '')))
         for fab in res.get('fabric', [])[:20]:
             lines.append('- fabric: %s' % _fmt_design_kv(sorted(fab.items())))
+        for link in res.get('l3_links', [])[:80]:
+            lines.append('- link %s' % _fmt_design_kv(sorted(link.items())))
         if len(lines) == 1:
             lines.append('  (no design record matches this host)')
         # Design BGP truth for design-vs-live comparison, when present.

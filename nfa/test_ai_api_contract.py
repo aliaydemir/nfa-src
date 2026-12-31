@@ -1240,6 +1240,35 @@ class AskAiApiContractTest(unittest.TestCase):
         out = ns["run_p2p_lookup"]("SP-01")
         self.assertIn("2 link(s)", out)
 
+    def test_ipam_lookup_answers_with_everything_the_plan_has(self):
+        """160 addresses of a point-to-point sheet, read and counted, were in no design record for Ask-AI."""
+        import ai_ipam
+
+        ns = load_symbols("_fmt_design_kv", "run_ipam_lookup")
+        plan = {
+            "source_file": "plan.xlsx", "subnets": [{"name": "storage", "prefix": "198.51.100.0/24", "sheet": "Subnets"}],
+            "hosts": [{"hostname": "gpu-007.east", "sheet": "Servers", "assignments": [{"role_or_interface": "bond0", "ip": "198.51.100.7"}]},
+                      {"hostname": "gpu-007.west", "sheet": "Servers", "assignments": [{"role_or_interface": "bond0", "ip": "198.51.100.77"}]},
+                      {"hostname": "spine-01", "sheet": "Ports", "assignments": [
+                          {"role_or_interface": f"swp{number}", "ip": f"203.0.113.{number}"} for number in range(1, 91)]}],
+            "fabric": [{"hostname": "leaf-01", "loopback_ip": "192.0.2.1", "asn": "65001", "sheet": "Switches"}],
+            "l3_links": [{"a_host": "leaf-01", "a_if": "swp49", "a_ip": "192.0.2.128", "b_host": "spine-02", "b_if": "swp1", "b_ip": "192.0.2.129",
+                          "mask": "31", "sheet": "Links"}],
+        }
+        ns.update({"_ipam_module": ai_ipam, "_load_active_ipam": lambda: (plan, ""), "redact_secrets": lambda value: value, "ipaddress": __import__("ipaddress")})
+        ask = ns["run_ipam_lookup"]
+        for term in ("192.0.2.129", "192.0.2.129/31"):  # as a switch prints it
+            self.assertIn("b_host=spine-02", ask(term), term)
+        self.assertIn("a_ip=192.0.2.128", ask("leaf-01"))
+        self.assertIn("host gpu-007.east (Servers)", ask("198.51.100.7/24"))
+        self.assertIn("- subnet name=storage", ask("198.51.100.7/24"))
+        # Another site has a server of this name: the answer says whose address is whose
+        self.assertIn("- gpu-007.west ip=198.51.100.77", ask("gpu-007.east"))
+        ports = ask("spine-01")
+        self.assertEqual(ports.count("ip=203.0.113."), 80)
+        self.assertIn("- ... and 10 more address(es) of spine-01", ports)
+        self.assertIn("(no design record matches this IP)", ask("203.0.113.200"))
+
     def test_diff_tool_is_registered_with_instructions_and_budget(self):
         # The [DIFF:] tool is described to the model, parsed as an
         # alone-on-a-line tag, billed against its own per-question budget,

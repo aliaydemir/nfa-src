@@ -70,6 +70,29 @@ class DeleteVlanTest(GuardTestBase):
         self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
         self.assertIn("leaf1 (dhcp_relay[0] (vlan20)). Take the SVI out of the DHCP entries first.", self.delete()["error"])
 
+    def test_devices_without_a_file_of_their_own(self):
+        """A folder host_vars/<device>/, or everything from the group: the VLAN was deleted under the port."""
+        inventory = self.host_vars.parent
+        (inventory / "inventory.ini").write_text("[leaf]\nleaf1\nleaf2\n[spine]\nspine1\n")
+        ports = "interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n"
+        for folder, group, named in ((ON_SERVERS, "bgp_asn: 65001\n", ["leaf1 (1 access port(s): swp1)"]),
+                                     ("bgp_asn: 65001\n", ON_SERVERS, [f"leaf{n} (via group_vars/leaf.yaml; 1 access port(s): swp1 in group_vars/leaf.yaml)" for n in (1, 2)]),
+                                     (ports, "vlan_templates: [VLAN_20]\n", ["leaf1 (via group_vars/leaf.yaml; 1 access port(s): swp1)"])):
+            with self.subTest(named):
+                (inventory / "group_vars/leaf.yaml").write_text(group)
+                (self.host_vars / "leaf1").mkdir(exist_ok=True)
+                (self.host_vars / "leaf1/main.yml").write_text(folder)
+                before = self.inventory_bytes()
+                self.assertEqual(self.delete()["error"], f"Cannot delete VLAN profile VLAN_20: {len(named)} device(s) would lose a VLAN they still use: "
+                                                         f"{'; '.join(named)}. Move the ports to another port profile first.")
+                self.assertEqual(self.inventory_bytes(), before)
+
+    def test_a_group_that_the_device_is_not_in_does_not_block(self):
+        (self.host_vars.parent / "inventory.ini").write_text("[leaf]\nleaf1\n[spine]\nspine1\n")
+        (self.host_vars.parent / "group_vars/spine.yaml").write_text("interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n")
+        self.host("leaf1.yaml", "vlan_templates:\n  - VLAN_20\n")
+        self.assertTrue(self.delete()["success"])
+
     def test_ports_and_dhcp_entries_are_both_named(self):
         self.host("leaf1.yaml", ON_SERVERS)
         self.host("leaf2.yml", "vlan_templates:\n  - VLAN_20\ndhcp_server:\n  - interface: vlan20\n")

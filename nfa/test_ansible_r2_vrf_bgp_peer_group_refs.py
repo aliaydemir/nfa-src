@@ -13,6 +13,7 @@ harness of test_fabric_api_integrity.py.
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import textwrap
 import unittest
@@ -159,6 +160,29 @@ class PeerGroupReferenceTest(unittest.TestCase):
                        "peer_group": "External"}, result["references"])
         self.assertIn("group_vars/exits/vrfs.yaml/red 192.0.2.50", result["error"])
         self.assertEqual(self.snapshot(), before)
+
+    def test_the_settings_of_a_group_stand_in_another_file_than_the_vrfs(self):
+        """The new name was saved, and Generate refused the device: "dangling BGP peer-group reference(s)"."""
+        vrfs = "vrfs:\n  red:\n    bgp: {bgp_profile: SHARED_BLEAF}\n"
+        settings = "bgp_peer_group_overrides:\n  External: {description: hall 3}\n"
+        (self.inventory / "inventory.ini").write_text("[exits]\nexit1\nexit2\n")
+        for files, named in (
+                ({"host_vars/exit1.yaml": vrfs, "group_vars/exits/bgp.yaml": settings}, "exit1/red bgp_peer_group_overrides in group_vars/exits/bgp.yaml"),
+                ({"host_vars/exit1.yaml": settings, "group_vars/exits/vrfs.yaml": vrfs}, "exit1/red bgp_peer_group_overrides in host_vars/exit1"),
+                ({"host_vars/exit1.yaml": "x: 1\n", "group_vars/exits/vrfs.yaml": vrfs, "group_vars/all/bgp.yaml": settings}, "exit1/red bgp_peer_group_overrides in group_vars/all/bgp.yaml"),
+                ({"host_vars/exit1/vrfs.yaml": vrfs, "host_vars/exit1/bgp.yaml": settings}, "exit1/red bgp_peer_group_overrides in host_vars/exit1"),
+                ({"host_vars/exit1.yaml": "x: 1\n", "group_vars/exits/all.yaml": vrfs + settings}, "group_vars/exits/all.yaml/red bgp_peer_group_overrides")):
+            with self.subTest(sorted(files)):
+                for name in ("host_vars", "group_vars/exits"):
+                    shutil.rmtree(self.inventory / name, ignore_errors=True)
+                (self.inventory / "group_vars/all/bgp.yaml").unlink(missing_ok=True)
+                for name, text in {"host_vars/exit2.yaml": "vrfs: {}\n", **files}.items():
+                    (self.inventory / name).parent.mkdir(parents=True, exist_ok=True)
+                    (self.inventory / name).write_text(text)
+                before = self.snapshot()
+                result = self.save("SHARED_BLEAF", peer_groups={"Underlay": group()}, removed_peer_groups=["External"])
+                self.assertIn(f"by host-level peers: {named}. Removing", result.get("error", ""), result)
+                self.assertEqual(self.snapshot(), before)
 
     def test_unreferenced_peer_group_can_still_be_removed(self):
         # Underlay is named by no peer; 192.0.2.31 has no peer_group key

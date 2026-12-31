@@ -931,19 +931,20 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
     import os as _ros
     _want = set(str(_g) for _g in _groups)
     _hv_dir = _ros.path.abspath(_ros.path.join(_inventory_base, "host_vars"))
-    _refs = []
+    _refs, _own = [], {}
     for _p in sorted(_iter_inventory_var_files(_inventory_base)):
         try:
             _cfg = _read_inventory_yaml(_yaml, _p, _profile, *_want)
         except Exception:
             continue
+        if _ros.path.dirname(_ros.path.abspath(_p)) == _hv_dir:
+            _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
+            _own[_dev] = _cfg
+        else:
+            _dev = _ros.path.relpath(_p, _inventory_base)
         _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
         if not hasattr(_vrfs, "items"):
             continue
-        if _ros.path.dirname(_ros.path.abspath(_p)) == _hv_dir:
-            _dev = _ros.path.basename(_p).rsplit(".", 1)[0]
-        else:
-            _dev = _ros.path.relpath(_p, _inventory_base)
         for _vn, _vc in _vrfs.items():
             _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
             if not hasattr(_bgp, "get") or _bgp.get("bgp_profile") != _profile:
@@ -958,6 +959,19 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
             _named += [("listen_range " + str(_net), _pg) for _net, _pg in (_ranges.items() if hasattr(_ranges, "items") else ())]
             _refs += [{"device": _dev, "vrf": str(_vn), "peer": _pr, "peer_group": str(_pg)}
                       for _pr, _pg in _named if _pg is not None and str(_pg) in _want]
+    # The VRFs of a device and the settings it gives a group can stand in two files
+    for _dev, _cfg in list(_own.items()) + _other_devices(_inventory_base, _own):
+        _over, _vrfs = (_host_var(_inventory_base, _dev, _cfg, _key) for _key in ("bgp_peer_group_overrides", "vrfs"))
+        _named = [str(_pg) for _pg in (_over if hasattr(_over, "keys") else ()) if str(_pg) in _want]
+        if not _named or not hasattr(_vrfs, "items"):
+            continue
+        _from, _vrfs_from = ("host_vars/" + _dev if _key in _cfg else _inherited_vars(_inventory_base, _dev)[_key][1] for _key in ("bgp_peer_group_overrides", "vrfs"))
+        if _from == _vrfs_from and (_dev in _own or not _from.startswith("host_vars/")):
+            continue    # one file: seen above
+        for _vn, _vc in _vrfs.items():
+            _bgp = _vc.get("bgp") if hasattr(_vc, "get") else None
+            if hasattr(_bgp, "get") and _bgp.get("bgp_profile") == _profile:
+                _refs += [{"device": _dev, "vrf": str(_vn), "peer": "bgp_peer_group_overrides in " + _from, "peer_group": _pg} for _pg in _named]
     return _refs
 
 def _closed_files(_inventory_base, _include_group_vars=True):
@@ -1543,11 +1557,10 @@ def _host_var(_inventory_base, _device, _host, _key):
     _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
     return _value if _sure else None
 
-def _with_group_relays(_inventory_base, _device, _host):
-    # The variables of a device for _host_vlan_users, with the DHCP entries it
-    # has from its groups. Its own go before those, as a whole.
-    _vars = dict((_key, _value) for _key, (_value, _file, _sure) in _inherited_vars(_inventory_base, _device).items()
-                 if _sure and _key in ("dhcp_relay", "dhcp_relay6", "dhcp_server"))
+def _with_inherited(_inventory_base, _device, _host, *_keys):
+    # The variables in the file of a device, and those of _keys that it has from
+    # its groups. Its own go before those, as a whole.
+    _vars = dict((_key, _host_var(_inventory_base, _device, _host, _key)) for _key in _keys)
     _vars.update(_host if hasattr(_host, "keys") else {})
     return _vars
 
@@ -7108,10 +7121,9 @@ if not hasattr(_port_profiles, 'get'):
     _port_profiles = {}
 _group_lists = _group_vlan_template_lists(inventory_base, yaml, profile_name)
 # Ports and bonds can also be defined in a group_vars file (written by hand:
-# NFA writes them to host_vars only). NFA does not resolve group membership,
-# so a device that loses a VLAN is judged as a possible member of each such
-# file, for the sections (interfaces, bonds) it does not define itself: a
-# section of its own replaces the one of the group.
+# NFA writes them to host_vars only). They count for the devices of that group,
+# for all where the groups cannot be told, and for the sections (interfaces,
+# bonds) a device does not define itself: its own replaces the one of the group.
 _host_files = _iter_inventory_var_files(inventory_base, _include_group_vars=False)
 _group_ports = []
 for _gp in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file))):
@@ -7129,22 +7141,37 @@ for _gp in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profi
               if hasattr(_gcfg, 'get') and hasattr(_gcfg.get(_s), 'items')}
     if _gsect:
         _group_ports.append((os.path.relpath(_gp, inventory_base), _gsect))
+def _devices():
+    _own = set()
+    for _hv in _host_files:
+        try:
+            _hcfg = _read_inventory_yaml(yaml, _hv, profile_name)
+        except Exception:
+            continue
+        _own.add(os.path.basename(_hv).rsplit('.', 1)[0])
+        yield os.path.basename(_hv).rsplit('.', 1)[0], _hcfg
+    # Those with a folder of their own, or with nothing but what their groups set
+    yield from _other_devices(inventory_base, _own)
+def _counts(_file):
+    # Whether a file of group_vars, or of host_vars/<device>/, is one of _device
+    _parts = _file.split(os.sep)
+    if _parts[0] == 'host_vars':
+        return _group_var_name(_parts) == _device
+    _member = _inventory_host_groups(inventory_base, _device)
+    return _member is None or _group_var_name(_parts) in _member
 _still_used = []
-for _hv in _host_files:
-    try:
-        _hcfg = _read_inventory_yaml(yaml, _hv, profile_name)
-    except Exception:
-        continue
+for _device, _hcfg in _devices():
     _vt = _hcfg.get('vlan_templates') if hasattr(_hcfg, 'get') else None
     _via = {}
     if isinstance(_vt, list) and profile_name in _vt:
         _orphaned = _vlans_orphaned_by_unassign(_hcfg, vlan_config['vlan_profiles'], profile_name, _all=True)
     else:
-        _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], profile_name, _group_lists)
+        _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], profile_name, [_list for _list in _group_lists if _counts(_list[0])])
         _orphaned = set(_via)
-    _device = os.path.basename(_hv).rsplit('.', 1)[0]
-    _ports, _services = _host_vlan_users(_with_group_relays(inventory_base, _device, _hcfg), _port_profiles, _orphaned)
-    for _gfile, _gsect in _group_ports:
+    _ports, _services = _host_vlan_users(_with_inherited(inventory_base, _device, _hcfg, 'dhcp_relay', 'dhcp_relay6', 'dhcp_server'), _port_profiles, _orphaned)
+    for _gfile, _gsect in _group_ports if _orphaned else ():
+        if not _counts(_gfile):
+            continue
         _inherited = {_s: _c for _s, _c in _gsect.items() if not hasattr(_hcfg, 'get') or _s not in _hcfg}
         _ports += [dict(_p, file=_gfile) for _p in _host_vlan_users(_inherited, _port_profiles, _orphaned)[0]]
     if _ports or _services:
@@ -7860,7 +7887,7 @@ try:
                     _via = _vlans_only_from_group_lists(_hcfg, vlan_config['vlan_profiles'], original_name, _group_lists).get(vlan_id)
                     if not _via:
                         continue
-                _svc = _host_vlan_users(_with_group_relays(inventory_base, _h, _hcfg), {}, {vlan_id}, _new_vrf)[1]
+                _svc = _host_vlan_users(_with_inherited(inventory_base, _h, _hcfg, 'dhcp_relay', 'dhcp_relay6', 'dhcp_server'), {}, {vlan_id}, _new_vrf)[1]
                 if _svc:
                     _svi_users.append({'device': _h, 'services': _svc})
                     if _via:
@@ -10044,7 +10071,7 @@ try:
         print(json.dumps({'success': False, 'error': f'Bond {bond_name} already exists'}))
         sys.exit(0)
 
-    _name_err = _v_new_bond_name_error(bond_name, host_data)
+    _name_err = _v_new_bond_name_error(bond_name, _with_inherited(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces', 'vrfs'))
     if _name_err:
         print(json.dumps({'success': False, 'error': _name_err}))
         sys.exit(0)
@@ -10477,7 +10504,7 @@ try:
         if 'bonds' not in host_data:
             _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
         if interface_name not in host_data['bonds']:
-            _name_err = _v_new_bond_name_error(interface_name, host_data)
+            _name_err = _v_new_bond_name_error(interface_name, _with_inherited(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces', 'vrfs'))
             if _name_err:
                 print(json.dumps({'success': False, 'error': _name_err}))
                 sys.exit(0)
@@ -10686,7 +10713,7 @@ try:
             if 'bonds' not in host_data:
                 _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
             if target_bond not in host_data['bonds']:
-                _name_err = _v_new_bond_name_error(target_bond, host_data)
+                _name_err = _v_new_bond_name_error(target_bond, _with_inherited(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces', 'vrfs'))
                 if _name_err:
                     print(json.dumps({'success': False, 'error': _name_err}))
                     sys.exit(0)

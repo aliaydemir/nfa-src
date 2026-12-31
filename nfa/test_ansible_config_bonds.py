@@ -157,7 +157,15 @@ class BondNameTest(_BondCase):
         self._assert_refused(self._create("uplink1"),
                              "Bond name uplink1 is already used by an interface on this device")
         self.host_file.write_text(self.fixture + "vrfs:\n  RED: {l3vni: 104001}\n", encoding="utf-8")
-        self.assertEqual(self._create("RED"), {"success": False, "error": "Bond name RED is already used by a VRF on this device"})
+        refused = {"success": False, "error": "Bond name RED is already used by a VRF on this device"}
+        self.assertEqual(self._create("RED"), refused)
+        # The same VRF from the group of the device
+        self.host_file.write_text(self.fixture, encoding="utf-8")
+        inventory = self.host_file.parent.parent
+        (inventory / "inventory.ini").write_text(f"[leaf]\n{self.host_file.stem}\n")
+        (inventory / "group_vars").mkdir(exist_ok=True)
+        (inventory / "group_vars/leaf.yaml").write_text("vrfs:\n  RED: {l3vni: 104001}\n")
+        self.assertEqual(self._create("RED"), refused)
 
     def test_create_of_an_existing_bond_keeps_its_message(self):
         self._assert_refused(self._create("bond_srv01"), "Bond bond_srv01 already exists")

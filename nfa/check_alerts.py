@@ -3478,10 +3478,12 @@ class NFAAlerts:
                              ("neighbors", sorted((device, name, where) for device, (name, where, _since) in lost))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
-        for what, state in (("MLAG", mlag_state), ("EVPN Multihoming", segment_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
+        for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
             items.update({f"{what} {name}": grade for name, grade in self._graded(state).items()})
+        items.update({"EVPN Multihoming {2} ({0})".format(*name.partition("=")): 2 for name in segment_state.partition(":")[2].split(",") if name})
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
-        items.update((f"no prefixes {' '.join(row[:4])}", 1) for row in silences)
+        items.update((f"{device} without prefixes from {name} ({where} {'' if vrf == 'default' else f'VRF {vrf} '}{family})", 1)
+                     for device, vrf, where, family, name, *_ in silences)
         # A neighbor is a warning in its first minutes: with its name that is one fault, and not two counts by turns
         items.update({f"BGP neighbor {name} of {device}" + (f" ({where})" if where else ""): self._lost_grade((name, where, since)) for device, (name, where, since) in lost})
         rows = [row for device in devices for row in self._sessions(device)] if lost or silences else []

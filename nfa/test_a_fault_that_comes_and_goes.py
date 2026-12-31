@@ -234,7 +234,9 @@ class ComesAndGoesTests(Site):
                 ({"stopped": {"leaf-05": {"frr": services.STOPPED}}}, "frr is not running on leaf-05"),
                 ({"reports": {"fabric-check": {"open_checks": [["mtu-mismatch", ends]]}}}, "mtu mismatch leaf-01/swp1 ↔ spine-01/swp3"),
                 ({"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_grades": {"leaf-02/swp7": 2}}}}, "LLDP leaf-02/swp7"),
-                ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "mlag_open": [{"switches": ["leaf-01", "leaf-02"], "severity": "critical", "cause": "x"}]}}}, "MLAG leaf-01/leaf-02")):
+                ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "mlag_open": [{"switches": ["leaf-01", "leaf-02"], "severity": "critical", "cause": "x"}]}}}, "MLAG leaf-01/leaf-02"),
+                ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "es_open": [{"esi": "03:44:38:39:be:ef:aa:00:00:01", "switches": ["leaf-01", "leaf-02"], "bond": "bond1", "cause": "x"}]}}},
+                 "EVPN Multihoming leaf-01/leaf-02 (03:44:38:39:be:ef:aa:00:00:01)")):
             with self.subTest(name):
                 self.sent.clear()
                 for minute in range(0, 60, 10):

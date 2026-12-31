@@ -334,8 +334,10 @@ function renderRetentionBanner(){
   });
   if (!truncated.length && late.length) {
     banner.style.display = 'block';
-    banner.textContent = 'Recorded for a shorter time than the others: ' + late.map(function(source){
-      return source.label + ' (since ' + fmtTime(domainSince[source.domain]) + ')'; }).join(', ') + '.';
+    var times = {};      // those of one minute together: after an update from an old version it is most of them
+    late.forEach(function(source){ var at = fmtTime(domainSince[source.domain]).slice(0, 16); (times[at] = times[at] || []).push(source.label); });
+    banner.textContent = 'Recorded for a shorter time than the others: ' + Object.keys(times).map(function(at){
+      return times[at].join(', ') + ' (since ' + at + ')'; }).join('; ') + '.';
     return;
   }
   if (!truncated.length) { banner.style.display = 'none'; return; }

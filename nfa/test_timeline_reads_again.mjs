@@ -81,6 +81,9 @@ test('nobody looked is not that nothing happened', async () => {
     // A kind that came with the update of yesterday: "0" for a week
     const updated = url => (url.includes('/fabric-check.json') ? scans(0, {}, now - 86400) : scans(0, {}, now - 30 * 86400))(url);
     assert.match((await open(updated)).since(), /^Recorded for a shorter time than the others: Fabric Check \(since \d{4}-\d\d-\d\d [\d:]+\)\.$/);
+    // Most of them, as after an update from an old version: those of one minute together
+    const old = url => (url.includes('/bgp.json') ? scans(0, {}, now - 30 * 86400) : url.includes('/fabric-check.json') ? scans(0, {}, now - 7200) : scans(0, {}, now - 86400))(url);
+    assert.match((await open(old)).since(), /^Recorded for a shorter time than the others: [^()]+, [^()]+ \(since \d{4}-\d\d-\d\d \d\d:\d\d\); Fabric Check \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\.$/);
 });
 
 test('only an answer that there is none says so', async () => {

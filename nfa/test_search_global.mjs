@@ -46,6 +46,25 @@ test('a prefix is answered with what can be searched, not with "no results"', as
     assert.equal(asked, 0);
 });
 
+test('the time above the rows stays that of the scan they are of', async () => {
+    // A tab that was open over night said "2m ago, Last Updated 07:23" above rows of 06:53
+    const elements = {}, element = id => (elements[id] ||= { innerHTML: '', textContent: '' });
+    let rows = false, scan = { success: true, timestamp: '2026-12-31T06:53:00Z', age_minutes: 2, device_count: 55, current_count: 55 };
+    const page = vm.createContext({ Date, Math, document: { getElementById: element, querySelector: () => (rows ? {} : null) }, escapeHtml: String,
+        setLastUpdated: timestamp => { element('last-updated').textContent = timestamp; }, apiFetchJson: async () => scan });
+    const source = readFileSync(new URL('../html/search.html', import.meta.url), 'utf8');
+    vm.runInContext(source.slice(source.indexOf('        let shownScan = null;'), source.indexOf('        // ============ FABRIC SCAN')), page);
+    const said = async loading => { await page.checkScanStatus(loading); return [element('last-updated').textContent.slice(11, 16), element('scanStatus').innerHTML.replace(/<[^>]*>/g, '')]; };
+    assert.deepEqual(await said(), ['06:53', '55 devices • 2m ago']);
+    scan = { ...scan, timestamp: '2026-12-31T07:23:00Z', age_minutes: 1 };
+    assert.deepEqual(await said(), ['07:23', '55 devices • 1m ago']);       // nothing was loaded: there is no old row
+    rows = true;
+    scan = { ...scan, timestamp: '2026-12-31T19:23:00Z', age_minutes: 3 };
+    assert.deepEqual(await said(), ['07:23', '55 devices • 12h ago • a newer scan is there, load again']);
+    assert.deepEqual(await said(true), ['19:23', '55 devices • 3m ago']);   // Load
+    assert.match(source, /function beginRequest\(scope\) \{\n +void checkScanStatus\(true\);/);
+});
+
 test('one scan change retries the join, repeated changes never link an old IP to a new port', async () => {
     for (const repeated of [false, true]) {
         let passes = 0;

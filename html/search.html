@@ -881,6 +881,7 @@
         };
 
         function beginRequest(scope) {
+            void checkScanStatus(true);
             requestTokens[scope] += 1;
             return requestTokens[scope];
         }
@@ -2410,15 +2411,22 @@
                 .addEventListener('input', () => applyLiveFilter(tab));
         });
         
-        // Check scan status
-        async function checkScanStatus() {
+        // The time above the rows is that of the scan they are of. When a later one is there
+        // (the tab was left open, or a scan was started here) it stays theirs until they are loaded again.
+        let shownScan = null;
+        async function checkScanStatus(loading = false) {
             try {
                 const data = await apiFetchJson('search-api.sh?action=scan-status');
                 const statusSpan = document.getElementById('scanStatus');
                 
                 if (data.success && data.timestamp) {
-                    setLastUpdated(data.timestamp);
-                    const ageMin = Number(data.age_minutes);
+                    const behind = !loading && shownScan && document.querySelector('.data-table tbody tr')
+                        ? Math.max(0, Math.round((Date.parse(data.timestamp) - Date.parse(shownScan)) / 60000)) || 0 : 0;
+                    if (!behind) {
+                        shownScan = data.timestamp;
+                        setLastUpdated(shownScan);
+                    }
+                    const ageMin = Number(data.age_minutes) + behind;
                     let ageText = '';
                     if (!Number.isFinite(ageMin) || ageMin < 0) ageText = 'age unknown';
                     else if (ageMin < 1) ageText = 'just now';
@@ -2447,6 +2455,7 @@
                     } else {
                         statusSpan.innerHTML = '<span style="color:#76b900;">' + escapeHtml(total) + ' devices</span> • ' + escapeHtml(ageText);
                     }
+                    if (behind) statusSpan.innerHTML += ' • <span style="color:#f59e0b;">a newer scan is there, load again</span>';
                     statusSpan.title = 'Fabric cache scan: ' + new Date(data.timestamp).toLocaleString('sv-SE');
                 } else {
                     setLastUpdated(null);

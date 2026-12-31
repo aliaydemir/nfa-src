@@ -313,8 +313,11 @@ test('create: a ticked leak that is never attempted is reported', async () => {
 // Edit VLAN: leaking results
 // ---------------------------------------------------------------------------
 
-async function saveEditedLeak(leakReply, { locked = false, target = 'blue' } = {}) {
-    const p = open({ 'add-subnet-leak': leakReply });
+const LEAK = { target_vrf: 'blue', target_vrfs: ['blue'], target_sources: { blue: ['red'] }, route_map: 'IMPORT_X' };
+
+async function saveEditedLeak(leakReply, { locked = false, target = 'blue', leaked = null, removed = {}, form = {} } = {}) {
+    const p = open({ 'add-subnet-leak': leakReply, 'remove-subnet-leak': { success: true, ...removed } });
+    if (leaked) p.seed({ vlanProfiles: { VLAN_330: { vlans: { 330: { vrf: 'red', ip: '10.33.0.1/24' } } } }, leakedSubnets: { '10.33.0.0/24': leaked } });
     p.set('edit-vlan-original-name', { value: 'VLAN_330' });
     p.set('edit-vlan-profile-name', { value: 'VLAN_330' });
     p.set('edit-vlan-id', { value: '330' });
@@ -324,6 +327,7 @@ async function saveEditedLeak(leakReply, { locked = false, target = 'blue' } = {
     p.set('edit-vlan-leaking-enabled', { checked: true, disabled: locked });
     if (target) p.choose('edit-vlan-leak-target-vrf', target, 'IMPORT_X');
     else p.element('edit-vlan-leak-target-vrf').innerHTML = '<option value="">No leaking configured for this VRF</option>';
+    for (const [id, props] of Object.entries(form)) p.set(id, props);
     await p.run('saveVlanEdit()');
     return p;
 }
@@ -340,14 +344,31 @@ test('edit: a refused leak is shown, a confirmed one reads as before', async () 
 });
 
 test('edit: saving an already leaked VLAN stays quiet', async () => {
-    // The locked checkbox re-posts the leak; the subnet is already there
-    let p = await saveEditedLeak({ success: true, devices_updated: [], count: 0, already_present: ['edge-1'] }, { locked: true });
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
-    assert.equal(p.posts('add-subnet-leak').length, 1);
-    // A locked leak whose target is not in the list is not a new request
-    p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, target: '' });
-    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
-    assert.deepEqual(p.posts('add-subnet-leak'), []);
+    // A device can lack the leak on purpose: it is not asked for again
+    for (const target of ['blue', '']) {
+        const p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, target, leaked: LEAK });
+        assert.equal(p.alerts.at(-1), 'VLAN updated successfully! Run Generate, then Deploy, to apply changes.');
+        assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
+    }
+});
+
+test('edit: the leak of a VLAN goes with its subnet, on the devices that have it', async () => {
+    const old = { subnet: '10.33.0.0/24', route_map: 'IMPORT_X' };
+    const removed = { count: 2, devices_updated: ['edge-1', 'edge-2'] };
+    let p = await saveEditedLeak({ success: true, count: 2 }, { locked: true, leaked: LEAK, removed, form: { 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
+    assert.deepEqual(p.posts('remove-subnet-leak'), [old]);
+    assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.44.0.0/24', route_map: 'IMPORT_X', devices: ['edge-1', 'edge-2'] }]);
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! The leak of 10.33.0.0/24 was removed. Leaking configured on 2 device(s). ' +
+        'Run Generate, then Deploy, to apply changes.');
+    // The route-map imports from the VRF the VLAN was in: with another one, or without an SVI, the leak ends
+    for (const change of [{ 'edit-vlan-vrf': { innerHTML: '<option value="green">green</option>' } }, { 'edit-vlan-svi-enabled': { checked: false } }]) {
+        p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, leaked: LEAK, removed, form: change });
+        assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[old], []]);
+        assert.equal(p.alerts.at(-1), 'VLAN updated successfully! The leak of 10.33.0.0/24 was removed. Run Generate, then Deploy, to apply changes.');
+    }
+    // An entry that cannot be removed is said
+    p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, leaked: LEAK, removed: { success: false, error: 'disk full' }, form: { 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
+    assert.ok(p.alerts.at(-1).includes('\nWarning: Leaking was NOT configured: the leak of 10.33.0.0/24 could not be removed: disk full\n'), p.alerts.at(-1));
 });
 
 test('edit: the locked leak hint says where a leak can be removed', () => {

@@ -250,6 +250,72 @@ test('edit: a save takes nothing from the form of another VLAN that is open when
     assert.deepEqual(p.posts('remove-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }]);
 });
 
+test('edit: the leak of a VLAN goes with its subnet, on the devices that have it', async () => {
+    const had = { 'remove-subnet-leak': { success: true, count: 2, devices_updated: ['leaf1', 'leaf2'] } };
+    const p = await dialog({ leaked: true, replies: had });
+    await p.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual(p.posts('remove-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }]);
+    assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1', 'leaf2'] }]);
+
+    // through another route-map it is a new leak, for every device with that list
+    const q = await dialog({ leaked: true, replies: { ...had, 'get-leaking-targets': SHARED_TARGETS } });
+    await q.change('edit-vlan-leak-target-vrf', { value: 'tenant9' });
+    await q.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual(q.posts('add-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_Y' }]);
+});
+
+test('edit: on the page of a device that lacks the leak the box speaks for that device', async () => {
+    const lacking = async change => {
+        const p = open({ 'get-vrfs': { success: true, vrfs: VRFS }, 'get-leaking-targets': targetsReply('IMPORT_Y'),
+            'add-subnet-leak': { success: true, count: 1 }, 'remove-subnet-leak': { success: true, count: 2, devices_updated: ['leaf1', 'leaf2'] } });
+        p.seed({ vlanProfiles: PROFILES, selectedDevice: 'leaf3', leakedSubnets: { '10.50.0.0/24': { ...LEAKED['10.50.0.0/24'], not_on: ['leaf3'] } } });
+        await p.run('editVlan("VLAN_NEW")');
+        await settle();
+        assert.equal(p.element('edit-vlan-leaking-enabled').checked, false);
+        await change(p);
+        await p.run('saveVlanEdit()');
+        await settle();
+        return [p.posts('remove-subnet-leak'), p.posts('add-subnet-leak'), p.html()];
+    };
+    const old = { subnet: '10.50.0.0/24', route_map: 'IMPORT_X' };
+    // left as it is: no request to take the leak from the others
+    let [gone, added, html] = await lacking(p => p.change('edit-vlan-description', { value: 'another text' }));
+    assert.deepEqual([gone, added], [[], []]);
+    assert.ok(!html.includes('Leaking'), html);
+    // ticked: this device gets it as well
+    const tick = async p => {
+        await p.change('edit-vlan-leaking-enabled', { checked: true });
+        await p.change('edit-vlan-leak-target-vrf', { value: 'infra' });
+    };
+    [gone, added] = await lacking(tick);
+    assert.deepEqual([gone, added], [[], [{ ...old, devices: ['leaf3'] }]]);
+    // another subnet: the others keep the leak, and this one stays without
+    const move = p => p.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
+    [gone, added, html] = await lacking(move);
+    assert.deepEqual([gone, added], [[old], [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1', 'leaf2'] }]]);
+    assert.ok(html.includes('10.51.0.0/24 → infra ('), html);
+    [gone, added] = await lacking(async p => { await tick(p); await move(p); });
+    assert.deepEqual([gone, added], [[old], [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1', 'leaf2', 'leaf3'] }]]);
+    // another VRF: the leak was one of the VRF it leaves
+    [gone, added] = await lacking(p => p.change('edit-vlan-vrf', { value: 'storage' }));
+    assert.deepEqual([gone, added], [[old], []]);
+});
+
+test('edit: while somebody else saves or deploys, the steps after the first wait', async () => {
+    let refusals = 2;
+    const p = await dialog({ leaked: true, replies: { 'remove-subnet-leak': () => refusals-- > 0
+        ? { success: false, locked: true, error: 'Another config edit or Ansible job is running' } : { success: true, count: 1 } } });
+    p.run('setTimeout = done => done()');
+    await p.change('edit-vlan-leaking-enabled', { checked: false });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.equal(p.posts('remove-subnet-leak').length, 3);
+    assert.ok(p.html().includes('<strong>Leaking removed:</strong>') && !p.html().includes('failed'), p.html());
+});
+
 test('edit: a leak that a device has from its group is not called removed', async () => {
     const p = await dialog({ leaked: true, replies: { 'remove-subnet-leak': { success: true, count: 0, still_in: '10.50.0.0/24 is still in ... of <leaf2>' } } });
     await p.change('edit-vlan-leaking-enabled', { checked: false });

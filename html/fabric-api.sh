@@ -9371,6 +9371,11 @@ try:
                     print(json.dumps({'success': False, 'error': f'Subnet {subnet} is already leaked to {_rm_to_target[_pl_name]} via prefix-list {_pl_name}', 'devices_updated': []}))
                     sys.exit(0)
 
+    # With devices, only these get it: one that lacked the leak, or those that
+    # had it for the subnet which this one replaces
+    _only = set(params['devices']) if isinstance(params.get('devices'), list) else None
+    if _only is not None:
+        _importing = [_h for _h in _importing if _h in _only]
     _staged_writes = []
     _staged_hosts = []
     _pl_hosts = []
@@ -9384,7 +9389,7 @@ try:
         policies = device_data.get('policies', {}) or {}
         prefix_lists = policies.get('prefix_list', {}) if hasattr(policies, 'get') else {}
 
-        if not hasattr(prefix_lists, 'get') or route_map not in prefix_lists:
+        if not hasattr(prefix_lists, 'get') or route_map not in prefix_lists or _only is not None and hostname not in _only:
             continue
 
         # This device has the prefix_list, add the subnet
@@ -9434,7 +9439,8 @@ try:
             _where = _ref_summary(sorted(_group_files), 3, ', ')
             print(json.dumps({'success': False, 'error': f"Subnet {subnet} was not leaked. The prefix-list {route_map} comes from {_where}, and NFA writes only the lists in the files of the devices. Add the subnet there, in Fabric Editor.", 'devices_updated': [], 'count': 0}))
             sys.exit(0)
-        print(json.dumps({'success': False, 'error': f"No device has a prefix-list named {route_map}, so subnet {subnet} was not leaked. NFA adds a leaked subnet to the prefix-list that has the same name as the import route-map; edit route-map {route_map} and its prefix-lists by hand in the device policies.", 'devices_updated': [], 'count': 0}))
+        _no_device = 'No device has a' if _only is None else _ref_summary(sorted(map(str, _only)), 5, ', ') + ': there is no'
+        print(json.dumps({'success': False, 'error': f"{_no_device} prefix-list named {route_map}, so subnet {subnet} was not leaked. NFA adds a leaked subnet to the prefix-list that has the same name as the import route-map; edit route-map {route_map} and its prefix-lists by hand in the device policies.", 'devices_updated': [], 'count': 0}))
         sys.exit(0)
 
     # Pass 2: write all files only after pass 1 succeeded for every device

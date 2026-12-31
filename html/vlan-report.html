@@ -1971,6 +1971,22 @@
             return { assignedCount: devices.length - failedDevices.length, failedDevices };
         }
 
+        // A later step of a save. While somebody else saves or deploys it is not
+        // done, and there is no form left to ask for it again: it waits.
+        async function postStep(button, action, body) {
+            for (let waited = 0; ; waited++) {
+                const response = await fetch('/fabric-api.sh?action=' + action, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                const result = await response.json();
+                if (!result.locked || waited >= 150) return result;
+                button.textContent = 'Waiting for another job...';
+                await new Promise(done => setTimeout(done, 2000));
+            }
+        }
+
         async function createVlan() {
             const createBtn = document.getElementById('btn-create');
             const isRangeMode = document.getElementById('vlan-range-mode').checked;
@@ -2154,12 +2170,7 @@
                                 const networkAddr = networkOctets.join('.') + '/' + mask;
                                 
                                 try {
-                                    const leakResp = await fetch('/fabric-api.sh?action=add-subnet-leak', {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({ subnet: networkAddr, route_map: leakRouteMap })
-                                    });
-                                    const leakResult = await leakResp.json();
+                                    const leakResult = await postStep(createBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: leakRouteMap });
                                     if (leakResult.success) {
                                         leakingWarn = '';
                                         if (leakResult.count > 0) {
@@ -2478,6 +2489,10 @@
             const leakTargetVrf = leakTargetSelect.value;
             const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
             const leakLocked = document.getElementById('edit-vlan-leaking-enabled').disabled;
+            // The leak behind a locked box. Its entry is for the subnet and the VRF the VLAN had
+            const oldLeak = leakLocked && leakingEnabled ? leaksOfProfile(originalName)[0] : null;
+            const networkAddr = sviEnabled ? ipToNetwork((vrrEnabled ? data.vrr_vip : data.gateway_ip).trim()) : '';
+            const leakMoves = !!oldLeak && (networkAddr !== oldLeak.subnet || data.vrf !== oldLeak.vrf);
 
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
@@ -2500,52 +2515,36 @@
                         ? ((leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.')
                         : '';
                     
-                    if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled) {
-                        // Get the subnet from IP
-                        const subnet = (vrrEnabled ? data.vrr_vip : data.gateway_ip).trim();
-                        
-                        if (subnet) {
-                            // Convert IP to network
-                            const ipParts = subnet.split('/');
-                            if (ipParts.length === 2) {
-                                const ip = ipParts[0];
-                                const mask = parseInt(ipParts[1]);
-                                const ipOctets = ip.split('.').map(Number);
-                                const maskBits = 32 - mask;
-                                const hostBits = Math.pow(2, maskBits) - 1;
-                                const ipInt = (ipOctets[0] << 24) + (ipOctets[1] << 16) + (ipOctets[2] << 8) + ipOctets[3];
-                                const networkInt = ipInt & ~hostBits;
-                                const networkOctets = [
-                                    (networkInt >> 24) & 255,
-                                    (networkInt >> 16) & 255,
-                                    (networkInt >> 8) & 255,
-                                    networkInt & 255
-                                ];
-                                const networkAddr = networkOctets.join('.') + '/' + mask;
-                                
-                                // A leak that is there and stays is no request: a device can lack it on purpose
-                                if (!(leakLocked && leakedSubnets[networkAddr])) try {
-                                    const leakResp = await fetch('/fabric-api.sh?action=add-subnet-leak', {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({ subnet: networkAddr, route_map: leakRouteMap })
-                                    });
-                                    const leakResult = await leakResp.json();
-                                    if (leakResult.success) {
-                                        leakingWarn = '';
-                                        if (leakResult.count > 0) {
-                                            leakingMsg = ` Leaking configured on ${leakResult.count} device(s).`;
-                                        }
-                                        if (leakResult.not_on) leakingMsg += `\nWarning: ${leakResult.not_on}`;
-                                    } else {
-                                        leakingWarn = leakResult.error || 'Unknown error';
-                                    }
-                                } catch (e) {
-                                    console.error('Leaking error:', e);
-                                    leakingWarn = e.message;
+                    // A leak that is there and stays is no request: a device can lack
+                    // it on purpose. With another subnet it goes on where it was
+                    const wantsLeak = leakingEnabled && sviEnabled && networkAddr.includes('/')
+                        && (oldLeak ? leakMoves && data.vrf === oldLeak.vrf : !leakLocked && leakTargetVrf && leakRouteMap);
+                    try {
+                        let leakOn = null;
+                        if (leakMoves) {
+                            const gone = await postStep(saveBtn, 'remove-subnet-leak', { subnet: oldLeak.subnet, route_map: oldLeak.routeMap });
+                            if (!gone.success) throw new Error(`the leak of ${oldLeak.subnet} could not be removed: ${gone.error || 'Unknown error'}`);
+                            if (gone.count > 0) {
+                                leakOn = gone.devices_updated;
+                                leakingMsg = ` The leak of ${oldLeak.subnet} was removed.`;
+                            }
+                            if (gone.still_in) leakingMsg += `\nWarning: ${gone.still_in}`;
+                        }
+                        if (wantsLeak) {
+                            const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: oldLeak ? oldLeak.routeMap : leakRouteMap, ...(leakOn && { devices: leakOn }) });
+                            if (leakResult.success) {
+                                leakingWarn = '';
+                                if (leakResult.count > 0) {
+                                    leakingMsg += ` Leaking configured on ${leakResult.count} device(s).`;
                                 }
+                                if (leakResult.not_on) leakingMsg += `\nWarning: ${leakResult.not_on}`;
+                            } else {
+                                leakingWarn = leakResult.error || 'Unknown error';
                             }
                         }
+                    } catch (e) {
+                        console.error('Leaking error:', e);
+                        leakingWarn = e.message;
                     }
                     
                     if (editingVlanName === originalName) closeEditModal();
@@ -2599,7 +2598,7 @@
             const details = getVlanDetails(vp);
             return (details.vlanCount > 1 ? getVlanRows(vp) : [details])
                 .filter(d => leakTargets(d).length)
-                .map(d => ({ subnet: d.subnet, routeMap: leakedSubnets[d.subnet].route_map, targets: leakTargets(d).join(', ') }));
+                .map(d => ({ subnet: d.subnet, vrf: d.vrf || 'default', routeMap: leakedSubnets[d.subnet].route_map, targets: leakTargets(d).join(', ') }));
         }
 
         function confirmDeleteVlan(vlanName) {

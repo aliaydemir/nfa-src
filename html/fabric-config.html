@@ -2577,6 +2577,22 @@
             document.getElementById('output-modal').classList.remove('visible');
         }
         
+        // A later step of a save. While somebody else saves or deploys it is not
+        // done, and there is no form left to ask for it again: it waits.
+        async function postStep(button, action, body) {
+            for (let waited = 0; ; waited++) {
+                const response = await fetch('/fabric-api.sh?action=' + action, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                const result = await response.json();
+                if (!result.locked || waited >= 150) return result;
+                button.textContent = 'Waiting for another job...';
+                await new Promise(done => setTimeout(done, 2000));
+            }
+        }
+
         // Copy output content
         function copyOutput() {
             const content = document.getElementById('output-modal-content').textContent;
@@ -3665,14 +3681,18 @@
                 // The target shown is one the entry reaches from this VRF
                 // (none when no VRF imports from it through that route-map)
                 const leakTargetNow = leakTargetsFor(leakInfo, vp.vrf || 'default')[0] || '';
+                // Other devices leak the subnet and this one does not: the box is
+                // not ticked, and ticked here it is a request for this device
+                const lackedHere = (leakInfo.not_on || []).includes(selectedDevice);
                 editVlanInitialLeak = {
                     subnet: subnetForLeak,
                     route_map: leakInfo.route_map,
                     target_vrf: leakTargetNow,
-                    vrf: document.getElementById('edit-vlan-vrf').value
+                    vrf: document.getElementById('edit-vlan-vrf').value,
+                    lacked_on: lackedHere ? selectedDevice : null
                 };
-                document.getElementById('edit-vlan-leaking-enabled').checked = true;
-                document.getElementById('edit-vlan-leaking-fields').classList.add('visible');
+                document.getElementById('edit-vlan-leaking-enabled').checked = !lackedHere;
+                document.getElementById('edit-vlan-leaking-fields').classList[lackedHere ? 'remove' : 'add']('visible');
 
                 // Load targets and select the current one
                 loadEditVlanLeakingTargets().then(() => {
@@ -3815,7 +3835,10 @@
             const leakTargetsLoaded = sviEnabled && editVlanLeakTargetsVrf === data.vrf;
             const leakTargetVrf = leakTargetsLoaded ? leakTargetSelect.value : '';
             const leakRouteMap = leakTargetsLoaded ? (leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '') : '';
-            const leakTargetNames = escapeHtml(leakTargetsOf(leakTargetSelect).join(', '));
+            // Not ticked on the page of a device that lacks the leak: no request
+            // to take it from the others, which keep it for the subnet they get
+            const othersKeep = !!initialLeak?.lacked_on && !leakingEnabled;
+            const leakTargetNames = escapeHtml(othersKeep ? initialLeak.target_vrf : leakTargetsOf(leakTargetSelect).join(', '));
             const subnet = sviEnabled ? (vrrEnabled ? data.vrr_vip : data.gateway_ip).trim() : '';
             const networkAddr = (subnet && ipToNetwork(subnet)) || '';
 
@@ -3837,10 +3860,14 @@
                     // The initial leak is an entry for the VRF the VLAN was in
                     const leakVrfMoved = !!initialLeak && sviEnabled && data.vrf !== initialLeak.vrf;
 
-                    // A leak that is there and stays is no request: a device can lack it on purpose
-                    const leakStays = !!initialLeak && !leakVrfMoved && networkAddr === initialLeak.subnet
-                        && leakRouteMap === initialLeak.route_map;
-                    const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr && !leakStays;
+                    const routeMap = othersKeep ? (leakVrfMoved ? '' : initialLeak.route_map) : leakTargetVrf && leakRouteMap;
+                    // Where to add it: a leak that is there goes on where it was, and where it
+                    // was asked for, as a device can lack it on purpose. A new one (null)
+                    // reaches every device with the prefix-list
+                    const sameList = !!initialLeak && routeMap === initialLeak.route_map;
+                    let leakOn = sameList && leakingEnabled && initialLeak.lacked_on ? [initialLeak.lacked_on] : null;
+                    const leakStays = sameList && !leakOn && !leakVrfMoved && networkAddr === initialLeak.subnet;
+                    const wantsLeak = (leakingEnabled || othersKeep) && routeMap && sviEnabled && networkAddr && !leakStays;
 
                     // Remove the old leak when leaking was enabled at open and is
                     // now off, or when the subnet/route-map/VRF changed while enabled.
@@ -3848,17 +3875,13 @@
                     // list has not loaded - leave the existing leak untouched,
                     // unless the VLAN left the VRF that leak was for.
                     if (initialLeak &&
-                        (!leakingEnabled || !sviEnabled || networkAddr !== initialLeak.subnet || leakVrfMoved ||
-                         (leakRouteMap && leakRouteMap !== initialLeak.route_map))) {
+                        (!(leakingEnabled || othersKeep) || !sviEnabled || networkAddr !== initialLeak.subnet || leakVrfMoved ||
+                         (routeMap && routeMap !== initialLeak.route_map))) {
                         try {
-                            const removeResp = await fetch('/fabric-api.sh?action=remove-subnet-leak', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ subnet: initialLeak.subnet, route_map: initialLeak.route_map })
-                            });
-                            const removeResult = await removeResp.json();
+                            const removeResult = await postStep(saveBtn, 'remove-subnet-leak', { subnet: initialLeak.subnet, route_map: initialLeak.route_map });
                             if (removeResult.success) {
                                 if (removeResult.count > 0) {
+                                    if (sameList && removeResult.devices_updated) leakOn = [...removeResult.devices_updated, ...(leakOn || [])];
                                     leakingMsg += `<p><strong>Leaking removed:</strong> ${initialLeak.subnet} (${removeResult.count} device(s))</p>`;
                                 }
                                 if (removeResult.still_in) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(removeResult.still_in)}</p>`;
@@ -3874,12 +3897,7 @@
 
                     if (wantsLeak) {
                         try {
-                            const leakResp = await fetch('/fabric-api.sh?action=add-subnet-leak', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ subnet: networkAddr, route_map: leakRouteMap })
-                            });
-                            const leakResult = await leakResp.json();
+                            const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: routeMap, ...(leakOn && { devices: leakOn }) });
                             if (leakResult.success) {
                                 if (leakResult.count > 0) {
                                     leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetNames} (${leakResult.count} device(s))</p>`;
@@ -4332,12 +4350,7 @@
                         if (device && createdProfiles.length > 0) {
                             createBtn.textContent = 'Assigning to device...';
                             try {
-                                const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ device: device, vlans: createdProfiles })
-                                });
-                                const assignResult = await assignResp.json();
+                                const assignResult = await postStep(createBtn, 'assign-vlans', { device: device, vlans: createdProfiles });
                                 if (assignResult.success) assignedCount = 1;
                                 else assignError = assignResult.error || 'Unknown error';
                             } catch (e) { assignError = e.message; }
@@ -4445,12 +4458,7 @@
                     if (device) {
                         createBtn.textContent = 'Assigning to device...';
                         try {
-                            const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ device: device, vlans: [profileName] })
-                            });
-                            const assignResult = await assignResp.json();
+                            const assignResult = await postStep(createBtn, 'assign-vlans', { device: device, vlans: [profileName] });
                             if (assignResult.success) assignedCount = 1;
                             else assignError = assignResult.error || 'Unknown error';
                         } catch (e) { assignError = e.message; }
@@ -4470,12 +4478,7 @@
                             const networkAddr = ipToNetwork(subnet);
                             if (networkAddr) {
                                 try {
-                                    const leakResp = await fetch('/fabric-api.sh?action=add-subnet-leak', {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({ subnet: networkAddr, route_map: leakRouteMap })
-                                    });
-                                    const leakResult = await leakResp.json();
+                                    const leakResult = await postStep(createBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: leakRouteMap });
                                     if (leakResult.success) {
                                         leakingMsg = '';
                                         if (leakResult.count > 0) {

@@ -132,6 +132,16 @@ class AddSubnetLeakTest(unittest.TestCase):
         result = run_action(ADD_BODY, LEAK, self.ansible_dir)
         self.assertEqual((result["not_on"], result["message"]), ("", "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s)"))
 
+    def test_only_the_devices_that_are_named_get_it(self):
+        # The leak moves to another subnet, and leaf2 lacked it on purpose; leaf3 has no such list
+        for name, text in (("leaf1", SAME_NAMED_LISTS), ("leaf2", SAME_NAMED_LISTS), ("leaf3", OTHER_NAMED_LIST)):
+            (self.host_vars / f"{name}.yaml").write_text(text)
+        result = run_action(ADD_BODY, dict(LEAK, devices=["leaf1"]), self.ansible_dir)
+        self.assertEqual((result["devices_updated"], result["count"], result["not_on"]), (["leaf1"], 1, ""))
+        self.assertEqual((self.host_vars / "leaf2.yaml").read_text(), SAME_NAMED_LISTS)
+        refused = run_action(ADD_BODY, dict(LEAK, devices=["leaf3"]), self.ansible_dir)
+        self.assertTrue(refused["error"].startswith("leaf3: there is no prefix-list named BLUE_IMPORT, so subnet 10.33.0.0/24 was not leaked."), refused)
+
     def group_leak(self):
         """leaf1 has a prefix-list of its own, leaf2 that of its group; both with the subnet."""
         entry = "  prefix_list:\n    BLUE_IMPORT:\n      10: {match: 10.33.0.0/24, max_prefix_len: 32}\n"

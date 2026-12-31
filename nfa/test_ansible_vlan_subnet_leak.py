@@ -171,6 +171,20 @@ class AddSubnetLeakTest(unittest.TestCase):
             "error": "Subnet 10.34.0.0/24 was not leaked. The prefix-list BLUE_IMPORT comes from group_vars/leaf.yaml, and NFA writes only "
                      "the lists in the files of the devices. Add the subnet there, in Fabric Editor."})
 
+    def test_a_device_with_a_folder_is_named(self):
+        # NFA writes host_vars/<device>.yaml only, and said that no device has the list, or nothing at all
+        (self.ansible_dir / "inventory/inventory.ini").write_text("[leaf]\nleaf1.dc1.example.com\n")
+        folder = self.host_vars / "leaf1.dc1.example.com"
+        folder.mkdir()
+        (folder / "main.yml").write_text(SAME_NAMED_LISTS)
+        self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir)["error"],
+                         "Subnet 10.33.0.0/24 was not leaked. The prefix-list BLUE_IMPORT comes from host_vars/leaf1.dc1.example.com, and NFA writes "
+                         "only the lists in the files of the devices. Add the subnet there, in Fabric Editor.")
+        removed = run_action(REMOVE_BODY, dict(LEAK, subnet="10.10.0.0/24"), self.ansible_dir)
+        self.assertEqual((removed["success"], removed["count"], removed["still_in"]), (True, 0,
+                         "10.10.0.0/24 is still in the prefix-list BLUE_IMPORT of leaf1.dc1.example.com, which comes from "
+                         "host_vars/leaf1.dc1.example.com. Remove the entry there, in Fabric Editor."))
+
     def test_subnet_leaked_to_another_vrf_is_still_refused(self):
         self.leaf1.write_text(SAME_NAMED_LISTS)
         result = run_action(ADD_BODY, {"subnet": "10.20.0.0/24", "route_map": "BLUE_IMPORT"}, self.ansible_dir)

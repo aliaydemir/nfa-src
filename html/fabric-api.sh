@@ -1586,11 +1586,13 @@ def _leaks_by_list(_inventory_base, _loaded, _list, _subnet):
     # {device: the file that says so} where the prefix-list _list has the subnet,
     # or is there at all for None. The role lays the lists of policies over those
     # of common_policies, by name, and a device can have either from a group.
-    # _loaded is [(file, variables)].
+    # _loaded is [(file, variables)]; the devices without a file NFA writes are added.
     import os as _ros
     _found = {}
-    for _path, _host in _loaded:
-        _device = _ros.path.splitext(_ros.path.basename(_path))[0]
+    _files = dict((_ros.path.splitext(_ros.path.basename(_path))[0], (_path, _host)) for _path, _host in _loaded)
+    for _device, _host in _other_devices(_inventory_base, _files):
+        _files[_device] = (_ros.path.join(_inventory_base, "host_vars", _device), _host)
+    for _device, (_path, _host) in _files.items():
         for _key in ("policies", "common_policies"):
             _policies = _host_var(_inventory_base, _device, _host, _key)
             _lists = _policies.get("prefix_list") if hasattr(_policies, "get") else None
@@ -9000,13 +9002,16 @@ try:
     # Single pass: collect both route_map mapping AND prefix_lists
     # (host_vars may use either extension; .yaml wins when both exist)
     _seen_hosts = set()
-    for yaml_file in glob.glob(f"{host_vars_dir}/*.yaml") + glob.glob(f"{host_vars_dir}/*.yml"):
-        _stem = os.path.splitext(os.path.basename(yaml_file))[0]
+    _files = glob.glob(f"{host_vars_dir}/*.yaml") + glob.glob(f"{host_vars_dir}/*.yml")
+    # A device can also have a folder, or everything from its groups
+    _others = _other_devices(f"{ansible_dir}/inventory", [os.path.splitext(os.path.basename(_f))[0] for _f in _files])
+    for yaml_file, _own in [(_f, None) for _f in _files] + _others:
+        _stem = yaml_file if _own is not None else os.path.splitext(os.path.basename(yaml_file))[0]
         if _stem in _seen_hosts:
             continue
         _seen_hosts.add(_stem)
         try:
-            device_data = _load_inventory_yaml(yaml_file)
+            device_data = _load_inventory_yaml(yaml_file) if _own is None else _own
             # With what the device has from its groups; its own variables go before those
             _from_groups = _inherited_vars(f"{ansible_dir}/inventory", _stem)
             if any(_key not in (device_data or {}) and not _from_groups.get(_key, (None, '', True))[2] for _key in ('common_policies', 'policies')):

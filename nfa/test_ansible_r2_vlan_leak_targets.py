@@ -181,6 +181,15 @@ class LeakTargetsTest(unittest.TestCase):
         for name in ("edge-1", "edge-2"):
             (self.host_vars / f"{name}.yaml").write_text("lo_ip: 10.0.0.1/32\n")
         self.assertEqual(self.leaked()["10.99.100.0/29"]["target_vrfs"], ["infra"])
+        # VLAN Report counts a device without a file of its own, or with a folder, and showed no leak for it
+        for name in ("edge-1", "edge-2"):
+            (self.host_vars / f"{name}.yaml").unlink()
+        self.assertEqual(self.leaked()["10.99.100.0/29"]["target_vrfs"], ["infra"])
+        (inventory / "group_vars/edge.yaml").unlink()
+        for name, own in (("edge-1", lists), ("edge-2", empty)):
+            (self.host_vars / name).mkdir()
+            (self.host_vars / name / "main.yml").write_text(vrfs + "policies:\n" + own)
+        self.assertEqual(self.leaked()["10.99.100.0/29"].get("not_on"), ["edge-2"])
 
     def test_prefix_list_no_vrf_imports_through_is_not_a_leak(self):
         (self.host_vars / "edge-1.yaml").write_text(

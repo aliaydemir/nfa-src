@@ -95,12 +95,13 @@ groups:
           summary: "OTEL Collector unreachable"
           description: "Cannot scrape metrics from OTEL collector"
 
-      # Collector is up but no Cumulus switch interface metrics are arriving
+      # Collector is up but no Cumulus switch interface metrics are arriving.
+      # Releases before 5.13 have no if_out_octets.
       - alert: NoSwitchTelemetry
-        expr: absent(cumulus_nvswitch_interface_if_out_octets)
+        expr: absent({__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"})
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "No switch telemetry received"
-          description: "Prometheus has received no cumulus_nvswitch_interface_if_out_octets series for 5 minutes"
+          description: "Prometheus has received no interface series of any switch for 5 minutes"

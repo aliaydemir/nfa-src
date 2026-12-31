@@ -102,7 +102,11 @@ class CollectorStartsTests(unittest.TestCase):
         shipped = (ROOT / "telemetry/config/alert_rules.yaml").read_text(encoding="utf-8")
         rates = {"HighPacketDrops": ("if_in_discards", "if_out_discards", "ether_stats_drop_events"),
                  "HighCrcOrFcsErrors": ("ether_stats_crc_align_errors", "dot3_stats_fcs_errors")}
-        old = re.sub(r"\. Cumulus Linux 5\.12 has only.*\n.*of its own\.|\. 5\.10 and 5\.11 have only the second counter\.", "", shipped)
+        old = re.sub(r"\. Cumulus Linux 5\.12 has only.*\n.*of its own\.|\. 5\.10 and 5\.11 have only the second counter\."
+                     r"|\.\n      # Releases before 5\.13 have no if_out_octets\.", "", shipped)
+        old = old.replace('{__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"}',
+                          "cumulus_nvswitch_interface_if_out_octets")
+        old = old.replace("interface series of any switch", "cumulus_nvswitch_interface_if_out_octets series")
         for name, counters in rates.items():
             total = " + ".join(f"rate(cumulus_nvswitch_interface_{counter}[5m])" for counter in counters)
             old = re.sub(rf"(- alert: {name}\n +expr: )>-\n(?: .*\n)*? +\) >", lambda found: found[1] + total + " >", old)

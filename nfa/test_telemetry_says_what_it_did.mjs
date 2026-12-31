@@ -120,6 +120,9 @@ test('a counter that a release does not have takes nothing from the alerts and t
         assert.match(rule, /sum without \(counter\)/);
     }
     assert.match(html, /sum by \(net_host_name\) \$\{addedRates\(CRC, deviceFilter, '2m'\)\}/);
+    // Nor does a network with older releases alone send no telemetry: the alert looks for the series that the page counts
+    const series = '{__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"';
+    assert.ok(alert.includes(`absent(${series}})`) && html.includes(series));
 });
 
 test('a day is drawn with 240 points of each switch', async () => {

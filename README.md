@@ -3500,6 +3500,7 @@ above a port without information (`NO INFO`), as on the page.
   that is silent for 90 seconds, and not after five minutes: a pause was drawn as an outage and
   a burst. The alert `HighPacketDrops` can fire on Cumulus Linux 5.12, and `HighCrcOrFcsErrors`
   on 5.10 and 5.11: they added a counter that these releases do not have, and never fired there.
+  `NoSwitchTelemetry` fired all the time where every switch is older than 5.13.
   The update brings the new settings and alerts unless you changed `otel-config.yaml` or
   `alert_rules.yaml`; beside a container they are taken over
   [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the next scan can begin.

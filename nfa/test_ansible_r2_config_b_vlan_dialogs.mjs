@@ -84,7 +84,7 @@ function open(replies = {}) {
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),
                 body: options.body ? JSON.parse(options.body) : null };
             calls.push(call);
-            replies.meanwhile?.(call.action);
+            await replies.meanwhile?.(call.action);
             if (replies[call.action] instanceof Error) throw replies[call.action];
             return { json: async () => replies[call.action] ?? { success: true } };
         },
@@ -357,6 +357,28 @@ test('create, assign, remove: a change is for the device it was asked for, not t
     }
 });
 
+test('create: the form that was opened for the next VLAN stays open when the answer to the first one comes', async () => {
+    for (const again of [true, false]) {
+        let p = null;
+        const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
+        const next = async () => {
+            p.run('closeVlanModal(); openVlanModal()');
+            await settle();
+            p.set('vlan-id', { value: '331' });
+        };
+        p = open({ 'create-vlan': { success: true, vlan_profile: 'VLAN_330' }, 'get-vrfs': { success: true, vrfs: ['default'] },
+            meanwhile: action => action === 'create-vlan' && again ? next() : null });
+        p.run('openVlanModal()');
+        await settle();
+        p.set('vlan-description', { value: 'test' });
+        p.set('vlan-id', { value: '330' });
+        await p.run('createVlan()');
+        assert.equal(p.posts('create-vlan')[0].vlan_id, 330);
+        assert.equal(p.element('vlan-modal').classList.contains('visible'), again);
+        if (again) assert.equal(p.element('vlan-id').value, '331');
+    }
+});
+
 test('create: a VLAN that was created but not assigned is not shown as a plain success', async () => {
     let p = await createVlan({ 'assign-vlans': { success: false, error: 'uses VRF <red>' } });
     assert.equal(p.modal().title, 'VLAN Created, Not Assigned');
@@ -368,10 +390,8 @@ test('create: a VLAN that was created but not assigned is not shown as a plain s
     p = await createVlan({});
     assert.equal(p.modal().title, 'VLAN Created');
     assert.equal(p.modal().header, 'output-modal-header success');
-    // a sentence is wrapped, the output of a program is not
-    assert.equal(p.element('output-modal-content').style.whiteSpace, 'pre-wrap');
-    p.run('showOutputModal("Diff", "PLAY RECAP")');
-    assert.equal(p.element('output-modal-content').style.whiteSpace, '');
+    // "Not Checked" was a sentence of 1,214 pixels in a box of 900
+    assert.match(page, /\.output-modal-body pre \{[^}]*white-space: pre-wrap;/);
     // no device selected: nothing to assign, nothing missing
     p = await createVlan({}, null);
     assert.deepEqual(p.posts('assign-vlans'), []);

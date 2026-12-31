@@ -416,7 +416,7 @@
         
         .output-modal-body pre {
             margin: 0;
-            white-space: pre;
+            white-space: pre-wrap;
             overflow-wrap: anywhere;
             font-family: 'DejaVu Sans Mono', 'Consolas', 'Monaco', monospace;
             font-size: 12px;
@@ -2565,9 +2565,6 @@
             document.getElementById('output-modal-title').textContent = title;
             // If content is already HTML, use it directly; otherwise convert ANSI codes
             document.getElementById('output-modal-content').innerHTML = isHtml ? content : ansiToHtml(content);
-            // Sentences wrap, the output of a program keeps its columns
-            document.getElementById('output-modal-content').style.whiteSpace = isHtml ? 'pre-wrap' : '';
-
             header.className = 'output-modal-header ' + type;
             modal.classList.add('visible');
         }
@@ -3362,8 +3359,10 @@
             }
         }
         
+        let vlanForms = 0;     // Create VLAN: which opening of the form an answer belongs to
         function openVlanModal() {
             loadVrfs().then(() => {
+                vlanForms += 1;
                 // Populate VRF dropdown
                 const vrfSelect = document.getElementById('vlan-vrf');
                 vrfSelect.innerHTML = availableVrfs.filter(v => !undefinedVrfs.includes(v)).map(v => 
@@ -4276,8 +4275,9 @@
         
         async function createVlan() {
             const createBtn = document.getElementById('btn-create-vlan');
-            // Read before the request: the page can show another device when the answer comes
-            const device = selectedDevice;
+            // Read before the request: the page can show another device when the answer comes,
+            // or the form the next VLAN
+            const device = selectedDevice, form = vlanForms;
             const isRangeMode = document.getElementById('vlan-range-mode').checked;
             
             const description = document.getElementById('vlan-description').value.trim();
@@ -4352,7 +4352,7 @@
                             } catch (e) { assignError = e.message; }
                         }
                         
-                        closeVlanModal();
+                        if (form === vlanForms) closeVlanModal();
                         let msg = `<div style="color: #76b900; margin-bottom: 15px;">✓ ${count} VLANs created successfully!</div>` +
                             `<div style="color: #ccc;">` +
                             `<p><strong>Profile:</strong> ${profileName}</p>` +
@@ -4381,7 +4381,7 @@
                 }
                 
                 createBtn.disabled = false;
-                createBtn.textContent = 'Create VLANs';
+                if (form === vlanForms) createBtn.textContent = 'Create VLANs';
                 return;
             }
             
@@ -4492,7 +4492,7 @@
                         }
                     }
                     
-                    closeVlanModal();
+                    if (form === vlanForms) closeVlanModal();
                     let msg = '<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN ' + vlanId + ' created successfully!</div>' +
                         '<div style="color: #ccc;">' +
                         '<p><strong>VLAN Profile:</strong> ' + escapeHtml(result.vlan_profile) + '</p>' +
@@ -4530,7 +4530,7 @@
             }
 
             createBtn.disabled = false;
-            createBtn.textContent = 'Create VLAN';
+            if (form === vlanForms) createBtn.textContent = 'Create VLAN';
         }
         
         // ==================== VRF MANAGEMENT ====================

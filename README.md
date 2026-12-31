@@ -277,9 +277,10 @@ is now in the group `www-data`, and a shell that was open before is not.
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
   configuration, optics at their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
-  before the first scan began at an unknown time and is not there. A BGP drop stands at
-  the time FRR gives for it, beside its log lines; most other events have the
-  time of the scan that saw them. Analyzers publish
+  before the first scan began at an unknown time and is not there. Duplicate addresses,
+  loops and EVPN Multihoming segments have no event: their pages say what is wrong now.
+  A BGP drop stands at the time FRR gives for it, beside its log lines; most other
+  events have the time of the scan that saw them. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
   events / 30 days per domain; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail

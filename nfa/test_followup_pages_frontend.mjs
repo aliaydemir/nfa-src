@@ -220,6 +220,29 @@ test('a suggested change is copied and the Console opens, a check goes to Comman
     assert.deepEqual(opened, [['console', 'leaf-1'], ['console', 'leaf-1'], ['commands', ...fixes[2]], ['commands', ...fixes[3]]]);
 });
 
+// "Capture failed - no data written", beside "892 packets captured": a colleague had pressed Delete All PCAP
+test('Delete All PCAP leaves the file of a capture that is running', async () => {
+    const source = fragment(read('html/device.html'), '        async function executeDeleteAllPcap(', '        // Store the generated cl-support file path');
+    const MINE = '/tmp/capture_leaf-1_20261231-060000_aa.pcap', THEIRS = '/tmp/capture_leaf-1_20261231-061000_bb.pcap';
+    const remove = async running => {
+        const element = stubElements(), sent = [];
+        const context = vm.createContext({ captureFileOperationId: 0, capturePcapPath: null, capturePcapSourceDevice: null, showNotification() {}, document: { getElementById: element },
+            getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }), isCurrentDeviceRequest: () => true,
+            runOnDevice: async (_device, command) => {
+                sent.push(command);
+                return command.startsWith('pgrep') ? running : command.startsWith('find') ? { success: true, output: `${MINE}\r\n${THEIRS}\r\n` } : { success: true };
+            } });
+        vm.runInContext(source, context);
+        await context.executeDeleteAllPcap();
+        return [element('captureStatus').textContent, sent.slice(1)];
+    };
+    assert.deepEqual(await remove({ success: false, exit_code: 1, output: '' }), ['All PCAP files deleted', ['sudo rm -f /tmp/capture_*.pcap']]);
+    const busy = `812 sudo timeout 30 tcpdump -U -i eth0 -nnnn -w ${THEIRS} port 22\n814 tcpdump -U -i eth0 -nnnn -w ${THEIRS} port 22\n`;
+    assert.deepEqual(await remove({ success: true, output: busy }), ['All PCAP files deleted but 1: a capture is running on this switch',
+        ['find /tmp -name "capture_*.pcap"', `sudo rm -f "${MINE}"`]]);
+    assert.deepEqual(await remove({ success: false, error: 'ssh: no route to host', exit_code: 255 }), ['Error: ssh: no route to host', []]);
+});
+
 const migration = read('html/fabric-migration.html');
 
 // Runs fragments of the Fabric Migration page and records the limit of every

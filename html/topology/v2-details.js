@@ -23,6 +23,9 @@
         drift: '/monitor-results/export/config-drift.json',
         routes: '/monitor-results/export/routes.json',
         logs: '/monitor-results/log_summary.json',
+        fabric: '/monitor-results/export/fabric-check.json',
+        duplicate: '/monitor-results/export/duplicate.json',
+        pfc: '/monitor-results/summary/pfc-ecn-summary.json',      // the ports that discard; the export has every port
         assets: '/assets-api',
         locations: '/inventory-api.sh?action=device-locations',
     };
@@ -208,7 +211,6 @@
             routes.ecmp = Math.max(routes.ecmp, Number(row.max_ecmp_width) || 0);
         });
 
-        // These three come with the Details page of a switch; the maps do not read them
         rowsOf(src.fabric).forEach((row) => {
             ['a', 'b'].forEach((side) => {
                 const device = mark(row['device_' + side], 'fabric');

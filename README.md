@@ -166,7 +166,7 @@ is now in the group `www-data`, and a shell that was open before is not.
 - validates LLDP and monitors switches every 10 minutes
 - collects BGP/EVPN, EVPN multi-homing, optical, BER, PFC/ECN, link-flap,
   hardware-health and system-log data
-- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue line (dashed on Topology v1 and v2) when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once. The [topology maps](#02q-topology-maps) also list every wiring problem with its ports, rack and unit, and what changed between the scans.
+- draws the cabling as LLDP reports it, beside the plan. **No LLDP** marks an expected link with a blue line (dashed on Topology v1 and v2) when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once. The [topology maps](#02q-topology-maps) also list every wiring problem with its ports, rack and unit, and what changed between the scans.
 - auto-refreshing, generation-consistent web dashboard snapshots (see
   [Fabric dashboard](#02p-fabric-dashboard))
 - live network tables (MAC, ARP, VTEP, Routes, LLDP neighbors)
@@ -1874,6 +1874,15 @@ plan) and **No LLDP** (the port is up and its neighbor says nothing). Servers
 and other endpoints often send no LLDP: their silence is counted, but it is
 not a problem.
 
+The maps draw the devices of `devices.yaml`, the endpoints that it names and
+the devices of the plan. Somebody else on a port, a switch that nobody knows of
+or a server that the plan does not have, is not on them: where the plan has a
+cable, the row of the missing one says what is there in its place ("border-02
+swp10 is cabled to ..."), and for any other port the **LLDP** tab of **Fabric
+Search** lists the neighbors of a switch. With `topology: full` in
+`topology_config.yaml` the maps draw every neighbor that LLDP reports, those as
+**Unexpected**: right for a fabric whose plan has its servers as well.
+
 All three pages have the same tools:
 
 - **Problems** lists what needs a pair of hands, one row per cable: the
@@ -1955,6 +1964,8 @@ it in one place, read from the documents every pipeline run publishes
   page: BGP sessions the BGP analysis flags, hardware
   health, flapping ports, ports with bit errors or optical findings, Ethernet
   segments that are not healthy, a broken MLAG pair, a VRF that lost its routes,
+  links whose ends differ and ports without a VLAN of their configuration (Fabric
+  Check), duplicate addresses and possible loops, ports that discard packets,
   critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
   lines flag a device as `warning`, because they are history rather than state

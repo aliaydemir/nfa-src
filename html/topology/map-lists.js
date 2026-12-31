@@ -55,13 +55,14 @@
         .nfa-lists .chip b { color: #e8eaed; font-weight: 600; }
         .nfa-lists .chip.on { background: #303946; border-color: #4a5667; color: #fff; }
         .nfa-lists .shut { background: none; border-color: transparent; font-size: 18px; line-height: 1; padding: 2px 7px; color: #a5b0bf; }
-        .nfa-lists .body { flex: 0 1 auto; min-height: 0; overflow: auto; }
+        .nfa-lists .body { flex: 0 1 auto; min-height: 0; overflow: auto; container-type: inline-size; }
         .nfa-lists table { width: 100%; border-collapse: collapse; }
         .nfa-lists th {
             position: sticky; top: 0; background: #1d242e; color: #a5b0bf; font-weight: 500; text-align: left; padding: 6px 10px; white-space: nowrap;
         }
         .nfa-lists td { padding: 5px 10px; border-top: 1px solid #2c343f; vertical-align: top; }
         .nfa-lists td.name { white-space: nowrap; }
+        .nfa-lists td:last-child { min-width: 190px; }
         .nfa-lists td small { color: #a5b0bf; font-size: 11.5px; margin-left: 6px; }
         .nfa-lists tbody tr { cursor: pointer; }
         .nfa-lists tbody tr:hover td { background: #232c38; }
@@ -73,6 +74,8 @@
         .nfa-lists .t-nolldp { color: #4fc3f7; }
         .nfa-lists .t-ok { color: #9bd438; }
         .nfa-lists .none { padding: 18px 12px; color: #a5b0bf; line-height: 1.5; }
+        /* The panel of a device takes a third of a laptop's window: the note says what is wrong */
+        @container (max-width: 820px) { .nfa-lists .wide { display: none; } }
         @media (max-width: 700px) { .nfa-lists { left: 6px; right: 6px; bottom: 6px; max-height: 56%; } .nfa-lists .wide { display: none; } }`;
 
     const el = (tag, attrs, text) => {

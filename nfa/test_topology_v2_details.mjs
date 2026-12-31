@@ -307,7 +307,9 @@ test('only a critical finding is marked on the drawing', () => {
 test('the page reads only documents the pipeline already publishes', () => {
     const page = read('html/topology/v2.html');
     assert.match(page, /<script src="v2-layout\.js"><\/script>\s*<script src="v2-details\.js"><\/script>/);
-    assert.deepEqual(Object.values(D.SOURCES).filter(url => url.startsWith('/monitor-results/export/')).length, 8);
+    assert.deepEqual(Object.values(D.SOURCES).filter(url => url.startsWith('/monitor-results/export/')).length, 10);
+    // The export of PFC/ECN has every port of the fabric, 19 MB for 500 switches
+    assert.equal(D.SOURCES.pfc, '/monitor-results/summary/pfc-ecn-summary.json');
     // Names from the data are written as text, never as markup.
     assert.doesNotMatch(page, /innerHTML/);
     assert.doesNotMatch(read('html/topology/v2-details.js'), /innerHTML|document\./);

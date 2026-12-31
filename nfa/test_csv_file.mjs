@@ -61,7 +61,7 @@ test('a name that begins like a formula stays a text', () => {
 
 test('every page that makes such a file loads the script', () => {
     const pages = [...fs.readdirSync(new URL('../html', import.meta.url)).map((name) => `html/${name}`),
-        ...['v2.html', 'v3.html'].map((name) => `html/topology/${name}`),
+        ...['main.html', 'v2.html', 'v3.html'].map((name) => `html/topology/${name}`),
         ...fs.readdirSync(new URL('.', import.meta.url)).filter((name) => !name.startsWith('test_')).map((name) => `nfa/${name}`)]
         .filter((name) => /\.(html|py)$/.test(name));
     let users = 0;
@@ -73,5 +73,5 @@ test('every page that makes such a file loads the script', () => {
             assert.match(page, /<script src="\/css\/csv-file\.js\?v=/, name);
         }
     }
-    assert.equal(users, 25);
+    assert.equal(users, 26);
 });

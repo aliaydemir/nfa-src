@@ -1795,7 +1795,8 @@ void main() {
         // none of them changes the drawing, its colours or the tour: those
         // show the wiring and nothing else.
         const DOCUMENTS = { assets: 'Role and uptime', locations: 'Rack and unit', bgp: 'BGP', hardware: 'Hardware', flap: 'Link flaps',
-            ber: 'Bit errors', optical: 'Optics', mh: 'EVPN-MH', mlag: 'MLAG', drift: 'Configuration changes', routes: 'Routes', logs: 'Logs' };
+            ber: 'Bit errors', optical: 'Optics', mh: 'EVPN-MH', mlag: 'MLAG', drift: 'Configuration changes', routes: 'Routes', logs: 'Logs',
+            fabric: 'Fabric Check', duplicate: 'Duplicate addresses', pfc: 'PFC/ECN' };
         const aboutDevice = (name) => S.details?.devices.get(name) || S.details?.devices.get(S.details.lower.get(name.toLowerCase()));
         const analysisAge = (domain) => {
             const { known, old, seconds } = M.freshness({ written: S.details?.generated[domain], now: now(), limit: S.limit });
@@ -1948,6 +1949,13 @@ void main() {
                 if (links.childElementCount) body.appendChild(links);
                 actions({ node: n.name, label: n.name });
                 if (judged) findingsList(body, detail, ages);
+                // Silence toward a server is no problem, as in the list of problems
+                const bad = !judged || !lldp() ? 0 : S.adj.get(n.name).reduce((sum, item) => sum + item.edge.cables.filter((cable) => cable.state !== 'ok'
+                    && !(cable.state === 'nolldp' && [n.name, item.other].some((name) => S.model.nodes.get(name).endpoint))).length, 0);
+                if (bad) {
+                    body.appendChild(el('p', { class: 'note aged' }, 'The verdict is that of the analyses. ' + num(bad)
+                        + (bad === 1 ? ' cable of this device has' : ' cables of this device have') + ' a wiring problem, see below.'));
+                }
                 const list = S.adj.get(n.name), count = list.reduce((sum, item) => sum + item.edge.cables.length, info.selfLinks.length);
                 body.appendChild(el('h3', null, num(list.length) + (list.length === 1 ? ' neighbour · ' : ' neighbours · ') + num(count) + (count === 1 ? ' cable' : ' cables')));
                 if (count) {

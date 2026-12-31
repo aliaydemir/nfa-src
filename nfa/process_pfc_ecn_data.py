@@ -2400,6 +2400,13 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
             "pfc_tx_active_ports": metrics["pfc_tx_active_ports"],
             "discard_ready_ports": metrics["discard_ready_ports"],
             "discard_active_ports": metrics["discard_active_ports"],
+            # The ports that discard, for the maps: the export has every port
+            "rows": [
+                {"device": canonical(row["hostname"]), "interface": row["interface"],
+                 "loss_delta": row.get("loss_delta") or row["loss_minimum"]}
+                for row in sorted(records, key=lambda entry: (entry["hostname"], entry["interface"]))
+                if row["sample_status"] == "analyzed" and (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0
+            ],
         },
     )
     finish_phase("write_state")

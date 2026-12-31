@@ -503,7 +503,9 @@
         const buildGraph = () => {
             S.adj = C.graph(S.model, shown);
             S.spelled = new Map(Array.from(S.adj.keys(), (name) => [name.toLowerCase(), name]));
-            S.wiring = new Map(Array.from(S.adj.keys(), (name) => [name, C.wiring(S.nodes, S.adj, name)]));
+            // A cable to a server that EndPoint hides is still a cable of its switch
+            S.whole = S.prefs.endpoints ? S.adj : C.graph(S.model, () => true);
+            S.wiring = new Map(Array.from(S.adj.keys(), (name) => [name, C.wiring(S.nodes, S.whole, name)]));
             S.counts = C.counts(S.nodes, S.adj);
         };
         // How the drawing spells a device an analysis writes in another case.
@@ -625,7 +627,7 @@
         };
 
         // ---------- analysis details ----------
-        const wiringOf = (name) => S.wiring.get(name) || C.wiring(S.nodes, S.adj, name);
+        const wiringOf = (name) => S.wiring.get(name) || C.wiring(S.nodes, S.whole, name);
         const linked = (a, b) => (S.adj.get(a) || []).some((item) => item.other === b);
         // A dot on every device the analyses have a critical finding for, a
         // bracket under every redundancy pair. Warnings are left to the panel and
@@ -656,7 +658,8 @@
         };
         // What a document is called where it has to be said that it is missing.
         const DOCUMENTS = { bgp: 'BGP', hardware: 'hardware', flap: 'link flaps', ber: 'bit errors', optical: 'optics', mh: 'EVPN-MH', mlag: 'MLAG',
-            drift: 'configuration changes', routes: 'routes', logs: 'log messages', assets: 'inventory', locations: 'rack and unit' };
+            drift: 'configuration changes', routes: 'routes', logs: 'log messages', fabric: 'Fabric Check',
+            duplicate: 'duplicate addresses', pfc: 'PFC/ECN', assets: 'inventory', locations: 'rack and unit' };
         const loadDetails = async () => {
             const keys = Object.keys(D.SOURCES);
             const docs = await Promise.all(keys.map(async (key) => {
@@ -1196,6 +1199,12 @@
                 });
                 body.appendChild(el('h3', null, 'Links (' + rows.length + ')'));
                 body.appendChild(cableTable(rows, ['Port', 'Neighbour', 'Port', 'Local', 'State'], ['tight', 'name', 'tight', '', 'tight']));
+                const cables = (graph) => (graph.get(sel.name) || []).reduce((sum, item) => sum + item.edge.cables.length, 0);
+                const hidden = cables(S.whole) - cables(S.adj);
+                if (hidden) {
+                    body.appendChild(el('p', { class: 'note' }, hidden + (hidden === 1 ? ' more link leads' : ' more links lead')
+                        + ' to servers and other endpoints, which are hidden: tick EndPoint to see them.'));
+                }
                 if (node.endpoint && (S.adj.get(sel.name) || []).some((item) => item.edge.cables.some((cable) => cable.state === 'nolldp'))) {
                     body.appendChild(el('p', { class: 'note' }, 'No LLDP: this ' + (node.icon === 'unknown' ? 'device' : node.icon)
                         + ' says nothing over LLDP. Many never do, so it is not counted as a problem.'));

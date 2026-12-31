@@ -3820,7 +3820,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             state = min(pair["severity"] for pair in open_pairs.values()).upper() + ":" + ",".join(
                 f"{name}={open_pairs[name]['severity']}" for name in sorted(names))
         closed = any(name not in open_pairs and set(name.split("/")) & read for name in reported)
-        told = before + ":" + ",".join(f"{name}={reported[name]}" for name in sorted(reported))
+        told = before + ":" + ",".join(f"{name}={reported[name]}" for name in sorted(reported)) if reported else before
         return [open_pairs[name] for name in names], state, closed, told
 
     def _open_segments(self):

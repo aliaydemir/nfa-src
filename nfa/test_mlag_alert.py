@@ -105,6 +105,11 @@ class ImmediateModeTests(MlagSite):
         self.pass_time("_fabric", "mlag", 61)
         self.assertEqual([self.scan(switches) for switches in (NO_BACKUP, HEALTHY)], [[warning], [RECOVERED]])
 
+    def test_a_pair_that_is_whole_for_two_scans_and_breaks_again(self):
+        """The second good scan threw away what was known: broken for ten minutes of every fifty sent 58 messages a day."""
+        self.assertEqual([self.scan(switches) for switches in (SPLIT, HEALTHY, HEALTHY, SPLIT, HEALTHY, HEALTHY, SPLIT, HEALTHY, HEALTHY)],
+                         [[BROKEN], [RECOVERED], [], [BROKEN], [], [], [], [], []])
+
     def test_a_break_that_the_last_message_called_a_warning(self):
         """The message about another pair gave it a lower grade. It broke again, and that was told to nobody."""
         everything = ("border-01", "border-02", "leaf-01", "leaf-02")

@@ -3462,9 +3462,9 @@ above a port without information (`NO INFO`), as on the page.
 - **cl-support**: the old bundle stays on the switch until the new one is there, and the page
   says why none was made.
 - **Files that Ansible does not read**: with a folder `host_vars/<device>/` or a second file
-  beside its own, a device gets or loses no bond, port, relay, VLAN or VRF any more in the file
-  that Ansible ignores; the page names the one that it reads. It said "saved", and nothing came
-  to the switch. A profile that a file with broken YAML names is not deleted.
+  beside its own, a device gets or loses no bond, port, relay, VLAN, VRF or leaked subnet any
+  more in the file that Ansible ignores; the page names the one that it reads. It said "saved",
+  and nothing came to the switch. A profile that a file with broken YAML names is not deleted.
 - **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
   logs of a switch; Commands and the Command Runner are open to administrators only.
 - **Predictive**: a warning has 48 hours at least, as its card says.

@@ -127,6 +127,31 @@ class DeviceTests(unittest.TestCase):
             with self.subTest(action, alone=True):
                 self.assertTrue(run_action(body, request, self.root)["success"])
 
+    def test_a_leak_for_a_device_whose_file_is_not_read(self):
+        """"added to prefix-list LEAK_IN on 2 device(s)": one of them has a folder beside its file, and never got it."""
+        add, remove = (_heredoc_body(f'    "{action}-subnet-leak")') for action in ("add", "remove"))
+        (self.hosts / "leaf-01").mkdir()
+        (self.hosts / "leaf-01/vault.yml").write_text("snmp_secret: x\n")
+        files = [self.hosts / f"leaf-0{number}.yaml" for number in (1, 2)]
+        for file in files:
+            file.write_text(HOST)
+        reads = "Ansible reads the variables of leaf-01 from host_vars/leaf-01/, and NFA would write to host_vars/leaf-01.yaml, which it does not read beside that. "
+        new, old = ({"subnet": subnet, "route_map": "LEAK_IN"} for subnet in ("10.2.9.0/24", "10.2.1.0/24"))
+        answer = run_action(add, new, self.root)
+        self.assertEqual((answer["success"], answer["devices_updated"], answer["not_on"]),
+                         (True, ["leaf-02"], f"Not leaked on leaf-01: {reads}Add subnet 10.2.9.0/24 there, in Fabric Editor."))
+        self.assertTrue(answer["message"].endswith(". " + answer["not_on"]))
+        self.assertEqual(["10.2.9.0/24" in file.read_text() for file in files], [False, True])
+        answer = run_action(remove, old, self.root)
+        self.assertEqual((answer["success"], answer["devices_updated"], answer["still_in"]),
+                         (True, ["leaf-02"], f"Not removed on leaf-01: {reads}Remove subnet 10.2.1.0/24 there, in Fabric Editor."))
+        self.assertEqual(["10.2.1.0/24" in file.read_text() for file in files], [True, False])
+        # When it is the only one nothing is written
+        files[1].unlink()
+        self.assertEqual(run_action(add, new, self.root), {"success": False, "devices_updated": [], "error": f"Subnet 10.2.9.0/24 was not leaked. {reads}Add subnet 10.2.9.0/24 there, in Fabric Editor"})
+        self.assertIn("Subnet 10.2.1.0/24 was not removed. Not removed on leaf-01: Ansible reads", run_action(remove, old, self.root)["message"])
+        self.assertEqual(files[0].read_text(), HOST)
+
     def test_the_only_file_of_a_device_is_written(self):
         for name in ("leaf-01.yml", "leaf-01.yaml"):
             for action, (body, key, request) in WRITE.items():

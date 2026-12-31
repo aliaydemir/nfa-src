@@ -9568,6 +9568,7 @@ try:
     _staged_hosts = []
     _pl_hosts = []
     _present_hosts = []
+    _aside = {}         # Ansible reads another file of these: a folder, or a .yml beside the .yaml
     for yaml_file, device_data in _loaded:
         hostname = os.path.basename(yaml_file).rsplit('.', 1)[0]
 
@@ -9585,6 +9586,10 @@ try:
 
         # A None/list-valued policy cannot carry sequence entries
         if not hasattr(prefix_list, 'items'):
+            continue
+        _taken = _not_the_file_of_ansible(f"{ansible_dir}/inventory", hostname, f"subnet {subnet}")
+        if _taken:
+            _aside[hostname] = _taken
             continue
         _pl_hosts.append(hostname)
 
@@ -9621,6 +9626,9 @@ try:
 
     # Without a prefix-list named like the route-map there is nowhere to add
     # the subnet; an empty success would read as a leak that does not exist.
+    if not _pl_hosts and _aside:
+        print(json.dumps({'success': False, 'error': f"Subnet {subnet} was not leaked. {_aside[min(_aside)]}", 'devices_updated': []}))
+        sys.exit(0)
     if not _pl_hosts:
         _group_files = set(_leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, None).values()) - set(os.path.relpath(_p, f"{ansible_dir}/inventory") for _p, _data in _loaded)
         if _group_files:
@@ -9641,7 +9649,7 @@ try:
     else:
         # count 0 with success means every such prefix-list already holds the subnet
         _message = f"Subnet {subnet} is already in prefix-list {route_map} on {len(_present_hosts)} device(s); nothing to add"
-    _without = sorted(set(_importing) - set(_pl_hosts))
+    _without = sorted(set(_importing) - set(_pl_hosts) - set(_aside))
     if _without:
         # One can have the entry in the prefix-list of its group
         _from_group = _leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, subnet)
@@ -9650,6 +9658,9 @@ try:
     if _without:
         _more = f" and {len(_without) - 5} more" if len(_without) > 5 else ''
         _not_on = f"Not leaked on {', '.join(_without[:5])}{_more}: a VRF there imports through {route_map}, but there is no prefix-list of that name in the file of the device."
+    if _aside:
+        _not_on = f"{_not_on} Not leaked on {_ref_summary(sorted(_aside), 5, ', ')}: {_aside[min(_aside)]}.".strip()
+    if _not_on:
         _message += '. ' + _not_on
     print(json.dumps({
         'success': True,
@@ -9729,6 +9740,7 @@ try:
 
     _staged_writes = []
     _staged_hosts = []
+    _aside = {}         # Ansible reads another file of these: a folder, or a .yml beside the .yaml
     for yaml_file, device_data in _loaded:
         hostname = os.path.basename(yaml_file).rsplit('.', 1)[0]
 
@@ -9755,6 +9767,10 @@ try:
 
         if not _remove_keys:
             continue
+        _taken = _not_the_file_of_ansible(f"{ansible_dir}/inventory", hostname, f"subnet {subnet}", "Remove")
+        if _taken:
+            _aside[hostname] = _taken
+            continue
 
         for _seq in _remove_keys:
             del prefix_list[_seq]
@@ -9769,14 +9785,19 @@ try:
 
     if devices_updated:
         _message = f"Subnet {subnet} removed from prefix-list {route_map} on {len(devices_updated)} device(s)"
+    elif _aside:
+        _message = f"Subnet {subnet} was not removed"
     else:
         # Idempotent: removing an absent entry is a no-op success
         _message = f"Subnet {subnet} was not present in prefix-list {route_map}; nothing to remove"
     # Only the files of the devices are written, and a list can come from a group
-    _still = _leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, subnet)
+    _still = {_h: _where for _h, _where in _leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, subnet).items() if _h not in _aside}
     _still_in = ''
     if _still:
         _still_in = f"{subnet} is still in the prefix-list {route_map} of {_ref_summary(sorted(_still), 5, ', ')}, which comes from {_ref_summary(sorted(set(_still.values())), 3, ', ')}. Remove the entry there, in Fabric Editor."
+    if _aside:
+        _still_in = f"{_still_in} Not removed on {_ref_summary(sorted(_aside), 5, ', ')}: {_aside[min(_aside)]}.".strip()
+    if _still_in:
         _message += '. ' + _still_in
     print(json.dumps({
         'success': True,

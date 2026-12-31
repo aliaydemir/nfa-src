@@ -100,7 +100,7 @@ package details are covered under
 | switches | NFA server | TCP 80 | ZTP script, configurations and Cumulus images |
 | switches or their DHCP relay | NFA server | UDP 67 | DHCP, when Provision serves it |
 | switches | NFA server | TCP 4317 | [streaming telemetry](#12-streaming-telemetry), when it is enabled |
-| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; for the installation `registry.npmjs.org`, `cdn.jsdelivr.net`, Docker and its images |
+| NFA server | internet | TCP 443 | updates from `github.com`, Slack, the AI provider; for the installation `registry.npmjs.org`, Docker and its images |
 | NFA server | internet | TCP 80 | packages of Ubuntu, unless the server has another source for them |
 | browser of an administrator | internet | TCP 443 | asks `raw.githubusercontent.com` whether a newer release exists, once a day if it gets an answer; no page needs it |
 
@@ -116,7 +116,7 @@ The installer leaves the firewall of the server as it is. Where `ufw` is active,
 - [02 · Analysis coverage](#02-analysis-coverage)
   - [02a · EVPN multi-homing](#02a-evpn-multi-homing-analysis)
   - [02b · Fabric search](#02b-fabric-search-live-queries)
-  - [02c · Device details](#02c-device-details-command-runner)
+  - [02c · Device details](#02c-device-details--command-runner)
   - [02d · Tracepath](#02d-tracepath)
   - [02e · Duplicate detection](#02e-duplicate-address-detection)
   - [02f · Ask-AI](#02f-ask-ai-admin-only)
@@ -132,7 +132,7 @@ The installer leaves the firewall of the server as it is. Where `ufw` is active,
   - [02p · Fabric dashboard](#02p-fabric-dashboard)
   - [02q · Topology maps](#02q-topology-maps)
 - [03 · Configuration files](#03-configuration-files)
-  - [03a · Inventory & Bootstrap](#03a-inventory-bootstrap-admin-only)
+  - [03a · Inventory & Bootstrap](#03a-inventory--bootstrap-admin-only)
   - [03b · Guided Setup](#03b-guided-web-setup-setup-page)
   - [03c · IPv6 support](#03c-ipv6-support)
 - [04 · Cron jobs](#04-cron-jobs-auto-setup)
@@ -142,10 +142,10 @@ The installer leaves the firewall of the server as it is. Where `ufw` is active,
 - [08 · SSH setup](#08-ssh-setup)
 - [09 · CLI tools](#09-cli-tools)
 - [10 · Authentication](#10-authentication)
-- [11 · Alerts & notifications](#11-alerts-notifications)
+- [11 · Alerts & notifications](#11-alerts--notifications)
 - [12 · Streaming telemetry](#12-streaming-telemetry)
 - [13 · Troubleshooting](#13-troubleshooting)
-- [14 · Provision](#14-provision-ztp-device-management)
+- [14 · Provision](#14-provision-ztp--device-management)
 - [15 · Ansible Integration](#15-ansible-integration)
 - [16 · License](#16-license)
 
@@ -166,12 +166,12 @@ is now in the group `www-data`, and a shell that was open before is not.
 - validates LLDP and monitors switches every 10 minutes
 - collects BGP/EVPN, EVPN multi-homing, optical, BER, PFC/ECN, link-flap,
   hardware-health and system-log data
-- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue dashed line when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once. The [topology maps](#02q-topology-maps) also list every wiring problem with its ports, rack and unit, and what changed between the scans.
+- shows the full LLDP topology by default. **No LLDP** marks an expected link with a blue line (dashed on Topology v1 and v2) when an up port was successfully scanned and reported no neighbor. The legend counts each physical link once. The [topology maps](#02q-topology-maps) also list every wiring problem with its ports, rack and unit, and what changed between the scans.
 - auto-refreshing, generation-consistent web dashboard snapshots (see
   [Fabric dashboard](#02p-fabric-dashboard))
 - live network tables (MAC, ARP, VTEP, Routes, LLDP neighbors)
 - imports versioned P2P/IPAM design workbooks and generates NFA bootstrap files
-- tracepath: visual path tracing between any two IPs (intra-VRF, inter-VRF, external)
+- tracepath: visual path tracing between any two IPv4 addresses (intra-VRF, inter-VRF, external)
 - device details page with command runner
 - predictive health: ports, congestion points and hardware that are likely to
   fail in the next 24 to 72 hours, before an analyzer reports them
@@ -226,7 +226,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   (see [Optical module limits](#optical-module-limits)).
   Active optical cables are monitored like transceivers; copper cables and
   copper SFPs are not listed (see [Optical port states](#optical-port-states))
-- **link flap detection**: carrier transitions on every physical switch port (`swpN` and breakout sub-ports `swpNsM`), with time-windowed flap counts (1h / 12h / 24h). VLAN sub-interfaces (`swp6.100`) are not counted: they copy the carrier state of their parent port, so the parent's row already covers them. A port that no longer exists on a switch (breakout change) leaves the page, the export and the stored history only when a second complete carrier collection from that switch does not list it either; if the same name returns later (split, then merge) it starts from a new baseline, without its earlier counter and flap history. One short listing (switchd restarting, a breakout being applied) removes nothing, and neither does a collection that reports an inventory error or a malformed row.
+- **link flap detection**: carrier transitions on every physical switch port (`swpN` and breakout sub-ports `swpNsM`) and bond, with time-windowed flap counts (30 seconds to 24 hours). VLAN sub-interfaces (`swp6.100`) are not counted: they copy the carrier state of their parent port, so the parent's row already covers them. A port that no longer exists on a switch (breakout change) leaves the page, the export and the stored history only when a second complete carrier collection from that switch does not list it either; if the same name returns later (split, then merge) it starts from a new baseline, without its earlier counter and flap history. One short listing (switchd restarting, a breakout being applied) removes nothing, and neither does a collection that reports an inventory error or a malformed row.
 - **Link error / BER**: the share of errored frames in the worse direction from interface counters (`1 in 200 frames`: a warning from 1 in 1,000,000, critical from 1 in 10,000, both only with at least 10 errored frames in the sample), plus separately graded raw/effective PHY BER and PHY symbol-error deltas. A grade that the frames gave stays, with the time of its sample beside it, until the errors have fallen to a tenth, seen over as many frames as would have had 100 of them, for a day at most. The grade of a bit error rate ends below half its limit. Without that a port near a limit would be critical and good again with every collection. Any new PHY symbol error is a warning; critical is 1,000 or more in ten minutes, so the count of a longer gap between two collections is judged by its rate. Only physical ports are analysed: `swpN` and breakout `swpNsM` (and non-Cumulus NIC names such as `eth1`); a VLAN sub-interface such as `swp6.100` is never a BER row. A port without new packets, errors or drops since the previous collection, and whose L1 data shows no live link, is listed as `IDLE` under **Not Graded** and is not counted as awaiting a traffic sample: it is unused or its link is down, also when it went down in the middle of a sample. A grade needs 1,000 packets. Until they have passed, a port keeps the grade of its last complete sample with the time of that sample beside it, for a day at most; a port without one, also after its link was down or its counters were reset, stays `UNKNOWN`. When a port leaves a switch (breakout split, merge back, rename), its BER baseline and history are dropped after the next complete interface-counter collection of that switch that still lists a physical port, so a re-created port starts with a fresh baseline; a collection without any physical port (switchd stopped) drops nothing. A frame-counter reset also restarts the PHY symbol-error comparison.
 - **PFC/ECN**: telemetry-free per-port analysis of traffic-class 3 ECN
   marks, transmitted frames, unicast-buffer/WRED discards, and
@@ -369,8 +369,9 @@ It reports:
 - **Inactive** — one or more local ES bonds are down
 - **Warning** — orphan ESI, missing remote ES, unsynchronized LACP, VNI
   mismatch or missing BGP ES state
-- **Critical** — ESI collision, inconsistent BGP VNI state, or dual/no DF
-  while both remote PEs are active and bypass is not active
+- **Partial data** — a switch of the segment was not read in this scan
+- **Critical** — inconsistent BGP VNI state, or dual/no DF while every remote PE is active and
+  bypass is not active. A segment on more than two switches is no fault
 
 Summary cards filter the device-first table by health, bypass, inactive,
 inconsistent and orphan state. Expanding a row shows both PE attachments and
@@ -424,7 +425,7 @@ access via web UI: `http://<server>/search.html`
 - **cross-reference**: IP → finds associated MAC, MAC → finds associated IP
 - **bond expansion**: shows physical ports for bond interfaces
 - **vxlan filtering**: excludes vxlan interfaces for real physical data
-- **route best match**: shows how each VRF would route an IP (longest prefix match)
+- **route best match**: shows how each VRF would route an IPv4 address (longest prefix match)
   - VRF-based grouping with colored badges
   - "No Route" indicator for VRFs without matching routes
   - Device consistency check (shows if all devices use same route); a click on a
@@ -448,7 +449,9 @@ access via web UI: `http://<server>/search.html`
 - sortable table columns (click headers)
 - the LLDP tab lists neighbors by local port in natural order (`swp1`, `swp1s0`, `swp2`, `swp10`), ignoring case, until a column header is clicked
 - search/filter support
-- CSV export for MAC/ARP tables; the page shows the first 500 rows of a list (200 MAC addresses of one switch), the file has all
+- CSV export for MAC/ARP tables; the page shows the first 500 rows of these lists (200 MAC
+  addresses of one switch), the file has all. **Routes** shows the first 100 routes of each VRF
+  and has no file, nor have **VTEP** and **LLDP**
 - "All Devices" mode serves results from the fabric-scan cache; single-device queries run live over SSH
 - **fast subnet search**: cached-only queries for subnet patterns (e.g. `192.168.64`)
 
@@ -468,7 +471,7 @@ without those of Fabric Check, Duplicates and PFC/ECN.
 | **Optical** | SFP/QSFP diagnostics with power levels, temperature |
 | **NVT** | Runs the read-only `nvt` helper with a 45-second timeout and displays a colorized interface summary: admin/oper state, speed, MTU, type, VLANs, VRF, LLDP neighbor/port, description, and IP addresses. It is loaded on first use and can be refreshed independently. |
 | **BGP** | BGP neighbor status per VRF |
-| **Logs** | Recent logs from syslog, FRR, switchd, NVUE |
+| **Logs** | The lines of the last scan by severity; a click lists the newest 100 of that severity from the journal of the switch. Below it a live tail. The files of syslog, FRR, switchd and NVUE are under **Command Runner → Logs & Debug** |
 | **Config** | Displays `nv config show -o commands`, `nv config show -o yaml`, or `nv config diff`, with live filtering and download support. |
 | **Command Runner** | Interactive command runner with templates |
 | **Capture** | Live packet capture (tcpdump) with PCAP download |
@@ -521,15 +524,14 @@ without those of Fabric Check, Duplicates and PFC/ECN.
   anywhere in it, also as an argument or filter (whole words, any case):
   `nv show interface reboot` is refused, a filter for `rebooted` is not.
   The one exception is `nv show system reboot ...` (reason, history), which
-  only reads
+  only reads. The Command Runner answers `Command is not allowed from Device Details`;
+  Ask-AI names the word and shows the command as blocked in a dry run
 - a pipeline filter may use `$` inside single quotes (`awk '{print $1}'`,
   `grep 'Established$'`) and a `/` in its pattern (`grep 10.0.0.0/24`);
   a `$` anywhere else, a file operand, an awk option, and awk's
   `ARGV`/`ENVIRON`/`SYMTAB` or any `@` (indirect calls) are refused
 - a command that does not end by its deadline is ended on the NFA host and
   answered as timed out with the output it produced until then
-  The Command Runner answers `Command is not allowed from Device Details`;
-  Ask-AI names the word and shows the command as blocked in a dry run
 
 > **Authorization:** Device Details—including NVT, Config, and Command
 > Runner—is admin-only. Operators can use the shared monitoring and analysis
@@ -539,7 +541,7 @@ without those of Fabric Check, Duplicates and PFC/ECN.
 
 access via web UI: `http://<server>/tracepath.html`
 
-trace the network path between any two IPs across the fabric. uses cached fabric-scan data for instant results.
+trace the network path between any two IPv4 addresses across the fabric. uses cached fabric-scan data for instant results.
 
 ### features
 - **source/dest IP input** with separate VRF selectors and auto-detect
@@ -699,7 +701,7 @@ correlations, and the checks performed by the agent.
 - Suggested checks open **Commands** prefilled for administrator review; a command that changes
   a switch (`nv set`) is copied, and the Console of the switch opens. Ask-AI never executes them.
 - Console suggestions can open the interactive Console for the selected device.
-- `[AUDIT: <pack> <device|@role>]` runs a named read-only audit pack (`bgp`, `evpn`, `optical`, `mtu-path`, `pfc`, `hardware`) in one SSH session per device and prepends a deterministic verdict block to the evidence.
+- `[AUDIT: <pack> <device|@role>]`, a line that the model writes in its answer, as the two below are, runs a named read-only audit pack (`bgp`, `evpn`, `optical`, `mtu-path`, `pfc`, `hardware`) in one SSH session per device and prepends a deterministic verdict block to the evidence.
 - `[P2P: <device>[:<port>]]` looks up the intended peer, rack/RU,
   transceiver and cable/bundle metadata from the active P2P design.
 - `[IPAM: <ip>|<hostname>]` looks up intended address/subnet ownership and
@@ -785,7 +787,7 @@ not expose them):
 |-----|---------|
 | `AI_CONTEXT_WINDOW_TOKENS` | Override the primary model’s assumed context (tokens) for routes outside the seven NVIDIA presets |
 | `AI_FALLBACK_CONTEXT_WINDOW_TOKENS` | Equivalent override for the fallback model |
-| `AI_SEARCH_URL` / `AI_SEARCH_KEY` | Separate endpoint and API key for the optional search model; they default to the main endpoint and its key when unset |
+| `AI_SEARCH_URL` / `AI_SEARCH_KEY` | Separate endpoint and API key for the optional search model; unset, both are those of the main endpoint. Another endpoint needs its own key: without one the search stays off |
 
 `AI_SEARCH_MODEL` and `AI_PROXY_URL` are also stored in `/etc/nfa.conf` and
 correspond to the search model and proxy fields in the settings UI. The Gemini
@@ -813,7 +815,7 @@ switches in the second compute plane that are still being commissioned.
   and Border where present. NFA reads switch roles first, then checks topology
   groups and recognizable hostname prefixes. Unresolved switches remain
   available under **Unclassified**.
-* **Compute plane** appears when the compute fabric has known planes.
+* **Compute plane** appears once **Compute (EW)** is chosen and has known planes.
   **All planes** includes switches without a plane assignment. Switching
   fabrics clears the plane selection.
 * **Switch name** takes any part of a hostname or of a display name, in upper or lower case, for a pod or
@@ -988,12 +990,12 @@ The index payload is:
 | `reports[].available` | Whether that endpoint currently has a published artifact |
 | `reports[].updated` | Report-generation time, UTC ISO-8601 when known |
 | `reports[].collection_status` | Domain collection status when the common export supplies it |
-| `reports[].counts` | Domain-specific headline counts |
-| `reports[].row_count` | Number of exported table rows |
+| `reports[].counts` | Domain-specific headline counts; not for LLDP and AI |
+| `reports[].row_count` | Number of exported table rows; not for LLDP and AI |
 
 An unavailable report remains in the index with `available: false`. Static
 monitor/transceiver URLs return nginx `404` until their first successful
-publish; use the index when that state is expected.
+publish, and while their analysis is switched off; use the index when that state is expected.
 
 ### Endpoint matrix
 
@@ -1002,7 +1004,7 @@ publish; use the index when that state is expected.
 | `/export_json` | JSON | Generated on request | Discovery/freshness index; no CSV form |
 | `/lldp_results/export_json` | JSON | Generated on request from published `lldp_results.ini` | Counts and classified wiring rows |
 | `/lldp_results/export_csv` | CSV | Generated on request | The rows of the LLDP page's default problems-first Download CSV, except that the P2P design columns of a three-part breakout port can name another design line (see [03a]); optional `?p2p=1` renders the display-alias labels |
-| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary, with the VNIs that reach no other switch in `isolated_vnis`, one entry for each switch |
+| `/bgp/export_json`, `/bgp/export_csv` | JSON / CSV | Atomic monitor artifact | BGP rows; JSON `extra.evpn` contains the EVPN VNI/route summary, with the VNIs that reach no other switch in `isolated_vnis`, one or more entries for each switch |
 | `/evpn-mh/export_json`, `/evpn-mh/export_csv` | JSON / CSV | Atomic monitor artifact | Ethernet Segment/PE/LACP/DF findings |
 | `/duplicate/export_json`, `/duplicate/export_csv` | JSON / CSV | Atomic monitor artifact | IP, MAC and APIPA findings |
 | `/flap/export_json`, `/flap/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port carrier-transition windows |
@@ -1122,7 +1124,7 @@ Monitor domains and the transceiver export use schema version `1`:
   "schema_version": 1,
   "domain": "ber",
   "generated_at": 1784188800,
-  "collection_status": "current",
+  "collection_status": "complete",
   "counts": {"total_ports": 128, "critical": 2},
   "columns": ["device", "interface", "status"],
   "rows": [
@@ -1133,8 +1135,11 @@ Monitor domains and the transceiver export use schema version `1`:
 
 - `generated_at` is a Unix epoch integer; the discovery index exposes
   human-friendly UTC ISO timestamps.
-- `collection_status` preserves the analyzer's current/partial/unavailable
-  state instead of turning missing evidence into a healthy zero.
+- `collection_status` is `current` when every switch was read (BER and Optical write
+  `complete`), else `partial` or `unavailable`, and for Routes `stale` when the Fabric Scan
+  has stopped. Missing evidence never becomes a healthy zero.
+- The predictive export has a shape of its own: `generated_at` is UTC ISO-8601 (the epoch is in
+  `generated_epoch`), `collection_status` is `ok` or `empty`, and rows hold lists and objects.
 - `counts` is domain-specific and matches the report's summary contract.
 - `columns` is the canonical ordered registry for that domain and exactly
   matches CSV column order.
@@ -1147,14 +1152,14 @@ Monitor domains and the transceiver export use schema version `1`:
   export when writing filters.
 - `extra` is optional and omitted when empty. It currently carries the EVPN
   summary for BGP.
-- `schema_version` governs compatibility. Columns are append-only within a
-  schema version; consumers should access fields by name and tolerate new
-  trailing columns.
+- `schema_version` governs compatibility. Columns are only added within a schema version, as a
+  rule at the end (`loss_minimum` of PFC/ECN came into the middle): read fields by name, CSV
+  columns by their header.
 
 For BGP, `extra.evpn` contains `domain`, `generated_at`,
 `collection_status`, `coverage_expected`, `coverage_current`, `total_vnis`,
-`l2_vnis`, `l3_vnis`, `type2_routes`, `type5_routes`, and
-`route_coverage`.
+`l2_vnis`, `l3_vnis`, `type2_routes`, `type5_routes`, `route_coverage`, `isolated_switches`
+and `isolated_vnis`.
 
 Unknown row keys are rejected during analysis publication. A schema mismatch
 therefore fails/rolls back the analyzer transaction rather than silently
@@ -1212,7 +1217,9 @@ The complete version-1 registry is:
   `inconsistent`, `bypass_active`
 - **Duplicate:** `finding_type`, `severity`, `kind`, `vlan`, `vni`, `address`,
   `macs`, `hosts`, `local_ports`, `vteps`, `sequence`, `delta`, `events`,
-  `stale`, `count`, `note`. For MAC rows `kind` is `confirmed`, `dad`,
+  `stale`, `count`, `note`, `mac_count`, `historical_macs`, `historical_mac_count` (MACs that
+  had the address earlier), `stale_binding_macs`, `stale_binding_mac_count` (MACs with only a
+  `STALE` neighbor entry for it). For MAC rows `kind` is `confirmed`, `dad`,
   `mobility`, `fdb-observed` (seen on several switches, edge ports not
   verified) or `context`. The export `counts` object and
   `summary/duplicate-summary.json` carry `mac_fdb_observed_total` next to
@@ -1268,7 +1275,8 @@ The complete version-1 registry is:
   `summary/ber-summary.json` carries the same two keys
 - **PFC/ECN:** `device`, `interface`, `status`, `signal`,
   `ecn_marked_delta`, `ecn_marked_rate`, `rx_pause_delta`, `rx_pause_rate`,
-  `tx_pause_delta`, `tx_pause_rate`, `loss_delta`, `sample_status`,
+  `tx_pause_delta`, `tx_pause_rate`, `loss_delta`, `loss_minimum` (at least so many
+  frames were discarded, also where `loss_delta` is `null`), `sample_status`,
   `timestamp`, `sample_duration_seconds`, `ecn_share_percent`.
   The timestamp records when the port was read. The report's `generated_at`
   can be later, especially on a large fabric.
@@ -1282,6 +1290,13 @@ The complete version-1 registry is:
   `message`, `repeats`. Each retained row represents one occurrence plus
   `repeats` additional occurrences omitted from the sample. Overlapping
   journal sections count a shared occurrence once.
+- **Config drift:** `detected_at`, `device`, `change_type`, `lines_added`, `lines_removed`,
+  `collected_at`, `summary`
+- **Routes:** `device`, `vrf`, `status`, `routes_total`, `routes_delta`, `bgp_routes`,
+  `kernel_routes`, `static_routes`, `other_routes`, `ecmp_routes`, `max_ecmp_width`,
+  `arp_entries`, `note`
+- **Fabric check:** `check`, `severity`, `device_a`, `port_a`, `value_a`, `device_b`,
+  `port_b`, `value_b`, `detail`
 - **Transceiver:** `device`, `port`, `identifier`, `vendor`, `part_number`,
   `serial`, `vendor_rev`, `connector`, `fw_version`, `cable_byte130`,
   `fw_status`, `fw_status_detail`, `module` (the physical module the port
@@ -1299,10 +1314,12 @@ The complete version-1 registry is:
 
 ### CSV contract
 
-- CSV rows and order match the corresponding JSON `rows` and `columns`.
+- CSV rows and order match the corresponding JSON `rows` and `columns`, except in the LLDP CSV:
+  it has the columns of the page, without `lldp_status`, with rack, U position and P2P line.
 - LLDP CSV uses the UI's display headers and default order:
   `FAILED`, `WARNING`, `NO INFO`, then `SUCCESS`.
-- Missing/empty/`none`/`n/a` values render as `N/A`.
+- Missing/empty/`none`/`n/a` values render as `N/A`; in the rack, U position and P2P columns
+  of the LLDP CSV they stay empty.
 - Fields use RFC-4180 quoting, CRLF line endings and a trailing CRLF.
 - Text values beginning (after trimming) with `=`, `+`, `-`, or `@` are
   prefixed with `'` to prevent spreadsheet-formula execution. Numeric cells
@@ -1326,7 +1343,8 @@ The complete version-1 registry is:
 ```bash
 base=http://<host>
 
-# Save using the server-provided filename
+# Save using the server-provided filename. With -J curl never overwrites: a second run in the
+# same folder ends with (23) and leaves the old file
 curl -fSJO "$base/ber/export_csv"
 curl -fSJO "$base/lldp_results/export_csv"
 
@@ -1405,12 +1423,13 @@ curl -fsS "$base/lldp_results/export_json" |
 curl -fsS "$base/ai/export_json" |
   jq -er '.analysis | select(type == "string" and length > 0)'
 
-# Download every currently available CSV export
+# Download every currently available CSV export, over the files of the last time
 curl -fsS "$base/export_json" |
   jq -r '.reports[] | select(.available and .export_csv != null) |
          .export_csv' |
   while IFS= read -r path; do
-    curl -fSJO "$base$path"
+    name=${path#/}
+    curl -fsS "$base$path" -o "nfa_${name%/export_csv}_export.csv"
   done
 ```
 
@@ -1554,8 +1573,9 @@ the Python standard library alone; nothing leaves the host.
   all day. A link between two switches, one whose port NFA reads at both ends
   (by the design or by what LLDP heard), has no server behind it: it is a
   `WARNING` from five flaps in a day, where a port to a server is one from
-  twenty, and goes on to `CRITICAL` from about thirty flaps in a day or six
-  in the last hour. Its signal says `between two switches`. The Flap report
+  twenty, or from five in the last hour, and goes on to `CRITICAL` from about
+  thirty flaps in a day or six in the last hour. Its signal says
+  `between two switches`. The Flap report
   grades every port alike, so such a link can be listed here while it is OK
   there. The flaps of the last 24 hours are counted as the Flap report
   counts them: a collection interval that began before those 24 hours gives
@@ -1603,7 +1623,7 @@ sudo there (see [SSH setup](#08-ssh-setup)). The page follows the selected
 
 ### Device configurations
 
-**Devices → Configs** (`/dev-conf.html`) shows the configuration that
+**Devices → Device Configs** (`/dev-conf.html`) shows the configuration that
 `get-conf` collected from each switch, every 12 hours by default (see
 [cron jobs](#04-cron-jobs-auto-setup)). **NV-SET** is the applied
 configuration (`nv config show -o commands`), **YAML** the startup
@@ -1660,9 +1680,9 @@ A port can hear more than one LLDP neighbor. The LLDP agent in a NIC's
 firmware sends no system name and no interface name; next to the host's own
 complete record on the same port it is ignored. A BMC that uses its server's
 short name under another DNS domain is not taken for a second site: the cables
-planned for that name show which domain is the server's. When two servers use
-one hostname, the row lists the switch ports that hear it
-(`remote=leaf-a:swp1,leaf-b:swp1`).
+planned for that name show which domain is the server's. When two servers use one hostname, the
+row lists the switch ports that hear it: **Results** says `Ambiguous LLDP neighbors on remote
+port: leaf-a:swp1, leaf-b:swp1`, **Problems** `remote=leaf-a:swp1,leaf-b:swp1`.
 
 ### Cabling Matrix
 
@@ -1753,9 +1773,9 @@ it adds up, and every line leads to its page:
 - Duplicates: active and quiesced IP duplicates, confirmed MAC conflicts, and
   possible loops: ten or more MACs of a VLAN that move between the same switches
   are one issue
-- Route anomalies that are not over: a VRF without its BGP routes, or one that
-  disappeared, until they are back; a route table that lost a fifth of its routes
-  or more in one scan, until it has them again, for a day at most
+- Route anomalies that are not over: a VRF without its BGP routes, until they are back, for a
+  week at most; and for a day at most a VRF that disappeared, until it is back, and a table of
+  50 routes or more that lost more than a fifth of them in one scan, until most are back
 - Fabric check: MTU, speed, FEC and autoneg mismatches, configured against
   running MTU, and ports without a VLAN of their configuration
 - one for every analysis that is partial or unavailable (the list names
@@ -1877,7 +1897,7 @@ All three pages have the same tools:
   link between two, `?device=leaf-07&to=leaf-31` a traced path. Whoever is
   not signed in gets the view after signing in.
 - The time shown is that of the LLDP scan. It turns amber and says `Old data`
-  when no newer scan has arrived within the freshness window (see
+  when no newer scan has arrived within the freshness window and ten minutes more (see
   [cron jobs](#04-cron-jobs-auto-setup)): look at the collection before you
   act on the map.
 - A page that stays open takes in new scans by itself. What is selected,

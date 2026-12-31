@@ -10,7 +10,8 @@
  *   nfaInfo(title, htmlMessage[, opts])       — dark info modal (single OK button)
  *
  * It also overrides window.alert so any remaining native alert() call is rendered in
- * our dark theme instead of the OS popup: single-line -> toast, multi-line -> info modal.
+ * our dark theme instead of the OS popup: single-line -> toast, multi-line -> info modal,
+ * and an error too long to read in the four seconds of a toast -> info modal as well.
  * Type is inferred from the message (validation/error keywords checked before success ones).
  * confirm()/prompt() are NOT overridden (they return values synchronously) — those call
  * sites are converted to nfaConfirm/nfaPrompt explicitly.
@@ -212,7 +213,7 @@
     window.alert = function (message) {
         var m = (message == null) ? '' : String(message);
         var type = inferType(m);
-        if (m.indexOf('\n') >= 0) {
+        if (m.indexOf('\n') >= 0 || (type === 'error' && m.length > 90)) {
             var title = (type === 'error') ? 'Error' : (type === 'success' ? 'Done' : 'Notice');
             nfaInfo(title, m.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>'));
         } else {

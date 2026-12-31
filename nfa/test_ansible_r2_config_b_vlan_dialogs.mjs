@@ -368,6 +368,10 @@ test('create: a VLAN that was created but not assigned is not shown as a plain s
     p = await createVlan({});
     assert.equal(p.modal().title, 'VLAN Created');
     assert.equal(p.modal().header, 'output-modal-header success');
+    // a sentence is wrapped, the output of a program is not
+    assert.equal(p.element('output-modal-content').style.whiteSpace, 'pre-wrap');
+    p.run('showOutputModal("Diff", "PLAY RECAP")');
+    assert.equal(p.element('output-modal-content').style.whiteSpace, '');
     // no device selected: nothing to assign, nothing missing
     p = await createVlan({}, null);
     assert.deepEqual(p.posts('assign-vlans'), []);

@@ -417,6 +417,7 @@
         .output-modal-body pre {
             margin: 0;
             white-space: pre;
+            overflow-wrap: anywhere;
             font-family: 'DejaVu Sans Mono', 'Consolas', 'Monaco', monospace;
             font-size: 12px;
             line-height: 1.5;
@@ -2564,6 +2565,8 @@
             document.getElementById('output-modal-title').textContent = title;
             // If content is already HTML, use it directly; otherwise convert ANSI codes
             document.getElementById('output-modal-content').innerHTML = isHtml ? content : ansiToHtml(content);
+            // Sentences wrap, the output of a program keeps its columns
+            document.getElementById('output-modal-content').style.whiteSpace = isHtml ? 'pre-wrap' : '';
 
             header.className = 'output-modal-header ' + type;
             modal.classList.add('visible');

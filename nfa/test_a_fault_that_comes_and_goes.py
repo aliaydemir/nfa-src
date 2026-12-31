@@ -93,12 +93,12 @@ class SecondCriticalTests(Site):
 
     DOWN, OOM = "bgpd[7]: neighbor swp{} Down", "kernel: Out of memory: Killed process {} (switchd)"
 
-    def told(self, minute, lines=None, flaps=None, at=None, clock=False, quiet=False):
+    def told(self, minute, lines=None, flaps=None, at=None, clock=False, quiet=False, read=LEAVES):
         """The line about them of the summary that this scan sends, or None. *at*: when each line was written, *clock*: with these
-        times; *quiet*: the one about lines that have left the report."""
+        times; *quiet*: the one about lines that have left the report; *read*: the switches of this scan."""
         lines, flaps = lines or {}, flaps or {}
         recent = {leaf: [f"[CRITICAL] Dec 31 03:0{number}:00 {leaf} {text}" for number, text in enumerate(texts)] for leaf, texts in lines.items()}
-        with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent, "recent_at": at or {}}), \
+        with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent, "recent_at": at or {}, "coverage": {"current_devices": read}}), \
                 mock.patch.object(check_alerts.NFAAlerts, "get_device_flap_counts", lambda _self, device, **_more: flaps.get(device, {})):
             sent = self.scan(minute, stats={"log": {"critical": sum(map(len, lines.values()))}, "link-flap": {"critical": sum(map(len, flaps.values()))}})
         return next((line if clock else re.sub(r"\b\d\d:\d\d (?=[a-z]+-\d+: )", "", line) for _minute, _severity, text in sent for line in text if ("Logs:" in line or "Link Flap:" in line) and ("[INFO]" in line) == quiet), "over") if sent else None
@@ -138,10 +138,15 @@ class SecondCriticalTests(Site):
                          "links of leaf-07, leaf-02: smartd[#]: Device: /dev/sda in PSU2 bay, FAILED SMART self-check")
         self.assertEqual([self.told(230, {}, quiet=True), self.told(300, {"leaf-01": [session]}, quiet=True)], [None, "over"])       # said once
         self.assertEqual(self.told(500, {}, quiet=True), "over")        # of a session the BGP report knows
+        # The switch has died, or was only not read: half an hour after the line nobody knows what else its log says
+        self.told(600, {"leaf-02": [disk], "leaf-03": [disk]})
+        self.assertEqual(self.told(640, {}, quiet=True, read=LEAVES[2:]), "[INFO] Logs: no new line for three hours, which does not say that it is over: "
+                         "leaf-03: smartd[#]: Device: /dev/sda in PSU2 bay, FAILED SMART self-check")
 
     def test_that_the_last_line_is_old_is_no_news_beside_a_fault(self):
         """A leaf died at 02:04: 05:13 one more red summary, and nothing in it was new."""
-        for number, bad in enumerate(({"stats": {"hardware": {"critical": 1}}}, {"unreachable": ("leaf-03",)}, {"stats": {"hardware": {"warnings": 1}}})):
+        for number, bad in enumerate(({"stats": {"hardware": {"critical": 1}}}, {"unreachable": ("leaf-03",)}, {"stats": {"hardware": {"warnings": 1}}},
+                                      {"stats": {"hardware": {"unknown": 2}}})):
             line = {"leaf-01": [self.OOM.format(7)]}
             scan = lambda minute: self.scan(1000 * number + minute, **{**bad, "stats": {"log": {"critical": len(line)}, **bad.get("stats", {})}})
             with self.subTest(bad), mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {
@@ -149,7 +154,7 @@ class SecondCriticalTests(Site):
                 self.scan(1000 * number)
                 self.assertTrue(scan(10))
                 line.clear()
-                self.assertEqual(bool(scan(200)), number == 2)      # beside a warning it is: that was the last critical thing
+                self.assertEqual(bool(scan(200)), number > 1)       # beside a warning it is, also beside two: that was the last critical thing
 
     def test_another_port_that_flaps(self):
         self.scan(0)
@@ -555,6 +560,22 @@ class ComesAndGoesTests(Site):
         self.scan(400, **broken("leaf-08"))
         self.scan(440, **broken("leaf-05"))
         self.assertEqual(self.sent[-1][2], [line.format(1, "leaf-05")])
+
+    def test_the_port_with_errors_by_its_name(self):
+        """"BER: 1 ports with critical errors" for five days, and no summary said which port; that another one had taken its place was no news."""
+        def bad(*names, known=True):
+            return {"stats": {"ber": {"critical": len(names)}}, "reports": {"ber": {"critical_names": sorted(names)} if known else {}}}
+        line = "[CRITICAL] BER: {} ports with critical errors"
+        self.scan(0)
+        self.assertEqual(self.scan(10, **bad("leaf-05 swp3", known=False))[0][2], [line.format(1)])         # a report of the version before
+        self.assertEqual(self.scan(50, **bad("leaf-05 swp3")), [])                                          # its name is no news
+        self.assertEqual(self.scan(90, **bad("leaf-05 swp3", "leaf-07 swp1s0"))[0][2], [line.format(2) + " (leaf-05 swp3, leaf-07 swp1s0)"])
+        self.assertEqual(self.scan(130, **bad("leaf-07 swp1s0", "leaf-08 swp9"))[0][2], [line.format(2) + " (leaf-07 swp1s0, leaf-08 swp9)"])
+        self.assertEqual(self.scan(170, **bad("leaf-07 swp1s0", "leaf-08 swp9")), [])
+        half = bad("leaf-07 swp1s0", "leaf-08 swp9")
+        half["reports"]["ber"]["critical_names"].pop()              # the page of one run and the summary of another
+        self.assertEqual(self.scan(210, **half)[0][2], [line.format(2)])
+        self.assertEqual([len(self.scan(minute)) for minute in (250, 290)], [1, 0])                         # over, and told by its number only
 
     def test_duplicate_addresses_that_come_and_go(self):
         """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""

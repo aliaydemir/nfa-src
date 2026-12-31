@@ -929,6 +929,8 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
             "generated_at": generated_at,
             "collection_status": collection_status,
             **summary_counts,
+            # For the messages, which name them
+            "critical_names": sorted(port["port"].replace(":", " ", 1) for port in summary["critical_ports"][:500]),
         }) + "\n",
     )
     export_artifacts.write_export(

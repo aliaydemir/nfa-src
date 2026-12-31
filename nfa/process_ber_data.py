@@ -566,6 +566,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
             "generated_at": generated_at,
             "collection_status": collection_status,
             **counts,
+            # For the messages, which name them
+            "critical_names": sorted(port["port"].replace(":", " ", 1) for port in summary["critical_ports"][:500]),
         },
     )
     # Public machine-readable export: same rows the HTML table renders

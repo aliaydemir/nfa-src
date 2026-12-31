@@ -498,6 +498,12 @@ class IdlePortTests(BerSiteTestCase):
         self.assertEqual(rows["swp6"]["sample_status"], "idle")
         self.assertEqual(self.read_json("summary/ber-summary.json")["idle"], 1)
 
+    def test_the_summary_names_the_critical_ports(self):
+        self.collect({"swp5": (0, 0, 0, 0), "swp1s0": (0, 0, 0, 0)})
+        self.collect({"swp5": (9000, 9000, 500, 0), "swp1s0": (9000, 9000, 0, 0)})
+        summary = self.read_json("summary/ber-summary.json")
+        self.assertEqual((summary["critical"], summary["critical_names"]), (1, [f"{HOST} swp5"]))
+
     def test_drops_without_traffic_are_not_idle(self):
         self.collect({"swp5": (0, 0, 0, 0, 0), "swp6": (0, 0, 0, 0, 0)})
         self.collect({"swp5": (0, 0, 0, 0, 9), "swp6": (0, 0, 0, 0, 0)})

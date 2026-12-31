@@ -698,6 +698,8 @@ class NFAAlerts:
     # What leaves the last hours by itself, by its count: each one is told, and not that one of several is gone
     PASSING = {"critical log entries": "critical log line of ", "critical link flaps": "flapping port "}
     NAMED = "each line and port by its name"        # in the file of a version that names them
+    # Each critical port has a name since 0.1.87, and counted before: {number: the first words of the names}
+    COUNTED = {"critical BER": "critical errors on ", "critical optics": "critical optics in "}
 
     def _summary_said(self):
         """{name: grade or count} of what the last summary said."""
@@ -706,8 +708,8 @@ class NFAAlerts:
         except (OSError, ValueError, IndexError):
             return {}
 
-    def _summary_due(self, items):
-        """(whether the summary has something to tell, "news" when that is new or worse, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}.
+    def _summary_due(self, items, serious=False):
+        """(whether the summary has something to tell, "news" when that is new or worse, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}, of which something is critical (*serious*).
 
         What the last one did not say, and no other of the last hour, is told at once. What comes and
         goes is told once: that it is over, or less, or there again, has to last for an hour.
@@ -720,6 +722,12 @@ class NFAAlerts:
             said.update(told)
             said[self.NAMED] = 0
             known.update({(name, grade): [True, now, 0] for name, grade in told.items()})
+        for count, words in self.COUNTED.items():
+            named = {name: grade for name, grade in items.items() if name.startswith(words)}
+            if named and said.pop(count, 0):        # the version before told their number: of those that are there now
+                said.update(named)
+                known = {key: row for key, row in known.items() if key[0] != count}
+                known.update({(name, grade): [True, now, 0] for name, grade in named.items()})
         # What passed without a word, and is there again after more than an hour, is news
         still = {name for (name, _grade), (told, _seen, _back) in known.items() if told}
         said = {name: grade for name, grade in said.items() if name in still or not name.startswith((*self.PASSING.values(),))}
@@ -737,7 +745,6 @@ class NFAAlerts:
         waits = less.keys() | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
         # Of critical ones without a name there can be fewer: three at times, and one now. That the last line has
         # left the three hours of the report is no news while something else is critical
-        serious = any(grade == 2 or name.startswith("critical ") and grade for name, grade in items.items())
         passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))
                   or name == "critical log entries" and serious}
         away = {name: level for name, level in less.items() if (name not in items or name.startswith("critical ")) and name not in passed}
@@ -2427,7 +2434,7 @@ class NFAAlerts:
                 or stats.get("neighbor_inventory_complete") is False):      # a provider can be missing in it
             return None
         names = [peer.get("neighbor_name") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")]
-        return {part.rstrip(")") for name in [*names, *(stats.get("configured_before") or ())]     # or had until an hour ago
+        return {part.rstrip(")") for name in [*names, *(stats.get("configured_before") or ())]     # or had in the last hours
                 for part in str(name).split("(")}
 
     @staticmethod
@@ -3564,8 +3571,9 @@ class NFAAlerts:
         if bgp_stats.get('unknown', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['unknown']} device collections unknown")
         
+        bad = {domain: self._critical_ports(domain, stats) for domain, stats in (("ber", ber_stats), ("optical", optical_stats))}
         if optical_stats and optical_stats.get('critical', 0) > 0:
-            critical_issues.append(f"Optical: {optical_stats['critical']} ports with critical issues")
+            critical_issues.append(f"Optical: {optical_stats['critical']} ports with critical issues" + (f" ({self._names_text(bad['optical'])})" if bad["optical"] else ""))
         if optical_stats and optical_stats.get('warnings', 0) > 0:
             warning_issues.append(
                 f"Optical: {optical_stats['warnings']} ports with warnings"
@@ -3586,7 +3594,7 @@ class NFAAlerts:
             )
         
         if ber_stats.get('critical', 0) > 0:
-            critical_issues.append(f"BER: {ber_stats['critical']} ports with critical errors")
+            critical_issues.append(f"BER: {ber_stats['critical']} ports with critical errors" + (f" ({self._names_text(bad['ber'])})" if bad["ber"] else ""))
         # A few symbol errors are a warning on the page and no issue here
         ber_symbols = ber_stats.get('symbols_only', 0)
         ber_warnings = ber_stats.get('warnings', 0) - ber_symbols
@@ -3790,6 +3798,10 @@ class NFAAlerts:
         items.update({f"critical hardware on {device}": 2 for device in broken})
         if broken:
             without_a_name("critical hardware issues", 0)
+        for domain, count in (("ber", "critical BER"), ("optical", "critical optics")):
+            items.update({f"{self.COUNTED[count]}{port}": 2 for port in bad[domain]})
+            if bad[domain]:
+                without_a_name(count, 0)
         items.update((f"{what} on {device}", 2 if severity == "CRITICAL" else 1) for (severity, what), names in stopped.items() for device in names)
         items.update({f"{device} unreachable": 2 for device in unreachable_names})
         without_a_name("number failed", asset_stats["failed"] - len(unreachable_names))
@@ -3800,11 +3812,14 @@ class NFAAlerts:
             if duplicate_stats.get("active_ips"):
                 without_a_name("number " + duplicate_stats.get("active_ip_signature", ""), 0)
         # What the last summary named and the log does not say any more. A rack that went dark is dark after three hours as
-        # well: "no open issue" was the last word about it. Of a session the BGP report knows
+        # well: "no open issue" was the last word about it. Of a session the BGP report knows, and of a switch that was
+        # not read in this scan nobody knows what its log says
         lines_of = self.PASSING["critical log entries"]
+        read = ((self._load_log_summary() or {}).get("coverage") or {}).get("current_devices") or ()
         quiet = [re.sub("[\u2460-\u2469]", lambda digit: str(ord(digit[0]) - 0x2460), name[len(lines_of):]) for name in said
-                 if name.startswith(lines_of) and name not in items and "%ADJCHANGE" not in name and name[len(lines_of):] not in ("links", "sessions with hosts")]
-        due, told_now, away = self._summary_due(items)
+                 if name.startswith(lines_of) and name not in items and "%ADJCHANGE" not in name
+                 and name[len(lines_of):].partition(": ")[0].rpartition(" of ")[2] in read]      # "links" are of several
+        due, told_now, away = self._summary_due(items, serious=bool(critical_issues))
         if away:
             # Without this line the summary would say that they are over, and at this
             # moment nothing else names them. What was critical stands first
@@ -4375,6 +4390,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         except (OSError, ValueError):
             return None
         return payload if isinstance(payload, dict) else None
+
+    def _critical_ports(self, domain, stats):
+        """The critical ports of a report by name; none when the page and its summary are not of one run."""
+        names = (self._load_domain_summary(f"{domain}-summary.json") or {}).get("critical_names") or []
+        return names if len(names) == (stats or {}).get("critical", 0) else []
 
     def _domain_collection_status(self, stats, reporting_key):
         """Reconcile coverage and summary freshness before clearing alerts."""

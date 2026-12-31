@@ -3418,12 +3418,13 @@ above a port without information (`NO INFO`), as on the page.
   optics name the ports, those about logs the lines. The cables of a switch that one scan
   does not read are no warning any more; two in a row are. The summary has one line for a
   switch that no report has, not one for each report.
-- **The default summary** names critical log lines, with their time, and ports that flap
-  critically, and a new one sends it again. Only none or some of them counted, and a second
-  one waited for nine o'clock. The line that is there once stands before the ten that
-  followed from it: "Out of memory: Killed process (switchd)" before its links. The links of
-  all servers that reboot are one line with their number, and a switch that loses several
-  servers at once, because a rack went dark, has a line of its own.
+- **The default summary** names critical log lines, with their time, and the ports that
+  flap, lose frames or have a bad optic, when that is critical, and a new one sends it
+  again. Only none or some of them counted, and a second one waited for nine o'clock. The
+  line that is there once stands before the ten that followed from it: "Out of memory:
+  Killed process (switchd)" before its links. The links of all servers that reboot are one
+  line with their number, and a switch that loses several servers at once, because a rack
+  went dark, has a line of its own.
 - **Fabric Config**: a device that has its VLANs from a group can get a DHCP relay, and the
   dialog offers the VRFs of its groups. A host that the inventory names in a range
   (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory

@@ -79,6 +79,11 @@ class BgpHistorySlimTests(unittest.TestCase):
     def test_down_since_carryover_survives_in_current_stats(self):
         analyzer = BGPAnalyzer(self.tmp.name)
         analyzer.update_bgp_stats("tor-a", DOWN_SUMMARY)
+        # The grade of this look, for the alerts that run some minutes later
+        self.assertIn(analyzer.current_bgp_stats["tor-a"]["neighbors"][0]["health"], ("warning", "critical"))
+        analyzer.save_bgp_history()
+        analyzer = BGPAnalyzer(self.tmp.name)       # and it reads its own rows again
+        analyzer.export_bgp_data_for_web(str(Path(self.tmp.name) / "bgp.html"))
         first = analyzer.current_bgp_stats["tor-a"]["neighbors"][0]["down_since"]
         self.assertIsNotNone(first)
 

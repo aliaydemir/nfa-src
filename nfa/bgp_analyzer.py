@@ -178,6 +178,8 @@ class BGPNeighbor:
     no_prefixes_look: Optional[float] = None
     no_prefixes: bool = False
     prefixes_event: bool = False
+    # Of a lost session, the grade it has at the time of this analysis.
+    health: Optional[str] = None
 
 @dataclass
 class EVPNStats:
@@ -1789,6 +1791,12 @@ class BGPAnalyzer:
             neighbor_dicts.append(neighbor_dict)
 
         neighbor_health = [self.assess_neighbor_health(neighbor) for neighbor in neighbors]
+        for neighbor_dict, health in zip(neighbor_dicts, neighbor_health):
+            # The alerts run some minutes later and would judge the time by themselves
+            if neighbor_dict["state"] == BGPState.ESTABLISHED.value:
+                del neighbor_dict["health"]
+            else:
+                neighbor_dict["health"] = health.value
         warning_neighbors = sum(
             health in {BGPHealth.WARNING, BGPHealth.UNKNOWN}
             for health in neighbor_health

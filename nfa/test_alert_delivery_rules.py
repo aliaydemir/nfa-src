@@ -511,6 +511,14 @@ class BgpNeighborStateTests(AlertSite):
         self.bgp_history([neighbor(flaps_1h=4), neighbor()], critical_neighbors=1)
         self.assertEqual(self.alerts().get_device_bgp_status(HOST), "established")
 
+    def test_a_neighbor_gets_critical_between_the_analysis_and_the_alerts(self):
+        """The alerts counted the five minutes by themselves. With "warning" they noted it as told, and nobody ever heard "critical"."""
+        row = {**neighbor("idle"), "peer_hostname": "spine-02", "down_since": time.time() - 310}
+        for health, stats in (("warning", {"warning_neighbors": 1}), ("critical", {"critical_neighbors": 1}), ("critical", {"critical_neighbors": 1})):
+            self.bgp_history([{**row, "health": health}], down_neighbors=1, **stats)
+            self.alerts().check_network_alerts(HOST)
+        self.assertEqual([severity for severity, title, _device in self.sent if "BGP Neighbor" in title], ["WARNING", "CRITICAL"])
+
     def test_a_neighbor_down_past_the_threshold_is_critical(self):
         self.bgp_history([neighbor("idle"), neighbor(flaps_1h=4)],
                          critical_neighbors=2, down_neighbors=1)

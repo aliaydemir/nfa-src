@@ -3235,17 +3235,17 @@ class NFAAlerts:
             self._load_bgp_current_stats()
             lost = sorted(((device, neighbor) for device in devices for neighbor in self._lost_neighbors(device).values()),
                           key=lambda row: (self._newest_first(row[1]), row[0]))
-        names = lambda grade: self._names_text([f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == grade])
+        lost_names = lambda grade: self._names_text([f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == grade])
         if bgp_stats.get('critical', 0) > 0:
             critical_issues.append(
-                f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({names(2)})" if names(2) else "")
+                f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({lost_names(2)})" if lost_names(2) else "")
             )
         silent, silences = [], []
         if bgp_stats.get('warnings', 0) > 0:
             silences = sorted(((device, *row) for device in devices for row in self._silent_neighbors(device)),
                               key=lambda row: (-row[-1], row[:5]))
             silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
-            which = "; ".join(filter(None, (names(1), silent and f"no prefixes any more: {self._names_text(silent)}")))
+            which = "; ".join(filter(None, (lost_names(1), silent and f"no prefixes any more: {self._names_text(silent)}")))
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors" + (f" ({which})" if which else "")
             )
@@ -3478,7 +3478,7 @@ class NFAAlerts:
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
-                             ("neighbors", sorted((device, name, where) for device, (name, where, _since) in lost))):
+                             ("neighbors", sorted((device, *neighbor[:2]) for device, neighbor in lost))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
@@ -3488,9 +3488,9 @@ class NFAAlerts:
         items.update((f"{device} without prefixes from {name} ({where} {'' if vrf == 'default' else f'VRF {vrf} '}{family})", 1)
                      for device, vrf, where, family, name, *_ in silences)
         # A neighbor is a warning in its first minutes: with its name that is one fault, and not two counts by turns
-        items.update({f"BGP neighbor {name} of {device}" + (f" ({where})" if where else ""): self._lost_grade((name, where, since)) for device, (name, where, since) in lost})
+        items.update({f"BGP neighbor {neighbor[0]} of {device}" + (f" ({neighbor[1]})" if neighbor[1] else ""): self._lost_grade(neighbor) for device, neighbor in lost})
         rows = [row for device in devices for row in self._sessions(device)] if lost or silences else []
-        grades = [self._lost_grade((None, None, row.get("down_since"))) for row in rows if self._is_lost(row)]
+        grades = [self._lost_grade((None, None, row.get("down_since"), row.get("health"))) for row in rows if self._is_lost(row)]
         without_a_name("number bgp down", bgp_stats["down"] - len(grades))
         without_a_name("critical BGP neighbors", bgp_stats.get("critical", 0) > grades.count(2))
         without_a_name("BGP warnings", bgp_stats.get("warnings", 0) > grades.count(1) + sum(bool(row.get("no_prefixes")) for row in rows))
@@ -4655,7 +4655,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return "unknown"
 
     def _lost_grade(self, neighbor):
-        """2 for a neighbor of _lost_neighbors() that is down for the grace period, 1 before that."""
+        """2 for a neighbor of _lost_neighbors() that is down for the grace period, 1 before that: as the
+        analysis judged it, some minutes ago. By the time of now "warning" was told of one that the next
+        scan called critical, and nobody was told that."""
+        if neighbor[3] in ("critical", "warning"):
+            return 2 if neighbor[3] == "critical" else 1
         try:
             grace = float(self.config["thresholds"]["network"]["bgp_down_minutes"])
         except (KeyError, TypeError, ValueError):
@@ -4701,13 +4705,13 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return not (peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2] in ("established", "unknown"))
 
     def _lost_neighbors(self, device):
-        """{(VRF, port or address): (peer, where, down since)} of the sessions that are down and not shut."""
+        """{(VRF, port or address): (peer, where, down since, health)} of the sessions that are down and not shut."""
         lost = {}
         for peer in self._sessions(device):
             if self._is_lost(peer):
                 vrf, where, name, place = self._session_names(peer)
                 # One row per address family
-                lost.setdefault((vrf, where), (name, place, peer.get("down_since")))
+                lost.setdefault((vrf, where), (name, place, peer.get("down_since"), peer.get("health")))
         return lost
 
     def _sessions(self, device):
@@ -4773,7 +4777,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         """Like "leaf-007 lost spine-03 (swp33s0), down for 12 minutes"."""
         lost = []
         for neighbor in sorted(self._lost_neighbors(device).values(), key=self._newest_first):
-            name, where, _since = neighbor
+            name, where, *_ = neighbor
             text, minutes = f"{name} ({where})" if where else name, self._minutes_down(neighbor)
             if minutes is not None:
                 count, unit = next((minutes // size, unit) for size, unit in
@@ -4807,7 +4811,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         counts, newest = Counter(), {}
         for device in devices:
             lost = self._lost_neighbors(device).values()
-            counts.update({name for name, _where, _since in lost})
+            counts.update({neighbor[0] for neighbor in lost})
             for neighbor in lost:
                 newest[neighbor[0]] = min(newest.get(neighbor[0], math.inf), self._newest_first(neighbor))
         shared = [(name, count) for name, count in

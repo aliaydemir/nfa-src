@@ -178,7 +178,11 @@ class AlertTests(rules.AlertSite):
     def scan(self, **changes):
         folder = self.root / "monitor-results" / "hardware-data"
         folder.mkdir(exist_ok=True)
-        (folder / "leaf-01_hardware.txt").write_text(sample(**changes))
+        report = folder / "leaf-01_hardware.txt"
+        report.write_text(sample(**changes))
+        # Each a collection of its own: a fast machine writes two within one tick of the clock of its files
+        self.collected = getattr(self, "collected", time.time() - HOUR) + 1
+        os.utime(report, (self.collected, self.collected))
         checker = self.alerts()
         checker.send_notification = lambda title, message, severity, device, alert_type="": (
             self.sent.append((severity, title, message)) or True)

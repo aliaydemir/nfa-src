@@ -132,9 +132,12 @@ _ASN_RE = re.compile(r"^\d+(?:\.\d+)?(?:[eE]\+?\d+)?$")
 
 def _norm_asn(value):
     """Normalize an ASN cell ('4200000101', '4.200000101E9', '65100.0')."""
-    text = _clean_value(value)
+    text = re.sub(r"(?i)^asn?[ -]*(?=\d)", "", _clean_value(value))
     if not text or not _ASN_RE.match(text):
         return ""
+    high, dot, low = text.partition(".")
+    if dot and low.isdigit() and 0 < int(high) < 65536 and int(low) < 65536:
+        return str(int(high) * 65536 + int(low))
     try:
         asn = int(float(text))
     except (ValueError, OverflowError):
@@ -157,6 +160,10 @@ _INTERFACE_HEADERS = {"interface", "iface", "interfaces", "port"}
 _IP_RE = re.compile(r"^ip(?:address|addr)?$")
 _MASK_HEADERS = {"mask", "subnetmask", "netmask"}
 _SUBNET_HEADERS = {"subnet", "subnets", "subnetcidr", "cidr", "prefix", "iprange"}
+
+
+_MGMT_RE = re.compile(r"(?:oob)?(?:management|mgmt0?|oob|eth0)(?:(?:ip)?(?:v4)?(?:address|addr)?(?:eth0)?|ip(?:v4)?(?:address|addr)?mask)")
+_GATEWAY_WORDS = ("gateway", "defaultgateway", "defaultgw", "anycastgateway")
 
 
 def _skip_header(raw):
@@ -189,7 +196,7 @@ def _assign_kind(sq):
         return "mask"
     if sq in _SUBNET_HEADERS:
         return "subnet"
-    if sq == "gw" or sq.startswith("gateway"):
+    if sq == "gw" or sq.startswith(_GATEWAY_WORDS):
         return "gateway"
     if sq.startswith("vlan"):
         return "vlan"
@@ -250,8 +257,10 @@ class _SheetStats:
 
     def __init__(self, sheet_name):
         self.sheet_name = sheet_name
-        self.blank = 0
+        self.blank = self.nameless = 0
         self.invalid = []
+        self.asns = []
+        self.columns = {}
 
     def note_invalid(self, raw):
         self.invalid.append(_clean_value(raw))
@@ -260,6 +269,15 @@ class _SheetStats:
         out = []
         if self.blank:
             out.append("sheet '%s': %d %s" % (self.sheet_name, self.blank, blank_label))
+        if self.nameless:
+            out.append("sheet '%s': %d row(s) have an IP address and no name beside it; skipped. "
+                       "Write the name in every row, or merge its cell over them" % (self.sheet_name, self.nameless))
+        if self.asns:
+            out.append("sheet '%s': %d AS number(s) not read (e.g. %s)" % (
+                self.sheet_name, len(self.asns), ", ".join(repr(v) for v in self.asns[:MAX_WARNING_EXAMPLES])))
+        if self.columns:
+            out.append("sheet '%s': column(s) with IP addresses that are not read: %s" % (
+                self.sheet_name, ", ".join("'%s'" % name for name in list(self.columns)[:8])))
         if self.invalid:
             examples = ", ".join(repr(v) for v in self.invalid[:MAX_WARNING_EXAMPLES])
             out.append(
@@ -306,6 +324,7 @@ def _assignment_row(values, blocks, hosts, sheet_name, stats):
         hostname = (_cell(values, block, "hostname") or _cell(values, block, "hostname2")
                     or _cell(values, block, "device"))
         if not hostname or _is_placeholder(hostname) or _looks_like_header_repeat(hostname):
+            stats.nameless += _parse_ip(_cell(values, block, "ip"))[2] == "ok"
             continue
         assignment = _assignment_from_block(values, block, stats)
         if assignment is None:
@@ -432,13 +451,12 @@ def _map_fabric(values):
             col_map.setdefault("device", idx)
         elif sq == "role":
             col_map.setdefault("role", idx)
-        elif sq in ("managementip", "mgmtip", "mgmtipv4",
-                    "oob", "oobip", "oobmgmt", "oobmgmtip"):
+        elif _MGMT_RE.fullmatch(sq):
             col_map.setdefault("mgmt_ip", idx)
-        elif (sq in ("loopback", "loopbackip")
+        elif (sq in ("lo", "lo0", "routerid", "loip", "lo0ip", "iploopback")
               or sq.startswith("loopback") or sq.startswith("looback")):
             col_map.setdefault("loopback_ip", idx)
-        elif sq in ("asn", "bgpasn", "asnumber", "asnum"):
+        elif re.fullmatch(r"(?:bgp|local)?as(?:n|number|num|no)?(?:bgp)?", sq):
             col_map.setdefault("asn", idx)
         elif sq == "fabric":
             col_map.setdefault("fabric", idx)
@@ -460,7 +478,7 @@ def _fabric_row(values, col_map, records, sheet_name, stats):
     if device and device != hostname:
         record["device"] = device
     role = _cell(values, col_map, "role")
-    if role:
+    if role and not _is_placeholder(role.lstrip("#")):
         record["role"] = role
     fabric = _cell(values, col_map, "fabric")
     if fabric:
@@ -475,6 +493,8 @@ def _fabric_row(values, col_map, records, sheet_name, stats):
     asn = _norm_asn(_cell(values, col_map, "asn"))
     if asn:
         record["asn"] = asn
+    elif not _is_placeholder(_cell(values, col_map, "asn")):
+        stats.asns.append(_cell(values, col_map, "asn"))
     if len(record) > 2:
         records.append(record)
 
@@ -496,20 +516,23 @@ def _map_catalog(values):
             col_map.setdefault("network", idx)
         elif sq in ("name", "networkname", "subnetname"):
             col_map.setdefault("name", idx)
-        elif sq in ("purpose", "purposedescription"):
+        elif sq in ("purpose", "purposedescription", "usage", "use"):
             col_map.setdefault("purpose", idx)
         elif sq in ("description", "desc"):
             col_map.setdefault("description", idx)
-        elif sq == "gw" or sq.endswith("gw") or sq.startswith("gateway"):
+        elif sq == "gw" or sq.endswith("gw") or sq.startswith(_GATEWAY_WORDS):
             col_map.setdefault("gateway", idx)
         elif sq.startswith("vlan"):
             col_map.setdefault("vlan", idx)
-        elif sq == "vrf":
+        elif sq in ("vrf", "vrfname"):
             col_map.setdefault("vrf", idx)
         elif sq in ("type", "fabric"):
             col_map.setdefault("type", idx)
     if "subnet" not in col_map and "network" not in col_map:
         return {}
+    heads = [_squash(raw) for raw in values]
+    if any(_is_hostname_header(sq) or _is_device_header(sq) for sq in heads) and any(_IP_RE.match(sq) for sq in heads):
+        return {}       # a host in each row, and the subnet it is in
     prefix_key = "subnet" if "subnet" in col_map else "network"
     extras = set(col_map) - {prefix_key}
     if not extras:
@@ -577,6 +600,8 @@ def _map_wide_host(values):
                 device_col = idx
         elif _RAIL_RE.match(sq):
             ip_cols.append((idx, text, sq))
+        elif _IP_RE.match(sq):
+            ip_cols.append((idx, text, ""))
         elif (sq.endswith("ip") and len(sq) > 2 and "mac" not in sq
               and not _GATEWAY_STEM_RE.search(sq[:-2])):
             ip_cols.append((idx, text, sq[:-2]))
@@ -640,6 +665,46 @@ def _wide_host_row(values, wide_map, hosts, sheet_name, stats):
 # Sheet dispatch + workbook -> canonical dict
 # ---------------------------------------------------------------------------
 
+def _table(values):
+    """(kind, map) of a header row, None for another row. The loosest sniff comes last."""
+    for kind, sniff in (("hosts", _map_assignment_blocks), ("l3_links", _map_l3), ("fabric", _map_fabric),
+                        ("subnets", _map_catalog), ("wide_hosts", _map_wide_host)):
+        found = sniff(values)
+        if found:
+            return kind, found
+    return None
+
+
+def _side_by_side(rows):
+    """The tables of a sheet that stand beside each other, each with its own columns.
+
+    An empty column parts them, and the header row is a table on both sides of it.
+    """
+    for at, values in enumerate(rows):
+        # A row with an address in it is no header. That spares the 20,000 rows of a long sheet the search.
+        if re.search(r"\d\.\d|::", " ".join(str(value) for value in values if value)) or not _table(values):
+            continue
+        for cut in range(1, len(values) - 1):
+            if any(len(row) > cut and _clean_value(row[cut]) for row in rows[at:]):
+                continue
+            sides = _table(values[:cut]), _table(values[cut + 1:])
+            if not all(sides) or sides[0][0] == sides[1][0] == "hosts":
+                continue        # blocks of one kind: _map_assignment_blocks reads them, one record per host
+            return [[row[:cut] for row in rows]] + _side_by_side([row[cut + 1:] for row in rows])
+    return [rows]
+
+
+def _read_columns(mapping):
+    """The columns that a map of _table names."""
+    if isinstance(mapping, list):
+        return {index for block in mapping for index in block.values()}
+    found = set()
+    for value in mapping.values():
+        found.update([value] if isinstance(value, int) else value.values() if isinstance(value, dict)
+                     else [column[0] for column in value] if isinstance(value, list) else [])
+    return found
+
+
 def _parse_sheet(sheet_name, rows):
     """-> ({category: records}, warnings) or (None, None) for non-data tabs.
 
@@ -658,29 +723,21 @@ def _parse_sheet(sheet_name, rows):
     for values in rows:
         if not values:
             continue
-        blocks = _map_assignment_blocks(values)
-        if blocks:
-            state = ("hosts", blocks)
-            continue
-        l3_map = _map_l3(values)
-        if l3_map:
-            state = ("l3_links", l3_map)
-            continue
-        fabric_map = _map_fabric(values)
-        if fabric_map:
-            state = ("fabric", fabric_map)
-            continue
-        catalog_map = _map_catalog(values)
-        if catalog_map:
-            state = ("subnets", catalog_map)
-            continue
-        wide_map = _map_wide_host(values)
-        if wide_map:
-            state = ("wide_hosts", wide_map)
+        table = _table(values)
+        if table:
+            state, header, known = table, values, _read_columns(table[1])
             continue
         if state is None:
             continue
         category, mapping = state
+        for index, raw in enumerate(values):
+            text = str(raw or "")
+            if index in known or not ("." in text or ":" in text) or text.startswith("255.") or _parse_ip(raw)[2] != "ok":
+                continue
+            known.add(index)
+            name = _clean_value(header[index]) if index < len(header) else ""
+            if not _skip_header(name) and not re.search(r"gw|gateway", _squash(name)):  # of its subnet
+                stats.columns[name or "without a heading"] = True
         if category == "hosts":
             _assignment_row(values, mapping, hosts, sheet_name, stats)
         elif category == "wide_hosts":
@@ -709,6 +766,29 @@ def _unread_addresses(rows):
     return []
 
 
+def _adopt_management(result):
+    """Give a switch the management address that a sheet without a Role, a loopback and an AS number has.
+
+    Such a sheet (Hostname, Mgmt IP, Gateway) or a list of interfaces (eth0) is read as a table of hosts.
+    """
+    import ai_generate
+    fabric = {}
+    for record in result["fabric"]:
+        fabric.setdefault(_squash(record.get("hostname")), []).append(record)
+    for host in result["hosts"]:
+        for assignment in host["assignments"]:
+            if not _MGMT_RE.fullmatch(_squash(assignment.get("role_or_interface"))):
+                continue
+            records = fabric.get(_squash(host["hostname"]))
+            if records:
+                if not any(record.get("mgmt_ip") for record in records):
+                    records[0]["mgmt_ip"] = assignment["ip"]
+            elif ai_generate._map_switch_role("", host["hostname"]) and not ai_generate._NONSWITCH_RE.search(host["hostname"]):
+                record = {"hostname": host["hostname"], "sheet": host["sheet"], "mgmt_ip": assignment["ip"]}
+                result["fabric"].append(record)
+                fabric[_squash(host["hostname"])] = [record]
+
+
 def parse_workbook(path):
     """Parse an IP-allocation workbook into the canonical IPAM dict."""
     path = Path(path)
@@ -726,7 +806,17 @@ def parse_workbook(path):
     }
     recognised = False
     for sheet_name, rows in iter_workbook_sheets(path):
-        parsed, warnings = _parse_sheet(sheet_name, rows)
+        for (row, column), first in rows.above.items():
+            if column < len(rows[first]) and rows[first][column] is not None:
+                rows[row] += [None] * (column + 1 - len(rows[row]))
+                rows[row][column] = rows[first][column]
+        parsed, warnings = None, []
+        for part in _side_by_side(rows):
+            found, notes = _parse_sheet(sheet_name, part)
+            if found is None:
+                continue
+            parsed = {key: (parsed or {}).get(key, []) + found[key] for key in found}
+            warnings += notes
         if parsed is None:
             result["skipped_sheets"].append(sheet_name)
             header = [] if rows.hidden else _unread_addresses(rows)
@@ -741,6 +831,8 @@ def parse_workbook(path):
             result["warnings"].append(
                 "sheet '%s' is hidden in the workbook and is left out. Unhide it in Excel if it belongs to the plan" % sheet_name)
             continue
+        if rows.cut:
+            result["warnings"].append("sheet '%s': only its first %d rows are read. Divide it over several sheets" % (sheet_name, len(rows)))
         recognised = True
         total = 0
         for category in ("subnets", "hosts", "fabric", "l3_links"):
@@ -751,6 +843,7 @@ def parse_workbook(path):
             result["warnings"].append(
                 "sheet '%s': data header found but no usable rows" % sheet_name)
         result["warnings"].extend(warnings)
+    _adopt_management(result)
     if not recognised:
         result["warnings"].append(
             "no IP allocation sheet was recognised in this workbook (%d sheet(s) skipped)"

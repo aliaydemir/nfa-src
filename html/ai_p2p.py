@@ -115,7 +115,7 @@ class SheetRows(list):
     def __init__(self, rows=()):
         super().__init__(rows)
         self.above = {}
-        self.hidden = False
+        self.hidden = self.cut = False
 
 
 def _date_styles(zf):
@@ -253,6 +253,7 @@ def iter_workbook_sheets(path):
             rows.hidden = name in hidden
             for row_num, values in _stream_sheet_rows(zf, target, shared, dates, merges):
                 if row_num > MAX_SHEET_ROWS:
+                    rows.cut = True
                     break
                 while len(rows) < row_num - 1:
                     rows.append([])

@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""An address plan as an architect writes it: every address is read, or its loss is said.
+
+The most usual workbook has a sheet for each network: Management with Hostname, Mgmt IP, Mask and
+Gateway, Loopbacks with Hostname, Loopback0 and ASN. NFA read both, found "no mgmt_ip" for each of
+the 24 switches whose address it had read, and generated no devices.yaml. A server written once
+beside its three addresses had one, AS 65001.100 was AS 65001 on every switch, a table of subnets
+to the right of the servers gave them its gateways, and "No structural issues found" followed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+sys.path.insert(0, str(SCRIPT_DIR.parent / "html"))
+
+import ai_generate  # noqa: E402
+import ai_ipam  # noqa: E402
+import ai_p2p  # noqa: E402
+import test_inventory_api as inventory  # noqa: E402
+from test_a_plan_loses_no_cable import Sheet, parse as parse_workbook  # noqa: E402
+
+LEAFS = ("leaf-01", "leaf-02", "spine-01")
+
+
+def parse(*sheets):
+    return parse_workbook(*sheets, reader=ai_ipam)
+
+
+def management(plan):
+    return {record["hostname"]: record.get("mgmt_ip") for record in plan["fabric"]}
+
+
+class AddressPlanTests(unittest.TestCase):
+    def test_a_sheet_for_each_network(self):
+        plan = parse(Sheet("Management", [["Hostname", "Mgmt IP", "Mask", "Gateway"]]
+                           + [[name, f"192.0.2.{number}", "255.255.255.0", "192.0.2.254"] for number, name in enumerate((*LEAFS, "gpu-001", "oob-server-1"), 11)]),
+                     Sheet("Loopbacks", [["Hostname", "Loopback0", "ASN"]]
+                           + [[name, f"198.51.100.{number}/32", str(65000 + number)] for number, name in enumerate(LEAFS, 1)]))
+        self.assertEqual(management(plan), {"leaf-01": "192.0.2.11", "leaf-02": "192.0.2.12", "spine-01": "192.0.2.13"})
+        self.assertEqual([record["loopback_ip"] for record in plan["fabric"]], ["198.51.100.1", "198.51.100.2", "198.51.100.3"])
+        self.assertEqual(plan["warnings"], [])
+        generated = ai_generate.ipam_to_devices_yaml(plan)
+        self.assertEqual(generated["roles"]["devices"], 3)
+        self.assertIn("192.0.2.13: spine-01 @spine", generated["yaml"])
+        # A list of interfaces says it as well, without any other sheet; the server is no switch
+        plan = parse(Sheet("Interfaces", [["Hostname", "Interface", "IP Address"], ["leaf-01", "eth0", "192.0.2.11"], ["leaf-01", "swp1", "203.0.113.1"],
+                                          ["gpu-001", "eth0", "192.0.2.14"]]))
+        self.assertEqual(management(plan), {"leaf-01": "192.0.2.11"})
+        # What a sheet with roles says is not replaced
+        plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"], ["leaf-01", "Leaf", "192.0.2.1"]]),
+                     Sheet("OOB", [["Hostname", "OOB IP"], ["leaf-01", "192.0.2.99"]]))
+        self.assertEqual(management(plan), {"leaf-01": "192.0.2.1"})
+
+    def test_the_words_people_use_for_the_management_address(self):
+        for header in ("Mgmt IP", "Management IP Address", "Mgmt Address", "OOB IP Address", "Management IPv4", "eth0", "eth0 IP", "Mgmt IP/Mask"):
+            with self.subTest(header):
+                plan = parse(Sheet("Switches", [["Hostname", "Role", header, "Loopback0"], ["leaf-01", "Leaf", "192.0.2.1/24", "198.51.100.1"]]))
+                self.assertEqual((management(plan), plan["warnings"]), ({"leaf-01": "192.0.2.1"}, []))
+
+    def test_a_name_that_stands_once_beside_its_addresses(self):
+        rows = [["Hostname", "Interface", "IP Address"], ["gpu-001", "eth1", "192.0.2.1"], [None, "eth2", "192.0.2.2"], [None, "eth3", "192.0.2.3"]]
+        plan = parse(Sheet("Servers", rows, merges=["A2:A4"]))
+        self.assertEqual([[a["ip"] for a in host["assignments"]] for host in plan["hosts"]], [["192.0.2.1", "192.0.2.2", "192.0.2.3"]])
+        self.assertEqual(plan["warnings"], [])
+        # Only blank: nobody can know whose they are, but two rows are gone
+        plan = parse(Sheet("Servers", rows))
+        self.assertEqual(len(plan["hosts"][0]["assignments"]), 1)
+        self.assertIn("sheet 'Servers': 2 row(s) have an IP address and no name beside it", plan["warnings"][0])
+        # The same for a role and a VRF
+        plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"], ["sw-1", "Spine", "192.0.2.1"], ["sw-2", None, "192.0.2.2"]], merges=["B2:B3"]),
+                     Sheet("Subnets", [["Name", "Subnet", "VRF"], ["a", "198.51.100.0/25", "red"], ["b", "198.51.100.128/25", None]], merges=["C2:C3"]))
+        self.assertEqual([record["role"] for record in plan["fabric"]] + [net["vrf"] for net in plan["subnets"]], ["Spine", "Spine", "red", "red"])
+
+    def test_two_tables_beside_each_other(self):
+        servers = [["Hostname", "Interface", "IP Address"], ["gpu-001", "bond0", "192.0.2.1"], ["gpu-002", "bond0", "192.0.2.2"], ["gpu-003", "bond0", "192.0.2.3"]]
+        subnets = [["Name", "Subnet", "VLAN", "Gateway"], ["servers", "192.0.2.0/24", "100", "192.0.2.254"], ["storage", "198.51.100.0/24", "200", "198.51.100.254"]]
+        plan = parse(Sheet("Plan", [left + [None] + (subnets[number] if number < len(subnets) else []) for number, left in enumerate(servers)]))
+        self.assertEqual([host["assignments"] for host in plan["hosts"]],
+                         [[{"role_or_interface": "bond0", "ip": f"192.0.2.{number}"}] for number in (1, 2, 3)])
+        self.assertEqual([(net["name"], net["vlan"]) for net in plan["subnets"]], [("servers", "100"), ("storage", "200")])
+        self.assertEqual(plan["warnings"], [])
+        # An empty column inside one table parts nothing
+        plan = parse(Sheet("Plan", [["Hostname", "Interface", None, "IP Address", "VLAN"], ["gpu-001", "bond0", None, "192.0.2.1", "100"]]))
+        self.assertEqual(plan["hosts"][0]["assignments"], [{"role_or_interface": "bond0", "ip": "192.0.2.1", "vlan": "100"}])
+
+    def test_the_forms_of_an_as_number(self):
+        for text, number in (("65001", "65001"), ("65001.100", "4259905636"), ("AS65101", "65101"), ("ASN 65101", "65101"), ("4.200000101E9", "4200000101"),
+                             ("65100.0", "65100"), ("0", ""), ("65001-65010", "")):
+            with self.subTest(text):
+                self.assertEqual(ai_ipam._norm_asn(text), number)
+        plan = parse(Sheet("Switches", [["Hostname", "Loopback0", "ASN"], ["leaf-01", "198.51.100.1", "65001-65010"], ["leaf-02", "198.51.100.2", "TBD"]]))
+        self.assertEqual(plan["warnings"], ["sheet 'Switches': 1 AS number(s) not read (e.g. '65001-65010')"])
+
+    def test_a_role_that_is_not_known_yet(self):
+        plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"]] + [[f"leaf-{number:02d}", role, f"192.0.2.{number}"]
+                                                                           for number, role in enumerate(("TBD", "N/A", "-", "none", "Leaf"), 1)]))
+        self.assertEqual([record.get("role") for record in plan["fabric"]], [None, None, None, None, "Leaf"])
+        self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["yaml"].count("@leaf"), 5)
+
+    def test_a_server_with_an_address_of_its_own_and_one_of_its_bmc(self):
+        plan = parse(Sheet("Servers", [["Hostname", "IP Address", "BMC IP"], ["gpu-001", "192.0.2.1", "198.51.100.1"]]))
+        self.assertEqual([(a["role_or_interface"], a["ip"]) for a in plan["hosts"][0]["assignments"]], [("IP Address", "192.0.2.1"), ("BMC IP", "198.51.100.1")])
+        # The subnet beside it does not make a table of subnets of it
+        plan = parse(Sheet("Servers", [["Hostname", "IP Address", "Subnet", "VLAN"], ["gpu-001", "192.0.2.1", "192.0.2.0/24", "100"]]))
+        self.assertEqual((plan["subnets"], [host["hostname"] for host in plan["hosts"]]), ([], ["gpu-001"]))
+
+    def test_what_is_not_read_is_named(self):
+        plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP", "Loopback0", "Loopback1 (VTEP)", "Mgmt Gateway", "Note"],
+                                        ["leaf-01", "Leaf", "192.0.2.1", "198.51.100.1", "203.0.113.1", "192.0.2.254", "255.255.255.0"]]))
+        self.assertEqual(plan["warnings"], ["sheet 'Switches': column(s) with IP addresses that are not read: 'Loopback1 (VTEP)'"])
+        with mock.patch.object(ai_p2p, "MAX_SHEET_ROWS", 3):
+            plan = parse(Sheet("Servers", [["Hostname", "Interface", "IP Address"]] + [[f"gpu-{number}", "eth0", f"192.0.2.{number}"] for number in range(1, 9)]))
+        self.assertEqual(len(plan["hosts"]), 2)
+        self.assertEqual(plan["warnings"], ["sheet 'Servers': only its first 3 rows are read. Divide it over several sheets"])
+
+
+class InventoryPageTests(inventory.InventoryApiTests):
+    """What Inventory says of a plan: Validate, topology.dot and devices.yaml."""
+
+    def use(self, **plan):
+        plan = {"fabric": [], "hosts": [], "subnets": [], "l3_links": [], **plan}
+        self.seed_version("ipam", "1700000000-aaaa1111.json", plan)
+        self.set_active("ipam", "1700000000-aaaa1111.json")
+        return self.run_api("validate", KIND="ipam").get("report")
+
+    def test_a_switch_whose_address_is_on_another_sheet(self):
+        report = self.use(fabric=[{"hostname": "leaf-01", "mgmt_ip": "192.0.2.1", "sheet": "A"}, {"hostname": "leaf-01", "loopback_ip": "198.51.100.1", "sheet": "B"},
+                                  {"hostname": "leaf-02", "loopback_ip": "198.51.100.2", "sheet": "B"}, {"hostname": "leaf-02", "asn": "65002", "sheet": "C"}])
+        self.assertEqual([issue["message"] for issue in report["issues"]], ["leaf-02 has no mgmt_ip (record is skipped by the devices.yaml generator)"])
+        # The page says "No structural issues found" only of a plan that has something in it
+        self.assertEqual((report["counts"]["total_records"], self.use()["counts"]["total_records"]), (4, 0))
+
+    def test_addresses_that_cannot_work(self):
+        def server(name, ip, **more):
+            return {"hostname": name, "sheet": "Servers", "assignments": [{"role_or_interface": "bond0", "ip": ip, "prefixlen_or_mask": "255.255.255.0", **more}]}
+        report = self.use(
+            fabric=[{"hostname": "leaf-01", "role": "Leaf", "mgmt_ip": "192.0.2.10", "sheet": "Switches"}],
+            hosts=[server("gpu-1", "198.51.100.0"), server("gpu-2", "198.51.100.255"), server("gpu-3", "198.51.100.3"), server("gpu-4", "198.51.100.3"),
+                   server("gpu-5", "198.51.100.1"), server("gpu-6", "203.0.113.6", gateway="198.51.100.1"), server("gpu-7", "192.0.2.10")],
+            subnets=[{"name": "servers", "prefix": "198.51.100.0/24", "gateway": "198.51.100.1", "vlan": "100", "sheet": "S"},
+                     {"name": "more", "prefix": "198.51.100.128/25", "vlan": "101", "sheet": "S"}])
+        self.assertCountEqual([(issue["severity"], issue["message"]) for issue in report["issues"]], [
+            ("error", "198.51.100.0 of gpu-1 (bond0) is the network address of 198.51.100.0/24"),
+            ("error", "198.51.100.255 of gpu-2 (bond0) is the broadcast address of 198.51.100.0/24"),
+            ("warning", "198.51.100.1 of gpu-5 (bond0) is a gateway of the plan"),
+            ("warning", "203.0.113.6 of gpu-6 (bond0): its gateway 198.51.100.1 is not in 203.0.113.0/24"),
+            ("error", "one address on 2 devices: 198.51.100.3 of gpu-3 (bond0), 198.51.100.3 of gpu-4 (bond0)"),
+            ("error", "one address on 2 devices: 192.0.2.10 of gpu-7 (bond0), 192.0.2.10 of leaf-01 (management)"),
+            ("warning", "VLAN 101 (198.51.100.128/25) lies in VLAN 100 (198.51.100.0/24)")])
+
+    def test_what_is_shared_on_purpose_is_no_issue(self):
+        def port(name, ip, mask, gateway="", vrf="", **more):
+            return {"role_or_interface": name, "ip": ip, "prefixlen_or_mask": mask, "gateway": gateway, "vrf": vrf, **more}
+        leafs = [{"hostname": name, "sheet": "SVI", "assignments": [port("vlan100", "198.51.100.1", "24", vrf="blue"), port("lo:vtep", "203.0.113.200", "32")]}
+                 for name in ("leaf-01", "leaf-02")]
+        servers = [{"hostname": f"gpu-{number}", "sheet": "Servers", "assignments": [
+            port("bond0", f"198.51.100.{10 + number}", "24", "198.51.100.1", "blue"), port("Cluster VIP", "198.51.100.9", "24", vrf="blue"),
+            port("priv0", f"198.51.100.{20 - number}", "24", vrf=f"tenant{number}"),
+            # Each end of a link is the gateway of the other
+            port("rail1", f"203.0.113.{2 * number}", "31", f"203.0.113.{2 * number + 1}")]} for number in (1, 2)]
+        links = [{"a_host": "leaf-01", "a_if": f"swp{number}", "a_ip": f"203.0.113.{2 * number + 1}", "b_host": f"gpu-{number}", "b_if": "rail1",
+                  "b_ip": f"203.0.113.{2 * number}", "mask": "31", "sheet": "Links"} for number in (1, 2)]
+        firewall = [{"hostname": "dc1-fw-01", "sheet": "Edge", "assignments": [port("eth1", "192.0.2.1", "24")]}]
+        report = self.use(
+            fabric=[{"hostname": f"leaf-0{number}", "role": "Leaf", "mgmt_ip": f"192.0.2.1{number}", "loopback_ip": f"203.0.113.10{number}", "sheet": "Switches"} for number in (1, 2)],
+            hosts=leafs + servers + firewall, l3_links=links,
+            subnets=[{"name": "servers", "prefix": "198.51.100.0/24", "gateway": "198.51.100.1", "vlan": "100", "vrf": "blue", "sheet": "S"},
+                     {"name": "mgmt", "prefix": "192.0.2.0/24", "gateway": "192.0.2.1", "vlan": "5", "sheet": "S"},
+                     # A pool and what is cut out of it, a network on two sheets, one VLAN in two VRFs
+                     {"name": "links", "prefix": "203.0.113.0/24", "sheet": "S"}, {"name": "link 1", "prefix": "203.0.113.2/31", "gateway": "203.0.113.2", "sheet": "S"},
+                     {"name": "mgmt", "prefix": "192.0.2.0/24", "vlan": "5", "sheet": "T"}, {"name": "red", "prefix": "198.51.100.0/25", "vlan": "7", "vrf": "red", "sheet": "S"}])
+        self.assertEqual(report["issues"], [])
+
+    def test_a_cable_that_the_address_plan_takes_away_is_named(self):
+        def cable(spine, leaf, port):
+            return {"source_name": spine, "source_port": str(port), "dest_name": leaf, "dest_port": "49", "connection_type": "converged", "network_type": "eth", "unresolved": False}
+        cables = [cable("spine-01", "leaf-01", 1), cable("spine-01", "x1", 2), cable("spine-01", "x2", 3)]
+        self.seed_version("p2p", "1700000000-bbbb2222.json", {"connections": cables, "total_connections": 3, "source_file": "cables.xlsx"})
+        self.set_active("p2p", "1700000000-bbbb2222.json")
+        self.use(fabric=[{"hostname": name, "role": role, "mgmt_ip": f"192.0.2.{number}", "sheet": "S"}
+                         for number, (name, role) in enumerate((("spine-01", "Spine"), ("leaf-01", "Leaf"), ("x1", "T0")), 1)])
+        answer = self.run_api("generate-topology", SCOPE="sw-to-sw")
+        self.assertEqual(answer["preview"].count(" -- "), 1)
+        self.assertIn("2 links are left out, because the IP allocation in use does not have these as switches "
+                      "(not listed, or with a role NFA does not know): x1, x2.", " ".join(answer["warnings"]))
+        # None is left: the reason is the address plan and not the cabling
+        self.use(fabric=[{"hostname": "other-leaf", "role": "Leaf", "mgmt_ip": "192.0.2.9", "sheet": "S"}])
+        answer = self.run_api("generate-topology", SCOPE="sw-to-sw")
+        self.assertIn("3 links are left out, because the IP allocation in use does not have these as switches", answer["error"])
+        # And devices.yaml says which words it looked for
+        self.use(fabric=[{"hostname": name, "role": "T0", "mgmt_ip": f"192.0.2.{number}", "sheet": "S"} for number, name in enumerate(("x1", "x2"), 1)])
+        answer = self.run_api("generate-devices")
+        self.assertIn("None of the 2 devices with a management IP counts as a switch.", answer["error"])
+        self.assertIn("The roles of this design: T0.", answer["error"])
+
+
+# The tests of the page itself stand in their own file
+for name in dir(inventory.InventoryApiTests):
+    if name.startswith("test_"):
+        setattr(InventoryPageTests, name, None)
+del name
+
+
+if __name__ == "__main__":
+    unittest.main()

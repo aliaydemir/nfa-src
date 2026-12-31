@@ -1013,11 +1013,88 @@ def action_validate():
     ok(kind=kind, version=version, report=report)
 
 
+# What is shared on purpose: a gateway on every leaf, a VTEP address on both
+# switches of a pair, a virtual address on each server that can take it over.
+GATEWAY_PORT_RE = re.compile(r'^(?:vlan|svi|irb|br)', re.I)
+PAIR_PORT_RE = re.compile(r'^(?:lo|vtep)', re.I)
+VIRTUAL_PORT_RE = re.compile(r'vip|virtual|cluster|floating|anycast|vrrp|shared', re.I)
+ROUTER_NAME_RE = re.compile(r'(?:^|[-_.\d])(?:gw|gateway|router|rtr|fw|firewall|nat|vpn|lb)(?:$|[-_.\d])', re.I)
+
+
+def plan_address(text):
+    try:
+        return ipaddress.ip_address(str(text or '').strip())
+    except ValueError:
+        return None
+
+
+def plan_network(ip, mask=''):
+    try:
+        return ipaddress.ip_interface('%s/%s' % (ip, mask) if mask else str(ip)).network
+    except ValueError:
+        return None
+
+
+def address_issues(data):
+    """Addresses of the plan that cannot work as they stand, beside the name they are written for."""
+    rows = [(host.get('hostname'), a.get('role_or_interface'), a.get('ip'), a.get('prefixlen_or_mask'), a.get('gateway'), a.get('vrf'))
+            for host in data.get('hosts', []) for a in host.get('assignments', [])]
+    rows += [(link.get(side + '_host'), link.get(side + '_if'), link.get(side + '_ip'), link.get('mask'), '', link.get('vrf'))
+             for link in data.get('l3_links', []) for side in ('a', 'b')]
+    rows += [(record.get('hostname'), port, record.get(key), '', '', '') for record in data.get('fabric', [])
+             for key, port in (('loopback_ip', 'loopback'), ('mgmt_ip', 'management'))]
+    rows = [(str(name or ''), str(port or ''), plan_address(ip), plan_network(ip, mask) if mask else None, plan_address(gateway),
+             str(vrf or '').lower()) for name, port, ip, mask, gateway, vrf in rows]
+    # The two ends of a link are each other's gateway: that says nothing.
+    subnets = [(plan_network(record.get('prefix')), record) for record in data.get('subnets', [])]
+    gateways = {plan_address(record.get('gateway')) for net, record in subnets if net and net.num_addresses > 4}
+    gateways |= {gateway for _, _, _, net, gateway, _ in rows if net and net.num_addresses > 4}
+    issues, owners = [], {}
+    for name, port, ip, net, gateway, vrf in rows:
+        if not name or ip is None:
+            continue
+        what = '%s of %s%s' % (ip, name, ' (%s)' % port if port else '')
+        switch = ai_generate._map_switch_role('', name) is not None
+        owners.setdefault((ip, vrf), {}).setdefault(ai_generate._host_key(name), (what, port, switch))
+        if net and net.version == 4 and net.num_addresses > 2 and ip in (net.network_address, net.broadcast_address):
+            issues.append({'severity': 'error', 'kind': 'address-unusable', 'message': '%s is the %s address of %s' % (
+                what, 'network' if ip == net.network_address else 'broadcast', net)})
+        if net and net.num_addresses > 4 and gateway and gateway not in net:
+            issues.append({'severity': 'warning', 'kind': 'gateway-outside',
+                           'message': '%s: its gateway %s is not in %s' % (what, gateway, net)})
+        if ip in gateways and not switch and not ROUTER_NAME_RE.search(name):
+            issues.append({'severity': 'warning', 'kind': 'address-is-gateway', 'message': '%s is a gateway of the plan' % what})
+    for (ip, vrf), found in owners.items():
+        ports = [port for _, port, _ in found.values()]
+        switches = all(switch for _, _, switch in found.values())
+        if (len(found) < 2 or ip in gateways or all(port == 'management' for port in ports)     # the last: named already
+                or all(VIRTUAL_PORT_RE.search(port) for port in ports)
+                or switches and all(GATEWAY_PORT_RE.search(port) for port in ports)
+                or switches and len(found) == 2 and all(PAIR_PORT_RE.search(port) for port in ports)):
+            continue
+        issues.append({'severity': 'error', 'kind': 'duplicate-address', 'message': 'one address on %d devices: %s%s' % (
+            len(found), ', '.join(what for what, _, _ in list(found.values())[:4]), ' ...' if len(found) > 4 else '')})
+    # A pool stands in a plan beside the networks that are cut out of it. Two VLANs do not lie in each other.
+    vlans = sorted({(str(record.get('vrf') or '').lower(), net.version, net): record for net, record in subnets
+                    if net and record.get('vlan')}.items(), key=lambda item: item[0])
+    around = None
+    for (vrf, version, net), record in vlans:
+        if around and around[0][:2] == (vrf, version) and net.subnet_of(around[0][2]):
+            if str(around[1]['vlan']) != str(record['vlan']):
+                issues.append({'severity': 'warning', 'kind': 'subnet-overlap', 'message': 'VLAN %s (%s) lies in VLAN %s (%s)' % (
+                    record['vlan'], net, around[1]['vlan'], around[0][2])})
+        else:
+            around = (vrf, version, net), record
+    return issues
+
+
 def validate_ipam(data):
     require_ipam_structure(data)
     issues = []
     seen = {}
     ip_owner = {}
+    addressed = {ai_generate._host_key(str(record.get('hostname') or record.get('device') or '')) for record in data.get('fabric', [])
+                 if record.get('mgmt_ip')}
     for record in data.get('fabric', []):
         host = str(record.get('hostname') or record.get('device') or '').strip()
         if not host:
@@ -1025,6 +1102,9 @@ def validate_ipam(data):
         key = ai_generate._host_key(host)
         mgmt_ip = str(record.get('mgmt_ip') or '').strip()
         if not mgmt_ip:
+            if key in addressed:
+                continue
+            addressed.add(key)
             issues.append({'severity': 'warning', 'kind': 'missing-mgmt-ip',
                            'message': '%s has no mgmt_ip (record is skipped by the devices.yaml generator)' % host})
             continue
@@ -1061,7 +1141,9 @@ def validate_ipam(data):
                            'message': 'mgmt_ip %s is assigned to both %s and %s' % (mgmt_ip, owner, host)})
         else:
             ip_owner[address_key] = host
+    issues += address_issues(data)
     counts = {
+        'total_records': sum(len(data.get(kind, [])) for kind in ('subnets', 'hosts', 'fabric', 'l3_links')),
         'subnets': len(data.get('subnets', [])),
         'hosts': len(data.get('hosts', [])),
         'fabric': len(data.get('fabric', [])),
@@ -1277,9 +1359,21 @@ def action_generate_topology():
                 sum(left_out.values()), ' between switches' if scope == 'sw-to-sw' else '',
                 ', '.join("'%s'" % sheet for sheet in sheets[:3]),
                 ' and %d more' % (len(sheets) - 3) if len(sheets) > 3 else ''))
+    unlisted = set()
+    if switch_names:
+        # Without the address plan the names and ports alone say which device is a switch.
+        every = ai_generate.p2p_to_topology_dot(
+            data, device_aliases=device_aliases, port_aliases=port_aliases,
+            scope=scope, include_mgmt=include_mgmt, live_ports=live_ports)
+        lost = {line for line in every.splitlines() if ' -- ' in line} - set(content.splitlines())
+        unlisted = {name for line in lost for name in re.findall(r'"([^"]+)":', line) if name.lower() not in switch_names}
+        if unlisted:
+            port_warnings.append(
+                '%d links are left out, because the IP allocation in use does not have these as switches (not listed, or with a role NFA does not know): %s%s.' % (
+                    len(lost), ', '.join(sorted(unlisted, key=ai_generate._natural_key)[:6]), ' and %d more' % (len(unlisted) - 6) if len(unlisted) > 6 else ''))
     if ' -- ' not in content:
         fail(' '.join(['No links resolved for this topology scope.']
-                      + (port_warnings[-1:] if left_out or unnamed else ['Check the P2P design and scope before applying.'])))
+                      + (port_warnings[-1:] if left_out or unnamed or unlisted else ['Check the P2P design and scope before applying.'])))
     port_warnings += [unknown for unknown in [unknown_switches(content)] if unknown]
     _, revision = read_generation_base(TOPOLOGY_FILE)
     stats = {'edges': content.count(' -- '), 'source_version': version,
@@ -1330,6 +1424,12 @@ def action_generate_devices():
         result = ai_generate.ipam_to_devices_yaml(data, existing_yaml=existing, roles=groups)
     except ValueError as exc:
         fail(str(exc))
+    addressed = [r for r in data.get('fabric', []) if r.get('mgmt_ip')]
+    if not result['roles']['devices'] and addressed:
+        roles = sorted({str(r.get('role') or 'none') for r in addressed})
+        fail('None of the %d devices with a management IP counts as a switch. NFA knows one by a word in its role or its name: '
+             'spine, leaf, border, edge, core, tor, firewall, access, switch, oob or mgmt. The roles of this design: %s.' % (
+                 len(addressed), ', '.join(roles[:8])))
     if not result['roles']['devices']:
         fail('No switch with a management IP in the active IPAM design. Check the design before applying.')
     roles = dict(result['roles'], wanted=wanted, inventory=inventory)

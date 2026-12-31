@@ -752,10 +752,12 @@ requiring a second model. AI memory, analyses, and snapshots are stored under
 `/var/lib/nfa/ai`; Docker deployments should persist the
 `nfa-ai-state` volume.
 
-The active P2P/IPAM design selected on the admin **Inventory** page is also
+The active P2P design selected on the admin **Inventory** page is also
 used to enrich autonomous incident candidates with intended physical
-location, expected peer/cable/transceiver data and design-vs-live IP/BGP
-context. A transactionally current report can be saved when some devices are
+location and expected peer/cable/transceiver data. Of the active IPAM design
+the analysis is told the file and the number of its records; Ask-AI looks
+addresses, names and BGP data up in it (`[IPAM: ...]`, see above).
+A transactionally current report can be saved when some devices are
 explicitly unavailable; those devices stay `UNKNOWN`, and the trusted
 comparison snapshot advances only after complete coverage.
 
@@ -2165,13 +2167,26 @@ bootstrap workspace; it is different from the operational device table under
   InfiniBand: the scope Switch-to-switch leaves it out and says so. It counts as
   Ethernet when both its ports are `swp` ports, or the tab has ETH or Ethernet
   in its name, unless the name says IB, NDR, XDR, UFM or InfiniBand
+- an address plan has one sheet for all, or a sheet for each network: switches
+  (`Hostname`, `Role`, `Mgmt IP`, `Loopback0`, `ASN`), servers (`Hostname`,
+  `Interface`, `IP Address`, or a column for each address), subnets (`Name`,
+  `Subnet`, `VLAN`, `VRF`, `Gateway`) and links (`Source` and `Destination` with
+  `Interface` and `IP`). An empty column parts two tables beside each other, and
+  a merged cell counts for all of its rows. A switch has the management address
+  of whichever sheet names it, also as its interface `eth0`. The card of the
+  upload names what is not read: rows with an address and no name, AS numbers it
+  cannot read, columns with addresses, and rows from the 100,000th on
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the
   active design
 - run deterministic duplicate-port, breakout (including unproven or mixed
   breakout widths of three-part ports), blank/TBD endpoint, duplicate
-  cable/record and allocation checks without AI
+  cable/record and allocation checks without AI. **Validate** names one address
+  on two devices, the network or broadcast address of a subnet, a server on a
+  gateway, a gateway outside the subnet and a VLAN that lies in another. What a
+  plan shares on purpose is none of these: a gateway on every leaf, a VTEP
+  address on both switches of a pair, a virtual address, one address in two VRFs
 - preview and confirm generation of `topology.dot`, `devices.yaml`, and
   `topology_config.yaml`. The `topology_config.yaml` draft follows the design:
   the P2P cabling says which switch families are one fabric and which row
@@ -3491,6 +3506,17 @@ above a port without information (`NO INFO`), as on the page.
   report page begins with one line more and has the day of its time, also after midnight;
   Hardware has a last column **Reported** with the reason, Config Drift no **Diff**. The exports
   are as before.
+- **Inventory** reads an address plan that has a sheet for each network. It had said of every
+  switch of such a plan that it has no management address, and made no `devices.yaml`. A merged
+  name, role or VRF counts for all of its rows, two tables beside each other are two,
+  `65001.100` and `AS65101` are AS numbers, a role `TBD` is none, and what is not read is named.
+  **Validate** checks the addresses, see
+  [Inventory & Bootstrap](#03a-inventory--bootstrap-admin-only). The preview of `topology.dot`
+  says which cables are left out because the address plan does not call their ends switches: in
+  one plan with roles `T0` and `Spine` those were 192 of 224, without a word. NFA keeps what it
+  has read and not the workbook: upload an address plan once more and look at what it says now.
+  The plan in use stays as it is until you choose the new one. Ask-AI finds the addresses of
+  links, and an address written with its mask.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and

@@ -169,7 +169,9 @@ get_nfa_hostname() {
     local value=""
     if [ -r "$NFA_CONFIG_FILE" ]; then
         if [ -e "$NFA_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
-            value=$(flock -s "$NFA_CONFIG_LOCK" awk -F= \
+            # A second is enough for every program that writes it; somebody
+            # who holds it for longer must not keep everybody out
+            value=$(flock -s -w 1 "$NFA_CONFIG_LOCK" awk -F= \
                 '$1 == "NFA_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' \
                 "$NFA_CONFIG_FILE" 2>/dev/null) || value=""
         else
@@ -188,7 +190,8 @@ get_nfa_hostname() {
 
 # CABLE_CHECK in /etc/nfa.conf, read as auth-guard.sh reads it: on unless a
 # line switches it off. A file that is there and cannot be read counts as
-# off; so does one line that says off among several.
+# off; so does one line that says off among several, and one that is locked
+# for more than a second.
 cable_check_enabled() {
     local program='{ name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name) }
         name == "CABLE_CHECK" {
@@ -200,7 +203,7 @@ cable_check_enabled() {
     [ -e "$NFA_CONFIG_FILE" ] || return 0
     [ -r "$NFA_CONFIG_FILE" ] || return 1
     if [ -e "$NFA_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
-        flock -s "$NFA_CONFIG_LOCK" awk -F= "$program" "$NFA_CONFIG_FILE" 2>/dev/null
+        flock -s -w 1 "$NFA_CONFIG_LOCK" awk -F= "$program" "$NFA_CONFIG_FILE" 2>/dev/null
     else
         awk -F= "$program" "$NFA_CONFIG_FILE" 2>/dev/null
     fi

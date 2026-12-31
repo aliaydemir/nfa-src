@@ -102,7 +102,7 @@ _guard_is_cable() {
 
 # CABLE_CHECK or PUBLIC_EXPORTS in /etc/nfa.conf: on unless a line switches it
 # off. A file that is there and cannot be read counts as off; so does one line
-# that says off among several.
+# that says off among several, and one that is locked for more than a second.
 _guard_switch_on() {
     local program='{ name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name) }
         name == key {
@@ -114,7 +114,7 @@ _guard_switch_on() {
     [ -e "$NFA_GUARD_CONFIG_FILE" ] || return 0
     [ -r "$NFA_GUARD_CONFIG_FILE" ] || return 1
     if [ -e "$NFA_GUARD_CONFIG_LOCK" ] && command -v flock >/dev/null 2>&1; then
-        flock -s "$NFA_GUARD_CONFIG_LOCK" awk -F= -v key="$1" "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
+        flock -s -w 1 "$NFA_GUARD_CONFIG_LOCK" awk -F= -v key="$1" "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
     else
         awk -F= -v key="$1" "$program" "$NFA_GUARD_CONFIG_FILE" 2>/dev/null
     fi

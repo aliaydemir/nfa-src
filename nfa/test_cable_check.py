@@ -19,6 +19,7 @@ session reaches is the contract, and it is checked from the server's side:
     of the real scripts.
 """
 
+import fcntl
 import http.client
 import importlib.util
 import io
@@ -353,7 +354,7 @@ class CableSwitchTests(StateDirectory):
         for path in (AUTH_GUARD, AUTH_API):
             source = path.read_text(encoding="utf-8")
             with self.subTest(script=path.name):
-                self.assertRegex(source, r'flock -s "\$NFA(?:_GUARD)?_CONFIG_LOCK" awk -F= (?:-v key="\$1" )?"\$program"')
+                self.assertRegex(source, r'flock -s -w 1 "\$NFA(?:_GUARD)?_CONFIG_LOCK" awk -F= (?:-v key="\$1" )?"\$program"')
         (self.state / "nfa.conf.lock").touch()
         self.configure("CABLE_CHECK=false\n")
         self.assertFalse(self.guard_says_on())
@@ -808,6 +809,28 @@ class SwitchSettingTests(unittest.TestCase):
                      f'NFA_GUARD_CONFIG_LOCK="{conf}.lock"\n_guard_switch_on CABLE_CHECK'],
                     env={"PATH": os.environ["PATH"]}, capture_output=True, timeout=15, check=False)
                 self.assertEqual(result.returncode == 0, on)
+
+    def test_nobody_waits_for_an_editor_that_holds_the_lock(self):
+        # `flock -x /etc/nfa.conf.lock nano /etc/nfa.conf`: no page and no sign-in answered meanwhile
+        def function(path, name):
+            program = path.read_text(encoding="utf-8")
+            program = program[program.index(f"\n{name}() {{") + 1:]
+            return program[:program.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "nfa.conf"
+            conf.write_text("NFA_HOSTNAME=lab\n", encoding="utf-8")
+            for path, prefix, name, call, free, held in (
+                    (AUTH_GUARD, "NFA_GUARD_CONFIG", "_guard_switch_on", "_guard_switch_on CABLE_CHECK", (0, ""), (1, "")),
+                    (AUTH_API, "NFA_CONFIG", "cable_check_enabled", "cable_check_enabled", (0, ""), (1, "")),
+                    (AUTH_API, "NFA_CONFIG", "get_nfa_hostname", "get_nfa_hostname", (0, "lab\n"), (0, "nfa\n"))):
+                script = function(path, name) + f'{prefix}_FILE="{conf}"\n{prefix}_LOCK="{conf}.lock"\n{call}'
+                with open(f"{conf}.lock", "w", encoding="utf-8") as lock:
+                    for busy, expected in ((False, free), (True, held)):
+                        with self.subTest(name=name, busy=busy):
+                            fcntl.flock(lock, fcntl.LOCK_EX if busy else fcntl.LOCK_UN)
+                            result = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"]},
+                                                    capture_output=True, text=True, timeout=8, check=False)
+                            self.assertEqual((result.returncode, result.stdout), expected, result.stderr)
 
 
 class ReadmeTests(unittest.TestCase):

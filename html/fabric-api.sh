@@ -13983,6 +13983,16 @@ pending_guard = (
     "NVUE changes ('nv config diff' failed), nothing was changed.\" >&2; exit 4; }"
 )
 
+# One destination does not replace another: a switch that NFA has given another address before would send to both.
+# It leaves that one if it has it as NFA writes it, address and port. Somebody else may have a collector of his own
+chosen = re.search(r'nv set system telemetry export otlp grpc destination (\S+) port \d+', '\n'.join(commands))
+if chosen:
+    address, *former = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '').split(',')
+    former.append(f"{address}:{nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')}")
+    commands[:0] = [f"{{ ! nv config show -o commands | grep -cxF 'nv set system telemetry export otlp grpc destination {before} port {port}'"
+                    f" >/dev/null || nv unset system telemetry export otlp grpc destination {before}; }}"
+                    for before, port in re.findall(r'^([0-9.]+):([0-9]+)$', '\n'.join(former), re.M) if before != chosen[1]]
+
 # Join commands with && to run sequentially on each device
 release_check = ''
 if any(AI_STATS_COMMAND.fullmatch(cmd) for cmd in commands):
@@ -14336,7 +14346,7 @@ def address_towards_switches(server_ips, device_ips):
 nfa_conf = read_nfa_conf()
 prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
 telemetry_enabled = nfa_conf.get('TELEMETRY_ENABLED', 'false').lower() == 'true'
-collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '')
+collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '').split(',')[0]     # behind it: those before, see save-telemetry-config
 collector_port = nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
 collector_vrf = nfa_conf.get('TELEMETRY_COLLECTOR_VRF', 'mgmt')
 stack_running = check_stack_running(prometheus_url)
@@ -14451,6 +14461,7 @@ import importlib.util
 import ipaddress
 import json
 import os
+import re
 
 
 def load_config_writer():
@@ -14464,7 +14475,7 @@ def load_config_writer():
         raise RuntimeError('configuration write helper cannot be loaded')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.update_nfa_config
+    return module
 
 try:
     data = json.loads(os.environ.get('POST_DATA', '{}'))
@@ -14501,7 +14512,15 @@ config_updates = {
 }
 
 try:
-    load_config_writer()(config_updates, quote_values=True)
+    writer = load_config_writer()
+    # NEW,OLD:PORT: a run tells the switches that were chosen for it, and the others go on sending to the
+    # address before. It stays behind the new one, for the run that tells them (run-telemetry-commands)
+    saved = dict(re.findall(r'''^TELEMETRY_COLLECTOR_(IP|PORT)=["']?([0-9A-Fa-f.:,]+)''', writer.read_nfa_config()['content'], re.M))
+    address, *former = saved.get('IP', '').split(',')
+    former.insert(0, f"{address}:{saved.get('PORT', 4317)}")
+    config_updates['TELEMETRY_COLLECTOR_IP'] = ','.join([collector_ip, *(
+        before for before in dict.fromkeys(former) if re.fullmatch('[0-9.]+:[0-9]+', before) and before != f'{collector_ip}:{collector_port}')])
+    writer.update_nfa_config(config_updates, quote_values=True)
     print(json.dumps({'success': True}))
 except Exception as e:
     print(json.dumps({'success': False, 'error': str(e)}))
@@ -14756,7 +14775,7 @@ def read_nfa_conf():
     return conf
 
 nfa_conf = read_nfa_conf()
-collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '')
+collector_ip = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '').split(',')[0]
 collector_port = nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')
 
 if not collector_ip:

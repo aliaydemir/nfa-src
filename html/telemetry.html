@@ -2400,7 +2400,6 @@
             }
         }
         
-        let formerCollector = '';
         async function loadEnableConfig() {
             try {
                 const response = await fetch('/fabric-api.sh?action=get-telemetry-config');
@@ -2410,7 +2409,6 @@
                     return false;
                 }
                 
-                formerCollector = data.collector_ip || '';
                 // Populate IP dropdown
                 const ipSelect = document.getElementById('collectorIP');
                 ipSelect.innerHTML = '';
@@ -2978,7 +2976,6 @@
             
             // Build commands
             const commands = [
-                ...(formerCollector && formerCollector !== collectorIP ? [`nv unset system telemetry export otlp grpc destination ${formerCollector}`] : []),
                 'nv set system telemetry ai-ethernet-stats export state enabled',
                 'nv set system telemetry ai-ethernet-stats sample-interval 30',
                 `nv set system telemetry export otlp grpc destination ${collectorIP} port ${collectorPort}`,

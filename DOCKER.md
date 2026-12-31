@@ -2311,7 +2311,9 @@ sudo docker exec nfa /usr/bin/flock -x /etc/nfa.conf.lock sh -c '
 
 For a bridge deployment, replace the example URL with the reachable host
 endpoint, and add `TELEMETRY_COLLECTOR_IP=` with the address by which the
-switches reach the Docker host. **Enable Telemetry** offers that address
+switches reach the Docker host. When that address changes, write the new one before
+the old one with its port (`NEW,OLD:4317`): **Enable Telemetry** then takes the old
+one from the switches. **Enable Telemetry** offers that address
 first; without it, the host of the URL, if that is an IPv4 address.
 
 Then configure selected switches from **Telemetry → Configuration →

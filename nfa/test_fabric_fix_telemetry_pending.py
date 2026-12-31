@@ -135,7 +135,17 @@ NV_STUB = textwrap.dedent("""\
             fi
             exit 0
             ;;
+        "config show")
+            cat "$dir/applied" 2>/dev/null
+            exit 0
+            ;;
         "config apply"|"config detach")
+            # One address is one entry of the list of destinations, and a second one stands beside it
+            while [ "$2" = apply ] && read -r _ verb _ _ _ _ _ what address _ port; do
+                [ "$what" = destination ] || continue
+                [ ! -f "$dir/applied" ] || sed -i "/ destination $address port /d" "$dir/applied"
+                [ "$verb" = unset ] || echo "nv set system telemetry export otlp grpc destination $address port $port" >> "$dir/applied"
+            done < "$dir/pending"
             rm -f "$dir/pending"
             echo "stand-in nv: $2 done"
             exit 0
@@ -246,6 +256,52 @@ class TelemetryPendingChangesTests(unittest.TestCase):
                         command for command in expected if knows or command not in ai_stats])
                     self.assertEqual(per_device["leaf-01"].get("note"),
                                      None if knows or commands is DISABLE_COMMANDS else WITHOUT_AI_STATS)
+
+    def test_a_switch_leaves_the_address_that_nfa_gave_it_before(self):
+        """The collector had moved. A switch of the first run left the old address; those of every later one sent to both for ever."""
+        def save(address, port=4317):
+            """Enable Telemetry on the page: the address is saved, then the chosen switches are told."""
+            block = FABRIC_API[FABRIC_API.index("python3 << 'PYTHON_SAVE_TELEM'\n"):].split("\n", 1)[1].split("\nPYTHON_SAVE_TELEM\n", 1)[0]
+            helper = self.root / "helper.py"
+            helper.write_text(f"""import functools, importlib.util
+spec = importlib.util.spec_from_file_location('real', {str(ROOT / 'html/nfa_config_write.py')!r}); real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real)
+here = dict(config_path={str(self.conf)!r}, lock_path={str(self.conf)!r} + '.lock')
+read_nfa_config, update_nfa_config = functools.partial(real.read_nfa_config, **here), functools.partial(real.update_nfa_config, **here)
+""")
+            answer = subprocess.run([sys.executable, "-c", block], capture_output=True, text=True, env=dict(
+                os.environ, NFA_CONFIG_WRITE_HELPER=str(helper), POST_DATA=json.dumps({"collector_ip": address, "collector_port": str(port)})))
+            self.assertEqual(json.loads(answer.stdout or "null"), {"success": True}, answer.stderr)
+
+        def enable(name, address, port=4317):
+            save(address, port)
+            per_device, _summary, _lines = self.run_action([name], [command.replace("192.0.2.50 port 4317", f"{address} port {port}") for command in ENABLE_COMMANDS])
+            self.assertTrue(per_device[name]["success"], per_device)
+            return sends(name)
+
+        def sends(name):
+            return {line.split(" destination ")[1] for line in (self.device_dir(name) / "applied").read_text().splitlines()}
+
+        destination = "nv set system telemetry export otlp grpc destination "
+        Path(str(self.conf) + ".lock").touch(0o660)
+        with self.conf.open("a") as handle:
+            handle.write("TELEMETRY_COLLECTOR_IP=192.0.2.9 # hall 2\nTELEMETRY_COLLECTOR_PORT=4317\n")
+        (self.device_dir("leaf-01") / "applied").write_text(destination + "192.0.2.9 port 4317\n")
+        # leaf-02 has it from NFA as well, and a collector of somebody else
+        (self.device_dir("leaf-02") / "applied").write_text(destination + "192.0.2.9 port 4317\n" + destination + "198.51.100.7 port 5317\n")
+        self.assertEqual(enable("leaf-01", "192.0.2.50"), {"192.0.2.50 port 4317"})
+        self.assertIn("TELEMETRY_COLLECTOR_IP=192.0.2.50,192.0.2.9:4317\n", self.conf.read_text())
+        self.assertEqual(enable("leaf-02", "192.0.2.50"), {"192.0.2.50 port 4317", "198.51.100.7 port 5317"})
+        # It moves twice more, back as well, and leaf-01 is told the last time only; another port of the same address is another collector
+        for address, port in (("192.0.2.60", 4317), ("192.0.2.60", 14317), ("192.0.2.9", 4317)):
+            enable("leaf-02", address, port)
+        self.assertEqual(sends("leaf-02"), {"192.0.2.9 port 4317", "198.51.100.7 port 5317"})
+        self.assertEqual(enable("leaf-01", "192.0.2.9"), {"192.0.2.9 port 4317"})
+        # An address that NFA had, with a port that it never had there: somebody else has written it
+        (self.device_dir("leaf-01") / "applied").write_text(destination + "192.0.2.60 port 5317\n")
+        self.assertEqual(enable("leaf-01", "192.0.2.9"), {"192.0.2.9 port 4317", "192.0.2.60 port 5317"})
+        # The page is told the address alone
+        self.assertEqual(self.conf.read_text().count("TELEMETRY_COLLECTOR_IP="), 1)
+        self.assertRegex(self.conf.read_text(), r"TELEMETRY_COLLECTOR_IP=192\.0\.2\.9(,192\.0\.2\.[56]0:1?4317)+\n")
 
     def test_device_with_pending_changes_is_left_untouched(self):
         pending = self.device_dir("leaf-01") / "pending"

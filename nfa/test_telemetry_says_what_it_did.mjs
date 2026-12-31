@@ -7,12 +7,12 @@ import vm from 'node:vm';
 const html = fs.readFileSync(new URL('../html/telemetry.html', import.meta.url), 'utf8');
 const between = (from, to) => { const at = html.indexOf(from); assert.ok(at > 0, from); return html.slice(at, html.indexOf(to, at)); };
 
-function dialogs({ answers, selected, former = '' }) {
+function dialogs({ answers, selected }) {
     const elements = {}, log = [], notes = [], sent = [];
     const element = id => elements[id] ||= { id, textContent: '', innerHTML: '', value: '', style: {}, classList: { add() {}, remove() {} } };
     element('collectorIP').value = '192.0.2.8';
     const context = vm.createContext({
-        console, elements, log, notes, formerCollector: former,
+        console, elements, log, notes,
         document: { getElementById: element, querySelectorAll: () => selected.map(value => ({ value })) },
         fetch: async (url, options) => { if (options?.body) sent.push(JSON.parse(options.body)); return { ok: true, url, json: async () => ({ running: true, success: true }) }; },
         readNdjsonStream: async (response, line) => answers[/action=([\w-]+)/.exec(response.url)[1]].forEach(row => line(JSON.stringify(row))),
@@ -45,16 +45,6 @@ test('a connection that breaks is not known, and no refusal', async () => {
             assert.equal(page.notes.at(-1), 'error: The connection broke: not known which switches are done');
             assert.equal(page.log.filter(line => line.endsWith('|success|leaf-01')).length, ready * (change === 'enableTelemetry' ? 2 : 1), page.log.join('\n'));
         }
-    }
-});
-
-test('the collector that was used before is taken away', async () => {
-    // README: "enable it again with the new collector address". The switch went on sending to the old one as well
-    const answers = { 'check-telemetry-capability': capable('leaf-01'), 'run-telemetry-commands': [{ complete: true, success: 1, failed: 0 }] };
-    for (const [former, first] of [['192.0.2.7', 'nv unset system telemetry export otlp grpc destination 192.0.2.7'], ['192.0.2.8', 'nv set system telemetry ai-ethernet-stats export state enabled'], ['', 'nv set system telemetry ai-ethernet-stats export state enabled']]) {
-        const page = dialogs({ selected: ['leaf-01'], answers, former });
-        await page.context.enableTelemetry();
-        assert.equal(page.sent.at(-1).commands[0], first);
     }
 });
 

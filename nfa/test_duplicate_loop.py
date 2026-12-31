@@ -98,8 +98,8 @@ class LoopTests(unittest.TestCase):
                     self.last.vni_to_vlan[vni] = vlan
         self.assertEqual(self.last.open_loops(), [{"switches": ["leaf-01", "leaf-02"], "vlans": ["VLAN 100", "VLAN 200", "VNI 100900"], "macs": 90, "frozen": 0}])
 
-    def loop(self, macs, switches, vteps, before=None, moves=400, frozen=None, read=None):
-        """A loop in which each address is seen on some of the switches; vteps: an MLAG pair has one."""
+    def loop(self, macs, switches, vteps, before=None, moves=400, frozen=None, read=None, flagged=None):
+        """A loop in which each address is seen on some of the switches; vteps: an MLAG pair has one. *flagged*: those on which FRR froze them."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         analyzer, chance = DuplicateAnalyzer(folder.name), random.Random(macs)
@@ -120,7 +120,8 @@ class LoopTests(unittest.TestCase):
             analyzer._parse_mac_mobility(host, rows[host])
             if frozen is not None:
                 analyzer._parse_config(host, ["Duplicate address detection: Enable", "  Detection max-moves 5, time 180"] + ["  Detection " + frozen] * bool(frozen))
-                analyzer._parse_mac_dup(host, rows[host])
+                if flagged is None or host in flagged:
+                    analyzer._parse_mac_dup(host, rows[host])
         analyzer._finalize()
         return analyzer
 
@@ -161,6 +162,19 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual([loop["frozen"] for loop in scans[-1].open_loops()], [30] * open_later)
                 # Cleared: FRR does not list them any more
                 self.assertEqual(self.loop(30, names, vteps, before=scans[-1], moves=400).open_loops(), [])
+
+    def test_the_switch_that_froze_them_was_not_read(self):
+        """FRR freezes an address on the switch that counts to the limit first, and the other one never gets there.
+        One scan read that one alone, and the next one said "Loops Ended"."""
+        names = ["leaf-01", "leaf-02"]
+        story = lambda before, **more: self.loop(30, names, {name: f"10.0.0.{name[-1]}" for name in names}, before=before, frozen="freeze permanent", **more)
+        last = story(story(None, moves=20, flagged=[]), flagged=names[1:])
+        for read in (names, names[:1], names[:1], names):
+            last = story(last, flagged=names[1:], read=read)
+        self.assertEqual([loop["frozen"] for loop in last.open_loops()], [30])
+        # Cleared, and read on both
+        last = story(story(last, flagged=[]), flagged=[])
+        self.assertEqual((last.open_loops(), last.new_state["loop-macs"]), ([], {}))
 
     def test_a_loop_of_yesterday_that_still_turns_is_one(self):
         self.notes(30)

@@ -13519,7 +13519,7 @@ try:
         running = subprocess.run(
             ssh_base + ["pgrep -f '[c]l-support'"],
             capture_output=True,
-            text=True,
+            text=True, errors='replace',
             timeout=15,
         )
         if running.returncode == 0:
@@ -13546,7 +13546,7 @@ try:
         result = subprocess.run(
             ssh_base + [remote_cmd],
             capture_output=True,
-            text=True,
+            text=True, errors='replace',
             timeout=15,
         )
         if result.returncode == 0:
@@ -13638,7 +13638,7 @@ def check_device(device, device_info, nfa_user):
             'nv show system telemetry export 2>&1 | head -5'
         ]
         
-        result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(ssh_cmd, capture_output=True, text=True, errors='replace', timeout=30)
         output = result.stdout + result.stderr
 
         # SSH-level failures (connection refused, auth failure, no route) exit
@@ -13812,7 +13812,7 @@ def run_on_device(device, device_info, combined_cmd, nfa_user):
             combined_cmd
         ]
         
-        result = subprocess.run(ssh_cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(ssh_cmd, capture_output=True, text=True, errors='replace', timeout=120)
         
         if result.returncode == 0:
             answer = {'device': device, 'success': True, 'output': result.stdout.strip()}
@@ -14896,7 +14896,7 @@ ssh_command = [
 
 try:
     result = subprocess.run(
-        ssh_command, capture_output=True, text=True, timeout=15
+        ssh_command, capture_output=True, text=True, errors='replace', timeout=15
     )
 except subprocess.TimeoutExpired:
     fail('SSH launch timed out')
@@ -15107,7 +15107,7 @@ ssh_command = [
 
 try:
     result = subprocess.run(
-        ssh_command, capture_output=True, text=True, timeout=15
+        ssh_command, capture_output=True, text=True, errors='replace', timeout=15
     )
 except subprocess.TimeoutExpired:
     fail('SSH launch timed out')
@@ -15333,7 +15333,7 @@ ssh_command = [
 
 try:
     result = subprocess.run(
-        ssh_command, capture_output=True, text=True, timeout=15
+        ssh_command, capture_output=True, text=True, errors='replace', timeout=15
     )
 except subprocess.TimeoutExpired:
     fail('SSH launch timed out')
@@ -15484,7 +15484,7 @@ ssh_command = [
 
 try:
     result = subprocess.run(
-        ssh_command, capture_output=True, text=True, timeout=15
+        ssh_command, capture_output=True, text=True, errors='replace', timeout=15
     )
 except subprocess.TimeoutExpired:
     fail('SSH status poll timed out')
@@ -16536,7 +16536,7 @@ try:
         result = subprocess.run(
             ssh_command,
             capture_output=True,
-            text=True,
+            text=True, errors='replace',
             timeout=cmd_timeout + 20  # backstop only; timeout(1) ends it first
         )
     except PermissionError:
@@ -16570,6 +16570,10 @@ try:
         exit()
 
     command_ok = result.returncode == 0
+    # A last grep that finds nothing ends with 1, and that is an answer
+    if (result.returncode == 1 and not stdout.strip() and not stderr.strip()
+            and re.search(r'\|\s*[ef]?grep\b[^|]*$', command)):
+        command_ok, stdout = True, '(no line matches)\n'
     response = {
         'success': command_ok,
         'device': device,
@@ -16777,7 +16781,7 @@ try:
     result = subprocess.run(
         ssh_command,
         capture_output=True,
-        text=True,
+        text=True, errors='replace',
         timeout=cmd_timeout
     )
 

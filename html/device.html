@@ -4739,20 +4739,31 @@
             commandButtons.forEach(btn => { btn.disabled = true; });
 
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({device: requestContext.device, command: cmd})
-                });
-
-                const data = await response.json();
-                if (!isCurrentCommand()) return false;
+                let data;
+                // A switch takes one command at a time, for 30 seconds at the most. This page asks some itself
+                for (const last = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
+                    const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({device: requestContext.device, command: cmd})
+                    });
+                    if (response.status === 401) {
+                        NFAAuth.redirectToLogin();
+                        return false;
+                    }
+                    data = await response.json();
+                    if (!isCurrentCommand()) return false;
+                    if (data.error_code !== 'device_busy' || Date.now() > last) break;
+                    cmdResult.textContent = 'Running... the switch still answers another command';
+                }
 
                 if (data.success) {
                     cmdResult.textContent = data.output || '(no output)';
                 } else {
                     cmdResult.style.color = '#f44336';
-                    cmdResult.textContent = `Error: ${data.error || 'Unknown error'}`;
+                    // The whole output, as Commands shows it: the reason stands at its end as a rule, and a command can reach its deadline
+                    const said = [data.output, data.error_output].filter(Boolean).join('\n'), error = data.error || 'Unknown error';
+                    cmdResult.textContent = said.includes(error.trim()) ? said : `Error: ${error}${said && '\n\n' + said}`;
                 }
                 // Scroll to output
                 outputDiv.scrollIntoView({ behavior: 'smooth', block: 'start' });

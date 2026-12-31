@@ -93,6 +93,54 @@ test('Commands page keeps fewer device commands in flight than the default worke
     assert.match(element('resSummary').innerHTML, /OK: 10\b/);
 });
 
+// A switch takes one command at a time. The page itself, a colleague or a command that was stopped can hold it for half a minute.
+function commandsPage(reply) {
+    const net = trackedFetch(reply), element = stubElements(), waits = [], went = [];
+    const context = vm.createContext({ console, clearTimeout() {}, AbortController, fetch: net.fetch,
+        setTimeout: (done, ms) => { if (ms < 10000) { waits.push(ms); setImmediate(done); } return 0; },
+        NFAAuth: { redirectToLogin: () => went.push('login') }, document: { getElementById: element, addEventListener() {} } });
+    vm.runInContext(read('html/commands.html').match(/<script>([\s\S]*?)<\/script>/)[1], context);
+    return { context, element, net, waits, went, run: async () => { vm.runInContext("selected.add('leaf-1')", context); await context.runOnTarget('uptime'); } };
+}
+
+test('Commands waits for a switch that still answers another command, and goes to the login page without a session', async () => {
+    let asked = 0;
+    const page = commandsPage(() => (++asked < 9 ? { success: false, error_code: 'device_busy', error: 'busy' } : { success: true, output: 'up 3 days' }));
+    await page.run();
+    assert.match(page.element('resSummary').innerHTML, /OK: 1\b/);
+    assert.ok(page.waits.reduce((sum, ms) => sum + ms, 0) > 15000);
+    const never = commandsPage(() => ({ success: false, error_code: 'device_busy', error: 'busy' }));
+    await never.run();
+    assert.ok(never.waits.reduce((sum, ms) => sum + ms, 0) >= 30000, 'no command holds a switch longer');
+
+    const ended = commandsPage(() => ({ success: false, error: 'Not authenticated' }));
+    ended.context.fetch = async () => ({ status: 401, ok: false, json: async () => ({ success: false, error: 'Not authenticated' }) });
+    await ended.run();
+    assert.deepEqual(ended.went, ['login']);
+});
+
+test('the Command Runner of Details shows what came before a deadline, and the end of a long failure', async () => {
+    const source = fragment(read('html/device.html'), '        async function runCommand(cmd) {', '        function runVrfCommand(');
+    const run = async (answers, status = 200) => {
+        const element = stubElements(), went = [], shown = [];
+        element('commandOutput').scrollIntoView = () => {};
+        const context = vm.createContext({ console, Date, setTimeout: done => setImmediate(done), commandRequestId: 0, getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }),
+            isCurrentDeviceRequest: () => true, NFAAuth: { redirectToLogin: () => went.push('login') }, document: { getElementById: element, querySelectorAll: () => [] },
+            fetch: async () => { shown.push(element('cmdResult').textContent); return { status, json: async () => (answers.length > 1 ? answers.shift() : answers[0]) }; } });
+        vm.runInContext(source, context);
+        await context.runCommand('sudo dmesg');
+        return { text: element('cmdResult').textContent, went, shown };
+    };
+    const busy = { success: false, error_code: 'device_busy', error: 'Another command is already running on this device' };
+    const waited = await run([busy, busy, { success: true, output: 'fine' }]);
+    assert.deepEqual([waited.text, waited.shown], ['fine', ['Running...', ...Array(2).fill('Running... the switch still answers another command')]]);
+    assert.equal((await run([{ success: false, timed_out: true, error: 'Command timed out (30s)', output: 'line 1\nline 2' }])).text, 'Error: Command timed out (30s)\n\nline 1\nline 2');
+    const long = 'x'.repeat(3000) + '\nthe reason';
+    assert.equal((await run([{ success: false, error: long.slice(0, 1000), output: long, error_output: '' }])).text, long);
+    assert.equal((await run([{ success: false, error: 'Command is not allowed' }])).text, 'Error: Command is not allowed');
+    assert.deepEqual((await run([{ success: false }], 401)).went, ['login']);
+});
+
 const migration = read('html/fabric-migration.html');
 
 // Runs fragments of the Fabric Migration page and records the limit of every

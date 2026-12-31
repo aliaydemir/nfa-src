@@ -3364,6 +3364,9 @@ above a port without information (`NO INFO`), as on the page.
   (`leaf[01:04]`) can get its VRFs, and the relay dialog offers those of its groups.
 - **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
   a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
+- **Commands** and the Command Runner of Details: a `grep` that finds nothing is no failure any
+  more; both wait while the switch answers another command, and show what came before a
+  deadline. A byte that is no UTF-8 no longer costs the whole answer.
 - **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
   it. For a module without light it said "clean", with high confidence.
 
@@ -3943,7 +3946,7 @@ operator / operator   # limited access
 | Run the shared LLDP check | ✓ | ✓ | ✓ |
 | View Fabric, the other analyses, Assets, Configs, Logs, Search, Tracepath, Telemetry, and Topology | ✓ | ✓ | — |
 | Select Analysis Scope | ✓ | ✓ | — |
-| Refresh Assets | ✓ | ✓ | — |
+| Refresh Assets, and **Run Fabric Scan** in Search | ✓ | ✓ | — |
 | Run per-report analysis/collection actions | ✓ | — | — |
 | Open Ask-AI, Device Details, Commands, or Console | ✓ | — | — |
 | Use Setup, SSH Setup, Provision, or Handover changes | ✓ | — | — |

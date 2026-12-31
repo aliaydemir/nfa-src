@@ -145,7 +145,7 @@ class CommandDeadlineTests(unittest.TestCase):
         start = FABRIC_API.index("python3 << 'PYTHON_END'\n", arm) + len("python3 << 'PYTHON_END'\n")
         cls.block = FABRIC_API[start:FABRIC_API.index("\nPYTHON_END", start)]
 
-    def run_command(self, command, exit_code, jump):
+    def run_command(self, command, exit_code, jump, said="line one\\r\\n"):
         with tempfile.TemporaryDirectory() as tmp:
             home, fake = Path(tmp) / "home", Path(tmp) / "bin"
             (home / "nfa").mkdir(parents=True)
@@ -157,8 +157,8 @@ class CommandDeadlineTests(unittest.TestCase):
             (fake / "sudo").write_text("#!%s\nshift 2\nexec \"$@\"\n" % BASH)
             ending = "kill -9 $$" if exit_code == "kill" else "exit %d" % exit_code
             (fake / "timeout").write_text(
-                "#!%s\nprintf '%%s\\n' \"$@\" > \"%s/argv\"\nprintf 'line one\\r\\n'\n%s\n"
-                % (BASH, tmp, ending))
+                "#!%s\nprintf '%%s\\n' \"$@\" > \"%s/argv\"\nprintf '%s'\n%s\n"
+                % (BASH, tmp, said, ending))
             for name in ("sudo", "timeout"):
                 (fake / name).chmod(0o755)
             env = dict(os.environ, HOME=str(home), FABRIC_LOCK_DIR=str(Path(tmp) / "locks"),
@@ -193,6 +193,24 @@ class CommandDeadlineTests(unittest.TestCase):
         answer, _ = self.run_command("nv show interface", 124, jump=False)
         self.assertNotIn("timed_out", answer)
         self.assertEqual(answer["exit_code"], 124)
+
+
+    def test_a_grep_that_finds_nothing_is_an_answer(self):
+        """"Failed: 5", all red, where no switch had the line."""
+        nothing = "(no line matches)\n"
+        for command, said, success, output in (
+                ("sudo journalctl -n 200 | grep 'link down'", "", True, nothing),
+                ("nv show interface | grep -v up | grep -i x", "", True, nothing),
+                ("sudo journalctl -n 200 | grep 'link down'", "sudo: a password is required\\n", False, "sudo: a password is required\n"),
+                ("nv show interface swp99", "", False, ""), ("nv show interface | grep up | sort", "", False, "")):
+            with self.subTest(command, said=said):
+                answer, _ = self.run_command(command, 1, jump=False, said=said)
+                self.assertEqual((answer["success"], answer["output"]), (success, output))
+
+    def test_one_odd_byte_does_not_cost_the_whole_answer(self):
+        """The LLDP text of a neighbor, a log: "'utf-8' codec can't decode byte 0xaa in position 341", and nothing else."""
+        answer, _ = self.run_command("sudo lldpctl", 0, jump=False, said="hall 1\\nrack \\252 7\\n")
+        self.assertEqual((answer["success"], answer["output"]), (True, "hall 1\nrack \ufffd 7\n"))
 
 
 class CollectorKeyReplacementTests(unittest.TestCase):

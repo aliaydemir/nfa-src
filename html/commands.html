@@ -153,7 +153,7 @@ const CMD_GROUPS = [
 const POOL = 3;
 const CMD_TIMEOUT_MS = 45000;
 const NGINX_CAP_MS = 60000; // nginx caps fabric-api.sh at 60s; run-device-command has no background path
-const MAX_TRIES = 3;        // retries on backend device_busy (flock contention)
+const MAX_TRIES = 12;       // retries on backend device_busy: a switch takes one command at a time, for 30 s at the most
 
 let devicesByGroup = {};
 let groupOrder = [];
@@ -245,11 +245,11 @@ function renderTargetList(filter = '') {
         if (!names.length) return;
         html += `
             <div class="device-group">
-                <div class="group-header collapsed">
+                <div class="group-header${f ? '' : ' collapsed'}">
                     <input type="checkbox" class="grp-cb" data-group="${esc(group)}">
                     <span class="arrow">&#9660;</span> ${esc(group)} (${names.length})
                 </div>
-                <div class="group-devices collapsed">
+                <div class="group-devices${f ? '' : ' collapsed'}">
                     ${names.map(n => `
                         <div class="device-item" data-host="${esc(n)}">
                             <input type="checkbox" class="dev-cb" data-host="${esc(n)}" style="pointer-events:none;">
@@ -454,6 +454,10 @@ async function runOne(h, cmd, hosts, state, single) {
                 method:'POST', headers:{'Content-Type':'application/json'},
                 body: JSON.stringify({device:h, command:cmd}), signal: ctrl.signal,
             });
+            if (r.status === 401) {     // the session has ended: no switch failed
+                NFAAuth.redirectToLogin();
+                return;
+            }
             const d = await r.json();
             if (d.success) {
                 state[h] = {status:'ok', output:(d.output || '(no output)')};
@@ -479,7 +483,7 @@ async function runOne(h, cmd, hosts, state, single) {
     updateSummary(hosts, state, cmd);
 }
 
-function backoff(attempt) { return new Promise(r => setTimeout(r, 400 * attempt)); }
+function backoff(attempt) { return new Promise(r => setTimeout(r, Math.min(600 * attempt, 4000))); }
 
 // Abort all pending/in-flight requests; remaining devices are marked cancelled by runOnTarget.
 function stopRun() {

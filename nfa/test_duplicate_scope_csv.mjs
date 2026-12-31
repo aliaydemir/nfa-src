@@ -48,3 +48,12 @@ test('Duplicate CSV intersects the commissioning scope with column filters in ev
     cleanups.forEach(restore => restore());
     assert.equal(tables.mact.tBodies[0].rows[1].style.display, '');
 });
+
+test('the file of Config Drift has no column of buttons', () => {
+    const source = readFileSync(new URL('process_config_drift_data.py', import.meta.url), 'utf8').replaceAll('\\\\', '\\');
+    const row = (...texts) => ({ style: {}, classList: { contains: () => false }, querySelector: () => null, cells: texts.map(innerText => ({ innerText })) });
+    const table = { tHead: { rows: [row('Detected', 'First Change', 'Diff')] }, tBodies: [{ rows: [row('2026-12-30 04:00', '- mtu  9216', '▶ diff')] }] };
+    const page = vm.createContext({ document: { getElementById: () => table } });
+    vm.runInContext(source.slice(source.indexOf('function tableCSV('), source.indexOf('function downloadCSV()')), page);
+    assert.equal(JSON.stringify(page.tableCSV('evt')), JSON.stringify([['Detected', 'First Change'], ['2026-12-30 04:00', '- mtu 9216']]));
+});

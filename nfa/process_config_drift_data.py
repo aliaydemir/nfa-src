@@ -846,11 +846,15 @@ async function runAnalysis(){
 function csvEsc(v){ v=(v==null?'':String(v)); return '"'+v.replace(/"/g,'""')+'"'; }
 function tableCSV(tid){
   var t=document.getElementById(tid); if(!t||!t.tHead||!t.tBodies.length) return [];
-  var rows=[Array.prototype.slice.call(t.tHead.rows[0].cells).map(function(c){ return (c.innerText||'').trim().replace(/\\s+/g,' '); })];
+  var cells=function(row){ return Array.prototype.slice.call(row.cells).map(function(c){ return (c.innerText||'').trim().replace(/\\s+/g,' '); }); };
+  var head=cells(t.tHead.rows[0]), button=head.indexOf('Diff');      // a button in every row
+  var rows=[];
+  var add=function(row){ rows.push(row.filter(function(text,i){ return i!==button; })); };
+  add(head);
   Array.prototype.slice.call(t.tBodies[0].rows).forEach(function(r){
     if(r.style.display==='none' || r.querySelector('.empty')) return;
     if(r.classList.contains('tf-hidden')) return;
-    rows.push(Array.prototype.slice.call(r.cells).map(function(c){ return (c.innerText||'').trim().replace(/\\s+/g,' '); }));
+    add(cells(r));
   });
   return rows;
 }

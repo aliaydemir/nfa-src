@@ -675,9 +675,14 @@ class FlapBypassTests(AlertSite):
         self.assertEqual([row[0] for row in self.sent], ["WARNING"])
 
     def test_warning_rearms_next_flap_escalation(self):
-        for count in (3, 4, 1, 3):
+        """A number near its limit is one fault for an hour: a session that flaps every twenty minutes sent 72 messages a day."""
+        for count in (3, 4, 1, 3, 1, 3, 1):
             self.flaps(count)
             self.bypass()
+        self.assertEqual([row[0] for row in self.sent], ["CRITICAL"])
+        self.age_known(HOST, "bgp_session_flaps", 71)
+        self.flaps(3)
+        self.bypass()
         self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "CRITICAL"])
 
     def test_aged_out_flaps_below_custom_threshold_still_need_a_valid_sample(self):

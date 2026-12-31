@@ -1633,23 +1633,24 @@ class NFAAlerts:
                     f"last critical, not rechecked: {', '.join(sorted(unmeasured))}",
                     f"warning: {', '.join(high_storm_sessions)}",
                 ])
+            quiet, news, told_now = self._bgp_incident_news(device, "bgp_update_storm", affected, unmeasured, current_state)
             if current_state == "OK" and not can_close:
                 pass  # Older rates below a custom threshold cannot prove recovery.
             elif current_state == "OK" and not send_recovery:
                 self.record_state_without_delivery(
                     device, "bgp_update_storm", current_state)
-            elif self.should_send_alert(device, "bgp_update_storm", current_state):
+            elif not quiet and self.should_send_alert(device, "bgp_update_storm", current_state, news=news):
                 if current_state == "CRITICAL":
                     self.send_stateful_notification(
                         f"⚡ Critical BGP Update Storm",
                         f"Sessions with UPDATE floods: {', '.join(critical_storm_sessions)}",
-                        "CRITICAL", device, "bgp_update_storm", current_state
+                        "CRITICAL", device, "bgp_update_storm", current_state, after=told_now
                     )
                 elif current_state == "WARNING":
                     self.send_stateful_notification(
                         f"⚠️ BGP Update Storm",
                         f"Sessions with high update rates: {', '.join(high_storm_sessions)}",
-                        "WARNING", device, "bgp_update_storm", current_state
+                        "WARNING", device, "bgp_update_storm", current_state, after=told_now
                     )
                 elif current_state == "OK":
                     self.send_stateful_notification(
@@ -2753,6 +2754,15 @@ class NFAAlerts:
                                      json.dumps(pending, sort_keys=True))
         return (not unresolved if previous else complete), critical
 
+    def _bgp_incident_news(self, device, key, affected, unmeasured, state, critical_only=False):
+        """(nothing of it is a message, whether something is news, what notes that it was told) of
+        sessions that flap or flood: a number near its limit comes and goes all day (_news)."""
+        items = {**({} if critical_only else dict.fromkeys(affected["warning"], 1)), **dict.fromkeys(affected["critical"] | unmeasured, 2)}
+        last = self.get_alert_state(device, key)
+        told = {peer: int(self._state_severity_rank(level)) for peer, level in self._read_bgp_incident(device, key).items()} if self._state_severity_rank(last) else None
+        news, told_now = self._news(device, key, items, told)
+        return bool(items) and not news and self._nothing_new(device, key, state, last), bool(news), told_now
+
     def _check_bgp_session_flaps_alert(self, device, critical_only=False):
         """Evaluate BGP session flaps for one device using stateful alerts.
 
@@ -2801,24 +2811,25 @@ class NFAAlerts:
             return
 
         send_recovery = self.config.get('frequency', {}).get('send_recovery', True)
+        quiet, news, told_now = self._bgp_incident_news(device, "bgp_session_flaps", affected, unmeasured, current_state, critical_only)
         if critical_only and not self._critical_bypass_transition(
                 device, "bgp_session_flaps", current_state):
             return
         if current_state == "OK" and not send_recovery:
             self.record_state_without_delivery(
                 device, "bgp_session_flaps", current_state)
-        elif self.should_send_alert(device, "bgp_session_flaps", current_state):
+        elif not quiet and self.should_send_alert(device, "bgp_session_flaps", current_state, news=news):
             if current_state == "CRITICAL":
                 self.send_stateful_notification(
                     f"⚡ Critical BGP Session Flapping",
                     f"Sessions with excessive flaps: {', '.join(critical_flap_sessions)}",
-                    "CRITICAL", device, "bgp_session_flaps", current_state
+                    "CRITICAL", device, "bgp_session_flaps", current_state, after=told_now
                 )
             elif current_state == "WARNING":
                 self.send_stateful_notification(
                     f"⚠️ BGP Session Flapping",
                     f"Sessions with flaps: {', '.join(high_flap_sessions)}",
-                    "WARNING", device, "bgp_session_flaps", current_state
+                    "WARNING", device, "bgp_session_flaps", current_state, after=told_now
                 )
             elif current_state == "OK":
                 # A session that was shut, or that stayed down, stopped

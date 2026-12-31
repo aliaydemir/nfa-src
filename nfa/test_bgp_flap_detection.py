@@ -1204,7 +1204,7 @@ class BgpUpdateStormTests(unittest.TestCase):
 class BgpFlapAlertTests(unittest.TestCase):
     def _checker(self, tmp, flap_events, data_status="current"):
         checker = object.__new__(check_alerts.NFAAlerts)
-        checker.monitor_results = Path(tmp)
+        checker.monitor_results = checker.state_dir = Path(tmp)
         checker.had_error = False
         checker.config = {
             "alert_types": {"network_alerts": True},
@@ -1232,7 +1232,7 @@ class BgpFlapAlertTests(unittest.TestCase):
     def _run_network_alerts(self, checker):
         sent = []
 
-        def capture(title, message, severity, device, key, new_state):
+        def capture(title, message, severity, device, key, new_state, after=None):
             sent.append({"title": title, "message": message,
                          "severity": severity, "device": device,
                          "key": key, "state": new_state})
@@ -1307,7 +1307,7 @@ class BgpStormAlertTests(unittest.TestCase):
     def _checker(self, tmp, update_storms, data_status="current",
                  thresholds=None):
         checker = object.__new__(check_alerts.NFAAlerts)
-        checker.monitor_results = Path(tmp)
+        checker.monitor_results = checker.state_dir = Path(tmp)
         checker.had_error = False
         checker.config = {
             "alert_types": {"network_alerts": True},
@@ -1340,7 +1340,7 @@ class BgpStormAlertTests(unittest.TestCase):
     def _run_network_alerts(self, checker):
         sent = []
 
-        def capture(title, message, severity, device, key, new_state):
+        def capture(title, message, severity, device, key, new_state, after=None):
             sent.append({"title": title, "message": message,
                          "severity": severity, "device": device,
                          "key": key, "state": new_state})

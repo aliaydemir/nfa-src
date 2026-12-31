@@ -837,8 +837,9 @@ Duplicate, Link Flap, Optical, BER, PFC/ECN, EVPN-MH, MLAG, Hardware, Logs,
 Assets, Transceiver, Predictive, Timeline, Routes, Config-Drift, Fabric-Check
 and LLDP Problems views. LLDP uses the switch reporting
 each port. A neighbor can appear in that record even when the neighbor
-is outside the scope. Fabric, Archive and the passwordless Cable Check view
-remain global, and so do their files. Collection still runs across the fabric.
+is outside the scope. Fabric, the topology maps, Archive and the passwordless
+Cable Check view remain global, and so do their files. Collection still runs
+across the fabric.
 Fabric-Check shows a link when one of its ends is in the scope. It names only
 what it found, so the links and switches it looked at have no scoped count, and
 the MTU distribution is hidden.

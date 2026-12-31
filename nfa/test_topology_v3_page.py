@@ -44,7 +44,7 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(re.search(r"""(?:src|href|action)\s*=\s*["']//""", page))
         self.assertEqual(
             re.findall(r"""<script[^>]*\ssrc\s*=\s*["']([^"']+)["']""", page),
-            ["/css/auth.js", "v2-layout.js", "v2-details.js", "map-tools.js", "/css/csv-file.js?v=20261229-1", "map-lists.js",
+            ["/css/theme.js", "/css/auth.js", "v2-layout.js", "v2-details.js", "map-tools.js", "/css/csv-file.js?v=20261229-1", "map-lists.js",
              "/css/analysis-scope.js?v=20261230-1", "v3-layout.js?v=20261225-1", "v3-tools.js", "v3-traffic.js"],
         )
         self.assertEqual(re.findall(r"""<link\b[^>]*\shref\s*=\s*["']([^"']+)["']""", page), ["/png/nfa-mark.svg"])

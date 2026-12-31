@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = sorted((ROOT / "html").glob("*.html"))
+PAGES = sorted([*(ROOT / "html").glob("*.html"), *(ROOT / "html/topology").glob("*.html")])
 TAG = '<script src="/css/theme.js"></script>'
 SHELL = (ROOT / "html" / "index.html").read_text(encoding="utf-8")
 SITE = (ROOT / "etc" / "nginx" / "sites-available" / "nfa").read_text(encoding="utf-8")

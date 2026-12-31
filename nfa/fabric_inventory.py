@@ -71,7 +71,8 @@ def read_inventory(path):
     """Return direct members and parent edges from a single INI source."""
     groups, parents = {}, {}
     group, kind = 'ungrouped', None
-    for line in Path(path).read_text().splitlines():
+    # Ansible reads a file with a comment that is not UTF-8 as well
+    for line in Path(path).read_text(errors='replace').splitlines():
         line = line.strip()
         if not line or line.startswith(('#', ';')):
             continue

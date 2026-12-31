@@ -663,7 +663,7 @@ class InheritedVrfReferenceTest(_Inventory):
     def test_a_line_that_cannot_be_read_makes_every_group_count(self):
         before = (self.inventory / "inventory.ini").read_text()
         # A range of hosts can be read: leaf1 is none of the spines, and in the last one it is
-        for line, removed in (('"spine1"', False), ("spine[1:2]:22", True), ("spine[1:2]\nleaf[1:4:3]", False)):
+        for line, removed in (('"spine1', False), ('"spine1"', True), ("spine[1:2]:22", True), ("spine[1:2]\nleaf[1:4:3]", False)):
             with self.subTest(line):
                 self.setUp()
                 self.group("spine/dns.yaml", "dns:\n  vrf: RED\n")

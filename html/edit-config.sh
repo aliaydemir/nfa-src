@@ -72,7 +72,7 @@ groups = {}
 if inventory_file and os.path.isfile(inventory_file):
     current_group = None
     try:
-        with open(inventory_file, 'r') as f:
+        with open(inventory_file, 'r', errors='replace') as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith('#'):

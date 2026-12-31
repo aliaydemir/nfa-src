@@ -17,7 +17,7 @@ def inventory_hosts(inventory):
             continue
         hosts = set()
         group = False
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             line = line.strip()
             if not line or line.startswith(("#", ";")):
                 continue

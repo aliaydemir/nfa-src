@@ -281,13 +281,14 @@ def _load_ansible_devices():
     section_kind = None
     skip_groups = {"local", "all", "ungrouped"}
     try:
-        with open(path) as inventory:
+        with open(path, errors="replace") as inventory:
             for raw_line in inventory:
                 line = raw_line.strip()
                 if not line or line.startswith(("#", ";")):
                     continue
-                if line.startswith("[") and line.endswith("]"):
-                    name = line[1:-1].strip()
+                header = line.partition("#")[0].rstrip()
+                if header.startswith("[") and header.endswith("]"):
+                    name = header[1:-1].strip()
                     if name.endswith(":vars"):
                         section = name[:-5]
                         section_kind = "vars"

@@ -501,13 +501,14 @@ def _v_unknown_devices(_names):
             if not _vos.path.isfile(_inv):
                 continue
             try:
-                with open(_inv) as _vf:
+                with open(_inv, errors="replace") as _vf:
                     _in_group = False
                     for _ln in _vf:
                         _ln = _ln.strip()
                         if not _ln or _ln.startswith("#"):
                             continue
                         if _ln.startswith("["):
+                            _ln = _ln.partition("#")[0].rstrip()
                             _in_group = _ln.endswith("]") and ":" not in _ln
                             continue
                         if _in_group:
@@ -1298,7 +1299,7 @@ def _inventory_group_names(_inventory_base, _include_commented=False):
         _groups = set()
         _children = False
         try:
-            with open(_inv) as _gf:
+            with open(_inv, errors="replace") as _gf:
                 for _ln in _gf:
                     _ln = _ln.strip()
                     if not _ln or _ln[0] in "#;":
@@ -1389,7 +1390,7 @@ def _inventory_host_names(_inventory_base, _candidates):
             continue
         _kind = ""
         try:
-            with open(_inv) as _gf:
+            with open(_inv, errors="replace") as _gf:
                 for _ln in _gf:
                     _ln = _ln.strip()
                     if not _ln or _ln[0] in "#;":
@@ -1426,7 +1427,10 @@ def _inventory_ini(_inventory_base):
     # {group: ansible_group_priority}). None when it cannot be read for sure:
     # no such file, a line that is no INI section header, a word that
     # _inventory_host_name cannot read, a priority that is no whole number.
+    # A comment can stand behind a header or a host, and in another encoding
+    # than UTF-8: Ansible reads that.
     import os as _ros
+    import shlex as _shlex
     _inv = next((_p for _p in (_ros.path.join(_inventory_base, _n) for _n in ("inventory.ini", "hosts")) if _ros.path.isfile(_p)), None)
     if _inv in _NFA_INI:
         return _NFA_INI[_inv]
@@ -1436,12 +1440,13 @@ def _inventory_ini(_inventory_base):
     _hosts, _ranges, _parents, _priority = {}, [], {}, {}
     _section, _kind = "ungrouped", ""
     try:
-        with open(_inv) as _gf:
+        with open(_inv, errors="replace") as _gf:
             for _ln in _gf:
                 _ln = _ln.strip()
                 if not _ln or _ln[0] in "#;":
                     continue
                 if _ln[0] == "[":
+                    _ln = _ln.partition("#")[0].rstrip()
                     _sec = _ln[1:-1]
                     _section, _sep, _kind = _sec.partition(":")
                     if not _ln.endswith("]") or not _section or len(_section.split()) != 1 or "[" in _sec or "]" in _sec or _kind not in ("", "children", "vars"):
@@ -1454,10 +1459,13 @@ def _inventory_ini(_inventory_base):
                         _priority[_section] = int(_value.strip().strip(chr(34) + chr(39)))
                 elif _kind == "":
                     _word = _ln.split()[0]
-                    _name = _inventory_host_name(_word)
+                    _quoted = any(_c in _word for _c in "#" + chr(34) + chr(39) + chr(92))
+                    if _quoted:
+                        _word = _shlex.split(_ln, comments=True)[0]
+                    _name = _inventory_host_name(_word, _quoted)
                     if _name is not None:
                         _hosts.setdefault(_name, set()).add(_section)
-                    elif "[" in _word and not any(_c in _word for _c in "#" + chr(34) + chr(39) + chr(92)):
+                    elif "[" in _word:
                         # leaf[01:04], with or without a port behind it
                         _range, _sep, _port = _word.rpartition(":")
                         _ranges.append((_range if _sep and _port.isdecimal() else _word, _section))
@@ -12141,7 +12149,7 @@ try:
     # Build hostname -> IP mapping from hosts file
     host_ips = {}
     if hosts_file:
-        with open(hosts_file, 'r') as f:
+        with open(hosts_file, 'r', errors='replace') as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith('#') and not line.startswith('[') and '=' in line:

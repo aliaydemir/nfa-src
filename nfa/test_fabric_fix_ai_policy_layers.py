@@ -394,6 +394,16 @@ class RebootInformationTests(unittest.TestCase):
 class RunnerStaysReadOnlyTests(unittest.TestCase):
     """The forms added to the generic whitelist must not admit a write."""
 
+    def test_the_number_of_lines_is_a_number(self):
+        """journalctl takes "-n" without one and obeys what stands behind it: "-n --vacuum-size=1K" deleted the logs of a switch."""
+        cases = {"sudo journalctl -n --vacuum-size=1K": False, "sudo journalctl -n --rotate -n --vacuum-time=1s": False, "sudo journalctl --lines --flush": False,
+                 "journalctl -n --cursor-file=/etc/x": False, "sudo journalctl --vacuum-size=1K": False, "sudo journalctl -n 50": True, "sudo journalctl -n50": True,
+                 "sudo journalctl --lines 50 -p 3": True, "sudo journalctl --lines=50": True, "sudo journalctl -n all -u frr": True, "journalctl -n +5 --since -1h": True,
+                 "sudo journalctl -k -n 20 | grep -c link": True}
+        for command, verdict in runner_verdicts(cases, "").items():
+            with self.subTest(command=command):
+                self.assertIs(verdict is None, cases[command], verdict)
+
     def test_new_forms_do_not_authorize_mutations(self):
         commands = (
             "ip -d",

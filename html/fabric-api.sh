@@ -16062,6 +16062,9 @@ def validate_journalctl_command(tokens):
             index += 1
             if index >= len(bare) or not bare[index] or len(bare[index]) > 512:
                 return False
+            # Its number can be left out: journalctl obeys "-n --vacuum-size=1K", which deletes the logs
+            if token in ('-n', '--lines') and not re.fullmatch(r'\+?[0-9]+|all', bare[index]):
+                return False
             index += 1
             continue
         if any(

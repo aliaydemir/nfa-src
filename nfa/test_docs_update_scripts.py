@@ -476,6 +476,8 @@ class MigrationTests(ScriptCase):
                       result.stdout)
         self.assertTrue(result.stdout.endswith(f'container=nfa stamp={STAMP}\n'),
                         result.stdout)
+        # With the policy "always" two of them would run after the next start of the host
+        self.assertEqual(self.called(r'^docker update '), [f'docker update --restart=no {self.OLD}'])
         # The removal section's script deletes the live container and every
         # volume; the migration must not send the operator there.
         self.assertNotIn('removal section', MIGRATION)
@@ -653,6 +655,7 @@ class MigrationTests(ScriptCase):
             'docker stop nfa',
             f'docker rename nfa nfa-failed-{STAMP}',
             f'docker rename {self.OLD} nfa',
+            'docker update --restart=unless-stopped nfa',
             'docker start nfa',
         ])
 

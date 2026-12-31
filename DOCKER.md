@@ -2069,6 +2069,8 @@ if [[ $ready != true ]]; then
 fi
 
 trap - ERR INT TERM
+# One that was created with the policy "always" would start again with the host.
+sudo docker update --restart=no "$old_container" >/dev/null || true
 echo "Upgrade verified. Rollback container retained as: $old_container"
 echo "Rollback image retained as: $rollback_image"
 echo "For a later rollback, or the clean-up after final acceptance, use the steps that follow this script in the guide with: container=$container stamp=$stamp"
@@ -2096,6 +2098,7 @@ sudo docker container inspect "$old_container" >/dev/null &&
   sudo docker stop "$container" &&
   sudo docker rename "$container" "$failed_container" &&
   sudo docker rename "$old_container" "$container" &&
+  sudo docker update --restart=unless-stopped "$container" &&
   sudo docker start "$container"
 ```
 

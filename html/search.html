@@ -2523,6 +2523,10 @@
             }
             clearPageError();
             await Promise.all([loadDeviceList(), checkScanStatus()]);
+            // A tab that was left open said "58m ago" for the rest of the day
+            const again = () => { if (!document.hidden) checkScanStatus(); };
+            document.addEventListener('visibilitychange', again);
+            setInterval(again, 300000);
         };
     </script>
 </body>

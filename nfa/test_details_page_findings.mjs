@@ -76,3 +76,18 @@ test('another device was chosen meanwhile', async () => {
     await loading;
     assert.deepEqual([view.box.hidden, view.text()], [true, '']);
 });
+
+test('a tab that was left open reads the findings and the state of the scan again', () => {
+    const search = readFileSync(new URL('../html/search.html', import.meta.url), 'utf8');
+    for (const [text, from, to, call] of [[page, "        document.addEventListener('visibilitychange'", '        // The findings of the maps', 'loadFindings'],
+        [search, '            const again = ', '            setInterval(again', 'checkScanStatus']]) {
+        let seen = null, asked = 0;
+        const context = vm.createContext({ document: { hidden: true, addEventListener: (_name, run) => { seen = run; } }, getDeviceRequestContext: () => ({ device: 'leaf-01' }), [call]: () => { asked += 1; } });
+        vm.runInContext(text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from))), context);
+        seen();
+        assert.equal(asked, 0);
+        context.document.hidden = false;
+        seen();
+        assert.equal(asked, 1, call);
+    }
+});

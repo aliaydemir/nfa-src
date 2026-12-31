@@ -1082,6 +1082,7 @@
         }
 
         async function parseJsonResponse(response) {
+            if (response.status === 401) NFAAuth.redirectToLogin();
             const text = await response.text();
             let data = null;
             try {

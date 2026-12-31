@@ -2486,6 +2486,12 @@
             });
         });
         
+        // In a tab that was left open they are hours old, and still say "3 min ago"
+        document.addEventListener('visibilitychange', () => {
+            const requestContext = getDeviceRequestContext();
+            if (!document.hidden && requestContext.device) void loadFindings(requestContext);
+        });
+
         // The findings of the maps (topology/v2-details.js), from the reports of the last scan
         async function loadFindings(requestContext) {
             const box = document.getElementById('deviceFindings'), D = window.TopologyV2Details;

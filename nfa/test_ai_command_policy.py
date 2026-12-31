@@ -174,6 +174,19 @@ class ModulesTests(unittest.TestCase):
                          ["CLEAN_OR_REVIEW", "high", [], "WARNING", "medium", []])
         self.assertEqual(verdict(listed, "swp1: Link is Down\n")["verdict"], "WARNING")
 
+    def test_a_pack_whose_own_question_failed_is_not_clean(self):
+        """A dead BGP daemon was "CLEAN_OR_REVIEW, medium": the journal of FRR could be read, and had no warning."""
+        def verdict(pack, failed, body="nothing to see\n"):
+            return ai_audit_packs.analyze(pack, "".join(
+                f"===SECTION {name}===\n{'bgpd is not running' if name in failed else body}\n===RC {name} {1 if name in failed else 0}===\n"
+                for name, _command in ai_audit_packs.PACKS[pack]))["verdict"]
+
+        self.assertEqual(verdict("bgp", ("bgp-summary", "bgp-failed", "route-summary")), "UNKNOWN")
+        self.assertEqual(verdict("hardware", ("sensors",)), "UNKNOWN")
+        self.assertEqual(verdict("bgp", ()), "CLEAN_OR_REVIEW")
+        # The one that shows it is there: another one may fail
+        self.assertEqual(verdict("bgp", ("route-summary",), "Total number of neighbors 4\n"), "CLEAN_OR_REVIEW")
+
     def test_the_server_puts_it_in_front_of_both_kinds_of_questions(self):
         api = (HTML / "fabric-api.sh").read_text(encoding="utf-8")
         self.assertIn("execution_command = leave_modules_alone(as_root(command), nfa_conf.get('READ_OPTICS_ON_5_11'))", api)

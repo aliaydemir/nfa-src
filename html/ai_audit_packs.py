@@ -431,7 +431,8 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
     elif warned:
         verdict = "WARNING"
         confidence = "medium" if ok_sections > 1 else "low"
-    elif ok_sections == 0:
+    elif ok_sections == 0 or not clean and ok_sections < len(expected):
+        # What would have shown that the thing is well has failed: "bgpd is not running"
         verdict = "UNKNOWN"
         confidence = "low"
     else:

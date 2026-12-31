@@ -1534,7 +1534,9 @@ def _other_devices(_inventory_base, _known):
     # [(name, variables)] of the devices that have no host_vars/<name>.yaml or
     # .yml: a folder, a file of another kind, or only the variables of groups.
     # The inventory says what a device is, and host_vars/archive/ is none. Where
-    # it cannot be read for sure, every name in host_vars counts.
+    # it cannot be read for sure, every name in host_vars counts. Ansible reads
+    # the other files of its folder too when ansible.cfg names the folder, so a
+    # name that stands in one of them counts as well.
     import os as _ros
     import sys as _rsys
     _rsys.path.insert(0, _ros.environ.get("NFA_DIR", ""))
@@ -1550,12 +1552,29 @@ def _other_devices(_inventory_base, _known):
             _names.update(_hostnames(_range))
         except ValueError:
             continue    # Ansible refuses it as well
-    for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) and not _ini else ():
+    _every, _words = not _ini, set()
+    _main = "inventory.ini" if _ros.path.isfile(_ros.path.join(_inventory_base, "inventory.ini")) else "hosts"
+    for _file in _ros.listdir(_inventory_base) if _ini else ():
+        _p = _ros.path.join(_inventory_base, _file)
+        if _file == _main or _file.startswith(".") or not _ros.path.isfile(_p):
+            continue
+        try:
+            with open(_p, errors="replace") as _rf:
+                _text = "".join(_c if _c.isalnum() or _c in "_.-:[]" else " " for _c in _rf.read(1000000))
+        except OSError:
+            _every = True
+            continue
+        for _word in _text.split():
+            _words.update((_word.strip(":"), _word.partition(":")[0]))
+    _ranges = [_word for _word in _words if "[" in _word]
+    for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) else ():
         if not _entry.startswith(".") and not _entry.endswith("~"):
             _stem, _ext = _ros.path.splitext(_entry)
             _folder = _ros.path.isdir(_ros.path.join(_dir, _entry))
-            if _folder or _ext in ("", ".json"):
-                _names.add(_entry if _folder else _stem)
+            _name = _entry if _folder else _stem
+            if (_folder or _ext in ("", ".json")) and (
+                    _every or _name in _words or any(_inventory_range_matches(_range, _name) for _range in _ranges)):
+                _names.add(_name)
     _out = []
     for _name in sorted(_names - set(_known)):
         _vars = {}
@@ -1662,6 +1681,12 @@ def _var_file_never_loaded(_rel, _groups):
         return False
     return _group_var_name(_parts) not in _groups
 
+def _closed_vault(_p):
+    # ansible-vault makes a file that only its owner may read, for passwords.
+    # vlan_profiles.yaml has the VLANs of the L3VNIs: closed, it is missed
+    import os as _ros
+    return not _ros.access(_p, _ros.R_OK) and _ros.path.basename(_p) != "vlan_profiles.yaml"
+
 def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
     # A VRF has one L3VNI in the whole inventory (host_vars and group_vars)
     # and no two VRFs share one. Returns (_dup, _mismatch, _unread): _dup maps
@@ -1692,7 +1717,7 @@ def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
         except Exception:
             if _var_file_never_loaded(_rel, _groups):
                 _NFA_UNLOADED_VAR_FILES.append(_rel)
-            elif _p in _device_files or _ros.access(_p, _ros.R_OK):
+            elif _p in _device_files or not _closed_vault(_p):
                 _unread.append(_rel)
             # Closed and of no device: a vault as a rule, and _not_written_note names it
             continue
@@ -1830,10 +1855,10 @@ def _load_group_vxlan_int(_inventory_base):
             continue
         try:
             _cfg = _load_inventory_yaml(_p)
-        except Exception as _e:
+        except Exception:
             # No host gets a mapping from a file Ansible never loads. A closed
             # one is a vault as a rule, and _not_written_note names it
-            if isinstance(_e, PermissionError) or _var_file_never_loaded(_ros.path.relpath(_p, _inventory_base), _groups):
+            if _closed_vault(_p) or _var_file_never_loaded(_ros.path.relpath(_p, _inventory_base), _groups):
                 continue
             raise
         _map = _cfg.get("vxlan_int") if hasattr(_cfg, "get") else None

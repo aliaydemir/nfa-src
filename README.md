@@ -5013,7 +5013,8 @@ child group over its parent, then `ansible_group_priority`, then the last by nam
 such an INI file, and for a device that the file does not name, it does not know the
 groups. An edit that these devices may not be able to use is saved then, and the answer
 says it. A folder in `host_vars` that is no device of the inventory, with old switches for
-example, does not count. The page of a device in Fabric Config names the file that its
+example, does not count for a VLAN; a port profile or a peer group that a file in it names
+is still in use. The page of a device in Fabric Config names the file that its
 VRFs, VLANs, DHCP relays, ports and bonds come from when that is one of a group; they are
 changed in that file, in Fabric Editor. VRF Report counts the devices that have a VRF in
 their own file.

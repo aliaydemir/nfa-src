@@ -197,6 +197,44 @@ class GroupsTest(unittest.TestCase):
         self.assertIn("border01 may have its bonds from group_vars/dc1/ports.yaml.", refused["error"])
         self.assertIn("border01 (via group_vars/dc1/vlans.yaml; ", self.ask(DELETE_VLAN, profile_name="WEB")["error"])
 
+    def test_a_device_of_a_second_inventory_file_with_a_folder_of_its_own(self):
+        """It was no device any more: the VLAN of its port could be deleted, and VLAN Report did not list it."""
+        kept = "vlan_templates: [SPARE]\ninterfaces: {swp1: {sw_port_profile: ACCESS_SPARE}}\n"
+        for name, text in (("borders.yml", "border:\n  hosts:\n    border-01: {ansible_host: 192.0.2.31}\n"), ("borders", "[border]\nborder-01 ansible_host=192.0.2.31\n"),
+                           ("borders", "[border]\nborder-[01:02]\n"), ("borders", "[border]\nborder-01:2222\n"), ("borders.json", '{"border": {"hosts": {"border-01": {}}}}')):
+            for files in ("border-01/main.yml", "border-01"):
+                with self.subTest(text, host_vars=files):
+                    self.put(name, text)
+                    self.put("host_vars/" + files, kept)
+                    self.put("host_vars/archive/dc9-leaf01.yaml", kept)     # stands nowhere
+                    self.assertIn("1 device(s) would lose a VLAN they still use: border-01 (1 access port(s): swp1)", self.ask(DELETE_VLAN, profile_name="SPARE")["error"])
+                    for path in (self.inventory / name, self.inventory / "host_vars" / files):
+                        path.unlink()
+                    if "/" in files:
+                        (self.inventory / "host_vars/border-01").rmdir()
+        self.assertIs(self.ask(DELETE_VLAN, profile_name="SPARE")["success"], True)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_the_vlans_of_the_l3vnis_cannot_be_read(self):
+        """vlan_profiles.yaml is no vault. A new VRF gave the leaf a vxlan_int of its own, and its other VRFs lost their VLANs."""
+        self.put("group_vars/all/vlan_profiles.yaml", VLANS + "vxlan_int: {GREEN: 4003}\n")
+        self.put("host_vars/dc1-leaf02.yaml", "vrfs: {RED: {l3vni: 104002, bgp: {bgp_profile: UNDERLAY}}}\nvxlan_int: {RED: 4002}\n")
+        before = (self.inventory / "host_vars/dc2-leaf01.yaml").read_text()
+        closed = self.inventory / "group_vars/all/vlan_profiles.yaml"
+        self.put("group_vars/all/vault.yml", "secret: x\n")
+        (self.inventory / "group_vars/all/vault.yml").chmod(0)      # a vault holds up nothing
+        new = {"vrf_name": "WHITE", "l3vni": 104009, "vxlan_int": "4009", "bgp_profile": "UNDERLAY"}
+        for mode in (0, 0o644):
+            closed.chmod(mode)
+            for title, answer in (("create", lambda: self.ask(CREATE_VRFS, devices=["dc2-leaf01"], **new)), ("assign", lambda: self.ask(ASSIGN_VRFS, device="dc2-leaf01", vrfs=["RED"]))):
+                with self.subTest(title, mode=mode):
+                    self.put("host_vars/dc2-leaf01.yaml", before)
+                    said = answer()
+                    self.assertIs(said["success"], bool(mode), said)
+                    if not mode:
+                        self.assertIn("group_vars/all/vlan_profiles.yaml", said.get("error") or str(said))
+                        self.assertEqual((self.inventory / "host_vars/dc2-leaf01.yaml").read_text(), before)
+
     def test_the_page_of_a_device_names_what_a_group_gives_it(self):
         """It said "No VLANs assigned to this device" for a leaf with the VLANs of its group."""
         def shown(device):

@@ -117,6 +117,8 @@ class LogAnalyzer:
             # The USB hub of the switch itself, at a boot: Cumulus Linux 5.11
             # calls it harmless (known issue 4134447). It is no port of the fabric.
             r'\busb (?:usb\d+|\d+-[\d.]+)-port\d+: connect-debounce failed',
+            # NVUE looks which images are installed (nv show system image), and that partition is in use
+            r"\bkernel: .*: can't mount, would change ro state",
         ]
         
         # Patterns to completely ignore (not even counted as info)

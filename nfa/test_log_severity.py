@@ -209,6 +209,13 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                 self.assertEqual(self.analyzer.categorize_log_line(
                     "Dec 29 07:22:01 leaf01 kernel: [    7.453789] " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_a_question_for_the_installed_images_is_no_warning(self):
+        # Two lines on each switch, for everybody who asks NVUE for them
+        for text, severity in (("sda5: Can't mount, would change RO state", "info"), ("[ 412.103377] vda5: Can't mount, would change RO state", "info"),
+                               ("EXT4-fs (sda5): Remounting filesystem read-only", "error")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Dec 31 09:19:43 leaf01 kernel: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

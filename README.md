@@ -5002,7 +5002,7 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 
 What is in the inventory already is not refused: an edit is checked for what it changes,
 the addresses of a VLAN as a whole. A file of a group that NFA may not read, a vault for
-example, holds up nothing: the answer to another name or a deletion names it.
+example, holds up nothing: the answer to a new VRF, another name or a deletion names it.
 
 VLANs, VRFs and ports in `group_vars` count for every device of the group. NFA reads the
 groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of Ansible: a

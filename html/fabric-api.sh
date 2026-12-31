@@ -1673,8 +1673,9 @@ def _scan_l3vni_conflicts(_inventory_base, _vrf_name, _l3vni):
         except Exception:
             if _var_file_never_loaded(_rel, _groups):
                 _NFA_UNLOADED_VAR_FILES.append(_rel)
-            else:
+            elif _p in _device_files or _ros.access(_p, _ros.R_OK):
                 _unread.append(_rel)
+            # Closed and of no device: a vault as a rule, and _not_written_note names it
             continue
         _vrfs = _cfg.get("vrfs") if hasattr(_cfg, "get") else None
         if not hasattr(_vrfs, "items"):
@@ -1704,6 +1705,10 @@ def _l3vni_conflict_error(_inventory_base, _vrf_name, _l3vni):
     if _dup:
         _other = sorted(_dup)[0]
         return "L3VNI {} is already used by VRF {} on {}; each VRF needs its own L3VNI".format(_l3vni, _other, _fmt_devices(_dup[_other]))
+    import os as _ros
+    _closed = [_f for _f in _unread if not _ros.access(_ros.path.join(_inventory_base, _f), _ros.R_OK)]
+    if _closed:
+        return "Cannot check that L3VNI {} is free: the web server may not read {}. Give it read access first".format(_l3vni, _fmt_devices(_closed))
     if _unread:
         # A file that was not checked may hold the conflict
         return "Cannot check that L3VNI {} is free: {} could not be read as YAML; fix the file first".format(_l3vni, _fmt_devices(_unread))
@@ -1806,9 +1811,10 @@ def _load_group_vxlan_int(_inventory_base):
             continue
         try:
             _cfg = _load_inventory_yaml(_p)
-        except Exception:
-            # No host gets a mapping from a file Ansible never loads
-            if _var_file_never_loaded(_ros.path.relpath(_p, _inventory_base), _groups):
+        except Exception as _e:
+            # No host gets a mapping from a file Ansible never loads. A closed
+            # one is a vault as a rule, and _not_written_note names it
+            if isinstance(_e, PermissionError) or _var_file_never_loaded(_ros.path.relpath(_p, _inventory_base), _groups):
                 continue
             raise
         _map = _cfg.get("vxlan_int") if hasattr(_cfg, "get") else None
@@ -3772,8 +3778,11 @@ if leaking_enabled:
     result['shared_profile'] = shared_profile
     if not tenant_profile:
         result['warning'] = f'No profile found that imports from {leak_from_vrf}'
+_not_checked = [_not_written_note(os.path.join(ansible_dir, 'inventory'), {}, f'L3VNI {l3vni}')]
 if _NFA_UNLOADED_VAR_FILES:
-    result['warning'] = '; '.join(_w for _w in (result.get('warning'), 'Not checked, because the inventory has no such group and Ansible does not load it: ' + _fmt_devices(_NFA_UNLOADED_VAR_FILES) + ' could not be read as YAML') if _w)
+    _not_checked.append('Not checked, because the inventory has no such group and Ansible does not load it: ' + _fmt_devices(_NFA_UNLOADED_VAR_FILES) + ' could not be read as YAML')
+if any(_not_checked):
+    result['warning'] = '; '.join(_w for _w in [result.get('warning')] + _not_checked if _w)
 
 print(json.dumps(result))
 PYTHON
@@ -4060,6 +4069,9 @@ if leaking_enabled:
 
 # Only next to a create that happened: the page shows the warning of a failed
 # create in place of its error, and the skipped check matters to no one then
+_closed_note = _not_written_note(os.path.join(ansible_dir, 'inventory'), {}, f'L3VNI {l3vni}')
+if _closed_note and devices_created:
+    warnings.append(_closed_note)
 if _NFA_UNLOADED_VAR_FILES and devices_created:
     warnings.append('Not checked, because the inventory has no such group and Ansible does not load it: ' + _fmt_devices(_NFA_UNLOADED_VAR_FILES) + ' could not be read as YAML')
 if warnings:

@@ -17,6 +17,7 @@ harness of test_fabric_api_integrity.py.
 
 from __future__ import annotations
 
+import os
 import tempfile
 import textwrap
 import unittest
@@ -152,6 +153,28 @@ class CreateVrfBulkL3vniTest(_Inventory):
             self.assert_refused(result, before)
             self.assertEqual(result["error"], "Cannot check that L3VNI 10002 is free: host_vars/leaf3.yaml "
                                               "could not be read as YAML; fix the file first")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_closed_vault_holds_up_no_vrf(self):
+        # As ansible-vault create makes it: for its owner alone
+        for name in ("group_vars/all/vault.yml", "host_vars/leaf1/vault.yml"):
+            vault = self.ansible_dir / "inventory" / name
+            vault.parent.mkdir(exist_ok=True)
+            vault.write_text("$ANSIBLE_VAULT;1.1;AES256\n6162\n")
+            vault.chmod(0)
+        for result in (self.bulk(devices=["leaf2"]), self.single(device="leaf2", vrf_name="amber", l3vni=10004)):
+            self.assertIs(result["success"], True, result)
+            self.assertRegex(result["warning"], r"^NFA may not read group_vars/all/vault.yml, host_vars/leaf1/vault.yml\. "
+                                                r"Look whether L3VNI 1000[24] stands there\.$")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_closed_file_of_a_device_refuses_the_create(self):
+        # This one has VRFs as a rule
+        (self.host_vars / "leaf3.yaml").write_text("vrfs: {}\n")
+        (self.host_vars / "leaf3.yaml").chmod(0)
+        for result in (self.bulk(), self.single()):
+            self.assertEqual((result["success"], result["error"]), (False, "Cannot check that L3VNI 10002 is free: "
+                             "the web server may not read host_vars/leaf3.yaml. Give it read access first"))
 
     def test_existing_vrf_name_with_another_l3vni_is_refused(self):
         before = self.files()

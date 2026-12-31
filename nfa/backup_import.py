@@ -1453,7 +1453,7 @@ def _render_conf(original, values):
     output = []
     for line in original.splitlines():
         stripped = line.strip()
-        key = stripped.split("=", 1)[0].strip() if "=" in stripped else ""
+        key = re.sub(r"^export\s+", "", stripped.split("=", 1)[0].strip()) if "=" in stripped else ""
         if stripped and not stripped.startswith("#") and key in keys:
             continue
         output.append(line)

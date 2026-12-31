@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "nfa"))
 import backup_import  # noqa: E402
 import deploy_events  # noqa: E402
+import uninstall_web  # noqa: E402
 
 README = (ROOT / "README.md").read_text()
 SHOWN = README.split("### nfa.conf options", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
@@ -83,6 +84,9 @@ class CommentBehindAValueTests(unittest.TestCase):
         exec(setup[setup.index("def write_conf(pairs):"):setup.index("# Shared error for the None")].replace("'/etc/nfa.conf'", repr(str(self.conf))), names)
         self.assertTrue(names["write_conf"]({"PUBLIC_EXPORTS": "true"}))
         self.assertEqual(self.conf.read_text(), '# export PUBLIC_EXPORTS=no\nWEB_ROOT=/var/www/html\nPUBLIC_EXPORTS="true"\n')
+        # And a backup that is restored
+        self.assertEqual(backup_import._render_conf("export PUBLIC_EXPORTS=false # ticket 4711\nWEB_ROOT=/var/www/html\n", {"PUBLIC_EXPORTS": "true"}),
+                         "WEB_ROOT=/var/www/html\nPUBLIC_EXPORTS=true\n")
 
     def test_programs_that_read_one_value_themselves(self):
         """Config Drift, Fabric Check and the maps looked below "/var/www/html # ...", and get-conf ended with "Invalid NFA_USER"."""
@@ -126,6 +130,13 @@ class CommentBehindAValueTests(unittest.TestCase):
         name = re.search(r"^(\w+)\(\) \{", source, re.M)[1]
         load = source[source.index(name + "() {"):source.index("\n}\n") + 3]
         self.assertEqual(shell(f"{load}\n{name} '{self.conf}' && echo \"$NFA_USER|$WEB_ROOT|$GET_CONFIGS_MAX_PARALLEL\""), f"noc|{web}|5")
+        # The two that remove NFA: "Refusing unsafe NFA_DIR path", and a source folder that is not there
+        load = cut("uninstall.sh", "load_nfa_uninstall_config() {", "\n}\n") + "\n}\n"
+        self.assertEqual(shell(f"{load}\nload_nfa_uninstall_config '{self.conf}' && echo \"$NFA_DIR|$NFA_USER|$ANSIBLE_DIR\""), f"/home/noc/nfa|noc|{project}")
+        for value in ("/home/noc/nfa-src # his", '"/home/noc/nfa-src"\t# ticket #4711', "/home/noc/nfa-src"):
+            with mock.patch.object(uninstall_web, "CONFIG_FILE", str(self.conf)):
+                self.conf.write_text(self.conf.read_text().partition("NFA_SRC=")[0] + f"NFA_SRC={value}\n")
+                self.assertEqual(uninstall_web.read_runtime_source_path(), "/home/noc/nfa-src")
         title = cut("html/auth-api.sh", "get_nfa_hostname() {", "\n}\n") + "\n}\n"
         self.assertEqual(shell(f"NFA_CONFIG_FILE='{self.conf}'\n{title}get_nfa_hostname"), "lab-3")
 

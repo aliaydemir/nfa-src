@@ -112,10 +112,14 @@ test('dropped packets are the same in the card, the chart and the table', () => 
 
 test('a day is drawn with 240 points of each switch', async () => {
     // 2,881 points: half a gigabyte of memory on the server for one of ten charts of 570 switches, every 30 seconds
-    const sent = [], context = vm.createContext({ console, anyAnswer: false, fetch: async (_url, options) => { sent.push(JSON.parse(options.body)); return { json: async () => ({ success: true, end: 5, data: { result: [] } }) }; } });
+    const sent = [], context = vm.createContext({ console, anyAnswer: false, paintedChoice: 'leaf-1|15m', fetch: async (_url, options) => { sent.push(JSON.parse(options.body)); return { json: async () => ({ success: true, end: 5, data: { result: [] } }) }; } });
     vm.runInContext(between('        async function queryPrometheusRange(', '        // The times of a chart, to the second'), context);
     const results = [];
     for (const range of ['15m', '1h', '6h', '24h']) results.push((await context.queryPrometheusRange('rate(x[2m])', range, '30s')).data.result);
     assert.deepEqual(sent.map(body => [body.range, body.step, body.query]), [['15m', '30s', 'rate(x[2m])'], ['1h', '30s', 'rate(x[2m])'], ['6h', '90s', 'rate(x[2m])'], ['24h', '360s', 'max_over_time((rate(x[2m]))[360s:1m])']]);      // the mean of six minutes hid a burst
     assert.deepEqual(results.map(result => [result.end, result.step]), [[5, '30s'], [5, '30s'], [5, '90s'], [5, '360s']]);
+    // Two choices, one after the other: the line of the first stood under the name of the second for as long as its answers took
+    const late = context.queryPrometheusRange('rate(x[2m])', '15m');
+    context.paintedChoice = 'leaf-2|15m';
+    assert.equal((await late).success, false);
 });

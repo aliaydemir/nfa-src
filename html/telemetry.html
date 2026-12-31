@@ -1815,14 +1815,14 @@
             // batch cannot repaint charts with stale device/time-range data
             dashboardUpdateGeneration += 1;
             const generation = dashboardUpdateGeneration;
+            const device = document.getElementById('dashboardDevice').value;
+            const timeRange = document.getElementById('timeRange').value;
+            if (paintedChoice !== device + '|' + timeRange) {       // at once: the answers for the choice before can take a while
+                paintedChoice = device + '|' + timeRange;
+                for (const chart of Object.values(Chart.instances)) updateChart(chart, []);
+            }
             dashboardUpdateChain = dashboardUpdateChain.then(async () => {
                 if (generation !== dashboardUpdateGeneration) return;
-                const device = document.getElementById('dashboardDevice').value;
-                const timeRange = document.getElementById('timeRange').value;
-                if (paintedChoice !== device + '|' + timeRange) {
-                    paintedChoice = device + '|' + timeRange;
-                    for (const chart of Object.values(Chart.instances)) updateChart(chart, []);
-                }
                 anyAnswer = false;
 
                 try {
@@ -1867,6 +1867,7 @@
         }
         
         async function queryPrometheusRange(query, timeRange = '15m', step = '30s') {
+            const choice = paintedChoice;
             step = ({ '6h': 90, '24h': 360 }[timeRange] || 30) + 's';
             // A point of the day is the highest two minutes of its six. Their mean hid a burst, and drew a pause of the telemetry as a dip.
             // Every minute: windows that only touch miss what a counter gains between the last sample of one and the first of the next
@@ -1878,6 +1879,7 @@
                     body: JSON.stringify({ query, range: timeRange, step })
                 });
                 const answer = await response.json();
+                if (choice !== paintedChoice) return { success: false };        // its line stood under the name of the next choice
                 if (answer.success) anyAnswer = true;
                 if (answer.success && answer.data?.result) Object.assign(answer.data.result, { end: answer.end, step });
                 return answer;

@@ -99,9 +99,9 @@ test('a port that the switch has shut and that no plan names is an issue', async
             .find(row => row.source === 'Ports Shut by the Switch');
         return [row.count, row.critical, [...row.names], row.page];
     };
-    const none = [0, true, [], 'timeline.html'];
+    const none = [0, true, [], 'timeline.html#30d'];           // shut eight days ago, it was not on a Timeline of seven
     assert.deepEqual(await issue({ 'Leaf-1': { ...shut('swp1', 'BPDU guard'), ...shut('swp25', 'BPDU guard') }, 'leaf-2': { ...shut('swp2', 'link flap protection'), ...shut('swp3', 'MLAG', null) } }),
-        [2, true, ['Leaf-1 swp25: BPDU guard', 'leaf-2 swp2: link flap protection'], 'timeline.html']);       // swp1 is a failed row of LLDP, swp3 was not seen in this scan
+        [2, true, ['Leaf-1 swp25: BPDU guard', 'leaf-2 swp2: link flap protection'], 'timeline.html#30d']);       // swp1 is a failed row of LLDP, swp3 was not seen in this scan
     assert.deepEqual(await issue({ 'Leaf-1': {} }), none);
     assert.deepEqual(await issue({}, { ok: false }), none);                                                    // before the first analysis
     assert.deepEqual(await issue({}, { json: async () => { throw new Error('half a file'); } }), none);
@@ -211,7 +211,7 @@ test('every line leads to its page', () => {
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));
     for (const { source, page: to } of issues) {
         if (/Analyses|Pipeline/.test(source)) assert.equal(to, '', source);
-        else assert.match(to, /^(assets|lldp|timeline|monitor-results\/[a-z-]+)\.html(\?view=mlag)?$/, source);
+        else assert.match(to, /^(assets|lldp|timeline|monitor-results\/[a-z-]+)\.html(\?view=mlag|#30d)?$/, source);
     }
     assert.equal(issues.find(row => row.source === 'Config vs Running MTU').page, 'monitor-results/fabric-check-analysis.html');
     assert.equal(issues.find(row => row.source === 'Confirmed MAC Conflicts').page, 'monitor-results/duplicate-analysis.html');

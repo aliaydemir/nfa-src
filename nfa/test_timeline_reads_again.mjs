@@ -19,10 +19,10 @@ function element() {
     };
 }
 
-async function open(answer) {
-    const elements = {}, one = key => (elements[key] ??= element());
-    const seen = { checks: 0, answer };
-    const context = vm.createContext({
+async function open(answer, hash = '') {
+    const elements = {}, one = key => (elements[key] ??= { ...element(), click() { seen.clicked.push(key); } });
+    const seen = { checks: 0, clicked: [], answer };
+    const context = vm.createContext({ location: { hash },
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {}, visibilityState: 'visible',
             documentElement: { dataset: {} }, dispatchEvent() {} }, CustomEvent: class {},
         window: { addEventListener() {}, NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } }, console, setInterval() {}, NFAAuth: { check() { seen.checks++; } }, fetch: async url => seen.answer(url),
@@ -58,6 +58,12 @@ test('events that were read stay when the server gives no answer', async () => {
     assert.equal(timeline.events(), EVENTS);
     assert.equal(timeline.banner(), '');
     assert.equal(timeline.checks, 0);
+});
+
+test('the start page can ask for thirty days', async () => {
+    assert.deepEqual((await open(events)).clicked, []);
+    const [button] = (await open(events, '#30d')).clicked;
+    assert.ok(page.includes(`<button class="range-btn" ${button.match(/\[(.*)\]/)[1]}>30d</button>`));
 });
 
 test('an ended session leads to the login page', async () => {

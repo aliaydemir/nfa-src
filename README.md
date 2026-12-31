@@ -3489,8 +3489,9 @@ above a port without information (`NO INFO`), as on the page.
   collector address, a switch no longer sends to the old one as well. **Remove Stack** closes
   the page only when the stack is gone. The collector forgets a switch that is silent for 90
   seconds, and not after five minutes: a pause was drawn as an outage and a burst. The update
-  gives it the new settings unless you changed `otel-config.yaml`. **Transceivers** says when
-  the next scan can begin.
+  gives it the new settings unless you changed `otel-config.yaml`; beside a container they are
+  taken over [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the next scan
+  can begin.
 - **The container**: `TZ` works. Both Compose files passed it on, and the image had no time
   zone data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new
   image; NFA put into an old container from inside stays in UTC and says so in its log. An

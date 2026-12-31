@@ -311,7 +311,7 @@ async function timeline(scope, options) {
         classList: { add() {}, remove() {}, toggle() {}, contains() {} }, addEventListener() {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null,
         querySelectorAll: () => [], querySelector: () => null, closest: () => null });
     const now = Math.floor(Date.now() / 1000);
-    const context = vm.createContext({ console, setInterval() {}, CustomEvent: class { constructor(type) { this.type = type; } },
+    const context = vm.createContext({ console, location: { hash: '' }, setInterval() {}, CustomEvent: class { constructor(type) { this.type = type; } },
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {}, visibilityState: 'visible',
             documentElement: { dataset: {} }, dispatchEvent: event => events.push(event.type) },
         window: { addEventListener() {}, NFAAnalysisScope: tab(['Leaf-61', 'Leaf-7'], scope, options).api },

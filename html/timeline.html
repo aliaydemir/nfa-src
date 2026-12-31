@@ -670,6 +670,8 @@ document.getElementById('rangeGroup').addEventListener('click', function(event){
   rangeSeconds = parseInt(button.getAttribute('data-range'), 10) || 0;
   render();
 });
+// The start page leads here for a port that its switch may have shut weeks ago
+if (location.hash === '#30d') document.querySelector('.range-btn[data-range="2592000"]').click();
 
 function sortKey(cell){ if(!cell) return ''; var v=cell.getAttribute('data-sort'); return v!==null ? v : (cell.innerText||'').trim(); }
 // Which column the table is sorted by, for the next time that it is made; null: the newest first

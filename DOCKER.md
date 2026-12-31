@@ -2330,7 +2330,9 @@ sudo docker logs nfa
 ```
 
 The stack does not follow an update of the NFA image. Take over new versions of
-its images from `docker-compose.yaml` of the source. When the collector ends
+its images from `docker-compose.yaml` of the source, and the settings of the
+collector when a release changes them: since 0.1.87 it forgets a switch that is
+silent for 90 seconds, and not after five minutes. When the collector ends
 with `resource_to_telemetry_conversion is disabled`, its image is 0.166.0 or
 newer and its configuration came with NFA 0.1.81 or older. Take over the new
 file, together with changes of your own, and start the collector again:

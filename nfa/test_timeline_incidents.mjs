@@ -23,7 +23,7 @@ function element() {
 async function load() {
     const elements = {}, listeners = {};
     const one = key => (elements[key] ??= element());
-    const context = vm.createContext({
+    const context = vm.createContext({ location: { hash: '' },
         document: { getElementById: one, querySelector: one, querySelectorAll: () => [], addEventListener() {},
                     visibilityState: 'visible', documentElement: { dataset: {} }, dispatchEvent() {} }, CustomEvent: class {},
         window: { addEventListener(name, listener) { (listeners[name] ??= []).push(listener); }, NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } }, console, setInterval() {}, fetch: async () => ({ ok: false }),

@@ -7,20 +7,20 @@ import vm from 'node:vm';
 const html = fs.readFileSync(new URL('../html/telemetry.html', import.meta.url), 'utf8');
 const between = (from, to) => { const at = html.indexOf(from); assert.ok(at > 0, from); return html.slice(at, html.indexOf(to, at)); };
 
-function dialogs({ answers, selected }) {
-    const elements = {}, log = [], notes = [];
+function dialogs({ answers, selected, former = '' }) {
+    const elements = {}, log = [], notes = [], sent = [];
     const element = id => elements[id] ||= { id, textContent: '', innerHTML: '', value: '', style: {}, classList: { add() {}, remove() {} } };
     element('collectorIP').value = '192.0.2.8';
     const context = vm.createContext({
-        console, elements, log, notes,
+        console, elements, log, notes, formerCollector: former,
         document: { getElementById: element, querySelectorAll: () => selected.map(value => ({ value })) },
-        fetch: async url => ({ ok: true, url, json: async () => ({ running: true, success: true }) }),
+        fetch: async (url, options) => { if (options?.body) sent.push(JSON.parse(options.body)); return { ok: true, url, json: async () => ({ running: true, success: true }) }; },
         readNdjsonStream: async (response, line) => answers[/action=([\w-]+)/.exec(response.url)[1]].forEach(row => line(JSON.stringify(row))),
         addLogEntry: (text, grade, device) => log.push([text, grade, device].filter(Boolean).join('|')), showNotification: (text, grade) => notes.push(`${grade}: ${text}`),
         closeModal() {}, closeDisableModal() {}, showStackWarningModal() {},
     });
     vm.runInContext(between('        async function streamCapabilityCheck(devices) {', '    </script>'), context);
-    return { context, title: () => elements.progressTitle.textContent, log, notes };
+    return { context, title: () => elements.progressTitle.textContent, log, notes, sent };
 }
 const capable = (...supported) => [{ done: true, supported, unsupported: [], errors: [] }];
 
@@ -33,6 +33,29 @@ test('a request that the server refused has changed no switch', async () => {
     assert.ok(page.log.includes('Error: Another config edit or Ansible job is running|error'), page.log.join('\n'));
     assert.ok(page.log.includes('Completed: 0 disabled, 2 failed|info'));
     assert.deepEqual(page.notes, ['error: Telemetry was not disabled on any device']);
+});
+
+test('a connection that breaks is not known, and no refusal', async () => {
+    // "Nothing Was Disabled", and the server had done it on both switches; or a green "Completed: 1 enabled" of an answer that was cut off
+    for (const [lines, ready] of [[[{ device: 'leaf-01', success: true }], 1], [[], 0]]) {
+        const page = dialogs({ selected: ['leaf-01', 'leaf-02'], answers: { 'check-telemetry-capability': capable('leaf-01', 'leaf-02'), 'run-telemetry-commands': lines } });
+        for (const change of ['disableTelemetry', 'enableTelemetry']) {
+            await page.context[change]();
+            assert.equal(page.title(), 'Not Known: the Connection Broke');
+            assert.equal(page.notes.at(-1), 'error: The connection broke: not known which switches are done');
+            assert.equal(page.log.filter(line => line.endsWith('|success|leaf-01')).length, ready * (change === 'enableTelemetry' ? 2 : 1), page.log.join('\n'));
+        }
+    }
+});
+
+test('the collector that was used before is taken away', async () => {
+    // README: "enable it again with the new collector address". The switch went on sending to the old one as well
+    const answers = { 'check-telemetry-capability': capable('leaf-01'), 'run-telemetry-commands': [{ complete: true, success: 1, failed: 0 }] };
+    for (const [former, first] of [['192.0.2.7', 'nv unset system telemetry export otlp grpc destination 192.0.2.7'], ['192.0.2.8', 'nv set system telemetry ai-ethernet-stats export state enabled'], ['', 'nv set system telemetry ai-ethernet-stats export state enabled']]) {
+        const page = dialogs({ selected: ['leaf-01'], answers, former });
+        await page.context.enableTelemetry();
+        assert.equal(page.sent.at(-1).commands[0], first);
+    }
 });
 
 test('a switch that was not reached counts as failed', async () => {
@@ -50,8 +73,8 @@ test('a switch that was not reached counts as failed', async () => {
     assert.deepEqual([none.title(), none.log.some(line => line.includes('No devices have telemetry export configured'))], ['Nothing Was Disabled', false]);
 });
 
-function charts() {
-    const context = vm.createContext({ chartColors: ['#fff'], Date });
+function charts(chartColors = ['#fff']) {
+    const context = vm.createContext({ chartColors, Date });
     vm.runInContext(between('        // The times of a chart, to the second', '        let statsRequestId = 0;') + between('        function updateChart(chart, results, unit) {', '        // Resize charts') .split('\n        async function ')[0], context);
     const heading = { dataset: {} }, chart = { data: {}, update() {}, canvas: { closest: () => ({ querySelector: () => heading }) } };
     return { draw(results, end) { results.end = end; context.updateChart(chart, results); return { labels: chart.data.labels.length, sets: chart.data.datasets, note: heading.dataset.shown }; } };
@@ -64,7 +87,8 @@ test('a switch that has gone silent leaves a gap, and the chart goes up to now',
     assert.equal(drawn.labels, 21);                                    // ten minutes in steps of 30 seconds
     assert.deepEqual([...drawn.sets[0].data.slice(0, 5)], [5, 5, 5, null, null]);
     assert.equal(drawn.sets[1].data[8], 5);
-    assert.equal(drawn.sets[0].spanGaps, 4);                           // a sample or two that were lost are no gap
+    const dot = at => drawn.sets[1].pointRadius({ dataset: drawn.sets[1], dataIndex: at });
+    assert.deepEqual([drawn.sets[0].spanGaps, dot(8), dot(0)], [false, 2, 0]);        // a point between two gaps is a dot: a line needs two
 });
 
 test('of more than twenty switches the highest are drawn, and it says so', () => {
@@ -75,6 +99,13 @@ test('of more than twenty switches the highest are drawn, and it says so', () =>
     assert.equal(drawn.sets[0].label, 'spine-01');
     assert.equal(drawn.note, ' (the 20 highest of 34)');
     assert.equal(charts().draw(many.slice(0, 20), 1800000000).note, '');
+    assert.equal(charts().draw([], 1800000000).note, '');
+    // The colour of a switch is its own, and not that of its place among the highest
+    const two = Array.from({ length: 22 }, (_, number) => series(`leaf-${number}`, [[1800000000, String(number)]])), chart = charts(['#1', '#2', '#3']);
+    const colours = () => Object.fromEntries(chart.draw(two, 1800000000).sets.map(set => [set.label, set.borderColor]));
+    const before = colours();
+    two[5].values = [[1800000000, '99']];
+    assert.equal(colours()['leaf-5'], before['leaf-5']);
 });
 
 test('dropped packets are the same in the card, the chart and the table', () => {
@@ -87,4 +118,14 @@ test('dropped packets are the same in the card, the chart and the table', () => 
         assert.ok(query.includes(`rate(cumulus_nvswitch_interface_${counter}{a="b"}[5m])`), query);
         assert.match(alert, new RegExp(`HighPacketDrops[\\s\\S]{0,300}${counter}`));
     }
+});
+
+test('a day is drawn with 240 points of each switch', async () => {
+    // 2,881 points: half a gigabyte of memory on the server for one of ten charts of 570 switches, every 30 seconds
+    const sent = [], context = vm.createContext({ console, anyAnswer: false, fetch: async (_url, options) => { sent.push(JSON.parse(options.body)); return { json: async () => ({ success: true, end: 5, data: { result: [] } }) }; } });
+    vm.runInContext(between('        async function queryPrometheusRange(', '        // The times of a chart, to the second'), context);
+    const results = [];
+    for (const range of ['15m', '1h', '6h', '24h']) results.push((await context.queryPrometheusRange('rate(x[2m])', range, '30s')).data.result);
+    assert.deepEqual(sent.map(body => [body.range, body.step, body.query]), [['15m', '30s', 'rate(x[2m])'], ['1h', '30s', 'rate(x[2m])'], ['6h', '90s', 'rate(x[2m])'], ['24h', '360s', 'rate(x[360s])']]);
+    assert.deepEqual(results.map(result => [result.end, result.step]), [[5, '30s'], [5, '30s'], [5, '90s'], [5, '360s']]);
 });

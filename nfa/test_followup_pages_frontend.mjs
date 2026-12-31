@@ -474,7 +474,8 @@ async function telemetryLog(results) {
     const context = vm.createContext({
         TextDecoder,
         addLogEntry: (message, type, device) => log.push({ message, type, device }),
-        fetch: ndjsonFetch(results),
+        // The server ends with a line of its own; an answer without one is a connection that broke
+        fetch: ndjsonFetch([...results, { complete: true, success: results.filter(result => result.success).length, failed: results.filter(result => !result.success).length }]),
     });
     vm.runInContext(fragment(telemetry, '        async function readNdjsonStream(',
         '        // Stream check-telemetry-capability'), context);
@@ -566,6 +567,7 @@ test('Telemetry: what a device printed reaches the progress log as text, never a
         { device: 'leaf-1', success: false, error: stderr },
         { device: 'leaf-2', success: false, error: stale },
         { device: 'leaf-3', success: true, output: '' },
+        { complete: true, success: 1, failed: 2 },
     ]);
     await context.streamTelemetryCommands(['leaf-1', 'leaf-2', 'leaf-3'], ['nv config apply -y'], 'Telemetry enabled');
     context.addLogEntry('Enabled: 1, Failed: 2', 'info');

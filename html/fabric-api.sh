@@ -2908,6 +2908,10 @@ acquire_lock() {
 
 # Output JSON header
 echo "Content-Type: application/json"
+case "$_FABRIC_ACTION" in
+    # nginx passes their lines on as they come
+    check-telemetry-capability|run-telemetry-commands) echo "X-Accel-Buffering: no" ;;
+esac
 echo ""
 
 # Parse query string
@@ -14414,7 +14418,7 @@ try:
     # prometheus-query/-range actions instead of hardcoding localhost)
     nfa_conf = read_nfa_conf()
     prometheus_url = nfa_conf.get('PROMETHEUS_URL', 'http://localhost:9090')
-    query = 'count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets)'
+    query = 'count by (net_host_name) ({__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"})'
     url = f"{prometheus_url.rstrip('/')}/api/v1/query?query={urllib.parse.quote(query)}"
     
     req = urllib.request.Request(url, method='GET')
@@ -14429,9 +14433,13 @@ try:
                 for r in data['data']['result'] 
                 if r.get('metric', {}).get('net_host_name')
             ])
-            print(json.dumps({'success': True, 'devices': devices}))
         else:
-            print(json.dumps({'success': True, 'devices': []}))
+            devices = []
+    import time
+    day = f"{prometheus_url.rstrip('/')}/api/v1/label/net_host_name/values?start={int(time.time()) - 86400}"
+    with urllib.request.urlopen(day, timeout=5) as response:
+        known = json.loads(response.read().decode()).get('data') or []
+    print(json.dumps({'success': True, 'devices': devices, 'silent': sorted(set(known) - set(devices))}))
 except Exception as e:
     print(json.dumps({'success': False, 'error': str(e), 'devices': []}))
 

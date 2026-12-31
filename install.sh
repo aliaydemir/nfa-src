@@ -931,6 +931,10 @@ native_telemetry_compose() (
 enable_native_telemetry_stack() (
     echo "Starting telemetry stack..."
     native_telemetry_compose up -d || return 1
+    # A collector that runs goes on with the settings it has read: "up" starts it again for a new image only
+    if [[ "${_otel_config_replaced:-false}" == "true" ]]; then
+        native_telemetry_compose restart otel-collector || return 1
+    fi
 
     # Publish the enable flag only after Compose has started the stack.
     acquire_update_config_lock || return 1
@@ -6566,10 +6570,13 @@ sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 # Restore telemetry user config (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; then
     # The collector does not start with the file of NFA up to 0.1.81 since its
-    # version 0.166.0. Whoever never changed that file gets the new one.
+    # version 0.166.0. Whoever never changed that file, or the one of 0.1.82 to
+    # 0.1.86, gets the new one.
     _otel_config="$_preserved_dir/telemetry-config/otel-config.yaml"
-    if sudo md5sum --status -c <<< "042c01714aa813fe06e900c95bb8e041  $_otel_config" 2>/dev/null; then
+    if sudo md5sum --status -c <<< "042c01714aa813fe06e900c95bb8e041  $_otel_config" 2>/dev/null ||
+            sudo md5sum --status -c <<< "46f53f76491002539f587a35d623b2f0  $_otel_config" 2>/dev/null; then
         sudo rm -f "$_otel_config"
+        _otel_config_replaced=true
     elif sudo grep -qs '^[^#]*resource_to_telemetry_conversion:' "$_otel_config"; then
         echo "    [!] You changed telemetry/config/otel-config.yaml. OpenTelemetry Collectors from 0.166.0 on do" >&2
         echo "        not start with its option resource_to_telemetry_conversion. Take the processor \"transform\"" >&2

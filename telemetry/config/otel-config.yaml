@@ -44,6 +44,9 @@ exporters:
     namespace: cumulus
     const_labels:
       source: otel-collector
+    # It repeats the last value of a switch that has gone silent, for five minutes by default: the
+    # dashboard drew 0 Gbit/s, and a burst when the switch was back. NFA's interval is 30 seconds
+    metric_expiration: 90s
   
   # Debug logging (can be disabled in production)
   debug:

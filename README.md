@@ -3473,8 +3473,13 @@ above a port without information (`NO INFO`), as on the page.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and
-  not the first twenty by name, and go up to now. **Remove Stack** closes the page only when
-  the stack is gone. **Transceivers** says when the next scan can begin.
+  not the first twenty by name, go up to now, and show a day with a twelfth of the points: a
+  large fabric cost the server half a gigabyte of memory for each chart. Enabled with a new
+  collector address, a switch no longer sends to the old one as well. **Remove Stack** closes
+  the page only when the stack is gone. The collector forgets a switch that is silent for 90
+  seconds, and not after five minutes: a pause was drawn as an outage and a burst. The update
+  gives it the new settings unless you changed `otel-config.yaml`. **Transceivers** says when
+  the next scan can begin.
 - **The container**: `TZ` works. Both Compose files passed it on, and the image had no time
   zone data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new
   image; NFA put into an old container from inside stays in UTC and says so in its log. An
@@ -4429,7 +4434,8 @@ attempt. When that error contains `Stale revision`, the line ends in
   `HighPacketDrops` counts them
 - **top interfaces**: top 20 interface utilization ranking across fabric
 - **AI ethernet stats**: TX wait, buffer utilization, pause frames, adaptive routing activity, ECN marked packets
-- **auto-refresh**: updates every 10 seconds
+- **auto-refresh**: updates every 30 seconds
+- **a switch that has gone silent** stays in the list for a day, as `sends nothing now`
 
 ### available metrics
 | Metric | Description |

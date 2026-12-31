@@ -27,9 +27,15 @@ def between(start, end):
     return INSTALL[INSTALL.index(start):INSTALL.index(end, INSTALL.index(start))]
 
 
+def shipped_up_to_0_1_86():
+    start = CONFIG.index("    # It repeats the last value of a switch")
+    return CONFIG[:start] + CONFIG[CONFIG.index("  \n  # Debug logging"):]
+
+
 def shipped_up_to_0_1_81():
-    start = CONFIG.index("  # Give every metric the attributes")
-    old = CONFIG[:start] + CONFIG[CONFIG.index("exporters:\n"):]
+    old = shipped_up_to_0_1_86()
+    start = old.index("  # Give every metric the attributes")
+    old = old[:start] + old[old.index("exporters:\n"):]
     old = old.replace("      source: otel-collector\n",
                       "      source: otel-collector\n    resource_to_telemetry_conversion:\n      enabled: true\n")
     return old.replace("[memory_limiter, batch, resource, transform]", "[memory_limiter, batch, resource]")
@@ -89,6 +95,20 @@ class CollectorStartsTests(unittest.TestCase):
         old = shipped_up_to_0_1_81()
         self.assertEqual(hashlib.md5(old.encode()).hexdigest(), "042c01714aa813fe06e900c95bb8e041")
         self.assertEqual(self.copy(old), (CONFIG, ""))
+        self.assertEqual(hashlib.md5(shipped_up_to_0_1_86().encode()).hexdigest(), "46f53f76491002539f587a35d623b2f0")
+        self.assertEqual(self.copy(shipped_up_to_0_1_86()), (CONFIG, ""))
+
+    def test_a_collector_that_runs_reads_its_new_settings(self):
+        """"docker compose up" starts it again for a new image, not for a new file."""
+        function = between("enable_native_telemetry_stack() (", "\n    # Publish the enable flag") + "\n)"
+        for replaced, asked in (("true", "up -d\nrestart otel-collector\n"), ("false", "up -d\n")):
+            result = subprocess.run(["bash", "-ec", f"native_telemetry_compose() {{ echo \"$*\"; }}\n{function}\n_otel_config_replaced={replaced}\nenable_native_telemetry_stack"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.stdout, "Starting telemetry stack...\n" + asked, result.stderr)
+        self.assertIn("  otel-collector:", (ROOT / "telemetry/docker-compose.yaml").read_text(encoding="utf-8"))
+
+    def test_a_silent_switch_is_no_switch_without_traffic(self):
+        # Three intervals of NFA's own setting (30 s); five minutes, the default, drew zeros and then a burst
+        self.assertEqual(yaml.safe_load(CONFIG)["exporters"]["prometheus"]["metric_expiration"], "90s")
 
     def test_an_update_keeps_a_file_somebody_changed_and_says_what_is_wrong(self):
         own = shipped_up_to_0_1_81().replace("limit_mib: 2048", "limit_mib: 4096")

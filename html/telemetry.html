@@ -929,7 +929,7 @@
             </div>
             <div class="refresh-indicator" id="refreshIndicator">
                 <svg viewBox="0 0 24 24"><path d="M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z"/></svg>
-                <span>Auto-refresh: 10s</span>
+                <span>Auto-refresh: 30s</span>
             </div>
         </div>
         
@@ -1509,7 +1509,7 @@
                 
                 const deviceSelect = document.getElementById('dashboardDevice');
                 
-                if (data.success && data.devices && data.devices.length > 0) {
+                if (data.success && (data.devices?.length || data.silent?.length)) {
                     data.devices.forEach(hostname => {
                         const option = document.createElement('option');
                         option.value = hostname;
@@ -1517,6 +1517,7 @@
                         deviceSelect.appendChild(option);
                     });
                     
+                    (data.silent || []).forEach(hostname => deviceSelect.add(new Option(hostname + ' (sends nothing now)', hostname)));
                     allDevices = data.devices;
                     console.log(`Loaded ${allDevices.length} active telemetry devices`);
                 } else {
@@ -1736,7 +1737,7 @@
         }
         
         // The numbers stay when Prometheus is gone: of when they are
-        let dashboardAt = null;
+        let dashboardAt = null, anyAnswer = false, paintedChoice = '';
         const ofWhen = () => dashboardAt ? `, the numbers are of ${dashboardAt.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' })}` : '';
 
         async function checkPrometheusConnection() {
@@ -1818,6 +1819,11 @@
                 if (generation !== dashboardUpdateGeneration) return;
                 const device = document.getElementById('dashboardDevice').value;
                 const timeRange = document.getElementById('timeRange').value;
+                if (paintedChoice !== device + '|' + timeRange) {
+                    paintedChoice = device + '|' + timeRange;
+                    for (const chart of Object.values(Chart.instances)) updateChart(chart, []);
+                }
+                anyAnswer = false;
 
                 try {
                     // Fetch stats
@@ -1838,7 +1844,7 @@
                         // Advanced charts (only update if visible)
                         updateAdvancedCharts(device, timeRange)
                     ]);
-                    dashboardAt = new Date();
+                    if (anyAnswer) dashboardAt = new Date();
                 } catch (error) {
                     console.error('Dashboard update error:', error);
                 }
@@ -1861,6 +1867,8 @@
         }
         
         async function queryPrometheusRange(query, timeRange = '15m', step = '30s') {
+            step = ({ '6h': 90, '24h': 360 }[timeRange] || 30) + 's';
+            if (parseInt(step) > 120) query = query.replaceAll('[2m]', `[${step}]`);
             try {
                 const response = await fetch('/fabric-api.sh?action=prometheus-query-range', {
                     method: 'POST',
@@ -1868,7 +1876,8 @@
                     body: JSON.stringify({ query, range: timeRange, step })
                 });
                 const answer = await response.json();
-                if (answer.success && answer.data?.result) answer.data.result.end = answer.end;
+                if (answer.success) anyAnswer = true;
+                if (answer.success && answer.data?.result) Object.assign(answer.data.result, { end: answer.end, step });
                 return answer;
             } catch (error) {
                 console.error('Prometheus range query error:', error);
@@ -1878,16 +1887,16 @@
         
         // The times of a chart, to the second: every step from the first measurement to the question. A switch that has stopped
         // sending leaves a gap; without it the chart ended earlier, and read as one that goes up to now
-        function timeAxis(series, end) {
+        function timeAxis(series, end, step = 30) {
             const times = new Set(series.flatMap(result => result.values.map(v => Math.round(v[0]))));
-            for (let at = Math.min(...times); at <= end; at += 30) times.add(at);
+            for (let at = Math.min(...times); at <= end; at += step) times.add(at);
             return [...times].sort((a, b) => a - b);
         }
         const onAxis = (axis, values) => {
             const byTime = new Map(values.map(v => [Math.round(v[0]), parseFloat(v[1]) || 0]));
             return axis.map(at => byTime.has(at) ? byTime.get(at) : null);
         };
-        const MISSED = 4;       // steps that a line passes over: a sample or two that did not arrive
+        const lone = c => c.dataset.data[c.dataIndex - 1] == null && c.dataset.data[c.dataIndex + 1] == null ? 2 : 0;
 
         let statsRequestId = 0;
         // Received bytes per second. Cumulus 5.15 and 5.16 do not send if_in_octets
@@ -1908,8 +1917,8 @@
             // them; fabric totals above one device's charts read as its own.
             const f = device && device !== 'all' ? `{net_host_name="${device}"}` : '';
             const cards = [
-                ['statDevices', `count(count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets${f}))`, null, ''],
-                ['statInterfaces', `count(cumulus_nvswitch_interface_if_out_octets${f})`, null, ''],
+                ['statDevices', `count(count by (net_host_name) ({__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"${f.replace('{', ', ').replace('}', '')}}))`, null, ''],
+                ['statInterfaces', `count(count by (net_host_name, interface) ({__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"${f.replace('{', ', ').replace('}', '')}}))`, null, ''],
                 ['statThroughput', `sum(${receivedRate(f, '5m')} + rate(cumulus_nvswitch_interface_if_out_octets${f}[5m])) * 8 / 1000000000`, 2, 'Gbps'],
                 ['statErrors', `sum(rate(cumulus_nvswitch_interface_if_in_errors${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${f}[5m]))`, 1, '/s'],
                 ['statDrops', `sum(${droppedRate(f, '5m')})`, 1, '/s']
@@ -1941,17 +1950,17 @@
             
             const result = await queryPrometheusRange(query, timeRange, '30s');
             if (result.success && result.data?.result && result.data.result.length > 0) {
-                const axis = timeAxis(result.data.result, result.data.result.end);
+                const axis = timeAxis(result.data.result, result.data.result.end, parseInt(result.data.result.step));
                 totalThroughputChart.data.labels = axis.map(at => new Date(at * 1000).toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' }));
                 totalThroughputChart.data.datasets = [{
                     label: 'Total Throughput',
                     data: onAxis(axis, result.data.result[0].values),
-                    spanGaps: MISSED,
+                    spanGaps: false,
                     borderColor: '#76b900',
                     backgroundColor: '#76b90020',
                     fill: true,
                     tension: 0.3,
-                    pointRadius: 0
+                    pointRadius: lone
                 }];
                 totalThroughputChart.update('none');
             } else if (result.success) {
@@ -2150,6 +2159,8 @@
         }
         
         function updateChart(chart, results, unit) {
+            const title = chart.canvas.closest('.chart-card')?.querySelector('h4');
+            if (title) title.dataset.shown = results?.length > 20 ? ` (the 20 highest of ${results.length})` : '';
             if (!results || results.length === 0) {
                 chart.data.labels = [];
                 chart.data.datasets = [];
@@ -2160,12 +2171,10 @@
             // The first twenty by name left out the switch with a thousand errors a second
             const highest = result => Math.max(...result.values.map(v => parseFloat(v[1]) || 0));
             const shown = results.length > 20 ? [...results].sort((a, b) => highest(b) - highest(a)).slice(0, 20) : results;
-            const title = chart.canvas.closest('.chart-card')?.querySelector('h4');
-            if (title) title.dataset.shown = results.length > 20 ? ` (the 20 highest of ${results.length})` : '';
 
             // Align series by timestamp: union of all timestamps so unequal-length
             // series land on the right X position instead of pairing by index
-            const tsAxis = timeAxis(shown, results.end);
+            const tsAxis = timeAxis(shown, results.end, parseInt(results.step) || 30);
 
             const timestamps = tsAxis.map(ts => {
                 const date = new Date(ts * 1000);
@@ -2176,13 +2185,13 @@
                 return {
                     label: result.metric.net_host_name || result.metric.interface || `Series ${idx + 1}`,
                     data: onAxis(tsAxis, result.values),
-                    borderColor: chartColors[idx % chartColors.length],
-                    backgroundColor: chartColors[idx % chartColors.length] + '20',
+                    borderColor: chartColors[results.indexOf(result) % chartColors.length],
+                    backgroundColor: chartColors[results.indexOf(result) % chartColors.length] + '20',
                     fill: false,
                     tension: 0.3,
-                    pointRadius: 0,
+                    pointRadius: lone,
                     borderWidth: 2,
-                    spanGaps: MISSED
+                    spanGaps: false
                 };
             });
             
@@ -2389,6 +2398,7 @@
             }
         }
         
+        let formerCollector = '';
         async function loadEnableConfig() {
             try {
                 const response = await fetch('/fabric-api.sh?action=get-telemetry-config');
@@ -2398,6 +2408,7 @@
                     return false;
                 }
                 
+                formerCollector = data.collector_ip || '';
                 // Populate IP dropdown
                 const ipSelect = document.getElementById('collectorIP');
                 ipSelect.innerHTML = '';
@@ -2467,7 +2478,7 @@
                 const statusResp = await fetch('/fabric-api.sh?action=prometheus-query', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ query: 'count by (net_host_name) (cumulus_nvswitch_interface_if_out_octets)' })
+                    body: JSON.stringify({ query: 'count by (net_host_name) ({__name__=~"cumulus_nvswitch_interface_(if_out_octets|oper_state|performance_marked_packets)"})' })
                 });
                 const statusData = await statusResp.json();
                 
@@ -2749,7 +2760,7 @@
 
         // Read an NDJSON response incrementally, invoking onLine for each complete line
         async function readNdjsonStream(response, onLine) {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { refused: response.status < 500 });
             if (!response.body) throw new Error('Streaming not supported by this response');
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -2815,7 +2826,7 @@
                     summary = result;
                 } else if (result.success === false && !result.device) {
                     // Of the whole request: somebody else saves, or an Ansible job runs. No switch was asked
-                    throw new Error(result.error || 'The request was refused');
+                    throw Object.assign(new Error(result.error || 'The request was refused'), { refused: true });
                 } else if (result.device) {
                     // Individual device result
                     if (result.success) {
@@ -2833,7 +2844,14 @@
                 }
             });
             if (summary) return { success: summary.success, failed: summary.failed };
-            return { success: successCount, failed: errorCount };
+            throw new Error('the answer ended before its last line');
+        }
+
+        function connectionBroke() {
+            addLogEntry('The connection broke. The server goes on by itself with the switches that have no line above; look at them with: nv show system telemetry export', 'warning');
+            document.getElementById('progressTitle').textContent = 'Not Known: the Connection Broke';
+            document.getElementById('progressSpinner').style.display = 'none';
+            showNotification('The connection broke: not known which switches are done', 'error');
         }
 
         async function enableTelemetry() {
@@ -2958,6 +2976,7 @@
             
             // Build commands
             const commands = [
+                ...(formerCollector && formerCollector !== collectorIP ? [`nv unset system telemetry export otlp grpc destination ${formerCollector}`] : []),
                 'nv set system telemetry ai-ethernet-stats export state enabled',
                 'nv set system telemetry ai-ethernet-stats sample-interval 30',
                 `nv set system telemetry export otlp grpc destination ${collectorIP} port ${collectorPort}`,
@@ -2979,6 +2998,7 @@
                 errorCount = counts.failed;
             } catch (error) {
                 addLogEntry(`Error: ${error.message}`, 'error');
+                if (!error.refused) return connectionBroke();
                 errorCount = supportedDevices.length;
             }
             
@@ -3075,6 +3095,7 @@
                     errorCount = counts.failed;
                 } catch (error) {
                     addLogEntry(`Error: ${error.message}`, 'error');
+                    if (!error.refused) return connectionBroke();
                     errorCount = supportedDevices.length;
                 }
             }

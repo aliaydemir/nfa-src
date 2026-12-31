@@ -239,9 +239,9 @@ def _parse_bridge_vlans(content):
     """The ports of the VLAN-aware bridges that are up, and which of them lack a VLAN of their configuration.
 
     ``{"ports": [port], "checked": [port], "missing": {port: {"missing", "configured", "running"}}}``,
-    or None without a reading of both sides; "ports" has those without a link as well. A host that
-    is configured into a VLAN reaches nobody when the bridge does not have it on that port, and
-    the link is up all the same.
+    or None without a reading of both sides. "ports" has those without a link as well; it is not
+    there when a bridge names its ports by a glob. A host that is configured into a VLAN reaches
+    nobody when the bridge does not have it on that port, and the link is up all the same.
     A port is judged by lines of its own only: what a template, a range or a glob of a
     file that somebody writes by hand makes of it does not stand there.
     """
@@ -286,7 +286,8 @@ def _parse_bridge_vlans(content):
             if lacking:
                 missing[port] = {'missing': _vlan_ranges(lacking), 'configured': _vlan_ranges(configured),
                                  'running': _vlan_ranges(running.get(port, ()))}
-    return {'ports': sorted(ports, key=port_key), 'checked': sorted(checked, key=port_key), 'missing': missing}
+    named = {} if {'glob', 'regex'} & {*ports} else {'ports': sorted(ports, key=port_key)}
+    return {**named, 'checked': sorted(checked, key=port_key), 'missing': missing}
 
 
 def get_bridge_vlans(lldp_dir):

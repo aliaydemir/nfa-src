@@ -92,11 +92,11 @@ class SecondCriticalTests(Site):
 
     DOWN, OOM = "bgpd[7]: neighbor swp{} Down", "kernel: Out of memory: Killed process {} (switchd)"
 
-    def told(self, minute, lines=None, flaps=None):
-        """The line about them of the summary that this scan sends, or None."""
+    def told(self, minute, lines=None, flaps=None, at=None):
+        """The line about them of the summary that this scan sends, or None. *at*: when each line was written."""
         lines, flaps = lines or {}, flaps or {}
         recent = {leaf: [f"[CRITICAL] Dec 31 03:0{number}:00 {leaf} {text}" for number, text in enumerate(texts)] for leaf, texts in lines.items()}
-        with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent}), \
+        with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent, "recent_at": at or {}}), \
                 mock.patch.object(check_alerts.NFAAlerts, "get_device_flap_counts", lambda _self, device, **_more: flaps.get(device, {})):
             sent = self.scan(minute, stats={"log": {"critical": sum(map(len, lines.values()))}, "link-flap": {"critical": sum(map(len, flaps.values()))}})
         return next((line for _minute, _severity, text in sent for line in text if "Logs:" in line or "Link Flap:" in line), "over") if sent else None
@@ -145,20 +145,43 @@ class SecondCriticalTests(Site):
 
     def test_servers_that_speak_bgp(self):
         """Hosts with FRR, and DPUs, have a session with their leaf in place of a bond: 36 red summaries a day."""
-        down = "bgpd[7]: [PXVXG-TFNNT] %ADJCHANGE: neighbor swp{0}(server-{0}) in vrf default Down Interface down"
-        self.scan(0)
-        self.assertEqual([bool(self.told(10 + 40 * number, {f"leaf-0{1 + number % 4}": [down.format(number)]})) for number in range(12)], [True] + [False] * 11)
+        down = "bgpd[7]: [PXVXG-TFNNT] %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated"
+        for peer in ("swp{0}(server-{0})", "swp{0}s1.100(server-{0}.example.com)", "bond{0}(server-{0})", "*10.0.0.{0}(node-{0})", "*10.0.0.{0}"):
+            with self.subTest(peer):
+                self.scan(0)
+                self.assertEqual([bool(self.told(10 + 40 * number, {f"leaf-0{1 + number % 4}": [
+                    f"bgpd[7]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor {peer.format(number).partition('(')[0]} 6/10 (Cease/BFD Down) 0 bytes",
+                    down.format(peer.format(number))]})) for number in range(12)], [True] + [False] * 11)
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
 
     def test_a_rack_that_goes_dark(self):
         """48 lines read as one cable. When a server elsewhere had rebooted an hour before there was no message at all."""
         link = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave"
-        one, rack = {"leaf-01": [link.format(9)]}, lambda servers: {leaf: [link.format(port) for port in range(1, servers + 1)] for leaf in ("leaf-07", "leaf-08")}
+        one, rack = {"leaf-01": [link.format(9)]}, lambda servers, *leaves: {leaf: [link.format(port) for port in range(1, servers + 1)] for leaf in leaves}
         self.scan(0)
         self.assertEqual(self.told(10, one), f"[CRITICAL] Logs: 1 critical log entries (leaf-01: {link.format(9)})")
-        self.assertEqual(self.told(50, {**one, **rack(12)}), f"[CRITICAL] Logs: 25 critical log entries (25 links, as leaf-08: {link.format(12)})")
-        # They leave the last three hours one by one, that is no news; a second rack is. The report has twenty lines of a switch, there can be more
-        self.assertEqual([self.told(90, rack(12)), self.told(130, rack(3)), self.told(230, one)], [None] * 3)
-        self.assertIn("(40+ links, as leaf-08: ", self.told(330, rack(20)))
+        dark = {**one, **rack(12, "leaf-07", "leaf-08")}
+        self.assertEqual(self.told(50, dark), f"[CRITICAL] Logs: 25 critical log entries (leaf-07: 12+ links, as {link.format(12)}; leaf-08: 12+ links, as {link.format(12)} (+1 more))")
+        # Not again, and not when they leave the last three hours; seven of a switch are servers, however many switches there are
+        self.assertEqual([self.told(90, dark), self.told(130, {**one, **rack(7, "leaf-02", "leaf-03", "leaf-04", "leaf-05")})], [None] * 2)
+        self.assertIn("(leaf-06: 9+ links, as ", self.told(170, {**one, **rack(9, "leaf-06")}))
+
+    def test_one_session_does_not_take_both_places(self):
+        """A session with BFD dropped twice: four lines that were "there once", and in the same scan a disk began to fail, in no message of 28 hours."""
+        self.scan(0)
+        disk, down = "smartd[8]: Device: /dev/sda, FAILED SMART self-check", "bgpd[7]: [PXVXG-TFNNT] %ADJCHANGE: neighbor 10.0.0.{}({}) in vrf default Down {}"
+        both = {end: [down.format(address, peer, reason) for reason in ("BFD down initiated", "BGP Notification received")]
+                for end, address, peer in (("leaf-01", 1, "leaf-08"), ("leaf-08", 2, "leaf-01"))}
+        self.assertIn(f"(leaf-07: {disk}; leaf-01: bgpd[7]: ", self.told(
+            10, {**both, "leaf-07": [disk]}, at={"leaf-01": [100, 110], "leaf-08": [100, 110], "leaf-07": [500]}))
+
+    def test_the_cause_on_one_switch_and_what_followed_on_another(self):
+        """switchd of leaf-08 was killed. Its MLAG peer leaf-01 stands before it in the inventory and wrote two lines of its own: the cause was in no message of 28 hours."""
+        self.scan(0)
+        after = ["clagd[9]: Peer link is down; checking if the peer switch is alive.", "bgpd[7]: neighbor peerlink.4094 Down BFD down initiated"]
+        self.assertIn(f"(leaf-08: {self.OOM.format(7)}; leaf-01: {after[0]} (+1 more))", self.told(
+            10, {"leaf-01": after, "leaf-08": [self.OOM.format(7)]}, at={"leaf-01": [1000, 1001], "leaf-08": [998]}))
 
     def test_what_only_has_the_words_of_an_everyday_line(self):
         """The disk of a leaf fell off its bus, and no message of thirty hours said so: "a link went down" had been told an hour before."""

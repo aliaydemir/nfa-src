@@ -1913,13 +1913,15 @@ class LogAnalyzer:
         clock_off = self.clocks_off()
         coverage = self.coverage_summary()
         unsupported_sources = coverage.pop('unsupported_sources')
-        recent_messages = {}
+        recent_messages, recent_at = {}, {}
         for device, categories in self.log_analysis.items():
             msgs = []
             for severity, limit in (("critical", 20), ("error", 10), ("warning", 5)):
                 for entry in self._newest_of_each_kind(device, categories.get(severity, []), limit):
                     text = entry.get('message', str(entry)) if isinstance(entry, dict) else str(entry)
                     msgs.append(f"[{severity.upper()}] {text[:200]}")
+                    at = self.parse_timestamp_to_datetime(text, self.device_clocks.get(device))
+                    recent_at.setdefault(device, []).append(round(at.timestamp()) + clock_off.get(device, 0) if at else 0)
             if msgs:
                 recent_messages[device] = msgs
         
@@ -1950,7 +1952,8 @@ class LogAnalyzer:
                              for severity, text, devices in shared[:20]],
             "device_counts": dict(self.log_counts),
             "clock_off": clock_off,
-            "recent_messages": recent_messages
+            "recent_messages": recent_messages,
+            "recent_at": recent_at      # when each of them was written, by the clock of this server
         }
         
         summary_file = os.path.join(self.data_dir, "log_summary.json")

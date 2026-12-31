@@ -105,7 +105,7 @@ class ReadingTests(unittest.TestCase):
         port, bridge = "iface swp20\n    bridge-access 102\n", "iface br_default\n    bridge-ports {}\n    bridge-vlan-aware yes\n    bridge-vids 101-105\n"
         for name, text, answer in (
                 ("a range", port.replace("swp20", "swp[20-21]") + bridge.format("swp20 swp21"), {"ports": ["swp20", "swp21"], "checked": [], "missing": {}}),
-                ("a glob", port + bridge.format("glob swp20-21 swp22"), {"ports": ["glob", "swp20-21", "swp22"], "checked": [], "missing": {}}),
+                ("a glob", port + bridge.format("glob swp20-21 swp22"), {"checked": [], "missing": {}}),
                 ("a template", "%for number in range(20, 22):\niface swp${number}\n    bridge-access 102\n%endfor\n" + bridge.format("swp20 swp21"), None),
                 ("with the other sign", "iface bond1\n    bridge_vids 101 103-105\n    bridge_pvid 101\n" + bridge.format("bond1").replace("bridge-", "bridge_").replace("vlan-aware", "vlan_aware"),
                  {"ports": ["bond1"], "checked": ["bond1"], "missing": {}}),

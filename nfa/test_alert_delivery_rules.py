@@ -878,6 +878,21 @@ class LogLineTests(AlertSite):
         self.assertRegex(self.scan(self.OOM.format(4242), *map(link.format, range(1, 9)))[0],
                          r"^Critical System Logs: Found 9 critical log entries: kernel: Out of memory: Killed process 4242 \(switchd\), kernel: bond1: ")
 
+    def test_two_lines_about_one_thing(self):
+        """A line of the kernel is in the journal and in its own log, and FRR writes two when a session goes down: they took both places of a message."""
+        self.scan()
+        dmesg = self.OOM.format(4242).replace("Dec 31 03:41:41 leaf-01 kernel: ", "[86400.12] ")
+        self.assertEqual(self.scan(self.OOM.format(4242), dmesg), ["Critical System Logs: Found 2 critical log entries: kernel: Out of memory: Killed process 4242 (switchd)"])
+        frr = "[CRITICAL] Dec 31 03:42:0{} leaf-01 bgpd[7]: {}"
+        down = [frr.format(0, "%NOTIFICATION: sent to neighbor 10.0.0.1 6/10 (Cease/BFD Down) 0 bytes"), frr.format(0, "%ADJCHANGE: neighbor 10.0.0.1(spine-01) in vrf default Down BFD down initiated")]
+        self.pass_time(HOST, "system_logs", 40)
+        said = self.scan(self.OOM.format(4242), *down)[0]
+        self.assertIn(": bgpd[7]: %ADJCHANGE: neighbor 10.0.0.1(spine-01) in vrf default Down BFD down initiated, kernel: Out of memory", said)
+        # Why it does not come back is a line of its own
+        refused = frr.format(5, "%NOTIFICATION: received from neighbor 10.0.0.1 2/2 (OPEN Message Error/Bad Peer AS) 2 bytes")
+        self.pass_time(HOST, "system_logs", 40)
+        self.assertIn(": bgpd[7]: %NOTIFICATION: received from neighbor 10.0.0.1 2/2 (OPEN Message Error/Bad Peer AS)", self.scan(self.OOM.format(4242), *down, refused)[0])
+
     def test_the_cause_among_lines_that_are_there_once(self):
         """leaf-02 lost its MLAG peer and one firewall as well, once each: of equals the newest stood first, and the cause in no message of 28 hours."""
         after = [f"[CRITICAL] Dec 31 03:41:5{second} leaf-01 {line}" for second, line in enumerate((

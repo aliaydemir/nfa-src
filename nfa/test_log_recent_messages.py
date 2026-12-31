@@ -86,7 +86,9 @@ class RecentMessagesTests(unittest.TestCase):
         cause = "Dec 04 20:30:01 leaf01 kernel: Out of memory: Killed process 77 (switchd)"
         links = ["Dec 04 20:30:%02d leaf01 kernel: bond%d: (slave swp%d): link status definitely down" % (2 + index, index, index) for index in range(24)]
         content = "__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\nSYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed([cause, *links])) + "\n"
-        with_it = self.summary(content)["recent_messages"]["leaf01"]
+        summary = self.summary(content)
+        with_it, at = summary["recent_messages"]["leaf01"], summary["recent_at"]["leaf01"]
+        self.assertEqual([second - at[0] for second in at], [0, *range(5, 25)])       # when each of them was written
         self.assertEqual(with_it, ["[CRITICAL] " + line for line in [cause, *links[4:]]])
         # Three hours later the cause is no longer in the log: no old line may take its place, it would be told as a new one
         without = self.summary(content.replace(cause + "\n", ""))["recent_messages"]["leaf01"]

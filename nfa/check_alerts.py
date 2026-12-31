@@ -1753,13 +1753,15 @@ class NFAAlerts:
         )
 
     def _notify_processed_health(self, device, alert_type, label, status,
-                                 ports=None, idle_ports=0, symbol_ports=0):
+                                 ports=None, idle_ports=0, symbol_ports=0, faults=None):
         """Deliver one stateful alert from an analyzer's per-device grade.
 
         ``ports`` maps each port of the device to its health behind an
         optical grade, when the caller knows it. ``idle_ports`` is the
         number of ungraded idle ports behind a BER grade, ``symbol_ports``
-        that of the ports which have a few symbol errors.
+        that of the ports which have a few symbol errors, ``faults`` the
+        {port: grade} of those that have more, now and at the last look: they
+        are named, and one that comes and goes is told once (_news).
         """
         normalized = str(status or "unknown").lower()
         if normalized == "not_applicable":
@@ -1949,10 +1951,20 @@ class NFAAlerts:
         if recovery and not self.config.get('frequency', {}).get(
                 'send_recovery', True):
             return self.record_state_without_delivery(device, alert_type, state)
-        if not self.should_send_alert(device, alert_type, state):
+        news, told_now = set(), None
+        if faults is not None:
+            items, before = ({port: 2 if grade == "critical" else 1 for port, grade in graded.items()} for graded in faults)
+            items = {} if recovery else items
+            news, told_now = self._news(device, alert_type, items, before if self._state_severity_rank(previous_state) else None)
+            if items:
+                message += ": " + self._names_text([f"{port} {'critical' if items[port] == 2 else 'warning'}" for port in sorted(
+                    items, key=lambda port: (port not in news, -items[port], port))], 8)
+                if not news and self._nothing_new(device, alert_type, state, previous_state):
+                    return True
+        if not self.should_send_alert(device, alert_type, state, news=bool(news)):
             return True
         return self.send_stateful_notification(
-            title, message, severity, device, alert_type, state
+            title, message, severity, device, alert_type, state, after=None if recovery else told_now
         )
 
     def check_processed_network_alerts(self, device):
@@ -1975,6 +1987,7 @@ class NFAAlerts:
                 device, "ber_health", "BER", ber,
                 idle_ports=getattr(self, "_ber_idle_ports", {}).get(device, 0),
                 symbol_ports=getattr(self, "_ber_symbol_ports", {}).get(device, 0),
+                faults=getattr(self, "_ber_faults", {}).get(device),
             )]
         run_manifest = getattr(self, "run_manifest", None)
         skipped = (
@@ -5099,6 +5112,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def get_device_ber_status(self, device):
         """Get BER status for a device"""
         self.__dict__.setdefault("_ber_scope", {}).pop(device, None)
+        self.__dict__.setdefault("_ber_faults", {}).pop(device, None)
         self.__dict__.setdefault("_ber_retired", set()).discard(device)
         try:
             # Per-device shard first (ber-history/<host>.json); the legacy
@@ -5197,6 +5211,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     self._ber_retired.add(device)
                     del unresolved[port]
             scope = {**unresolved, **faults}
+            self.__dict__.setdefault("_ber_faults", {})[device] = [
+                {port.partition(":")[2]: grade for port, grade in graded.items()} for graded in (scope, previous)]
             if scope != previous:
                 self._ber_scope[device] = scope
             # A sibling cannot clear or downgrade an unmeasured port. New

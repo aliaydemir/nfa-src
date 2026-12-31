@@ -220,6 +220,49 @@ class SymbolErrorsAloneTests(AlertSiteTestCase):
         self.assertEqual([title for title, _message in self.scan(swp1="symbols", swp2="warning")], ["BER Warning"])
 
 
+class PortsWithBitErrorsTests(SymbolErrorsAloneTests):
+    test_they_open_no_alert_and_hold_none_open = None
+
+    def immediate(self):
+        return super().immediate(min_interval=30)
+
+    def later(self, minutes):
+        """All that is kept of the messages is older by so much."""
+        for path in (self.root / "alert-states").glob("*"):
+            if path.suffix in (".timestamp", ".attempt", ".rearmed"):
+                path.write_text(str(float(path.read_text()) - 60 * minutes))
+            elif path.suffix == ".known":
+                last, said, rows = json.loads(path.read_text())
+                path.write_text(json.dumps([last - 60 * minutes, said, [[*key, at - 60 * minutes, back and back - 60 * minutes] for *key, at, back in rows]]))
+
+    def told(self, minutes=10, **grades):
+        self.later(minutes)
+        return self.scan(**grades)
+
+    def test_they_are_named_and_each_is_told(self):
+        """"Processed BER analysis reports a critical condition", of a switch with 64 ports. A second one was no message at all."""
+        text = "Processed BER analysis reports a {} condition: "
+        self.assertEqual(self.scan(swp1="warning", swp2="good"), [("BER Warning", text.format("warning") + "swp1 warning")])
+        self.assertEqual(self.told(40, swp1="warning", swp7="warning"), [("BER Warning", text.format("warning") + "swp7 warning, swp1 warning")])
+        self.assertEqual(self.told(40, swp1="critical", swp7="warning"), [("BER Critical", text.format("critical") + "swp1 critical, swp7 warning")])
+        self.assertEqual(self.told(40, swp1="critical", swp7="warning"), [])
+
+    def test_one_that_comes_and_goes_is_told_once(self):
+        for grade, title in (("warning", "BER Warning"), ("critical", "BER Critical")):
+            with self.subTest(grade):
+                sent = [title for turn in range(72) for title, _text in self.told(swp1="good" if turn % 2 else grade)]
+                self.assertEqual(sent, [title])
+                self.assertEqual([title for _ in range(8) for title, _text in self.told(swp1="good")], ["BER Recovered"])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_what_an_older_version_told_is_not_told_again(self):
+        self.scan(swp1="critical")
+        (self.root / "alert-states" / f"{HOST}_ber_health.known").unlink()
+        self.assertEqual([self.told(40, swp1="critical"), self.told(40, swp1="critical", swp2="critical")], [
+            [], [("BER Critical", "Processed BER analysis reports a critical condition: swp2 critical, swp1 critical")]])
+
+
 class IdlePortSummaryTests(AlertSiteTestCase):
     def _collect(self, second_port):
         for cycle in (1, 2):

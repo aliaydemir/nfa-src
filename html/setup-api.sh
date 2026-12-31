@@ -2259,11 +2259,14 @@ if action == 'env':
     volatile = []
     if docker:
         home = os.path.expanduser('~' + nfa_user)
+        # The guide's way with files of the host mounts these alone
+        single = {'system settings': ['/etc/nfa.conf'],
+                  'SSH keys': [os.path.join(home, '.ssh', name) for name in ('id_ed25519', 'id_rsa')]}
         for label, path in (('settings', os.path.join(nfa_dir, 'config')),
                             ('system settings', os.path.join(nfa_dir, 'system-config')),
                             ('SSH keys', os.path.join(home, '.ssh')),
                             ('results', os.path.join(nfa_dir, 'monitor-results'))):
-            if not inplace_update_is_mounted(path):
+            if not any(map(inplace_update_is_mounted, [path, *single.get(label, ())])):
                 volatile.append(label)
     answer = {'success': True, 'docker': docker, 'volatile': volatile}
     if docker:

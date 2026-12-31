@@ -132,11 +132,14 @@ class ContainerStorageWarningTests(unittest.TestCase):
         # As with Docker's storage driver vfs: the device is the same, only the mount table knows it
         start = SETUP_API.index("    volatile = []\n")
         block = textwrap.dedent(SETUP_API[start:SETUP_API.index("    answer = {'success'", start)])
-        mounted = {"/x/nfa/config", "/x/nfa/system-config"}
-        scope = {"os": os, "docker": True, "nfa_user": "nobody-here", "nfa_dir": "/x/nfa",
-                 "inplace_update_is_mounted": lambda path: path in mounted}
-        exec(block, scope)
-        self.assertEqual(scope["volatile"], ["SSH keys", "results"])
+        for mounted, lost in (({"/x/nfa/config", "/x/nfa/system-config"}, ["SSH keys", "results"]),
+                              # The key and nfa.conf of the host, each mounted as a file
+                              ({"~nobody-here/.ssh/id_ed25519", "/etc/nfa.conf", "/x/nfa/monitor-results"}, ["settings"])):
+            with self.subTest(mounted=mounted):
+                scope = {"os": os, "docker": True, "nfa_user": "nobody-here", "nfa_dir": "/x/nfa",
+                         "inplace_update_is_mounted": lambda path: path in mounted}
+                exec(block, scope)
+                self.assertEqual(scope["volatile"], lost)
         self.assertIn("state['volume'] = inplace_update_is_mounted(directory)", SETUP_API)
 
     def test_those_paths_are_the_volumes_of_the_persistent_deployment(self):

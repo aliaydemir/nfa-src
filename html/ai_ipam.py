@@ -773,21 +773,22 @@ def _adopt_management(result):
     Such a sheet (Hostname, Mgmt IP, Gateway) or a list of interfaces (eth0) is read as a table of hosts.
     """
     import ai_generate
+    same = ai_generate.device_identity(result)
     fabric = {}
     for record in result["fabric"]:
-        fabric.setdefault(_squash(record.get("hostname")), []).append(record)
+        fabric.setdefault(same(record.get("hostname")), []).append(record)
     for host in result["hosts"]:
         for assignment in host["assignments"]:
             if not _MGMT_RE.fullmatch(_squash(assignment.get("role_or_interface"))):
                 continue
-            records = fabric.get(_squash(host["hostname"]))
+            records = fabric.get(same(host["hostname"]))
             if records:
                 if not any(record.get("mgmt_ip") for record in records):
                     records[0]["mgmt_ip"] = assignment["ip"]
             elif ai_generate._map_switch_role("", host["hostname"]) and not ai_generate._NONSWITCH_RE.search(host["hostname"]):
                 record = {"hostname": host["hostname"], "sheet": host["sheet"], "mgmt_ip": assignment["ip"]}
                 result["fabric"].append(record)
-                fabric[_squash(host["hostname"])] = [record]
+                fabric[same(host["hostname"])] = [record]
 
 
 def parse_workbook(path):

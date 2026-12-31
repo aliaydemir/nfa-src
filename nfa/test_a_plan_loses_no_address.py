@@ -57,6 +57,21 @@ class AddressPlanTests(unittest.TestCase):
                      Sheet("OOB", [["Hostname", "OOB IP"], ["leaf-01", "192.0.2.99"]]))
         self.assertEqual(management(plan), {"leaf-01": "192.0.2.1"})
 
+    def test_one_device_by_its_short_name_its_full_one_and_its_label(self):
+        switches = Sheet("Switches", [["Device", "Hostname", "Role", "Mgmt IP", "Loopback0"], ["SW-1", "leaf-01", "Leaf", "192.0.2.1", "198.51.100.1"],
+                                      ["SW-2", "leaf-02", "Leaf", None, "198.51.100.2"]])
+        for names in (("leaf-01.dc.example", "leaf-02.dc.example"), ("SW-1", "SW-2"), ("LEAF-01", "Leaf-02.")):
+            with self.subTest(names):
+                plan = parse(switches, Sheet("Addresses", [["Hostname", "Interface", "IP Address"]]
+                                             + [[name, port, ip] for name, number in zip(names, (1, 2))
+                                                for port, ip in (("eth0", f"192.0.2.{number}/24"), ("lo", f"198.51.100.{number}/32"))]))
+                self.assertEqual(management(plan), {"leaf-01": "192.0.2.1", "leaf-02": "192.0.2.2"})
+                self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["roles"]["devices"], 2)     # was refused: one address, two names
+        # Two sites have a leaf-01 each. A name that fits both is neither
+        plan = parse(Sheet("Loopbacks", [["Hostname", "Loopback0", "ASN"], ["leaf-01.a.example", "198.51.100.1", "65001"], ["leaf-01.b.example", "198.51.100.2", "65002"]]),
+                     Sheet("Management", [["Hostname", "Mgmt IP"], ["leaf-01.b.example", "192.0.2.2"], ["leaf-01", "192.0.2.3"], ["leaf-1-1", "192.0.2.4"], ["leaf-11", "192.0.2.5"]]))
+        self.assertEqual(management(plan), {"leaf-01.a.example": None, "leaf-01.b.example": "192.0.2.2", "leaf-01": "192.0.2.3", "leaf-1-1": "192.0.2.4", "leaf-11": "192.0.2.5"})
+
     def test_the_words_people_use_for_the_management_address(self):
         for header in ("Mgmt IP", "Management IP Address", "Mgmt Address", "OOB IP Address", "Management IPv4", "eth0", "eth0 IP", "Mgmt IP/Mask"):
             with self.subTest(header):
@@ -156,6 +171,24 @@ class InventoryPageTests(inventory.InventoryApiTests):
             ("error", "one address on 2 devices: 198.51.100.3 of gpu-3 (bond0), 198.51.100.3 of gpu-4 (bond0)"),
             ("error", "one address on 2 devices: 192.0.2.10 of gpu-7 (bond0), 192.0.2.10 of leaf-01 (management)"),
             ("warning", "VLAN 101 (198.51.100.128/25) lies in VLAN 100 (198.51.100.0/24)")])
+
+    def test_a_device_with_two_names_is_one(self):
+        def port(name, ip, **more):
+            return {"role_or_interface": name, "ip": ip, "prefixlen_or_mask": "24", **more}
+        report = self.use(
+            fabric=[{"hostname": "leaf-01", "device": "SW-1", "role": "Leaf", "mgmt_ip": "192.0.2.10", "loopback_ip": "203.0.113.1", "sheet": "Switches"},
+                    {"hostname": "leaf-01.dc.example", "role": "Leaf", "asn": "65001", "sheet": "BGP"}],
+            hosts=[{"hostname": "SW-1", "sheet": "Management", "assignments": [port("Mgmt IP", "192.0.2.10")]},
+                   {"hostname": "leaf-01.dc.example", "sheet": "All", "assignments": [port("eth0", "192.0.2.10")]},
+                   # The one default gateway of a server beside each of its addresses
+                   {"hostname": "gpu-1", "sheet": "Servers", "assignments": [port("bond0", "198.51.100.11", gateway="198.51.100.1"), port("stor0", "203.0.113.11", gateway="198.51.100.1")]},
+                   {"hostname": "gpu-1.dc.example", "sheet": "DNS", "assignments": [port("IP Address", "198.51.100.11")]},
+                   {"hostname": "dns-1", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]},
+                   {"hostname": "dns-2", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]}])
+        self.assertEqual(report["issues"], [])
+        # Two sites with a gpu-1 each have two of them
+        report = self.use(hosts=[{"hostname": name, "sheet": "S", "assignments": [port("bond0", "198.51.100.11")]} for name in ("gpu-1.a.example", "gpu-1.b.example")])
+        self.assertEqual([issue["kind"] for issue in report["issues"]], ["duplicate-address"])
 
     def test_what_is_shared_on_purpose_is_no_issue(self):
         def port(name, ip, mask, gateway="", vrf="", **more):

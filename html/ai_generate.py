@@ -758,6 +758,39 @@ def _host_key(name):
     return str(name or "").strip().rstrip(".").casefold()
 
 
+def device_identity(plan):
+    """name -> one key for every spelling that an address plan has of a device.
+
+    One sheet has the short name, the next one the full name or the label of
+    the column Device. A short name or a label stands for a device only where
+    one device has it, as in switch_names_from_ipam: leaf-01.site-a and
+    leaf-01.site-b are two, and a bare leaf-01 beside them is neither.
+    """
+    records = plan.get("fabric") or []
+    hostnames = {_host_key(record.get("hostname")) for record in records}
+    names = hostnames | {_host_key(host.get("hostname")) for host in plan.get("hosts") or []}
+    names |= {_host_key(link.get(side)) for link in plan.get("l3_links") or [] for side in ("a_host", "b_host")}
+    full, labels = {}, {}
+    for name in names:
+        if "." in name:
+            full.setdefault(name.split(".", 1)[0], set()).add(name)
+
+    def named(name):
+        name = _host_key(name)
+        short = name.split(".", 1)[0]
+        return short if len(full.get(short, ())) < 2 else name
+
+    for record in records:
+        label = _host_key(record.get("device"))
+        if label and label not in hostnames:
+            labels.setdefault(label, set()).add(named(record.get("hostname")))
+
+    def identity(name):
+        owners = labels.get(_host_key(name), ())
+        return next(iter(owners)) if len(owners) == 1 else named(name)
+    return identity
+
+
 def _parse_existing_devices(text):
     """Read the document and index existing operational entries by hostname."""
     from ruamel.yaml import YAML

@@ -1052,17 +1052,23 @@ def address_issues(data):
     subnets = [(plan_network(record.get('prefix')), record) for record in data.get('subnets', [])]
     gateways = {plan_address(record.get('gateway')) for net, record in subnets if net and net.num_addresses > 4}
     gateways |= {gateway for _, _, _, net, gateway, _ in rows if net and net.num_addresses > 4}
-    issues, owners = [], {}
+    same = ai_generate.device_identity(data)
+    issues, owners, networks, strange = [], {}, {}, set()
+    for name, _, _, net, _, _ in rows:
+        networks.setdefault(same(name), set()).add(net)
     for name, port, ip, net, gateway, vrf in rows:
         if not name or ip is None:
             continue
         what = '%s of %s%s' % (ip, name, ' (%s)' % port if port else '')
         switch = ai_generate._map_switch_role('', name) is not None
-        owners.setdefault((ip, vrf), {}).setdefault(ai_generate._host_key(name), (what, port, switch))
+        owners.setdefault((ip, vrf), {}).setdefault(same(name), (what, port, switch))
         if net and net.version == 4 and net.num_addresses > 2 and ip in (net.network_address, net.broadcast_address):
             issues.append({'severity': 'error', 'kind': 'address-unusable', 'message': '%s is the %s address of %s' % (
                 what, 'network' if ip == net.network_address else 'broadcast', net)})
-        if net and net.num_addresses > 4 and gateway and gateway not in net:
+        # The one default gateway of a server stands beside each of its addresses.
+        if (net and net.num_addresses > 4 and gateway and (same(name), gateway) not in strange
+                and not any(other and gateway in other for other in networks[same(name)])):
+            strange.add((same(name), gateway))
             issues.append({'severity': 'warning', 'kind': 'gateway-outside',
                            'message': '%s: its gateway %s is not in %s' % (what, gateway, net)})
         if ip in gateways and not switch and not ROUTER_NAME_RE.search(name):
@@ -1073,7 +1079,9 @@ def address_issues(data):
         if (len(found) < 2 or ip in gateways or all(port == 'management' for port in ports)     # the last: named already
                 or all(VIRTUAL_PORT_RE.search(port) for port in ports)
                 or switches and all(GATEWAY_PORT_RE.search(port) for port in ports)
-                or switches and len(found) == 2 and all(PAIR_PORT_RE.search(port) for port in ports)):
+                # A pair of switches has one VTEP address, and a service one address on each of its servers.
+                or (switches and len(found) == 2 or not any(switch for _, _, switch in found.values()))
+                and all(PAIR_PORT_RE.search(port) for port in ports)):
             continue
         issues.append({'severity': 'error', 'kind': 'duplicate-address', 'message': 'one address on %d devices: %s%s' % (
             len(found), ', '.join(what for what, _, _ in list(found.values())[:4]), ' ...' if len(found) > 4 else '')})
@@ -1096,8 +1104,8 @@ def validate_ipam(data):
     issues = []
     seen = {}
     ip_owner = {}
-    addressed = {ai_generate._host_key(str(record.get('hostname') or record.get('device') or '')) for record in data.get('fabric', [])
-                 if record.get('mgmt_ip')}
+    same = ai_generate.device_identity(data)
+    addressed = {same(record.get('hostname') or record.get('device')) for record in data.get('fabric', []) if record.get('mgmt_ip')}
     for record in data.get('fabric', []):
         host = str(record.get('hostname') or record.get('device') or '').strip()
         if not host:
@@ -1105,9 +1113,9 @@ def validate_ipam(data):
         key = ai_generate._host_key(host)
         mgmt_ip = str(record.get('mgmt_ip') or '').strip()
         if not mgmt_ip:
-            if key in addressed:
+            if same(host) in addressed:
                 continue
-            addressed.add(key)
+            addressed.add(same(host))
             issues.append({'severity': 'warning', 'kind': 'missing-mgmt-ip',
                            'message': '%s has no mgmt_ip (record is skipped by the devices.yaml generator)' % host})
             continue

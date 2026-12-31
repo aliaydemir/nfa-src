@@ -48,6 +48,19 @@ function modal({server = null, local = null, reply, confirm = true}) {
         defaults: plain(context.state.defaults)};
 }
 
+test('a pattern that is no regular expression is not saved', async () => {
+    // It was saved without a word, skipped, and listed under "Rack patterns applied"
+    const page = modal({server: CUSTOM, reply: {success: true, patterns: ['^R{rack2}-']}});
+    page.box.value = '^R{rack2}-\n^A({rack}-';
+    await page.context.savePatterns();
+    assert.deepEqual(page.posts, []);
+    assert.equal(page.alerts.length, 1);
+    assert.match(page.alerts[0][1], /^Not saved: \^A\(\{rack\}-\n\nInvalid regular expression/);
+    page.box.value = '^R{rack2}-';
+    await page.context.savePatterns();
+    assert.deepEqual(page.posts, [['/fabric-api.sh?action=save-selection-patterns', {patterns: ['^R{rack2}-']}]]);
+});
+
 test('a reset the server refuses is reported and changes nothing', async () => {
     const page = modal({server: CUSTOM, reply: {success: false, locked: true, error: LOCKED}});
     assert.equal(page.box.value, '^CUSTOM{rack}-');

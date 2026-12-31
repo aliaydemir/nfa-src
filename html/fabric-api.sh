@@ -8514,6 +8514,23 @@ def drop_placeholder_comments(entry, ports, port):
             pass  # cosmetic cleanup only; never block the migration
 
 
+def other_use(section, port, entry, cfg):
+    # Load Ports does not offer such a port, but it may have become one since
+    if entry.get('ip') or entry.get('vrf'):
+        return 'it is a routed port'
+    if section != 'interfaces':
+        return None
+    if entry.get('subinterfaces'):
+        return 'it carries sub-interfaces'
+    if entry.get('breakout') and not str(entry['breakout']).startswith('1x'):
+        return 'it is broken out'
+    bonds = cfg.get('bonds')
+    for name, bond in (bonds.items() if hasattr(bonds, 'items') else ()):
+        if hasattr(bond, 'get') and port in [str(m) for m in bond.get('bond_members') or bond.get('members') or []]:
+            return f'it is a member of {name}'
+    return None
+
+
 def skip_all(sections, reason):
     # A device that cannot be edited skips every requested port, so the
     # totals account for each port that was not written.
@@ -8608,6 +8625,10 @@ for device, sections in changes.items():
             if old is not None and (current or '') != old:
                 skipped.append({'section': section, 'name': port,
                                 'reason': f'current profile is {current or "(none)"}, expected {old or "(none)"}'})
+                continue
+            use = other_use(section, port, entry, cfg) if new and not current else None
+            if use:
+                skipped.append({'section': section, 'name': port, 'reason': f'{use} now, and takes no profile. Load the ports again'})
                 continue
             if not new:
                 if current is None:

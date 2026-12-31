@@ -64,6 +64,19 @@ test('a device with two host_vars files is named after the load', async () => {
     assert.deepEqual(alerts, [['host_vars Warning', warning('leaf-01') + ONE]]);
 });
 
+test('a port that carries sub-interfaces is no free port', async () => {
+    // swp10 of a border leaf goes to a firewall with swp10.710; "Select filtered" made it an access port of the servers
+    const {load} = page({'leaf-01': leaf({config: {interfaces: {swp1: {sw_port_profile: 'ACCESS_A'}, swp10: {subinterfaces: {710: {vrf: 'BLUE'}}}}}})});
+    assert.deepEqual(await load('leaf-01'), ['leaf-01/swp1']);
+});
+
+test('a device whose ports come from a file of its group is named', async () => {
+    const {load, alerts} = page({'leaf-01': leaf(), 'leaf-02': leaf({config: {bgp: {}}}), 'leaf-03': leaf({config: null})});
+    assert.deepEqual(await load('leaf-01', 'leaf-02', 'leaf-03'), ['leaf-01/swp1']);
+    assert.deepEqual(alerts, [['group_vars Warning', 'No ports in host_vars, so none of these devices is listed: leaf-02, leaf-03. ' +
+        'Ports that a device has from group_vars are changed in that file, in Fabric Editor.']]);
+});
+
 test('several such devices are listed one by one', async () => {
     const {load, alerts} = page({'leaf-01': leaf({host_vars_warning: warning('leaf-01')}),
                                  'leaf-02': leaf({host_vars_warning: warning('leaf-02')})});

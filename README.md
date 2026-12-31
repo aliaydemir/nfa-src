@@ -3394,6 +3394,14 @@ above a port without information (`NO INFO`), as on the page.
   (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
   (`[leafs]  # hall 2`) NFA did not know the groups of any device, and one that is not
   UTF-8 closed the page.
+- **Fabric Deploy**: the box of a group goes for its devices in all of their groups. One that
+  stood in a second group as well was deployed although its group had been unticked. A Deploy
+  says when somebody has generated again since your Diff, and **Config Scan** calls no device
+  synchronized whose generated file is old.
+- **Fabric Migration** gives no first profile to a port that has become a bond member or a
+  routed port meanwhile, and does not offer one with sub-interfaces. Rollback says what it
+  writes, a loaded plan which of its ports are on another profile by now, and the last line of
+  a Deploy its devices. Generate and Diff may take longer than five minutes.
 - **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
   a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
 - **Commands** and the Command Runner of Details: a `grep` that finds nothing is no failure any
@@ -5067,8 +5075,10 @@ sudo -u OWNER bash -s DIRECTORY nfa < ~/nfa/open-project.sh
 A save on these pages changes the files of the inventory only. **Generate** writes
 the configuration of a switch from them, **Diff** compares it with the running one,
 **Deploy** sends it. Fabric Config and Fabric Deploy ask before a Deploy whose
-generated file is older than the variables, and **Diff** and **Validate** say it with
-their result.
+generated file is older than the variables or the templates, and **Diff**,
+**Validate** and **Config Scan** say it with their result. A scan calls no device
+synchronized whose file is old. When somebody has generated again since your Diff,
+the question before the Deploy names the devices.
 
 A VLAN or a port profile belongs to the fabric: a change of it reaches every device
 that has it. The page names these devices, and each of them needs Generate and Deploy.
@@ -5179,8 +5189,10 @@ devices:
 5. Generate, Diff and Deploy through the configured Ansible playbooks, then
    verify live bridge VLAN/fabric-table state
 
-L3 interfaces, fabric uplinks, bond members, breakout parents and management
-interfaces are excluded from profile migration. A fabric uplink is a port the
+L3 interfaces, ports with sub-interfaces, fabric uplinks, bond members, breakout
+parents and management interfaces are excluded from profile migration. One that has
+become such a port after the page was loaded gets no first profile either: Apply
+skips it and says why. A fabric uplink is a port the
 role renders as a BGP unnumbered neighbor (an interface-name peer in
 `vrfs.<vrf>.bgp.peers`, in a peer-group of the VRF's `bgp_profile` from
 `group_vars/all/bgp_profiles.yaml`, or in a per-host peer-group override) or

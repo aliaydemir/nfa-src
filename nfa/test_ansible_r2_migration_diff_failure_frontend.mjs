@@ -15,10 +15,10 @@ function fragment(start, end) {
 }
 
 // Terminal lines of one runDiff() after its "=== DIFF: ... ===" header, as [text, class]
-async function diff(reply) {
+async function diff(reply, old = []) {
     const lines = [], overlay = [];
     const context = vm.createContext({
-        planDevices: () => ['leaf1'], clearTerm() {}, showLoading: on => overlay.push(!!on),
+        planDevices: () => ['leaf1'], devicesWithOldFiles: async () => old, jobResult: async reply => reply, clearTerm() {}, showLoading: on => overlay.push(!!on),
         termAppend: (id, text, cls) => lines.push([text, cls || '']),
         termAppendAnsible: (id, text) => { for (const line of text.split('\n')) lines.push([line, '']); },
         ansibleApiCall: async (action, hosts) => {
@@ -57,6 +57,30 @@ test('a failure without a reason still says that the Diff failed', async () => {
 test('a successful Diff shows the playbook output only', async () => {
     assert.deepEqual(await diff({success: true, output: 'PLAY [x] ***\nok: [leaf1]'}),
         [['PLAY [x] ***', ''], ['ok: [leaf1]', '']]);
+});
+
+test('a Diff of files that do not have this plan yet says so', async () => {
+    // Apply, then Diff without Generate: "No changes: 2", and the switches ran the old VLAN
+    const lines = await diff({ success: true, output: 'ok: [leaf1]' }, ['leaf1']);
+    assert.deepEqual(lines.at(-1), ['The generated files of 1 device(s) are older than the variables or templates, or not there: leaf1. ' +
+        'This plan is not in them. Run Generate first.', 'err']);
+});
+
+test('Generate and Diff wait for the end of their job', async () => {
+    // nginx ends a request after 300 seconds, a Generate for hundreds of switches takes longer
+    const asked = [], answers = [{ json: { success: true, running: true, done: false } }, new Error('network'), { json: { success: true, done: true, output: 'x' } }];
+    const context = vm.createContext({ encodeURIComponent, sleep: async () => {}, DEPLOY_POLL_INTERVAL: 1, DEPLOY_POLL_MAX_ERRORS: 2,
+        fetch: async url => { asked.push(url); const answer = answers.shift(); if (answer instanceof Error) throw answer; return { status: answer.status || 200, json: async () => answer.json }; } });
+    vm.runInContext(fragment('    async function jobResult(started)', '    async function runGenerate()'), context);
+    assert.equal((await context.jobResult({ success: true, started: true, job_id: 'j 1' })).output, 'x');
+    assert.deepEqual(asked, Array(3).fill('/ansible-api?action=deploy-status&job=j%201'));
+    const locked = { success: false, locked: true };
+    assert.equal(await context.jobResult(locked), locked);
+    answers.push({ status: 401 });
+    assert.match((await context.jobResult({ started: true, job_id: 'j' })).error, /^Session expired/);
+    answers.push(new Error('a'), new Error('b'));
+    assert.match((await context.jobResult({ started: true, job_id: 'j' })).error, /The job keeps running\.$/);
+    assert.match(fragment('    async function ansibleApiCall(', '    // Generate and Diff run'), /if \(action !== 'deploy'\) params\.append\('async', '1'\);/);
 });
 
 test('a locked inventory and a request error keep their single line', async () => {

@@ -57,12 +57,12 @@ test('Migration retries a JSON 503, keeps the new job and warns on skipped targe
     });
     vm.runInContext(fragment('    function stripAnsi(', '    function termAppendAnsible(')+
                     fragment('    function showDeployCompletion(', '    function resumeDeployJob('),page);
-    await page.pollDeployStatus('old');
+    await page.pollDeployStatus('old',['leaf1']);
     assert.equal(calls,2);
     assert.equal(lines.at(-1)[1],'warn');
     assert.match(lines.at(-1)[0],/Deployed 0\/1.*Unreachable 1/);
-    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 2\n✓ Deployed: 2\n'});
+    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 2\n✓ Deployed: 2\n'},['leaf1','leaf2']);
     assert.equal(lines.at(-1)[1],'ok');
-    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 1\n✓ Deployed: 1\nPLAY RECAP ***\nleaf1 : ok=2 failed=0 unreachable=1'});
+    page.showDeployCompletion({success:true,output:'║ DEPLOY SUMMARY: ║\nTOTAL: 1\n✓ Deployed: 1\nPLAY RECAP ***\nleaf1 : ok=2 failed=0 unreachable=1'},['leaf1']);
     assert.equal(lines.at(-1)[1],'warn');
 });

@@ -100,8 +100,8 @@ test('Fabric Deploy and Migration post generate, diff and deploy', async () => {
     await migration.context.ansibleApiCall('diff', 'leaf1');
     await migration.context.ansibleApiCall('generate', 'leaf1');
     assert.deepEqual(migration.requests, [
-        ['/ansible-api?action=diff&host=leaf1', 'POST', undefined],
-        ['/ansible-api?action=generate&host=leaf1', 'POST', undefined],
+        ['/ansible-api?action=diff&async=1&host=leaf1', 'POST', undefined],
+        ['/ansible-api?action=generate&async=1&host=leaf1', 'POST', undefined],
     ]);
 });
 

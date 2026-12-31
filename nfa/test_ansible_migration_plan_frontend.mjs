@@ -169,8 +169,8 @@ test('deploy confirmation without bounce is unchanged', async () => {
 
 test('deploy confirmation names files that Generate has not written since the plan', async () => {
     // A rollback was deployed without Generate: the old file went out, and the switches kept the plan.
-    for (const [state, names] of [[{generate_state: {stale_devices: ['leaf2'], missing_devices: ['leaf1']}}, '2 device(s) are older than the variables, or not there: leaf2, leaf1'],
-        [{success: false, needs_generate: true}, '2 device(s) are older than the variables, or not there: leaf1, leaf2']]) {
+    for (const [state, names] of [[{generate_state: {stale_devices: ['leaf2'], missing_devices: ['leaf1']}}, '2 device(s) are older than the variables or templates, or not there: leaf2, leaf1'],
+        [{success: false, needs_generate: true}, '2 device(s) are older than the variables or templates, or not there: leaf1, leaf2']]) {
         const titles = [];
         assert.deepEqual(await deployConfirm(false, state, titles), [`The generated files of ${names}. This plan is not in them. Run Generate first.\n\n` + DEPLOY]);
         assert.deepEqual(titles, ['Deploy Old Files?']);
@@ -196,11 +196,32 @@ test('switches the deploy skipped are shown as errors and the job ends as failed
     });
     vm.runInContext(fragment('    function stripAnsi(', '    async function ansibleApiCall('), context);
     vm.runInContext(fragment('    function showDeployCompletion(', '    function resumeDeployJob('), context);
-    await context.pollDeployStatus('job-1');
+    await context.pollDeployStatus('job-1', ['leaf1', 'leaf2']);
     const cls = Object.fromEntries(lines.map(([text, c]) => [text.split(/[:(;]/)[0].trim(), c]));
     assert.equal(cls['ok'], 'ok');
     assert.equal(cls['NOT DEPLOYED'], 'err');
     assert.equal(cls['Deploy incomplete'], 'err');
     assert.equal(cls['Cannot tell which switches were deployed'], 'err');
-    assert.deepEqual(lines.at(-1), ['Deploy finished (exit code 3).', 'err']);
+    assert.deepEqual(lines.at(-1), ['Deploy of leaf1, leaf2: finished (exit code 3).', 'err']);
+    // Another plan may be open by then, and a device may have left the inventory: "Deployed 1/1" in green
+    for (const [devs, line] of [[['leaf1'], ['Deploy of leaf1: Deployed 1/1. Failed 0. Unreachable 0.', 'ok']],
+        [['leaf1', 'leaf9'], ['Deploy of leaf1, leaf9: Deployed 1/1. Failed 0. Unreachable 0. No result for 1 device(s): the playbook does not cover them.', 'warn']]]) {
+        context.showDeployCompletion({success: true, exit_code: 0, output: '║ DEPLOY SUMMARY: ║\nTOTAL: 1\n✓ Deployed: 1\nPLAY RECAP ***\nleaf1 : ok=3 failed=0 unreachable=0'}, devs);
+        assert.deepEqual(lines.at(-1), line);
+    }
+});
+
+test('the question of a rollback says what it writes', async () => {
+    // Pressed once more after a rollback it asked the same, and brought the migration back
+    for (const [name, own] of [['move', false], ['move-rollback', true]]) {
+        const {context, confirms} = page([]);
+        const names = Array.from({length: 13}, (_, n) => 'swp' + (n + 1));
+        context.confirmAsync = async message => { confirms.push(message); return false; };
+        context.appliedPlan = {...applied(...names), name};
+        await context.rollbackPlan();
+        assert.equal(confirms.length, 1);
+        assert.equal(confirms[0].startsWith('This plan is a rollback itself: reverting it brings the migration BACK.'), own);
+        assert.ok(confirms[0].includes('Revert 13 port-profile change(s)?\n\nleaf1 swp1: B -> A\n'), confirms[0]);
+        assert.ok(confirms[0].includes('\n... and 1 more'));
+    }
 });

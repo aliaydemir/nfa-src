@@ -406,14 +406,32 @@ test('Fabric Migration bounds the device lookups of a loaded plan the same way',
     assert.ok(limits[0] >= 1 && limits[0] < defaultWorkers(), `limit ${limits[0]} leaves no fcgiwrap worker free`);
     const lookups = net.calls.filter(c => c.action === 'get-device').map(c => c.hostname);
     assert.equal(net.peak('get-device'), limits[0]);
-    // Cached devices are not asked again; failed lookups leave no entry
-    assert.deepEqual(lookups, devices.slice(1));
+    // Each is asked as it is now, also one that the page has already; failed lookups leave no entry
+    assert.deepEqual(lookups, devices);
     assert.deepEqual(Object.keys(context.deviceData).sort(),
         devices.filter(dev => dev !== 'leaf-4' && dev !== 'leaf-5').sort());
-    assert.equal(context.deviceData['leaf-1'].cached, true);
+    assert.equal(context.deviceData['leaf-1'].cached, undefined);
     assert.match(context.portProfiles.P.owner, /^leaf-\d+$/);
     assert.equal(context.$('rollback-btn').disabled, false);
     assert.deepEqual(steps, [5]);
+});
+
+test('a loaded plan says which of its ports are not on its profile any more', async () => {
+    // Rolled back last week, loaded, generated, deployed: "This will apply the new access VLANs", "Deployed 1/1"
+    const changes = { 'leaf-1': { applied: [{ section: 'interfaces', name: 'swp1', old: 'BLUE', new: 'RED' }, { section: 'interfaces', name: 'swp2', old: 'BLUE', new: 'RED' }] } };
+    for (const [now, text] of [['BLUE', '1 port(s) are not on the profile of this plan in host_vars any more (rolled back, or changed since): leaf-1 swp1 (now BLUE). '],
+        ['', 'leaf-1 swp1 (now no profile). '], ['RED', null]]) {
+        const { context } = migrationPage(call => call.action === 'get-migration-plan'
+            ? { success: true, plan: { id: 'plan-1', name: 'p', created: '', total_applied: 2, changes } }
+            : { success: true, hostname: call.hostname, config: { interfaces: { swp1: now ? { sw_port_profile: now } : {}, swp2: { sw_port_profile: 'RED' } } } }, {
+            appliedPlan: null, deviceData: { 'leaf-1': { config: { interfaces: { swp1: { sw_port_profile: 'RED' } } } } }, portProfiles: {}, vlanProfilesData: {},
+            closePlansModal() {}, goStep() {},
+        }, [['    function planDevices() {', '    function buildDeployScope() {'], ['    async function loadPlan(id) {', '    // ---------- Rack patterns']]);
+        await context.loadPlan('plan-1');
+        const banner = context.$('loaded-plan-banner').innerHTML;
+        assert.equal(/any more/.test(banner), text !== null, banner);
+        if (text) assert.ok(banner.includes(text), banner);
+    }
 });
 
 test('ZTP flow page shows the password step the saved script runs', () => {

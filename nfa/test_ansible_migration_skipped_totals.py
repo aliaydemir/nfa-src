@@ -46,6 +46,22 @@ class MigrationSkippedTotalsTests(unittest.TestCase):
     def plans(self):
         return sorted((self.root / '.migrations').glob('*.json')) if (self.root / '.migrations').exists() else []
 
+    def test_a_port_that_has_become_something_else_gets_no_first_profile(self):
+        """Free when the page was loaded; then a colleague made it a member of a bond. It was deployed as both."""
+        ports = {'swp1': '{}', 'swp2': '{ip: 192.0.2.0/31}', 'swp3': '{vrf: BLUE}', 'swp4': '{subinterfaces: {710: {vrf: BLUE}}}', 'swp5': '{breakout: 4x100G}',
+                 'swp6': '{breakout: 1x400G}', 'swp7': '{}', 'swp8': '{}', 'swp9': '{sw_port_profile: old, ip: 192.0.2.2/31}'}
+        text = 'interfaces:\n' + ''.join(f'  {name}: {body}\n' for name, body in ports.items()) + \
+            'bonds:\n  bond4: {bond_members: [swp7]}\n  bond5: {members: [swp8]}\n  bond6: {}\n  bond7: {vrf: BLUE}\n'
+        (self.hosts / 'leaf1.yaml').write_text(text)
+        first = {'old': None, 'new': 'new'}
+        result = self.run_action({'leaf1': {'interfaces': {**dict.fromkeys(ports, first), 'swp9': MOVE}, 'bonds': {'bond6': first, 'bond7': first}}})
+        self.assertEqual((result['total_applied'], result['total_skipped']), (4, 7), result)
+        why = {row['name']: row['reason'].partition(' now, and takes no profile. Load the ports again')[0] for row in result['results']['leaf1']['skipped']}
+        self.assertEqual(why, {'swp2': 'it is a routed port', 'swp3': 'it is a routed port', 'swp4': 'it carries sub-interfaces', 'swp5': 'it is broken out',
+                               'swp7': 'it is a member of bond4', 'swp8': 'it is a member of bond5', 'bond7': 'it is a routed port'})
+        written = (self.hosts / 'leaf1.yaml').read_text()
+        self.assertEqual(written.count('sw_port_profile: new'), 4, written)      # swp1, swp6, swp9, bond6
+
     def test_unreadable_devices_count_every_requested_port_as_skipped(self):
         (self.hosts / 'leaf1.yaml').write_text(GOOD)
         (self.hosts / 'leaf2.yaml').write_text(BROKEN)

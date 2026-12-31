@@ -883,6 +883,7 @@
             const failed = [];
             const conflicts = [];  // get-device: <host>.yaml and <host>.yml both exist
             const inherited = [];  // get-device: the groups of the device disagree
+            const portless = [];   // no interfaces and no bonds in host_vars
             for (const [h, data] of results) {
                 if (!data.success) { failed.push(h); continue; }
                 const hostRows = [];
@@ -909,7 +910,7 @@
                             // L3 / fabric uplink / member / breakout parent / mgmt: not profile material
                             const notOffered = !!(cfg.ip || cfg.vrf ||
                                        Object.prototype.hasOwnProperty.call(fabricPorts, name) ||
-                                       (section === 'interfaces' && (cfg.breakout ||
+                                       (section === 'interfaces' && (cfg.breakout || cfg.subinterfaces ||
                                             bondMembers.has(name) || bgpPeers.has(name) ||
                                             /^(lo$|eth\d|mgmt)/.test(name))));
                             let managed;
@@ -939,6 +940,7 @@
                     continue;
                 }
                 deviceData[h] = data;
+                if (!data.host_vars_warning && (!data.config || (!data.config.interfaces && !data.config.bonds))) portless.push(h);
                 if (data.host_vars_warning) conflicts.push(String(data.host_vars_warning));
                 if (data.inherited_warning) inherited.push(String(data.inherited_warning));
                 if (data.port_profiles && Object.keys(data.port_profiles).length) portProfiles = data.port_profiles;
@@ -970,6 +972,8 @@
                 '\n\nApply to host_vars skips ' + (conflicts.length === 1 ? 'this device' : 'these devices') +
                 ' until Ansible loads the file NFA edits.');
             notes.push(...inherited);
+            if (portless.length) notes.push(`No ports in host_vars, so none of these devices is listed: ${portless.join(', ')}. ` +
+                'Ports that a device has from group_vars are changed in that file, in Fabric Editor.');
             if (notes.length) showAlert(notes.join('\n\n'), failed.length ? 'Partial Load' : conflicts.length ? 'host_vars Warning' : 'group_vars Warning');
         } catch (e) {
             showAlert('Load Ports failed: ' + ((e && e.message) || e) +
@@ -1666,13 +1670,13 @@
         clearTimeout(portFilterTimer);  // a pending keystroke must not wipe rack mode
         $('port-filter').value = '';
         $('port-filter').classList.remove('bad');
-        showRackNote(pats);
+        showRackNote(compiled.map(c => c.src));
         renderPortTable();
         if (!matched) {
             showAlert(otherMode
                 ? `No ports matched in ${mode === 'migrate' ? 'Migrate' : 'Assign'} mode, but ${otherMode} port(s) matched in ` +
                   `${mode === 'migrate' ? 'Assign' : 'Migrate'} mode - switch modes to see them.`
-                : 'No ports matched the selection patterns. Check "Selection Patterns" in the header, or use the facet chips below the filter row instead.',
+                : 'No ports matched the selection patterns. Check "Rack Patterns" in the header, or use the facet chips below the filter row instead.',
                 'Pattern Filter');
         }
     }
@@ -2131,31 +2135,33 @@
             : 'No applied plan.';
     }
 
-    function termAppend(id, text, cls) {
+    function termAppend(id, text, cls, more = false) {
         const el = $(id);
         const span = document.createElement('span');
         if (cls) span.className = cls;
         span.textContent = text + '\n';
         el.appendChild(span);
-        el.scrollTop = el.scrollHeight;
+        if (!more) el.scrollTop = el.scrollHeight;      // after each of 10,000 lines it took four minutes
     }
     function clearTerm(id) { $(id).textContent = ''; }
 
     function stripAnsi(s) { return String(s || '').replace(/\x1b\[[0-9;]*m/g, ''); }
 
     function termAppendAnsible(id, text) {
-        for (const line of stripAnsi(text).split('\n')) {
+        const lines = stripAnsi(text).split('\n');
+        lines.forEach((line, at) => {
             let cls = '';
             if (/^(PLAY|TASK|PLAY RECAP)/.test(line)) cls = 'hdr';
             else if (/failed=[1-9]|unreachable=[1-9]|^fatal|FAILED|^NOT DEPLOYED|^Deploy incomplete|^Cannot tell which switches|^Port bounce NOT run|^NOT BOUNCED/.test(line)) cls = 'err';
             else if (/^changed:|changed=[1-9]/.test(line)) cls = 'chg';
             else if (/^ok:|failed=0/.test(line)) cls = 'ok';
-            termAppend(id, line, cls);
-        }
+            termAppend(id, line, cls, at < lines.length - 1);
+        });
     }
 
     async function ansibleApiCall(action, hosts, options = {}) {
         const params = new URLSearchParams({ action });
+        if (action !== 'deploy') params.append('async', '1');
         // Large host lists overflow the URL limit (nginx 414): the backend
         // accepts the same comma-joined list as POST body JSON for these
         // actions, with the action kept in the query string.
@@ -2174,6 +2180,22 @@
         return await response.json();
     }
 
+    // Generate and Diff run in the background as well: wait for the end of the job
+    async function jobResult(started) {
+        if (!started.started || !started.job_id) return started;
+        for (let errors = 0; ; await sleep(DEPLOY_POLL_INTERVAL)) {
+            try {
+                const resp = await fetch(`/ansible-api?action=deploy-status&job=${encodeURIComponent(started.job_id)}`);
+                if (resp.status === 401 || resp.status === 403) return { success: false, error: 'Session expired. Log in again; the job keeps running.' };
+                const data = await resp.json();
+                errors = 0;
+                if (data.done || (!data.success && !data.running)) return data;
+            } catch (e) {
+                if (++errors >= DEPLOY_POLL_MAX_ERRORS) return { success: false, error: 'Error polling job status: ' + e.message + '. The job keeps running.' };
+            }
+        }
+    }
+
     async function runGenerate() {
         const devs = planDevices();
         if (!devs.length) return;
@@ -2181,7 +2203,7 @@
         termAppend('deploy-term', `=== GENERATE: ${devs.join(', ')} ===`, 'hdr');
         showLoading(true, 'Generating configs...');
         try {
-            const result = await ansibleApiCall('generate', devs.join(','));
+            const result = await jobResult(await ansibleApiCall('generate', devs.join(',')));
             if (result.locked) { termAppend('deploy-term', result.error || 'Another operation is in progress.', 'err'); return; }
             termAppendAnsible('deploy-term', result.output || result.error || '');
             termAppend('deploy-term', result.success ? 'Generate completed.' : 'Generate failed.', result.success ? 'ok' : 'err');
@@ -2197,18 +2219,22 @@
         termAppend('deploy-term', `=== DIFF: ${devs.join(', ')} ===`, 'hdr');
         showLoading(true, 'Running diff playbook (this can take a minute)...');
         try {
-            const result = await ansibleApiCall('diff', devs.join(','));
+            const old = await devicesWithOldFiles(devs);
+            const result = await jobResult(await ansibleApiCall('diff', devs.join(',')));
             if (result.locked) { termAppend('deploy-term', result.error || 'Another operation is in progress.', 'err'); return; }
             if (result.output) termAppendAnsible('deploy-term', result.output);
             if (!result.success) termAppend('deploy-term', result.error || 'Diff failed.', 'err');
+            if (old.length) termAppend('deploy-term', `The generated files of ${old.length} device(s) are older than the variables or templates, or not there: ` +
+                `${old.slice(0, 10).join(', ')}${old.length > 10 ? ` and ${old.length - 10} more` : ''}. This plan is not in them. Run Generate first.`, 'err');
         } catch (e) {
             termAppend('deploy-term', 'Error: ' + e.message, 'err');
         } finally { showLoading(false); }
     }
 
-    function showDeployCompletion(data) {
+    function showDeployCompletion(data, devs) {
+        const whose = `Deploy of ${devs.slice(0, 10).join(', ')}${devs.length > 10 ? ` and ${devs.length - 10} more` : ''}: `;
         if (!data.success) {
-            termAppend('deploy-term', data.error || `Deploy finished (exit code ${data.exit_code}).`, 'err');
+            termAppend('deploy-term', whose + (data.error || `finished (exit code ${data.exit_code}).`), 'err');
             return;
         }
         // A successful playbook exit includes hosts skipped by reachability.
@@ -2228,14 +2254,15 @@
             lines.slice(recap + 1).some(line => /^\s*\S+\s*:\s*ok=/.test(line) &&
                 (!/\bok=[1-9]\d*\b/.test(line) || !/\bfailed=0\b/.test(line) || !/\bunreachable=0\b/.test(line)));
         if (contradiction || !(TOTAL > 0) || Deployed + Failed + Unreachable !== TOTAL) {
-            termAppend('deploy-term', 'Deployment finished. Cannot verify device counts. Check the playbook summary.', 'warn');
+            termAppend('deploy-term', whose + 'finished. Cannot verify device counts. Check the playbook summary.', 'warn');
             return;
         }
-        termAppend('deploy-term', `Deployed ${Deployed}/${TOTAL}. Failed ${Failed}. Unreachable ${Unreachable}.`,
-            Failed ? 'err' : Unreachable ? 'warn' : 'ok');
+        termAppend('deploy-term', whose + `Deployed ${Deployed}/${TOTAL}. Failed ${Failed}. Unreachable ${Unreachable}.` +
+            (TOTAL < devs.length ? ` No result for ${devs.length - TOTAL} device(s): the playbook does not cover them.` : ''),
+            Failed ? 'err' : Unreachable || TOTAL < devs.length ? 'warn' : 'ok');
     }
 
-    async function pollDeployStatus(jobId) {
+    async function pollDeployStatus(jobId, devs) {
         let lastLen = 0, pollErrors = 0;
         const forgetJob = () => {
             try {
@@ -2280,7 +2307,7 @@
             if (data.done) {
                 forgetJob();
                 showLoading(false);
-                showDeployCompletion(data);
+                showDeployCompletion(data, devs);
                 return;
             }
             await sleep(DEPLOY_POLL_INTERVAL);
@@ -2300,7 +2327,7 @@
         }
         goStep(4);
         termAppend('deploy-term', `=== DEPLOY (resumed): job ${saved.job_id} ===`, 'hdr');
-        pollDeployStatus(saved.job_id);
+        pollDeployStatus(saved.job_id, planDevices());
     }
 
     // Deploy sends what Generate has written: without it, the ports as they were before this plan.
@@ -2331,7 +2358,7 @@
             sum + new Set((submittedPlan?.changes?.[d]?.applied || []).map(e => e.name)).size, 0);
         const old = await devicesWithOldFiles(devs);
         const ok = await confirmAsync(
-            (old.length ? `The generated files of ${old.length} device(s) are older than the variables, or not there: ${old.slice(0, 10).join(', ')}` +
+            (old.length ? `The generated files of ${old.length} device(s) are older than the variables or templates, or not there: ${old.slice(0, 10).join(', ')}` +
                 `${old.length > 10 ? ` and ${old.length - 10} more` : ''}. This plan is not in them. Run Generate first.\n\n` : '') +
             `Deploy to ${devs.length} device(s)?\n\n${devs.join('\n')}\n\nThis will apply the new access VLANs on live switches!` +
             (bounce ? `\n\nPort bounce is ON: after a successful deploy, ${bouncePorts} migrated port(s) on these device(s) are taken down (ifdown), held for 7 s and brought back up (ifup). Endpoints on those ports lose link during the bounce.` : ''),
@@ -2353,13 +2380,13 @@
                 // user can read the streamed log while it polls.
                 showLoading(false);
                 termAppend('deploy-term', `Deploy started (job ${result.job_id}). Streaming log...`, 'hdr');
-                await pollDeployStatus(result.job_id);
+                await pollDeployStatus(result.job_id, devs);
                 return;
             }
             // synchronous fallback
             showLoading(false);
             termAppendAnsible('deploy-term', result.output || result.error || '');
-            showDeployCompletion(result);
+            showDeployCompletion(result, devs);
         } catch (e) {
             termAppend('deploy-term', 'Error: ' + e.message, 'err');
             showLoading(false);
@@ -2532,7 +2559,10 @@
         }
         if (!n) { showAlert('This plan has no reversible entries.', 'Rollback'); return; }
         const ok = await confirmAsync(
-            `Revert ${n} port-profile change(s)?` +
+            (/-rollback$/.test(appliedPlan.name || '') ? 'This plan is a rollback itself: reverting it brings the migration BACK.\n\n' : '') +
+            `Revert ${n} port-profile change(s)?\n` +
+            Object.entries(inverse).flatMap(([dev, s]) => Object.entries({ ...s.interfaces, ...s.bonds }).map(([p, mv]) => `\n${dev} ${p}: ${mv.old || '(none)'} -> ${mv.new || '(none)'}`)).slice(0, 12).join('') +
+            (n > 12 ? `\n... and ${n - 12} more` : '') +
             (removals ? `\n(${removals} of them were first-time assignments; rollback removes their sw_port_profile again.)` : '') +
             (reassigns ? `\n(${reassigns} of them were removals; rollback re-assigns the removed profile.)` : '') +
             `\n\nAfter the rollback is written you still need to Generate, Diff and Deploy it.`,
@@ -2650,13 +2680,18 @@
             for (const [dev, rec] of Object.entries(plan.changes || {})) {
                 appliedPlan.changes[dev] = { applied: rec.applied || [] };
             }
+            for (const dev of planDevices()) delete deviceData[dev];    // as the files are now
             await loadPlanDeviceData();
+            const gone = planDevices().flatMap(dev => appliedPlan.changes[dev].applied
+                .map(e => [e, (((((deviceData[dev] || {}).config || {})[e.section] || {})[e.name] || {}).sw_port_profile || '')])
+                .filter(([e, now]) => deviceData[dev] && now !== (e.new || '')).map(([e, now]) => `${dev} ${e.name} (now ${now || 'no profile'})`));
             $('rollback-btn').disabled = false;
             $('to-step4-btn').disabled = false;
             $('loaded-plan-banner').style.display = 'block';
             $('loaded-plan-banner').innerHTML = `<b>Loaded plan:</b> <span class="mono">${escapeHtml(plan.id)}</span> ` +
                 `(${plan.total_applied} changes on ${planDevices().length} device(s), created ${escapeHtml(plan.created || '')}). ` +
-                `You can Verify it or Roll it back.`;
+                `You can Verify it or Roll it back.` + (gone.length ? `<br><b style="color:#ffb74d;">${gone.length} port(s) are not on the profile of this plan in host_vars any more ` +
+                `(rolled back, or changed since): ${escapeHtml(gone.slice(0, 10).join(', '))}${gone.length > 10 ? ', ...' : ''}. Generate, Diff and Deploy send what host_vars says, not this plan.</b>` : '');
             goStep(5);
         } finally {
             showLoading(false);
@@ -2690,6 +2725,14 @@
     function closePatternsModal() { $('patterns-modal').classList.remove('visible'); }
     async function savePatterns() {
         const lines = $('patterns-text').value.split('\n').map(l => l.trim()).filter(Boolean);
+        for (const line of lines) {
+            try {
+                new RegExp(line.replaceAll('{rack2}', '01').replaceAll('{rack}', '1'));
+            } catch (e) {
+                showAlert(`Not saved: ${line}\n\n${e.message}`, 'Rack Patterns');
+                return;
+            }
+        }
         try {
             const resp = await fetch('/fabric-api.sh?action=save-selection-patterns', {
                 method: 'POST', body: JSON.stringify({ patterns: lines })

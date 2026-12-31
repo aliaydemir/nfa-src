@@ -735,8 +735,11 @@ class NFAAlerts:
             if name in flapping and level > items.get(name, 0) and self._within(seen, recently):
                 less[name] = max(level, less.get(name, 0))
         waits = less.keys() | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
-        # Of critical ones without a name there can be fewer: three at times, and one now
-        passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))}
+        # Of critical ones without a name there can be fewer: three at times, and one now. That the last line has
+        # left the three hours of the report is no news while something else is critical
+        serious = any(grade == 2 or name.startswith("critical ") and grade for name, grade in items.items())
+        passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))
+                  or name == "critical log entries" and serious}
         away = {name: level for name, level in less.items() if (name not in items or name.startswith("critical ")) and name not in passed}
         due = (any(grade > height.get(name, 0) for name, grade in items.items()) and "news"
                or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits - passed))
@@ -2458,7 +2461,8 @@ class NFAAlerts:
         if not peer or host in switches:
             return None
         if re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[1], re.I):
-            return "sessions with hosts" if host else None
+            # No "listen range" makes a neighbor on an interface: here the words tell that somebody took it out
+            return "sessions with hosts" if host and "Neighbor deleted" not in line else None
         known = configured()        # nobody configured it: "bgp listen range"
         return "sessions with hosts" if known is not None and peer[1] not in known else None
 
@@ -3795,6 +3799,11 @@ class NFAAlerts:
             without_a_name("duplicate addresses", duplicate_stats["active"] - len(duplicate_stats.get("active_ips") or ()))
             if duplicate_stats.get("active_ips"):
                 without_a_name("number " + duplicate_stats.get("active_ip_signature", ""), 0)
+        # What the last summary named and the log does not say any more. A rack that went dark is dark after three hours as
+        # well: "no open issue" was the last word about it. Of a session the BGP report knows
+        lines_of = self.PASSING["critical log entries"]
+        quiet = [re.sub("[\u2460-\u2469]", lambda digit: str(ord(digit[0]) - 0x2460), name[len(lines_of):]) for name in said
+                 if name.startswith(lines_of) and name not in items and "%ADJCHANGE" not in name and name[len(lines_of):] not in ("links", "sessions with hosts")]
         due, told_now, away = self._summary_due(items)
         if away:
             # Without this line the summary would say that they are over, and at this
@@ -3964,6 +3973,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 )
                 if len(open_issues) > self.SUMMARY_ISSUES:
                     message += f"\n... and {len(open_issues) - self.SUMMARY_ISSUES} more issues"
+            if quiet:
+                message += ("" if open_issues else "\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──\n\nOpen Issues:") + (
+                    f"\n[INFO] Logs: no new line for three hours, which does not say that it is over: {self._names_text(quiet)}")
             if metric_changes:
                 message += (
                     "\n─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ──"
@@ -5983,7 +5995,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if not isinstance(before, dict):
             return set(), {}
         unread = [row for row in issues if row[2] == "No-Info" and row[1].strip().lower() not in {"", "none", "n/a"}]
-        return {row for row in unread if "/".join(row[:2]) not in before}, {
+        # The cables of a switch that is told as unreachable stand in the same message: they were a second one half an hour later
+        dead = {name for name, status in (self.get_asset_stats(self.get_inventory_devices()) or {}).get("statuses", {}).items() if status == "unreachable"}
+        return {row for row in unread if "/".join(row[:2]) not in before and row[0] not in dead}, {
             row: tuple(before["/".join(row[:2])]) for row in unread if before.get("/".join(row[:2]), row)[2] != "No-Info"}
 
     def get_lldp_stats_from_ini(self):

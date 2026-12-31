@@ -93,14 +93,15 @@ class SecondCriticalTests(Site):
 
     DOWN, OOM = "bgpd[7]: neighbor swp{} Down", "kernel: Out of memory: Killed process {} (switchd)"
 
-    def told(self, minute, lines=None, flaps=None, at=None, clock=False):
-        """The line about them of the summary that this scan sends, or None. *at*: when each line was written, *clock*: with these times."""
+    def told(self, minute, lines=None, flaps=None, at=None, clock=False, quiet=False):
+        """The line about them of the summary that this scan sends, or None. *at*: when each line was written, *clock*: with these
+        times; *quiet*: the one about lines that have left the report."""
         lines, flaps = lines or {}, flaps or {}
         recent = {leaf: [f"[CRITICAL] Dec 31 03:0{number}:00 {leaf} {text}" for number, text in enumerate(texts)] for leaf, texts in lines.items()}
         with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent, "recent_at": at or {}}), \
                 mock.patch.object(check_alerts.NFAAlerts, "get_device_flap_counts", lambda _self, device, **_more: flaps.get(device, {})):
             sent = self.scan(minute, stats={"log": {"critical": sum(map(len, lines.values()))}, "link-flap": {"critical": sum(map(len, flaps.values()))}})
-        return next((line if clock else re.sub(r"\b\d\d:\d\d (?=[a-z]+-\d+: )", "", line) for _minute, _severity, text in sent for line in text if "Logs:" in line or "Link Flap:" in line), "over") if sent else None
+        return next((line if clock else re.sub(r"\b\d\d:\d\d (?=[a-z]+-\d+: )", "", line) for _minute, _severity, text in sent for line in text if ("Logs:" in line or "Link Flap:" in line) and ("[INFO]" in line) == quiet), "over") if sent else None
 
     def test_another_line_of_the_log(self):
         self.scan(0)
@@ -126,6 +127,29 @@ class SecondCriticalTests(Site):
         rack = {**one, "leaf-04": [link.format(number) for number in range(1, 9)]}
         self.assertIn(f"({written(8)} leaf-04: 8+ links, as {link.format(8)}; ",
                       self.told(90, rack, at={"leaf-04": [now - 60 * (9 - number) for number in range(1, 9)]}, clock=True))
+
+    def test_what_has_no_line_any_more_is_not_over(self):
+        """A rack went dark at 02:04 and stayed dark, and no other page sees hosts of a "listen range": 05:13 blue, "no open issue", was the last word."""
+        link, disk = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave", "smartd[8]: Device: /dev/sda in PSU2 bay, FAILED SMART self-check"
+        session = "bgpd[7]: %ADJCHANGE: neighbor 192.0.2.5(isp-a) in vrf default Down BFD down initiated"
+        self.scan(0)
+        self.told(10, {"leaf-07": [link.format(number) for number in range(1, 10)], "leaf-02": [disk]}, at={"leaf-07": [50000 + number for number in range(9)], "leaf-02": [50100]})
+        self.assertEqual(self.told(200, {}, quiet=True), "[INFO] Logs: no new line for three hours, which does not say that it is over: "
+                         "links of leaf-07, leaf-02: smartd[#]: Device: /dev/sda in PSU2 bay, FAILED SMART self-check")
+        self.assertEqual([self.told(230, {}, quiet=True), self.told(300, {"leaf-01": [session]}, quiet=True)], [None, "over"])       # said once
+        self.assertEqual(self.told(500, {}, quiet=True), "over")        # of a session the BGP report knows
+
+    def test_that_the_last_line_is_old_is_no_news_beside_a_fault(self):
+        """A leaf died at 02:04: 05:13 one more red summary, and nothing in it was new."""
+        for number, bad in enumerate(({"stats": {"hardware": {"critical": 1}}}, {"unreachable": ("leaf-03",)}, {"stats": {"hardware": {"warnings": 1}}})):
+            line = {"leaf-01": [self.OOM.format(7)]}
+            scan = lambda minute: self.scan(1000 * number + minute, **{**bad, "stats": {"log": {"critical": len(line)}, **bad.get("stats", {})}})
+            with self.subTest(bad), mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {
+                    "recent_messages": {leaf: [f"[CRITICAL] Dec 31 03:00:00 {leaf} {text}" for text in texts] for leaf, texts in line.items()}}):
+                self.scan(1000 * number)
+                self.assertTrue(scan(10))
+                line.clear()
+                self.assertEqual(bool(scan(200)), number == 2)      # beside a warning it is: that was the last critical thing
 
     def test_another_port_that_flaps(self):
         self.scan(0)

@@ -4252,6 +4252,8 @@ keys. In the default summary mode the summary covers every type, whatever the to
 The critical alerts in `alert_strategy.always_immediate` (a lost BGP neighbor, CPU or ASIC
 temperature, a failed fan, a reboot, a restarted service) still go out at once, one by one:
 for these the Hardware, Network and System toggles and the minimum repeat interval count.
+Keep the interval below three hours: critical log lines are in the report for that long, and with
+a longer one a line can come and go while a message has to wait.
 Summary times are configured directly in `notifications.yaml`.
 
 ### manual (CLI)
@@ -4290,7 +4292,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)
-- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, BGP, asset, LLDP and duplicate counts; when a critical log line or a port that flaps critically comes that it did not name yet, first what is there once, the oldest of it before what followed (that one of several is over is no message). Servers reboot all day, so that the link of a port, or the session with a host on an interface or with a dynamic neighbor, went down is one line for all switches with their number (`12 links, as 14:05 leaf-08: ...`). When three servers or more behind a switch leave within half an hour, with eight links or sessions at least, the switch has a line of its own (`14:02 leaf-08: 20+ links, as ...`): a rack went dark. A configured neighbor with an address, a provider, a firewall or a host, is told by its name, and so is one that somebody removes; one of a `listen range` counts with the hosts. A line is in the report for three hours, so each has the time when it was written, by the clock of the server; the summary is also re-sent when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, a BGP session brings no prefixes any more, the MACs of a VLAN begin to move between two switches (a possible loop), a port lacks a VLAN of its configuration or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics, BER, BGP, logs and flapping ports only none or some counts, because on a large fabric a few are always there: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out with the next scan, at most one summary in the minimum repeat interval unless the whole got worse. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
+- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, BGP, asset, LLDP and duplicate counts; when a critical log line or a port that flaps critically comes that it did not name yet, first what is there once, the oldest of it before what followed (that one of several is over is no message). Servers reboot all day, so that the link of a port, or the session with a host on an interface or with a dynamic neighbor, went down is one line for all switches with their number (`12 links, as 14:05 leaf-08: ...`). When three servers or more behind a switch leave within half an hour, with eight links or sessions at least, the switch has a line of its own (`14:02 leaf-08: 20+ links, as ...`): a rack went dark. A configured neighbor with an address, a provider, a firewall or a host, is told by its name, and so is one that somebody removes; one of a `listen range` counts with the hosts. A line is in the report for three hours, so each has the time when it was written, by the clock of the server. What the last summary named and the log does not say any more is in the next one, as "no new line for three hours, which does not say that it is over"; that alone is no message while something else is critical. The summary is also re-sent when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, a BGP session brings no prefixes any more, the MACs of a VLAN begin to move between two switches (a possible loop), a port lacks a VLAN of its configuration or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics, BER, BGP, logs and flapping ports only none or some counts, because on a large fabric a few are always there: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out with the next scan, at most one summary in the minimum repeat interval unless the whole got worse. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
 - **open issues in the summary**: up to 15 lines, the critical ones first. Of these, what the last summary did not say stands above the rest.
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **a few symbol errors**: a port with new PHY symbol errors has a warning on the Link Error page for that scan. When that is all, it sends no message in any mode and is no issue in the summary, which counts it in the BER block (`Warnings: 3 (2 for symbol errors alone)`). From 1,000 in ten minutes on they are critical and are told.
@@ -4434,7 +4436,8 @@ attempt. When that error contains `Stale revision`, the line ends in
 - if the 120-second timeout strikes during the apply, nothing is detached;
   the next attempt then reports pending changes, and `nv config detach` has
   to be run on the switch
-- the command preview in the dialog shows neither the check nor the detach
+- the command preview in the dialog shows neither the check nor the detach, nor that a
+  switch leaves the collector address that NFA gave it before
 
 ### dashboard features
 - **real-time metrics**: interface throughput, errors, drops
@@ -4493,7 +4496,7 @@ the processor `transform` from the new file and remove the option.
 ```bash
 TELEMETRY_ENABLED=true              # feature enabled
 PROMETHEUS_URL=http://localhost:9090 # Prometheus API endpoint
-TELEMETRY_COLLECTOR_IP=192.168.1.100 # saved collector IP (auto-set)
+TELEMETRY_COLLECTOR_IP=192.168.1.100 # saved collector IP (auto-set); behind it, each with a comma, those it had before: NEW,OLD:4317
 TELEMETRY_COLLECTOR_PORT=4317        # saved collector port
 TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 ```
@@ -4586,7 +4589,7 @@ schedule go on by themselves. The old address stays where it was given to others
 |---|---|
 | **Provision → DHCP Server** | the ZTP Provision URL of each pool |
 | **Provision → ZTP → Quick Settings** | the image server |
-| **Telemetry** | enable it again with the new collector address: the switches send to the old one until then |
+| **Telemetry** | enable it again with the new collector address, all at once or some at a time: a switch sends to the old one until then |
 | **Setup → Notifications** | the Server URL, which the buttons of a message lead to |
 
 Exit status `75` means another compatible collector currently owns the shared

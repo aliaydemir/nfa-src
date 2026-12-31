@@ -345,7 +345,7 @@ class BaselineTests(AlertSite):
         report.write_text(report.read_text().split("# NFA")[0])
         self.assertFalse(alerts.check_lldp_alerts())  # Truncated, no completion marker.
 
-    def lldp_scan(self, minute, unread=(), down=()):
+    def lldp_scan(self, minute, unread=(), down=(), dead=()):
         """What the scan says about its cables: [(title, text)], and the statistics that the summary gets."""
         when, sent, report = self.start + 60 * minute, [], self.root / "monitor-results" / "lldp_results.ini"
         lines = [time.strftime("Created on %Y-%m-%d %H-%M-%S", time.localtime(when))]
@@ -358,6 +358,7 @@ class BaselineTests(AlertSite):
         with mock.patch("time.time", return_value=when + 5):
             alerts = self.alerts()
             alerts.send_notification = lambda title, message, *_args: sent.append((title, message)) or True
+            alerts.get_asset_stats = lambda *_: {"statuses": {leaf: "unreachable" if leaf in dead else "successful" for leaf in ("leaf-a", "leaf-b")}}
             self.assertTrue(alerts.check_lldp_alerts())
             stats = alerts.get_lldp_stats_from_ini()        # asked once more in the same scan
         self.assertFalse(alerts.had_error)
@@ -387,6 +388,14 @@ class BaselineTests(AlertSite):
         self.assertEqual((sent, stats["failed"], stats["no_info"], stats["no_info_once"], stats["issue_ports"]), ([], 1, 0, 1, "leaf-b/swp1"))
         self.assertEqual(self.lldp_scan(80, down=["leaf-b/swp1"])[0], [])
         self.assertEqual([title for minute in (90, 100, 110) for title, _text in self.lldp_scan(minute)[0]], ["LLDP Topology Recovered"])
+
+    def test_the_cables_of_a_dead_switch_are_told_with_it(self):
+        """They waited for the second report: a leaf died at 02:04, and 02:53 brought the words of 02:13 once more."""
+        self.start = time.time()
+        self.lldp_scan(0)
+        said = [self.lldp_scan(minute, unread=["leaf-a"], down=["leaf-b/swp1"], dead=["leaf-a"])[0] for minute in range(10, 130, 10)]
+        self.assertEqual([len(sent) for sent in said], [1] + [0] * 11)
+        self.assertRegex(said[0][0][1], r"without current information: 2\. Affected ports: .*leaf-a/swp1.*leaf-b/swp1|without current information: 2\. Affected ports: .*leaf-b/swp1.*leaf-a/swp1")
 
     def test_the_first_report_of_all_has_nothing_before_it(self):
         self.start = time.time()
@@ -622,6 +631,10 @@ class NeighborsNobodyConfiguredTests(AlertSite):
         self.bgp_history(neighbors)
         self.assertEqual([everyday(peer) for peer in ("10.0.0.1(node-1)", "10.0.0.2(node-2)", "10.0.0.2(Unknown)", "2001:db8::7(node-7)")], ["sessions with hosts"] * 4)
         self.assertEqual([everyday(peer) for peer in ("192.0.2.5(isp-a)", "192.0.2.9(Unknown)", "2001:db8::5(isp-b)", f"192.0.2.5({HOST}.example.com)")], [None] * 4)
+        # No listen range makes a neighbor on an interface: there the words tell that somebody took it out
+        gone = [self.alerts()._everyday(f"bgpd[7]: %ADJCHANGE: neighbor {peer} in vrf INTERNET Down Neighbor deleted", {HOST}, lambda: {"192.0.2.5"})
+                for peer in ("swp49(dci-rtr-1)", "vlan100(fw-01)", "swp49.300(isp-c)", "10.0.0.2(node-2)")]
+        self.assertEqual(gone, [None, None, None, "sessions with hosts"])
         self.bgp_history([])          # nothing but the listen range
         self.assertEqual(everyday("10.0.0.2(node-2)"), "sessions with hosts")
         # The provider that somebody took out of the configuration by mistake was in no message

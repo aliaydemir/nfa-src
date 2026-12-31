@@ -316,6 +316,13 @@ test('the maps take what the Details page takes of the Duplicate report', () => 
     assert.deepEqual(said(D.index({ duplicate: { generated_at: 1766000000, rows: [], open_loops } }), 'leaf-05'), ['Possible loop in VLAN 100 with leaf-04']);
 });
 
+test('a port that discards is named also when one of its two counters is unknown', () => {
+    // nfa-pfc-ecn.json has "at least" for such a port; older releases of the switch have no WRED counter at all
+    const rows = [{ device: 'leaf-1', interface: 'swp1', loss_delta: 1200 }, { device: 'leaf-1', interface: 'swp2', loss_delta: null, loss_minimum: 900 },
+        { device: 'leaf-1', interface: 'swp3', loss_delta: 0 }, { device: 'leaf-1', interface: 'swp4', loss_delta: null }];
+    assert.deepEqual(D.device(D.index({ pfc: { rows } }), 'leaf-1').findings.map((finding) => finding.text), ['2,100 packets discarded on swp1, swp2']);
+});
+
 test('the page reads only documents the pipeline already publishes', () => {
     const page = read('html/topology/v2.html');
     assert.match(page, /<script src="v2-layout\.js"><\/script>\s*<script src="v2-details\.js"><\/script>/);

@@ -230,7 +230,8 @@
             if (device) (device.loops || (device.loops = [])).push({ vlans: loop.vlans || [], others: loop.switches.filter((other) => other !== name) });
         }));
         rowsOf(src.pfc).forEach((row) => {
-            const device = mark(row.device, 'pfc'), lost = Number(row.loss_delta) || 0;
+            // One of the two counters unknown: the export has no exact number then, only "at least"
+            const device = mark(row.device, 'pfc'), lost = Number(row.loss_delta) || Number(row.loss_minimum) || 0;
             if (device && lost > 0) (device.discards || (device.discards = [])).push({ port: text(row.interface), lost });
         });
 

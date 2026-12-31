@@ -28,6 +28,11 @@ WRITE = {
 DELETE = {
     "delete-evpn-mh": (_heredoc_body('    "delete-evpn-mh")'), "evpn_mh", {"device": "leaf-01"}),
     "delete-dhcp-relay": (_heredoc_body('    "delete-dhcp-relay")'), "dhcp_relay", {"device": "leaf-01", "index": 0}),
+    "delete-bond": (_heredoc_body("    delete-bond)"), "bond9", {"device": "leaf-01", "name": "bond9"}),
+    "delete-subinterface": (_heredoc_body("    delete-subinterface)"), "swp9.100", {"device": "leaf-01", "name": "swp9.100"}),
+    "delete-external-peer": (_heredoc_body("    delete-external-peer)"), "the peer 192.0.2.0", {"device": "leaf-01", "vrf": "RED", "remote_peer": "192.0.2.0"}),
+    "unassign_vlan": (_heredoc_body("unassign_vlan() {"), "VLAN WEB", {"device": "leaf-01", "vlan": "WEB"}),
+    "unassign_vrf": (_heredoc_body("unassign_vrf() {"), "VRF RED", {"device": "leaf-01", "vrf": "RED"}),
 }
 READ = {
     "get_vlan_report": (_heredoc_body("get_vlan_report() {"), {}),
@@ -105,7 +110,9 @@ class DeviceTests(unittest.TestCase):
         """Beside the folder of a vault "DHCP relay saved" and "deleted" stood for a file that Ansible does not read."""
         (self.hosts / "leaf-01").mkdir()
         (self.hosts / "leaf-01/vault.yml").write_text("snmp_secret: x\n")
-        text = "evpn_mh: {sysmac: '44:38:39:ff:00:09', df_preference: 50000}\ndhcp_relay:\n  - {vrf: BLUE, interfaces: [vlan101], servers: [192.0.2.8], upstream: [vlan4001_l3]}\n"
+        text = ("evpn_mh: {sysmac: '44:38:39:ff:00:09', df_preference: 50000}\ndhcp_relay:\n  - {vrf: BLUE, interfaces: [vlan101], servers: [192.0.2.8], upstream: [vlan4001_l3]}\n"
+                "bonds: {bond9: {bond_members: [swp5]}}\nvlan_templates: [WEB]\ninterfaces:\n  swp9:\n    subinterfaces: {100: {ip: 198.51.100.1/31}}\n"
+                "vrfs:\n  RED: {bgp: {bgp_profile: EXIT, peers: {192.0.2.0: {peer_group: External}}}}\n")
         (self.hosts / "leaf-01.yaml").write_text(text)
         edit = {name: (body, key, {**request, "index": 0}) for name, (body, key, request) in WRITE.items() if name in ("save-evpn-mh", "save-dhcp-relay")}
         for action, (body, key, request) in {**edit, **DELETE}.items():

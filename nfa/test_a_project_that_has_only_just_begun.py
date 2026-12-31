@@ -122,6 +122,23 @@ class NewProjectTests(unittest.TestCase):
                         self.assertIs(answer["success"], known, answer)
                         self.assertEqual([path.name for path in (self.inventory / "host_vars").glob("*")], ["leaf02.yaml"] if known else [])
 
+    def test_a_device_of_an_inventory_that_is_no_ini_file(self):
+        """hosts.yml, or a second file beside inventory.ini: "Unknown device" for the first VRF, and for the first VLAN since 0.1.87."""
+        path = self.inventory / "group_vars/all/vlan_profiles.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text("vlan_profiles:\n  WEB: {vlans: {101: {description: web, l2vni: 10101}}}\n")
+        yaml, ini = "all:\n  hosts:\n    leaf07: {}\n", "[leaf]\nleaf-01\n"
+        for files, known in (({"hosts.yml": yaml}, True), ({"hosts": yaml}, True), ({"inventory.ini": ini, "fabric.yaml": yaml}, True), ({"hosts.ini": "[leaf]\nleaf07\n"}, True),
+                             ({"inventory.ini": ini}, False), ({"inventory.ini": ini, "README.md": "leaf07", ".hosts.yml.swp": yaml, "inventory.ini.bak": ini}, False)):
+            with self.subTest(files=sorted(files)):
+                for old in (*self.inventory.glob("*.*"), self.inventory / "hosts", self.inventory / "host_vars/leaf07.yaml"):
+                    old.unlink(missing_ok=True)
+                for name, text in files.items():
+                    (self.inventory / name).write_text(text)
+                answer = self.act("assign_vlans", device="leaf07", vlans=["WEB"])
+                self.assertEqual((answer["success"], answer.get("error")), (True, None) if known else (False, "Unknown device: leaf07"))
+                self.assertIs((self.inventory / "host_vars/leaf07.yaml").exists(), known)
+
     def test_the_first_one_of_each_kind(self):
         """"No such file or directory" for the first VLAN and the first port profile."""
         for action, (key, request) in FIRST.items():

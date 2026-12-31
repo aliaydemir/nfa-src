@@ -491,9 +491,9 @@ def _v_unknown_devices(_names):
     # Refuse device names not present in the Ansible inventory or host_vars
     # (a typo would silently create an orphan host_vars file no host uses).
     # Empty result when the known set cannot be determined, so unusual
-    # setups (no inventory yet) are not locked out.
+    # setups (no inventory yet, one that is no INI file) are not locked out.
     import os as _vos
-    _known = set()
+    _known, _read = set(), ""
     _adir = _vos.environ.get("ANSIBLE_DIR", "")
     if _adir:
         for _inv in (_vos.path.join(_adir, "inventory", "inventory.ini"),
@@ -510,6 +510,7 @@ def _v_unknown_devices(_names):
                         if _ln.startswith("["):
                             _ln = _ln.partition("#")[0].rstrip()
                             _in_group = _ln.endswith("]") and ":" not in _ln
+                            _read = _vos.path.basename(_inv)
                             continue
                         if _in_group:
                             _known.add(_ln.split()[0])
@@ -520,6 +521,14 @@ def _v_unknown_devices(_names):
             for _fn in _vos.listdir(_vos.path.join(_adir, "inventory", "host_vars")):
                 if _fn.endswith((".yaml", ".yml")):
                     _known.add(_fn.rsplit(".", 1)[0])
+        except OSError:
+            pass
+        try:
+            # Who stands in hosts.yml, or comes from a script or a plugin, is not known here
+            if any(_fn != _read and not _fn.startswith(".") and _vos.path.isfile(_vos.path.join(_adir, "inventory", _fn))
+                   and _vos.path.splitext(_fn)[1] in ("", ".ini", ".yml", ".yaml", ".toml", ".py", ".sh")
+                   for _fn in _vos.listdir(_vos.path.join(_adir, "inventory"))):
+                return []
         except OSError:
             pass
     if not _known:
@@ -1056,8 +1065,13 @@ def _vlan_template_files(_inventory_base, _yaml, _name):
 
 def _why_not_read(_e):
     # For _not_written_note. The text of a YAML error is five lines, with the path on this server
-    _mark = getattr(_e, "problem_mark", None)
-    return "no valid YAML, line {}".format(_mark.line + 1) if _mark else " ".join(str(_e).split())[:200]
+    _mark, _what = getattr(_e, "problem_mark", None), str(getattr(_e, "problem", ""))
+    return "{}, line {}".format(_what if "duplicate key" in _what else "no valid YAML", _mark.line + 1) if _mark else " ".join(str(_e).split())[:200]
+
+def _names_it(_text, _name):
+    # Whether a name stands in a text: VLAN_1 does not in one with VLAN_10
+    import re as _rre
+    return _rre.search("(?<![A-Za-z0-9_.-])" + _rre.escape(str(_name)) + "(?![A-Za-z0-9_.-])", _text) is not None
 
 def _not_written_note(_inventory_base, _errors, _name):
     # For the answer of an action that could not write some of the files, or not
@@ -1079,7 +1093,7 @@ def _broken_file_problem(_inventory_base, _yaml, _name, _what="deleted"):
         if not _ros.access(_p, _ros.R_OK):
             continue
         with open(_p, "r", errors="replace") as _rf:
-            if str(_name) not in _rf.read():
+            if not _names_it(_rf.read(), _name):
                 continue
         try:
             _read_inventory_yaml(_yaml, _p, _name)
@@ -1286,7 +1300,7 @@ def _load_if_named(_yaml, _p, _name):
     # A name with other signs can stand there in quotes, escaped or folded.
     _plain = all(_c.isascii() and _c.isalnum() or _c in "_.-" for _c in str(_name))
     with open(_p, "r") as _rf:
-        if _plain and str(_name) not in _rf.read():
+        if _plain and not _names_it(_rf.read(), _name):
             return {}
         _rf.seek(0)
         return _yaml.load(_rf) or {}
@@ -4816,6 +4830,11 @@ if not os.path.exists(host_file):
     print(json.dumps({'success': False, 'error': 'Host vars file not found'}))
     sys.exit(0)
 
+_taken = _not_the_file_of_ansible(os.path.dirname(host_vars_dir), device, f'VRF {vrf_name}', 'Remove')
+if _taken:
+    print(json.dumps({'success': False, 'error': _taken + '. Nothing was changed'}))
+    sys.exit(0)
+
 # Load host_vars
 with open(host_file, 'r') as f:
     host_data = yaml.load(f) or {}
@@ -7716,6 +7735,11 @@ host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')
 if not os.path.exists(host_vars_file):
     host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yml')
 
+_taken = _not_the_file_of_ansible(inventory_base, device, f'VLAN {vlan}', 'Remove') if os.path.exists(host_vars_file) else None
+if _taken:
+    print(json.dumps({'success': False, 'error': _taken + '. Nothing was changed'}))
+    sys.exit(0)
+
 # Load host_vars (create empty if doesn't exist)
 host_config = {}
 if os.path.exists(host_vars_file):
@@ -10370,8 +10394,7 @@ try:
         print(json.dumps(_conflict))
         sys.exit(0)
 
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device, bond_name, 'Remove')
     
     if 'bonds' not in host_data or bond_name not in host_data['bonds']:
         print(json.dumps({'success': False, 'error': f'Bond {bond_name} not found'}))
@@ -10455,8 +10478,7 @@ try:
         print(json.dumps(_conflict))
         sys.exit(0)
 
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device, subif_name, 'Remove')
     
     # Refuse while a Fabric Exit peer lives on this subinterface: the peer
     # stays where it is defined (vrfs.<vrf>.bgp.peers of this device, or the
@@ -11458,6 +11480,10 @@ try:
     _host_dirty = False
 
     if os.path.exists(host_file):
+        _taken = _not_the_file_of_ansible(os.path.join(ansible_dir, 'inventory'), device, f'the peer {remote_peer}', 'Remove')
+        if _taken:
+            print(json.dumps({'success': False, 'error': _taken + '. Nothing was changed'}))
+            sys.exit(0)
         with open(host_file, 'r') as f:
             host_data = yaml.load(f) or {}
     else:

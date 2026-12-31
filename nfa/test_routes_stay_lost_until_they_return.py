@@ -137,6 +137,32 @@ class LostRoutesTests(unittest.TestCase):
         self.scan(70, blue=4, wide=85)
         self.assertEqual([row[2:4] for row in timeline() if row[0] >= 59], [("red", "route-drop"), ("red", "vrf-disappeared")])
 
+    def test_a_loss_that_was_over_before_the_update_is_not_over_since_it(self):
+        """0.1.85 kept no end of a loss, and 0.1.86 gave each the time of its own first scan: "Routes back" at the minute of the update, for one of last week."""
+        self.scan(0, red=9, blue=4)
+        self.scan(10, red=0, blue=0)
+        self.scan(20, red=9, blue=0)
+        self.scan(30, red=9, blue=0)
+        path = self.root / "routes_events.json"
+        old = json.loads(path.read_text())
+        for event in old["events"]:
+            for word in ("over", "back", "gone"):
+                event.pop(word, None)
+        long_ago = {**old["events"][0], "vrf": "red", "ts": old["events"][0]["ts"] - 5 * DAY, "sample_time": old["events"][0]["sample_time"] - 5 * DAY}
+        for by_way_of in ({}, {"over": self.start + 60 * 30}):          # 0.1.85, and 0.1.86 since the scan before
+            path.write_text(json.dumps({**old, "events": [{**long_ago, **by_way_of}, *({**event, **(by_way_of if event["vrf"] == "red" else {})} for event in old["events"])]}))
+            self.scan(40, red=9, blue=0)
+            events = {(event["vrf"], event["ts"] == long_ago["ts"]): event for event in json.loads(path.read_text())["events"]}
+            minutes = lambda event: event.get("over") and (event["over"] - self.start) // 60
+            self.assertEqual([(minutes(events[key]), events[key].get("back")) for key in (("red", False), ("red", True), ("blue", False))], [(20, 9), (0, None), (None, None)])
+            back = [(event["ts"] - self.start) // 60 for event in json.loads((self.root / "events/routes.json").read_text())["events"] if event["kind"] == "routes-back"]
+            self.assertEqual(back, [20])
+        # One that is open for longer than the samples go back ends when it ends
+        for minute in range(50, 50 + 3 * 1440, 240):
+            self.scan(minute, red=9, blue=0)
+        self.scan(5000, red=9, blue=4)
+        self.assertEqual([(event["over"] - self.start) // 60 for event in json.loads(path.read_text())["events"] if event["vrf"] == "blue"], [5000])
+
     def test_an_end_from_a_clock_that_was_ahead_is_moved_with_its_beginning(self):
         now = int(time.time())
         (self.root / "routes_events.json").write_text(json.dumps({"version": 1, "last_update": now + 7200, "events": [

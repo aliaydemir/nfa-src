@@ -38,7 +38,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=()):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=(), least=None):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -63,7 +63,7 @@ class TimelineTests(unittest.TestCase):
         os.utime(self.lldp / "lldp_neighbors.json", (now, now))
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
               for leaf in read for health, why in [(optics or {}).get(leaf, ("excellent", ""))]]})
-        write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0)} for leaf in read]})
+        write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0), "loss_minimum": (least or {}).get(leaf)} for leaf in read]})
         ends = lambda row: sorted([row[f"device_{end}"].casefold(), row[f"port_{end}"]] for end in "ab" if row.get(f"device_{end}"))
         write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)],
                                                                    "vlans_seen": [[*ends(row)[0], now] for row in once]})
@@ -188,6 +188,13 @@ class TimelineTests(unittest.TestCase):
         kinds = [event[4] for scan in range(100) for event in self.scan(lost={"leaf-01": scan % 2 + scan % 3})]
         self.assertEqual(kinds, ["discards"])
         self.assertEqual([[event[4] for event in self.scan()] for _scan in range(4)], [[], [], ["discards-ended"], []])
+
+    def test_packets_that_were_discarded_since_a_reboot(self):
+        """The counter began again, so nobody knows the difference: the report and the start page counted the port, the Timeline had nothing."""
+        self.scan()
+        self.assertEqual([event[2:] for event in self.scan(lost={"leaf-02": None}, least={"leaf-02": 5000})], [("leaf-02", "swp1", "discards", "swp1 discarded at least 5,000 packets")])
+        self.assertEqual([self.scan(lost={"leaf-02": None}), self.scan(lost={"leaf-02": None}, least={"leaf-02": 0})], [[], []])
+        self.assertEqual([[event[4] for event in self.scan()] for _scan in range(3)], [[], [], ["discards-ended"]])
 
     def test_the_ports_that_a_switch_holds_back_after_its_start(self):
         """FRR does so for 180 seconds with EVPN multihoming, clagd with MLAG. A planned reboot was 64 events."""

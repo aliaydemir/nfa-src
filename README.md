@@ -3426,12 +3426,12 @@ above a port without information (`NO INFO`), as on the page.
   process (switchd)" before its links. The links of all servers that reboot are one line with
   their number, and a switch that loses several servers at once, because a rack went dark, has a
   line of its own.
-- **Fabric Config**: a device that has its VLANs from a group can get a DHCP relay, and the
-  dialog offers the VRFs of its groups. A host that the inventory names in a range
-  (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
-  (`[leafs]  # hall 2`) NFA did not know the groups of any device, and one that is not
-  UTF-8 closed the page. A VRF deleted everywhere is no longer called "deleted" without a
-  word when a file of a group still defines it.
+- **Fabric Config**: a device with a file of its own that has its VLANs from a group can get a
+  DHCP relay, and the dialog offers the VRFs of its groups. A host that the inventory names in a
+  range (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
+  (`[leafs] # hall 2`) NFA did not know the groups of any device, and one that is not UTF-8
+  closed the page. A VRF deleted everywhere is no longer called "deleted" without a word when a
+  file of a group still defines it.
 - **Fabric Deploy**: the box of a group goes for its devices in all of their groups. One that
   stood in a second group as well was deployed although its group had been unticked. A Deploy
   says when somebody has generated again since your Diff, and **Config Scan** calls no device

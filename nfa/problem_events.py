@@ -120,10 +120,12 @@ def optics(results, _lldp):
 
 def discards(results, _lldp):
     def judge(port, row):
-        lost = row.get("loss_delta")
+        lost, least = row.get("loss_delta"), ""
+        if lost is None and row.get("loss_minimum"):      # a counter that began again with a reboot, or one of the two that was not read
+            lost, least = row["loss_minimum"], "at least "
         if not isinstance(lost, int):
             return None
-        return ("critical", f"{port} discarded {lost:,} packet{'s'[:lost != 1]}") if lost > 0 else True
+        return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 else True
 
     rows, at = _export(results, "pfc-ecn")
     return _by_switch(rows, "discards", judge), at

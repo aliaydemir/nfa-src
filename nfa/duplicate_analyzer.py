@@ -3356,7 +3356,7 @@ function revealAgedIfNeeded(rows){
      && rows.some(function(r){ return r.classList.contains('expected-row'); })) toggleExpected();
 }
 function cardFilter(kind, card){
-  document.querySelectorAll('.summary-card').forEach(function(c){ c.classList.remove('active'); });
+  showAllDup();         // and no device in the search box: the rows are those of all devices
   if(kind==='active'||kind==='quiesced'){
     if(card) card.classList.add('active');
     var sev = (kind==='active') ? '0' : '1';

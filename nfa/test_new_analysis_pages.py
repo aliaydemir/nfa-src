@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -206,6 +207,32 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             self.assertEqual(export["domain"], "config-drift")
             self.assertEqual(export["row_count"], 1)
 
+    def test_the_timeline_says_between_which_collections_it_changed(self):
+        """Collected twice a day, a change of 02:00 stood at 12:03, after the fault that it had caused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "configs/Leaf1.txt"
+            config.parent.mkdir()
+            for text, at in (("a\n", 1_000_000_000), ("a\n", 1_000_043_200), ("b\n", 1_000_086_400)):
+                config.write_text(text)
+                os.utime(config, (at, at))
+                self._run(tmp, now=at + 60)
+            (event,) = json.loads((Path(tmp) / "monitor-results/events/config-drift.json").read_text())["events"]
+            first, second = (time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) for at in (1_000_043_200, 1_000_086_400))
+            self.assertTrue(event["detail"].startswith("+1/\u22121 lines"), event["detail"])
+            self.assertTrue(event["detail"].endswith(f" (changed between the collections of {first} and {second}, server time)"), event["detail"])
+
+    def test_a_configuration_that_is_no_longer_collected(self):
+        """NVUE of one switch had been dead for twenty days, and its configuration was "current"."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "configs").mkdir()
+            for host, at in (("Leaf1", 1_000_000_000 - 20 * 86400), ("Leaf2", 1_000_000_000)):
+                (Path(tmp) / f"configs/{host}.txt").write_text("nv set system hostname X\n")
+                os.utime(Path(tmp) / f"configs/{host}.txt", (at, at))
+            self._run(tmp, now=1_000_000_600)
+            page = (Path(tmp) / "monitor-results/config-drift-analysis.html").read_text()
+            badges = dict(re.findall(r"<td>(Leaf\d)</td><td><span class='badge[^>]*>([^<]*)<", page))
+            self.assertEqual(badges, {"Leaf1": "not read", "Leaf2": "current"})
+
     def test_missing_configs_dir_still_produces_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             analyzer = self._run(tmp, now=1_000_000_000)
@@ -228,6 +255,14 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             # Same content on the next run: no event.
             second = self._run(tmp, now=1_000_000_600)
             self.assertEqual(second.summary_counts()["new_events"], 0)
+
+
+class CardFilterTests(unittest.TestCase):
+    def test_a_card_shows_the_rows_of_all_devices(self):
+        """The search box went on naming ns-leaf-02, above the events of every device."""
+        for name in ("process_config_drift_data.py", "process_routes_data.py", "process_fabric_check_data.py", "duplicate_analyzer.py"):
+            with self.subTest(name):
+                self.assertRegex((ROOT / "nfa" / name).read_text(), r"function cardFilter\(kind, card\)\{\n  showAll(Rows|Dup)\(\);")
 
 
 class RoutesAnalyzerTests(unittest.TestCase):

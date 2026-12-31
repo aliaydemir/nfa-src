@@ -1325,7 +1325,7 @@ function showAllRows(){
   if(window.jQuery && jQuery('#deviceSearch').data('select2')) jQuery('#deviceSearch').val('').trigger('change.select2');
 }
 function cardFilter(kind, card){
-  document.querySelectorAll('.summary-card').forEach(function(c){ c.classList.remove('active'); });
+  showAllRows();        // and no device in the search box: the rows are those of all devices
   if(card) card.classList.add('active');
   if(kind==='degraded'){
     Array.prototype.slice.call(document.querySelectorAll('#rtt tbody tr')).forEach(function(r){

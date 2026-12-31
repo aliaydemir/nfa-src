@@ -262,6 +262,7 @@ class ConfigDriftAnalyzer:
                         "sequence": self._sequence, "transition": transition,
                         "added": added, "removed": removed,
                         "collected_at": collected_at,
+                        "unchanged_at": entry.get("collected_at"),
                         "summary": summary,
                         "diff": excerpt, "diff_truncated": truncated,
                     }
@@ -376,9 +377,13 @@ class ConfigDriftAnalyzer:
                 "device": event.get("host"),
                 "object": "config",
                 "kind": "config-modified",
+                # Collected twice a day: the change is older than the event, and a fault that it caused as well
                 "detail": (event.get("summary") if event.get("added") is None else
                            "+%s/−%s lines — %s" % (event.get("added"), event.get("removed"),
-                                                   event.get("summary"))),
+                                                   event.get("summary")))
+                + (" (changed between the collections of %s and %s, server time)" % tuple(
+                    _iso(event[key])[:16] for key in ("unchanged_at", "collected_at"))
+                   if event.get("unchanged_at") and event.get("collected_at") else ""),
             }
             for event in self.events
             if event.get("type") == "modified"
@@ -505,8 +510,12 @@ class ConfigDriftAnalyzer:
                     "no configuration has been collected yet."))
 
         device_html = []
+        newest = max([row["collected_at"] or 0 for row in self.device_rows], default=0)
         for row in self.device_rows:
             status_badge = (
+                "<span class='badge badge-orange' title='The last collections did not get this configuration:"
+                " a change since then is not seen'>not read</span>"
+                if row["collected_at"] and newest - row["collected_at"] > 86400 else
                 "<span class='badge badge-green'>current</span>"
                 if row["status"] == "current" else
                 "<span class='badge badge-orange'>missing</span>")
@@ -785,7 +794,7 @@ function showAllRows(){
   if(window.jQuery && jQuery('#deviceSearch').data('select2')) jQuery('#deviceSearch').val('').trigger('change.select2');
 }
 function cardFilter(kind, card){
-  document.querySelectorAll('.summary-card').forEach(function(c){ c.classList.remove('active'); });
+  showAllRows();        // and no device in the search box: the rows are those of all devices
   if(card) card.classList.add('active');
   if(kind==='changed24'||kind==='changed7'){
     var maxAge = (kind==='changed24') ? 86400 : 604800;

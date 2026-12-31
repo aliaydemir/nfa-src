@@ -612,6 +612,20 @@ class BgpNeighborStateTests(AlertSite):
             [title for _, title, _ in self.sent].count("BGP Neighbors Down"), 2)
 
 
+class NeighborsNobodyConfiguredTests(AlertSite):
+    def test_the_host_of_a_listen_range_is_an_everyday_line(self):
+        """FRR writes its session like that of a provider, and has it in no list once the host is gone: 33 red summaries a day for 44 nodes that reboot."""
+        down = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated"
+        everyday = lambda peer: (lambda alerts: alerts._everyday(down.format(peer), {HOST}, lambda: alerts._configured_peers(HOST)))(self.alerts())
+        self.assertIsNone(everyday("10.0.0.2(node-2)"))       # no report says who is configured
+        neighbors = [{"neighbor_name": "isp-a(192.0.2.5)"}, {"neighbor_name": "192.0.2.9"}, {"neighbor_name": "node-1(10.0.0.1)", "dynamic": True}, {"neighbor_name": "2001:db8::5"}]
+        self.bgp_history(neighbors)
+        self.assertEqual([everyday(peer) for peer in ("10.0.0.1(node-1)", "10.0.0.2(node-2)", "10.0.0.2(Unknown)", "2001:db8::7(node-7)")], ["sessions with hosts"] * 4)
+        self.assertEqual([everyday(peer) for peer in ("192.0.2.5(isp-a)", "192.0.2.9(Unknown)", "2001:db8::5(isp-b)", f"192.0.2.5({HOST}.example.com)")], [None] * 4)
+        self.bgp_history(neighbors, data_status="stale")
+        self.assertIsNone(everyday("10.0.0.2(node-2)"))
+
+
 class FlapBypassTests(AlertSite):
     def test_expired_incident_of_retired_peer_cannot_promote_another_warning(self):
         key = "bgp_session_flaps"

@@ -153,6 +153,8 @@ class BGPNeighbor:
     msg_rcvd_per_min: Optional[float] = None
     # "Idle (Admin)": shut down on purpose, not a failed session.
     admin_down: bool = False
+    # Of a "listen range": not in the configuration, and gone with its host.
+    dynamic: bool = False
     # From the neighbor detail, None when the collector did not send it: the
     # timers the session runs with and the configured ones (seconds), and
     # why and when the session was last reset.
@@ -590,6 +592,7 @@ class BGPAnalyzer:
                             vrf=current_vrf,
                             address_family=current_address_family,
                             admin_down=state_reason == "admin",
+                            dynamic=parts[0].startswith("*"),
                         )
                         
                         # A peer can legitimately appear in multiple VRFs and

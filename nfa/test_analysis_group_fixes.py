@@ -69,6 +69,8 @@ class BgpSummaryParsingTests(unittest.TestCase):
     def test_dynamic_neighbor_is_named_as_the_json_summary_names_it(self):
         self.assertIn("10.1.1.9", self.neighbors)
         self.assertNotIn("*10.1.1.9", self.neighbors)
+        # Its host reboots, and it is out of the list: the messages must know that nobody configured it
+        self.assertEqual([name for name, neighbor in self.neighbors.items() if neighbor.dynamic], ["10.1.1.9"])
         self.assertEqual(self.neighbors["10.1.1.9"].prefixes_received, 7)
 
 

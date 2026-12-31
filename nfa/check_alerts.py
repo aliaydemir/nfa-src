@@ -123,9 +123,16 @@ def kind_of_line(line):
 def rarest_first(texts, device=False, often=None):
     """*texts*, those first that are said once: why it broke, and not one of the ten links that went down with it.
     *device*: each begins with the name of its switch. *often*: {text: how many lines it stands for}."""
-    # One session that drops is a line on each of its ends, each time with another reason
-    alike = [re.sub(r"[\d.:]+", "#", re.sub(r".*%(?:ADJCHANGE|NOTIFICATION): .*", "a session", text.partition(": ")[2] if device else text)) for text in texts]
-    count = Counter(alike)
+    alike, ends, name = [], {}, lambda text: text.lower().partition(".")[0]
+    for text in texts:
+        peer = re.search(r"%(?:ADJCHANGE|NOTIFICATION): .*?\bneighbor ([^\s(]+)(?:\((?!unknown\))([^)]*)\))?", text, re.I)
+        if peer:
+            ends[text] = {name(text.partition(": ")[0]) if device else "", name(peer[2]) if peer[2] else peer[1]}
+        alike.append(text if peer else re.sub(r"[\d.:]+", "#", text.partition(": ")[2] if device else text))
+    # One session that drops is a line on each of its ends, each time with another reason: as many as the busier end has.
+    # Of a spine that reboots all of them are alike, and the session with the provider is none of them
+    count, busy = Counter(alike), Counter(end for both in ends.values() for end in both)
+    count.update({text: max(busy[end] for end in both) for text, both in ends.items()})
     return [text for _count, text in sorted((((often or {}).get(text, count[key]), text) for key, text in zip(alike, texts)), key=lambda row: row[0])]
 
 
@@ -2377,7 +2384,7 @@ class NFAAlerts:
     def _log_lines(self, device, *grades, began=None):
         """{kind: line} of the log lines of these grades of a device, those of the report, the oldest first.
 
-        *began* gets {(device, kind): when the first of them was written, by the clock of this server}.
+        *began* gets {(device, kind): when the first and the last of them were written, by the clock of this server}.
         """
         lines, report = {}, self._load_log_summary() or {}
         texts = (report.get("recent_messages") or {}).get(device) or ()
@@ -2391,24 +2398,57 @@ class NFAAlerts:
                     kind = kind_of_line(line)
                     lines[kind] = line
                     if began is not None:
-                        began.setdefault((device, kind), written[number] if number < len(written) else 0)
+                        at = written[number] if number < len(written) else 0
+                        began[device, kind] = began.get((device, kind), (at, at))[0], at
         # FRR writes %NOTIFICATION, Cease or Hold Timer Expired, just before the line that says that the session is down
         down = {peer for line in lines.values() for peer in re.findall(r"%ADJCHANGE: neighbor ([^\s(]+)\S* .*\bDown\b", line)}
         return {kind: line for kind, line in lines.items()
                 if not {*re.findall(r"%NOTIFICATION: .*\bneighbor ([^\s(]+)\S* [46]/", line)} & down}
 
+    def _configured_peers(self, device):
+        """The BGP neighbors that *device* has in its configuration, or None when no report says it. A neighbor of a "listen
+        range" is in the list of a switch for as long as its host is there."""
+        self._load_bgp_current_stats()
+        stats = (self._bgp_current_stats or {}).get(device)
+        if not isinstance(stats, dict) or stats.get("data_status") != "current" or not isinstance(stats.get("neighbors"), list):
+            return None
+        return {part.rstrip(")") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")
+                for part in str(peer.get("neighbor_name")).split("(")}
+
     @staticmethod
-    def _everyday(line, switches):
+    def _at_once(down):
+        """*down*, [(when, line)] of one switch, in two parts: the times when servers went together, each a list of its own,
+        and the other lines. Eight lines within half an hour, and of three servers: one that reboots writes a line for each
+        of its cables and tenants, and the report has room for twenty."""
+        def server(line):
+            peer = re.search(r"neighbor \*?([^\s(]+)", line)
+            if peer:
+                return peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0]
+            bond = re.match(r"kernel: (?!swp\d)([^\s:]+): ", line)
+            return bond[1] if bond else re.search(r"\bswp\w+", line)[0]
+        times = []
+        for at, line in sorted(down, key=lambda row: row[0]):
+            if not times or at - times[-1][0][0] > 1800:
+                times.append([])
+            times[-1].append((at, line))
+        together = [lines for lines in times if len(lines) >= 8 and len({server(line) for _at, line in lines}) >= 3]
+        return together, [row for lines in times if lines not in together for row in lines]
+
+    @staticmethod
+    def _everyday(line, switches, configured=lambda: None):
         """What a server that reboots makes a switch write: "links" of its ports, "sessions with hosts" that are none of
-        *switches*, or None. A provider, a firewall or a host that peers with an address is told by its name."""
+        *switches*, or None. A provider, a firewall or a host that peers with an address is told by its name, unless the
+        address is not among the *configured* neighbors."""
         if re.match(r"kernel: (?!peer[-_]?link\b).*\bswp\d.*\blink\b.*\bdown\b", line, re.I):
             return "links"
-        peer = re.search(r"%ADJCHANGE: neighbor (\*?)([^\s(]+)(?:\(([^)]*)\))? .*\bDown\b", line)
-        host = (peer[3] or "").partition(".")[0].lower() if peer else ""
+        peer = re.search(r"%ADJCHANGE: neighbor ([^\s(]+)(?:\(([^)]*)\))? .*\bDown\b", line)
+        host = (peer[2] or "").partition(".")[0].lower() if peer else ""
         if not peer or host in switches:
             return None
-        # An interface, or a neighbor that nobody configured (*): "bgp listen range"
-        return "sessions with hosts" if peer[1] or host and re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[2], re.I) else None
+        if re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[1], re.I):
+            return "sessions with hosts" if host else None
+        known = configured()        # nobody configured it: "bgp listen range"
+        return "sessions with hosts" if known and peer[1] not in known else None
 
     def check_log_alerts(self, device):
         """Check for critical system logs"""
@@ -3411,24 +3451,32 @@ class NFAAlerts:
 
         if log_stats.get('critical', 0) > 0:
             # What servers that reboot leave behind all day is one line of the whole network, after
-            # the others: LLDP, BGP and MLAG name the link or session that matters. Eight of one
-            # switch are no server: a rack that goes dark has a line of its own
+            # the others: LLDP, BGP and MLAG name the link or session that matters. A rack that
+            # goes dark has a line of its own for each of its switches
             lines, everyday, began, often = {}, {}, {}, {}
             switches = {device.lower().partition(".")[0] for device in devices}
             for device in devices:
                 own = {}
                 for kind, line in self._log_lines(device, "CRITICAL", began=began).items():
-                    what = self._everyday(line, switches)
+                    what = self._everyday(line, switches, lambda: self._configured_peers(device))
                     if what:
-                        own.setdefault(what, []).append((began[device, kind], line))
+                        own.setdefault(what, []).append((began[device, kind][1], line))
                     else:
-                        lines[f"{device}: {kind}"] = (began[device, kind], f"{device}: {line}")
+                        lines[f"{device}: {kind}"] = (began[device, kind][0], f"{device}: {line}")
                 for what, down in own.items():
-                    if len(down) >= 8:       # and more: the collector and the report have room for some of them only
-                        lines[f"{what} of {device}"] = (down[0][0], f"{device}: {len(down)}+ {what}, as {down[-1][1]}")
-                    else:
-                        everyday.setdefault(what, []).extend((at, f"{device}: {line}") for at, line in down)
+                    together, down = self._at_once(down)
+                    for rack in together:
+                        # Its first lines leave the report before the others: the same rack for as long as they are half an hour apart
+                        name, at = f"{self.PASSING['critical log entries']}{what} of {device} at ", rack[0][0]
+                        at = next((known for known in (int(told[len(name):]) for told in said if told.startswith(name)) if abs(known - at) <= 1800), at)
+                        # "+": the collector and the report have room for some of them only
+                        lines[f"{what} of {device} at {at}"] = (rack[0][0], f"{device}: {len(rack)}+ {what}, as {rack[-1][1]}")
+                    everyday.setdefault(what, []).extend((at, f"{device}: {line}") for at, line in down)
             for what, down in sorted(everyday.items()):
+                # Also when all are in lines of their own: what is left of them after three hours is no news
+                passing[self.PASSING["critical log entries"] + what] = 2
+                if not down:
+                    continue
                 newest = max(down)[1]
                 lines[what] = (min(down)[0], f"{len(down)} {what}, as {newest}" if len(down) > 1 else newest)
                 often[lines[what][1]] = len(down)

@@ -146,8 +146,9 @@ class SecondCriticalTests(Site):
     def test_servers_that_speak_bgp(self):
         """Hosts with FRR, and DPUs, have a session with their leaf in place of a bond: 36 red summaries a day."""
         down = "bgpd[7]: [PXVXG-TFNNT] %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated"
-        for peer in ("swp{0}(server-{0})", "swp{0}s1.100(server-{0}.example.com)", "bond{0}(server-{0})", "*10.0.0.{0}(node-{0})", "*10.0.0.{0}"):
-            with self.subTest(peer):
+        # The last two are neighbors of a "listen range": FRR writes them like any other, and their address is in no configuration
+        for peer in ("swp{0}(server-{0})", "swp{0}s1.100(server-{0}.example.com)", "bond{0}(server-{0})", "10.0.0.{0}(node-{0})", "10.0.0.{0}(Unknown)"):
+            with self.subTest(peer), mock.patch.object(check_alerts.NFAAlerts, "_configured_peers", lambda _self, _device: {"192.0.2.1", "isp"}):
                 self.scan(0)
                 self.assertEqual([bool(self.told(10 + 40 * number, {f"leaf-0{1 + number % 4}": [
                     f"bgpd[7]: [HZN6M-XRM1G] %NOTIFICATION: sent to neighbor {peer.format(number).partition('(')[0]} 6/10 (Cease/BFD Down) 0 bytes",
@@ -166,6 +167,48 @@ class SecondCriticalTests(Site):
         # Not again, and not when they leave the last three hours; seven of a switch are servers, however many switches there are
         self.assertEqual([self.told(90, dark), self.told(130, {**one, **rack(7, "leaf-02", "leaf-03", "leaf-04", "leaf-05")})], [None] * 2)
         self.assertIn("(leaf-06: 9+ links, as ", self.told(170, {**one, **rack(9, "leaf-06")}))
+
+    def test_what_is_a_rack_and_what_is_a_server(self):
+        """Eight lines are two servers with four cables each, or one with a session for each tenant: 12 red summaries a day where nothing was wrong."""
+        link = "kernel: bond{0}: (slave swp{1}): link status definitely down, disabling slave"
+        session = "bgpd[7]: %ADJCHANGE: neighbor swp{0}.10{1}(server-{0}) in vrf tenant{1} Down BFD down initiated"
+        two = {"cables": [link.format(server, 4 * server + cable) for server in (1, 2) for cable in range(4)], "tenants": [session.format(server, tenant) for server in (1, 2) for tenant in range(1, 9)]}
+        for what, texts in two.items():
+            with self.subTest(what):
+                self.scan(0)
+                self.told(10, {"leaf-01": [link.format(9, 36), session.format(9, 1)]})
+                self.assertIsNone(self.told(50, {"leaf-01": [link.format(9, 36), session.format(9, 1)], "leaf-07": texts}))
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+        # Five servers with four cables, as many as the report has room for, at once: a rack. Eight servers over a night are none
+        link20 = [link.format(server, 4 * server + cable) for server in range(1, 6) for cable in range(4)]
+        self.scan(0)
+        self.told(10, {"leaf-01": [link.format(9, 36)]})
+        self.assertIsNone(self.told(50, {"leaf-01": [link.format(9, 36)], "leaf-07": [link.format(port, port) for port in range(1, 10)]}, at={"leaf-01": [0], "leaf-07": [1200 * number for number in range(9)]}))
+        self.assertIn("(leaf-07: 20+ links, as ", self.told(90, {"leaf-01": [link.format(9, 36)], "leaf-07": link20}, at={"leaf-01": [0], "leaf-07": [20000 + number for number in range(20)]}))
+
+    def test_what_is_left_of_a_rack_is_no_news(self):
+        """Its lines leave the report one after the other, three hours later: seven of them were "links" again, a name that no message had said."""
+        link, times = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave", [50000 + 60 * number for number in range(20)]
+        rack = lambda first: ({"leaf-07": [link.format(port) for port in range(first + 1, 21)]}, {"leaf-07": times[first:]})
+        self.scan(0)
+        self.assertIn("(leaf-07: 20+ links, as ", self.told(10, *rack(0)[:1], at=rack(0)[1]))
+        self.assertEqual([self.told(minute, rack(first)[0], at=rack(first)[1]) for minute, first in ((50, 0), (180, 4), (190, 11), (200, 14), (240, 18))], [None] * 5)
+        # Another rack behind the same leaf, an hour after the first one, is another event
+        self.told(300)
+        more = {"leaf-07": [link.format(port) for port in range(1, 11)]}, [90000 + number for number in range(10)]
+        both = {"leaf-07": more[0]["leaf-07"] + [link.format(port) for port in range(31, 41)]}, more[1] + [93600 + number for number in range(10)]
+        self.assertIn("leaf-07: 10+ links, as ", self.told(400, more[0], at={"leaf-07": more[1]}))
+        self.assertIsNone(self.told(440, more[0], at={"leaf-07": more[1]}))
+        self.assertIn(f"(leaf-07: 10+ links, as {link.format(40)}; ", self.told(480, both[0], at={"leaf-07": both[1]}))
+
+    def test_the_provider_beside_a_spine_that_reboots(self):
+        """Sixteen sessions of the spine and one with the provider, all in the same ten minutes: the provider was in no message."""
+        down = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BGP Notification received"
+        self.scan(0)
+        self.assertIn(f"(leaf-08: {down.format('192.0.2.5(isp-a)')}; ", self.told(10, {
+            **{f"leaf-0{leaf}": [down.format("swp1(spine-01)")] for leaf in range(1, 8)}, "spine-01": [down.format(f"swp{leaf}(leaf-0{leaf})") for leaf in range(1, 8)],
+            "leaf-08": [down.format("192.0.2.5(isp-a)")]}, at={"leaf-08": [500], "spine-01": [100] * 7, **{f"leaf-0{leaf}": [100] for leaf in range(1, 8)}}))
 
     def test_one_session_does_not_take_both_places(self):
         """A session with BFD dropped twice: four lines that were "there once", and in the same scan a disk began to fail, in no message of 28 hours."""

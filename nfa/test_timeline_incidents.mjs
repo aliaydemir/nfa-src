@@ -66,6 +66,40 @@ test('two devices, another kind and another collection stay apart', async () => 
     assert.deepEqual(kinds(context.groupedItems(twice)), ['3 devices/3 events', '3 devices/3 events']);
 });
 
+test('three parts of the hardware are three faults', async () => {
+    // "Hardware problem, 3 devices" was a fan, a full disk and a dead service, and the filter of Detail found none of them
+    const { context } = await load();
+    const broken = (device, object) => flap(device, T, object, { kind: 'hardware-problem', domain: 'system' });
+    assert.deepEqual(kinds(context.groupedItems([broken('a', 'FAN3'), broken('b', '/var'), broken('c', 'nvued')])), ['a', 'b', 'c']);
+    assert.deepEqual(kinds(context.groupedItems([broken('a', 'PSU2'), broken('b', 'PSU2'), broken('c', 'PSU2'), broken('d', '/var')])), ['3 devices/3 events', 'd']);
+});
+
+test('an open group and the order of the table outlast the next reading', async () => {
+    const { context, body } = await load();
+    const count = () => vm.runInContext('incidentsShown.length', context), opened = [];
+    const row = index => {
+        let open = false;
+        return { nextElementSibling: null, getAttribute: () => String(index), classList: { toggle() { open = !open; return open; } },
+            insertAdjacentHTML(_where, html) { opened.push([...new Set(html.match(/leaf-\d+/g))].join()); } };
+    };
+    body.querySelectorAll = what => (what === 'tr.incident' ? Array.from({ length: count() }, (_, index) => row(index)) : []);
+    const group = (ts, ...leaves) => leaves.map((leaf, n) => flap(`leaf-${leaf}`, ts + n));
+    const old = [...group(T, 1, 2, 3), ...group(T - 3600, 4, 5, 6)];
+    context.renderTable(newestFirst(old));
+    context.toggleIncident(row(1));
+    assert.deepEqual(opened, ['leaf-6,leaf-5,leaf-4']);
+    // The next scan brings a group, and one more device to the open one
+    context.renderTable(newestFirst([...group(T + 600, 7, 8, 9), ...old, ...group(T - 3590, 10)]));
+    assert.deepEqual(opened.slice(1), ['leaf-10,leaf-6,leaf-5,leaf-4']);
+    const sorts = [];
+    context.sortTable = (...how) => sorts.push(how);
+    context.renderTable(newestFirst(old));
+    assert.deepEqual(sorts, []);
+    vm.runInContext('sorted = {col: 3, numeric: false, asc: false}', context);
+    context.renderTable(newestFirst(old));
+    assert.deepEqual(sorts, [['tlt', 3, false, false]]);
+});
+
 test('an incident stands where its newest event stood', async () => {
     const { context } = await load();
     const other = flap('z', T + 4, 'swp1', { kind: 'link-flap', domain: 'flap' });
@@ -219,6 +253,11 @@ test('the filter of a device or an object opens the groups first, with the names
     assert.equal(applied, 0);
     assert.equal(click('Device'), false);
     assert.equal(applied, 1);
+    for (const title of ['Object', 'Detail']) {
+        vm.runInContext('groupIncidents = true', context);
+        assert.equal(click(title), false);
+    }
+    applied = 1;
     assert.equal(click('Object'), false);         // open already
     assert.equal(applied, 1);
 });

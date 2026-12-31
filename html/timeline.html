@@ -185,6 +185,8 @@ var TABLE_ROW_LIMIT = 2000;
 var domainAvailable = {};
 // Per domain: time of the newest event the per-domain cap discarded (0 = none).
 var domainDroppedThrough = {};
+// Per domain: from when on its events were recorded.
+var domainSince = {};
 var activeDomains = new Set(EVENT_SOURCES.map(function(s){ return s.domain; }));
 var rangeSeconds = 604800;
 var deviceFilter = '';
@@ -228,6 +230,7 @@ async function loadEvents(){
       var payload = await response.json();
       if (!payload || !Array.isArray(payload.events)) return null;
       domainDroppedThrough[source.domain] = Number(payload.dropped_through) || 0;
+      domainSince[source.domain] = Number(payload.since) || 0;
       return payload.events.filter(function(event){
         return event && typeof event === 'object' && Number.isFinite(Number(event.ts));
       }).map(function(event){
@@ -264,8 +267,16 @@ async function loadEvents(){
       var manifest = await response.json();
       var completed = Date.parse(manifest && manifest.completed_at) / 1000;
       if (Number.isFinite(completed)) {
+        // An empty chart is a quiet time only as long as the scans go on. The rule and the
+        // words are those of the reports (analysis-guard.js), the clock is that of the server.
+        var limit = Number(manifest.max_age_seconds);
+        var age = (Date.parse(response.headers.get('Date') || '') || Date.now()) / 1000 - completed;
+        var old = age > (Number.isFinite(limit) && limit >= 0 ? limit : 1800) + 600;
         document.getElementById('lastUpdated').textContent =
-          'Pipeline: ' + fmtTime(completed) + ' — ' + allEvents.length + ' event(s) retained';
+          'Pipeline: ' + fmtTime(completed) + ' — ' + allEvents.length + ' event(s) retained' +
+          (old ? ' — no collection has completed for ' + (age < 5400 ? Math.round(age / 60) + ' minutes' :
+            age < 172800 ? Math.round(age / 3600) + ' hours' : Math.round(age / 86400) + ' days') +
+            '; what happened since then is not here' : '');
       }
     }
   } catch (error) {}
@@ -310,6 +321,13 @@ function truncatedDomains(){
 function renderRetentionBanner(){
   var banner = document.getElementById('retentionBanner');
   var truncated = truncatedDomains();
+  var begun = Object.keys(domainSince).map(function(domain){ return domainSince[domain]; }).filter(Boolean);
+  var first = begun.length ? Math.min.apply(null, begun) : 0;
+  if (!truncated.length && rangeSeconds > 0 && first > Date.now() / 1000 - rangeSeconds) {
+    banner.style.display = 'block';
+    banner.textContent = 'NFA has recorded events since ' + fmtTime(first) + '. What happened before that is not here.';
+    return;
+  }
   if (!truncated.length) { banner.style.display = 'none'; return; }
   banner.style.display = 'block';
   banner.innerHTML = 'Only the newest events of each kind are kept, so this range is not ' +
@@ -402,7 +420,8 @@ function groupedItems(events){
   }
   var lists = {};
   events.forEach(function(event){
-    var key = event.domain + '|' + event.kind;
+    // A fan, a full disk and a dead service on three switches are three things
+    var key = event.domain + '|' + event.kind + (event.kind.indexOf('hardware-') === 0 ? '|' + event.object : '');
     (lists[key] = lists[key] || []).push(event);
   });
   var incidentOf = new Map();
@@ -524,6 +543,7 @@ function toggleIncident(row){
   var incident = incidentsShown[Number(row.getAttribute('data-incident'))];
   if (!incident) return;
   var open = row.classList.toggle('open');
+  incident.open = open;
   var next = row.nextElementSibling;
   while (next && next.classList.contains('incident-child')) {
     var after = next.nextElementSibling;
@@ -549,6 +569,8 @@ function toggleGrouping(){
 
 function renderTable(events){
   var body = document.querySelector('#tlt tbody');
+  // The page reads again every three minutes: a group that is open stays open
+  var opened = incidentsShown.filter(function(incident){ return incident.open; }).map(function(incident){ return incident.events[0]; });
   // tbody is rebuilt in default order (newest first), so drop the stored
   // sort direction — otherwise the next header click toggles the wrong way.
   document.getElementById('tlt').removeAttribute('data-sc');
@@ -572,6 +594,15 @@ function renderTable(events){
       " of " + items.length.toLocaleString() + " rows in this range. Pick a shorter range, " +
       "a device or fewer domains to see the rest.</td></tr>"
     : '');
+  if (sorted) sortTable('tlt', sorted.col, sorted.numeric, sorted.asc);
+  Array.prototype.slice.call(body.querySelectorAll('tr.incident')).forEach(function(row){
+    var again = incidentsShown[Number(row.getAttribute('data-incident'))].events.some(function(event){
+      return opened.some(function(one){
+        return one.ts === event.ts && one.kind === event.kind && one.device === event.device && one.object === event.object;
+      });
+    });
+    if (again) toggleIncident(row);
+  });
 }
 
 function domainBadge(domain){
@@ -628,16 +659,20 @@ document.getElementById('rangeGroup').addEventListener('click', function(event){
 });
 
 function sortKey(cell){ if(!cell) return ''; var v=cell.getAttribute('data-sort'); return v!==null ? v : (cell.innerText||'').trim(); }
-function sortTable(tid, col, numeric) {
+// Which column the table is sorted by, for the next time that it is made; null: the newest first
+var sorted = null;
+function sortTable(tid, col, numeric, direction) {
   var t = document.getElementById(tid), tb = t.tBodies[0];
   // The events of an open incident follow their row: they are folded away
   // before the rows are put in another order
   Array.prototype.slice.call(tb.querySelectorAll('tr.incident-child')).forEach(function(r){ r.remove(); });
   Array.prototype.slice.call(tb.querySelectorAll('tr.incident.open')).forEach(function(r){ r.classList.remove('open'); });
+  incidentsShown.forEach(function(incident){ incident.open = false; });
   var rows = Array.prototype.slice.call(tb.rows).filter(function(r){return !r.querySelector('.empty');});
   if (!rows.length) return;
-  var asc = t.getAttribute('data-sc') != (col+(numeric?'n':''));
+  var asc = direction === undefined ? t.getAttribute('data-sc') != (col+(numeric?'n':'')) : direction;
   t.setAttribute('data-sc', asc ? (col+(numeric?'n':'')) : '');
+  sorted = {col: col, numeric: numeric, asc: asc};
   rows.sort(function(a,b){
     var x=sortKey(a.cells[col]), y=sortKey(b.cells[col]);
     if (numeric){ x=parseFloat(String(x).replace(/[^0-9.\-]/g,''))||0; y=parseFloat(String(y).replace(/[^0-9.\-]/g,''))||0; return asc?x-y:y-x; }
@@ -679,7 +714,7 @@ function downloadCSV(){
 // events can push an older one out of the table.
 window.addEventListener('click', function(event){
   var head = groupIncidents && event.target.closest && event.target.closest('#tlt .tf-btn') && event.target.closest('th');
-  if (!head || !/^(Device|Object)/.test(head.textContent.trim())) return;
+  if (!head || !/^(Device|Object|Detail)/.test(head.textContent.trim())) return;
   toggleGrouping();
   if (window.NFAP2P) window.NFAP2P.apply();
 }, true);

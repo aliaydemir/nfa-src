@@ -33,6 +33,8 @@ async function open(answer) {
         again: async next => { seen.answer = next; await context.loadEvents(); },
         events: () => vm.runInContext('allEvents.length', context),
         banner: () => (one('freshnessBanner').style.display === 'none' ? '' : one('freshnessBanner').innerHTML),
+        age: () => one('lastUpdated').textContent,
+        since: () => (one('retentionBanner').style.display === 'none' ? '' : one('retentionBanner').textContent),
     });
 }
 
@@ -63,6 +65,19 @@ test('an ended session leads to the login page', async () => {
     await timeline.again(refused(401));
     assert.equal(timeline.checks, 1);
     assert.equal(timeline.events(), EVENTS);
+});
+
+test('nobody looked is not that nothing happened', async () => {
+    // The scans had stopped at midnight, and the chart was drawn as nine quiet hours up to "now"
+    const scans = (hours, more = {}, since = 0) => url => ({ ...events(url), headers: { get: () => new Date(now * 1000).toUTCString() }, json: async () => (url.includes('/events/')
+        ? { events: [], since } : { completed_at: new Date((now - hours * 3600) * 1000).toISOString(), ...more }) });
+    for (const [answer, said] of [
+        [scans(9), /event\(s\) retained — no collection has completed for 9 hours; what happened since then is not here$/],
+        [scans(1.2, { max_age_seconds: 1800 }), /for 72 minutes;/], [scans(1.2, { max_age_seconds: 7200 }), /retained$/], [scans(0.6), /retained$/]])
+        assert.match((await open(answer)).age(), said);
+    // Installed two days ago: the days before were not quiet
+    assert.match((await open(scans(0, {}, now - 2 * 86400))).since(), /^NFA has recorded events since \d{4}-\d\d-\d\d [\d:]+\. What happened before that is not here\.$/);
+    assert.equal((await open(scans(0, {}, now - 30 * 86400))).since(), '');
 });
 
 test('only an answer that there is none says so', async () => {

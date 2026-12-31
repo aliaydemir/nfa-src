@@ -455,6 +455,26 @@ class HostNameBoundaryTests(FlapSiteTestCase):
         self.assertEqual(self.summary()["collection_status"], "current")
 
 
+class UnreadSwitchTests(FlapSiteTestCase):
+    HOSTS = ("auditflap-a", "auditflap-b")
+
+    def test_the_ports_of_a_switch_that_does_not_answer_are_not_stable(self):
+        """A dead leaf had twenty ports "OK", in green, and the start page counted them as stable."""
+        self.cycle({"auditflap-a": ["swp1:2", "swp2:2"], "auditflap-b": ["swp1:4", "swp2:6"]})
+        self.assertEqual((self.summary()["stable_ports"], self.summary()["unread_ports"]), (4, 0))
+        self.cycle({"auditflap-a": ["swp1:2", "swp2:2"], "auditflap-b": ["swp1:4", "swp2:40"]})
+        self.cycle({"auditflap-a": ["swp1:2", "swp2:2"], "auditflap-b": None})
+        summary = self.summary()
+        # The one that had flapped is told for as long as it counts
+        self.assertEqual([summary[key] for key in ("collection_status", "total_ports", "stable_ports", "unread_ports", "problematic_ports")], ["partial", 4, 2, 1, 1])
+        page = (self.results / "link-flap-analysis.html").read_text(encoding="utf-8").replace("\\u003c", "<").replace('\\"', '"').replace("\\/", "/")
+        states = {port: (row, badge) for row, port, badge in re.findall(r'data-status="(\w+)" data-flap-status="\w+" data-port-key="([^"]+)".*?<span class="badge badge-\w+">([A-Z ]+)</span>', page, re.S)}
+        self.assertEqual(states, {"auditflap-a:swp1": ("ok", "OK"), "auditflap-a:swp2": ("ok", "OK"), "auditflap-b:swp1": ("unread", "NOT READ"), "auditflap-b:swp2": ("problematic", "WARNING")})
+        self.assertEqual({row["status"] for row in self.export_rows().values()}, {"ok", "warning"})      # other programs know these words
+        self.cycle({"auditflap-a": ["swp1:2", "swp2:2"], "auditflap-b": ["swp1:4", "swp2:40"]})
+        self.assertEqual((self.summary()["stable_ports"], self.summary()["unread_ports"]), (3, 0))
+
+
 class SubInterfaceTests(FlapSiteTestCase):
     """A name containing '.' (VLAN sub-interface) is never a flap port."""
 

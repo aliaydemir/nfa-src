@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -289,6 +290,18 @@ class AnalyzerTests(unittest.TestCase):
         report = (root / "log-analysis.html").read_text(encoding="utf-8")
         export = json.loads((root / "export" / "log.json").read_text(encoding="utf-8"))
         return summary, report, export, root
+
+    def test_the_export_says_that_a_switch_is_missing(self):
+        """README: "current when every switch was read". Logs was current with a leaf that did not answer, the other exports partial."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout", new=open(os.devnull, "w")):
+            log_file = os.path.join(tmp, "leaf01_logs.txt")
+            Path(log_file).write_text(self.sample(), encoding="utf-8")
+            for expected, status in (({"leaf01"}, "current"), ({"leaf01", "leaf02"}, "partial")):
+                analyzer = process_log_data.LogAnalyzer(tmp)
+                self.assertTrue(analyzer.process_device_logs("leaf01", log_file))
+                analyzer.expected_devices, analyzer.current_devices = expected, {"leaf01"}
+                analyzer.save_summary_data()
+                self.assertEqual(json.loads((Path(tmp) / "export/log.json").read_text())["collection_status"], status)
 
     def sample(self, more=None, routing_more=None):
         retries = "".join(self.RETRY % (57 + index, 40 + index) + "\n" for index in range(3))

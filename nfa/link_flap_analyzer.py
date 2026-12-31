@@ -722,6 +722,10 @@ class LinkFlapAnalyzer:
         hourly, _ = self._hourly_rate_for_grading(port_name)
         return self._status_for_counters(counters, hourly)
     
+    def unread(self, port_name: str) -> bool:
+        """Whether its switch did not answer this scan: nobody knows that the port is stable."""
+        return port_name.split(':', 1)[0] in (self.collection_coverage.get("unavailable_devices") or ())
+
     def get_flap_summary(self) -> Dict[str, Any]:
         """Get summary of all flapping ports - uses cache for performance"""
         summary = {
@@ -729,6 +733,7 @@ class LinkFlapAnalyzer:
             "critical_ports": [],
             "warning_ports": [],
             "ok_ports": [],
+            "unread_ports": [],
             "collection_coverage": dict(self.collection_coverage),
             "timestamp": datetime.now().isoformat()
         }
@@ -752,6 +757,8 @@ class LinkFlapAnalyzer:
                 summary["critical_ports"].append(port_info)
             elif status == FlapStatus.WARNING:
                 summary["warning_ports"].append(port_info)
+            elif self.unread(port_name):
+                summary["unread_ports"].append(port_info)
             else:
                 summary["ok_ports"].append(port_info)
 
@@ -982,6 +989,7 @@ class LinkFlapAnalyzer:
         .flap-critical {{ color: #f44336; font-weight: bold; }}
         .badge {{ display: inline-block; padding: 3px 10px; border-radius: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; }}
         .badge-green {{ background: rgba(118, 185, 0, 0.2); color: #76b900; }}
+        .badge-gray {{ background: rgba(136, 136, 136, 0.2); color: #999; }}
         .badge-red {{ background: rgba(244, 67, 54, 0.2); color: #ff6b6b; }}
         .badge-orange {{ background: rgba(255, 152, 0, 0.2); color: #ffb74d; }}
         .status-ok {{ color: #76b900; font-weight: bold; }}
@@ -1316,7 +1324,10 @@ class LinkFlapAnalyzer:
         for port in all_ports:
             # Badge class based on status
             status_val = port['status']
-            if status_val == 'ok':
+            unread = status_val == 'ok' and self.unread(f"{port['device']}:{port['interface']}")
+            if unread:
+                badge_class = 'badge badge-gray'
+            elif status_val == 'ok':
                 badge_class = 'badge badge-green'
             elif status_val == 'critical':
                 badge_class = 'badge badge-red'
@@ -1334,7 +1345,7 @@ class LinkFlapAnalyzer:
             else:
                 transition_class = "flap-excellent"
 
-            dashboard_status = "ok" if status_val == "ok" else "problematic"
+            dashboard_status = "unread" if unread else "ok" if status_val == "ok" else "problematic"
             device_key = html.escape(str(port['device']), quote=True)
             port_key = html.escape(f"{port['device']}:{port['interface']}", quote=True)
             device_names.setdefault(str(port['device']), canonical(port['device']))
@@ -1348,11 +1359,11 @@ class LinkFlapAnalyzer:
                 str(port['flaps_1h']) if hourly_measured
                 else _short_window_cell(port['flaps_1h'])
             )
-            (table_rows if dashboard_status != "ok" else deferred_rows).append(f"""
+            (table_rows if dashboard_status == "problematic" else deferred_rows).append(f"""
         <tr class="flap-row" data-device-key="{device_key}" data-status="{dashboard_status}" data-flap-status="{status_val}" data-port-key="{port_key}" onclick="toggleFlapDetails(this)">
             <td>{canonical(port['device'])}</td>
             <td>{html.escape(str(port['interface']))}</td>
-            <td><span class="{badge_class}">{status_val.upper()}</span></td>
+            <td><span class="{badge_class}">{'NOT READ' if unread else status_val.upper()}</span></td>
             <td data-value="{port['flaps_30s']}">{_short_window_cell(port['flaps_30s'])}</td>
             <td data-value="{port['flaps_1m']}">{_short_window_cell(port['flaps_1m'])}</td>
             <td data-value="{port['flaps_5m']}">{_short_window_cell(port['flaps_5m'])}</td>
@@ -1992,7 +2003,8 @@ class LinkFlapAnalyzer:
             const priority = {
                 'CRITICAL': 0,
                 'WARNING': 1,
-                'OK': 2
+                'NOT READ': 2,
+                'OK': 3
             };
             
             const aPriority = Object.prototype.hasOwnProperty.call(priority, a) ? priority[a] : 99;

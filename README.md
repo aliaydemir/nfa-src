@@ -1137,8 +1137,9 @@ Monitor domains and the transceiver export use schema version `1`:
 - `generated_at` is a Unix epoch integer; the discovery index exposes
   human-friendly UTC ISO timestamps.
 - `collection_status` is `current` when every switch was read (BER and Optical write
-  `complete`), else `partial` or `unavailable`, and for Routes `stale` when the Fabric Scan
-  has stopped. Missing evidence never becomes a healthy zero.
+  `complete`; for PFC/ECN every switch that Assets reached), else `partial` or `unavailable`,
+  and for Routes `stale` when the Fabric Scan has stopped. Missing evidence never becomes a
+  healthy zero.
 - The predictive export has a shape of its own: `generated_at` is UTC ISO-8601 (the epoch is in
   `generated_epoch`), `collection_status` is `ok` or `empty`, and rows hold lists and objects.
 - `counts` is domain-specific and matches the report's summary contract.

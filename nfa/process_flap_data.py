@@ -402,6 +402,7 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
         }),
         "total_ports": summary["total_ports"],
         "stable_ports": len(summary["ok_ports"]),
+        "unread_ports": len(summary["unread_ports"]),
         "problematic_ports": total_problematic,
         "critical_ports": len(summary["critical_ports"]),
         "warning_ports": len(summary["warning_ports"]),

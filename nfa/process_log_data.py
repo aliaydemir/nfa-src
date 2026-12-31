@@ -1987,7 +1987,8 @@ class LogAnalyzer:
             export_rows,
             {**summary_data["totals"],
              "total_devices": summary_data["total_devices"]},
-            summary_data["collection_status"],
+            # As in the exports of the other analyses: a switch that did not answer is missing here
+            "partial" if summary_data["collection_status"] == "current" and coverage["partial"] else summary_data["collection_status"],
             generated_at=generated_at.timestamp(),
         )
 

@@ -2333,17 +2333,21 @@ sudo docker logs nfa
 
 The stack does not follow an update of the NFA image. Take over new versions of
 its images from `docker-compose.yaml` of the source, and the settings of the
-collector when a release changes them: since 0.1.87 it forgets a switch that is
-silent for 90 seconds, and not after five minutes. When the collector ends
-with `resource_to_telemetry_conversion is disabled`, its image is 0.166.0 or
+collector and the alerts when a release changes them. Since 0.1.87 the collector
+forgets a switch that is silent for 90 seconds, and not after five minutes, and
+two alerts (`HighPacketDrops`, `HighCrcOrFcsErrors`) can fire on Cumulus Linux
+5.10 to 5.12 too. When the collector ends with
+`resource_to_telemetry_conversion is disabled`, its image is 0.166.0 or
 newer and its configuration came with NFA 0.1.81 or older. Take over the new
-file, together with changes of your own, and start the collector again:
+files, together with changes of your own, and start both again:
 
 ```bash
 git -C "$HOME/nfa-src" pull --ff-only
 diff "$HOME/nfa-telemetry/config/otel-config.yaml" "$HOME/nfa-src/telemetry/config/otel-config.yaml"
+diff "$HOME/nfa-telemetry/config/alert_rules.yaml" "$HOME/nfa-src/telemetry/config/alert_rules.yaml"
 cp "$HOME/nfa-src/telemetry/config/otel-config.yaml" "$HOME/nfa-telemetry/config/otel-config.yaml"
-sudo docker compose -f "$HOME/nfa-telemetry/docker-compose.yaml" restart otel-collector
+cp "$HOME/nfa-src/telemetry/config/alert_rules.yaml" "$HOME/nfa-telemetry/config/alert_rules.yaml"
+sudo docker compose -f "$HOME/nfa-telemetry/docker-compose.yaml" restart otel-collector prometheus
 ```
 
 To disable safely, first use **Telemetry → Configuration → Disable Telemetry**

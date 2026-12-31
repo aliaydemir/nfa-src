@@ -6577,6 +6577,10 @@ if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; th
         echo "        not start with its option resource_to_telemetry_conversion. Take the processor \"transform\"" >&2
         echo "        from $NFA_SRC_DIR/telemetry/config/otel-config.yaml instead." >&2
     fi
+    # Two alerts of NFA up to 0.1.86 had no value on releases without one of their counters.
+    if sudo md5sum --status -c <<< "33efc7e3019ecc6c60f8b047817250c0  $_preserved_dir/telemetry-config/alert_rules.yaml" 2>/dev/null; then
+        sudo rm -f "$_preserved_dir/telemetry-config/alert_rules.yaml"
+    fi
     copy_telemetry -a "$_preserved_dir/telemetry-config/." \
         "$NFA_INSTALL_DIR/telemetry/config/"
     echo "    • telemetry config preserved"

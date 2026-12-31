@@ -106,8 +106,20 @@ test('dropped packets are the same in the card, the chart and the table', () => 
     const query = context.droppedRate('{a="b"}', '5m'), alert = fs.readFileSync(new URL('../telemetry/config/alert_rules.yaml', import.meta.url), 'utf8');
     for (const counter of ['if_in_discards', 'if_out_discards', 'ether_stats_drop_events']) {
         assert.ok(query.includes(`rate(cumulus_nvswitch_interface_${counter}{a="b"}[5m])`), query);
-        assert.match(alert, new RegExp(`HighPacketDrops[\\s\\S]{0,300}${counter}`));
+        assert.match(alert, new RegExp(`HighPacketDrops[\\s\\S]{0,600}${counter}`));
     }
+});
+
+test('a counter that a release does not have takes nothing from the alerts and the chart', () => {
+    // Cumulus Linux 5.12 has no if_*_discards, 5.11 no ether_stats_crc_align_errors: a sum with "+" has no value there
+    const alert = fs.readFileSync(new URL('../telemetry/config/alert_rules.yaml', import.meta.url), 'utf8');
+    for (const [name, counters] of [['HighPacketDrops', 3], ['HighCrcOrFcsErrors', 2]]) {
+        const rule = alert.slice(alert.indexOf(`- alert: ${name}`)).split('for: 5m')[0];
+        assert.equal(rule.match(/label_replace\(rate\(cumulus_nvswitch_interface_\w+\[5m\]\), "counter", "\w+", "", ""\)/g).length, counters, name);
+        assert.equal(rule.split(') + rate(').length, 1, name);
+        assert.match(rule, /sum without \(counter\)/);
+    }
+    assert.match(html, /sum by \(net_host_name\) \$\{addedRates\(CRC, deviceFilter, '2m'\)\}/);
 });
 
 test('a day is drawn with 240 points of each switch', async () => {

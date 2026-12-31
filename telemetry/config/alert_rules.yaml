@@ -23,9 +23,15 @@ groups:
           summary: "High error rate on {{ $labels.net_host_name }}:{{ $labels.interface }}"
           description: "Interface {{ $labels.interface }} on {{ $labels.net_host_name }} has more than 10 errors/sec"
 
-      # High packet drops / discards
+      # High packet drops / discards. Cumulus Linux 5.12 has only the last of the
+      # three counters. "+" has no value there, so each gets a label of its own.
       - alert: HighPacketDrops
-        expr: rate(cumulus_nvswitch_interface_if_in_discards[5m]) + rate(cumulus_nvswitch_interface_if_out_discards[5m]) + rate(cumulus_nvswitch_interface_ether_stats_drop_events[5m]) > 100
+        expr: >-
+          sum without (counter) (
+          label_replace(rate(cumulus_nvswitch_interface_if_in_discards[5m]), "counter", "in", "", "")
+          or label_replace(rate(cumulus_nvswitch_interface_if_out_discards[5m]), "counter", "out", "", "")
+          or label_replace(rate(cumulus_nvswitch_interface_ether_stats_drop_events[5m]), "counter", "events", "", "")
+          ) > 100
         for: 5m
         labels:
           severity: warning
@@ -53,9 +59,13 @@ groups:
           summary: "RX buffer saturation on {{ $labels.net_host_name }}:{{ $labels.interface }}"
           description: "Interface {{ $labels.interface }} on {{ $labels.net_host_name }} is experiencing RX buffer full events"
 
-      # CRC / FCS physical link errors
+      # CRC / FCS physical link errors. 5.10 and 5.11 have only the second counter.
       - alert: HighCrcOrFcsErrors
-        expr: rate(cumulus_nvswitch_interface_ether_stats_crc_align_errors[5m]) + rate(cumulus_nvswitch_interface_dot3_stats_fcs_errors[5m]) > 1
+        expr: >-
+          sum without (counter) (
+          label_replace(rate(cumulus_nvswitch_interface_ether_stats_crc_align_errors[5m]), "counter", "crc", "", "")
+          or label_replace(rate(cumulus_nvswitch_interface_dot3_stats_fcs_errors[5m]), "counter", "fcs", "", "")
+          ) > 1
         for: 5m
         labels:
           severity: critical

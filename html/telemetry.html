@@ -1912,8 +1912,10 @@
         // Dropped packets as the alert HighPacketDrops counts them; the card, the chart and the table each had counters of their own.
         // Each has a label of its own, so that a release without one of them still has a sum
         const DROPS = ['cumulus_nvswitch_interface_if_in_discards', 'cumulus_nvswitch_interface_if_out_discards', 'cumulus_nvswitch_interface_ether_stats_drop_events'];
-        const droppedRate = (filter, window) => '(' + DROPS.map(counter =>
+        const addedRates = (counters, filter, window) => '(' + counters.map(counter =>
             `label_replace(rate(${counter}${filter}[${window}]), "counter", "${counter}", "", "")`).join(' or ') + ')';
+        const droppedRate = (filter, window) => addedRates(DROPS, filter, window);
+        const CRC = ['cumulus_nvswitch_interface_ether_stats_crc_align_errors', 'cumulus_nvswitch_interface_dot3_stats_fcs_errors'];
 
         async function updateStats(device, timeRange) {
             const requestId = ++statsRequestId;
@@ -2071,7 +2073,7 @@
             
             // CRC Errors (only if visible)
             if (!document.getElementById('card-crcErrors')?.classList.contains('hidden')) {
-                const crcQuery = `sum by (net_host_name) (rate(cumulus_nvswitch_interface_ether_stats_crc_align_errors${deviceFilter}[2m]) + rate(cumulus_nvswitch_interface_dot3_stats_fcs_errors${deviceFilter}[2m]))`;
+                const crcQuery = `sum by (net_host_name) ${addedRates(CRC, deviceFilter, '2m')}`;
                 const crcResult = await queryPrometheusRange(crcQuery, timeRange, '30s');
                 if (crcResult.success && crcResult.data?.result) {
                     updateChart(crcErrorsChart, crcResult.data.result, 'errors/s');

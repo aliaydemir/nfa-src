@@ -98,6 +98,21 @@ class CollectorStartsTests(unittest.TestCase):
         self.assertEqual(hashlib.md5(shipped_up_to_0_1_86().encode()).hexdigest(), "46f53f76491002539f587a35d623b2f0")
         self.assertEqual(self.copy(shipped_up_to_0_1_86()), (CONFIG, ""))
 
+    def test_an_update_brings_the_new_alerts_unless_somebody_changed_them(self):
+        shipped = (ROOT / "telemetry/config/alert_rules.yaml").read_text(encoding="utf-8")
+        rates = {"HighPacketDrops": ("if_in_discards", "if_out_discards", "ether_stats_drop_events"),
+                 "HighCrcOrFcsErrors": ("ether_stats_crc_align_errors", "dot3_stats_fcs_errors")}
+        old = re.sub(r"\. Cumulus Linux 5\.12 has only.*\n.*of its own\.|\. 5\.10 and 5\.11 have only the second counter\.", "", shipped)
+        for name, counters in rates.items():
+            total = " + ".join(f"rate(cumulus_nvswitch_interface_{counter}[5m])" for counter in counters)
+            old = re.sub(rf"(- alert: {name}\n +expr: )>-\n(?: .*\n)*? +\) >", lambda found: found[1] + total + " >", old)
+        self.assertEqual(hashlib.md5(old.encode()).hexdigest(), "33efc7e3019ecc6c60f8b047817250c0")
+        own, installed = self.preserved / "telemetry-config/alert_rules.yaml", self.installed / "telemetry/config/alert_rules.yaml"
+        for text, expected in ((old, shipped), (old.replace("> 100", "> 500"), old.replace("> 100", "> 500"))):
+            own.write_text(text)
+            self.copy()
+            self.assertEqual(installed.read_text(), expected)
+
     def test_a_silent_switch_is_no_switch_without_traffic(self):
         # Three intervals of NFA's own setting (30 s); five minutes, the default, drew zeros and then a burst
         self.assertEqual(yaml.safe_load(CONFIG)["exporters"]["prometheus"]["metric_expiration"], "90s")

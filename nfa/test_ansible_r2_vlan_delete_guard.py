@@ -87,6 +87,13 @@ class DeleteVlanTest(GuardTestBase):
                                                          f"{'; '.join(named)}. Move the ports to another port profile first.")
                 self.assertEqual(self.inventory_bytes(), before)
 
+    def test_a_device_with_a_broken_file_is_not_judged_by_its_group(self):
+        """It can have a list of its own, which nobody can read here."""
+        (self.host_vars.parent / "inventory.ini").write_text("[leaf]\nleaf1\n")
+        (self.host_vars.parent / "group_vars/leaf.yaml").write_text(ON_SERVERS)
+        self.host("leaf1.yaml", "vlan_templates: [VLAN_10\n")
+        self.assertTrue(self.delete()["success"])
+
     def test_a_group_that_the_device_is_not_in_does_not_block(self):
         (self.host_vars.parent / "inventory.ini").write_text("[leaf]\nleaf1\n[spine]\nspine1\n")
         (self.host_vars.parent / "group_vars/spine.yaml").write_text("interfaces:\n  swp1:\n    sw_port_profile: SERVERS\n")

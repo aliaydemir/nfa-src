@@ -960,7 +960,8 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
             _refs += [{"device": _dev, "vrf": str(_vn), "peer": _pr, "peer_group": str(_pg)}
                       for _pr, _pg in _named if _pg is not None and str(_pg) in _want]
     # The VRFs of a device and the settings it gives a group can stand in two files
-    for _dev, _cfg in list(_own.items()) + _other_devices(_inventory_base, _own):
+    _files = [_ros.path.basename(_p).rsplit(".", 1)[0] for _p in _iter_inventory_var_files(_inventory_base, _include_group_vars=False)]
+    for _dev, _cfg in list(_own.items()) + _other_devices(_inventory_base, _files):
         _over, _vrfs = (_host_var(_inventory_base, _dev, _cfg, _key) for _key in ("bgp_peer_group_overrides", "vrfs"))
         _named = [str(_pg) for _pg in (_over if hasattr(_over, "keys") else ()) if str(_pg) in _want]
         if not _named or not hasattr(_vrfs, "items"):
@@ -7160,14 +7161,12 @@ for _gp in sorted(_iter_inventory_var_files(inventory_base, _exclude=(vlan_profi
     if _gsect:
         _group_ports.append((os.path.relpath(_gp, inventory_base), _gsect))
 def _devices():
-    _own = set()
-    for _hv in _host_files:
+    _own = [os.path.basename(_hv).rsplit('.', 1)[0] for _hv in _host_files]
+    for _name, _hv in zip(_own, _host_files):
         try:
-            _hcfg = _read_inventory_yaml(yaml, _hv, profile_name)
+            yield _name, _read_inventory_yaml(yaml, _hv, profile_name)
         except Exception:
             continue
-        _own.add(os.path.basename(_hv).rsplit('.', 1)[0])
-        yield os.path.basename(_hv).rsplit('.', 1)[0], _hcfg
     # Those with a folder of their own, or with nothing but what their groups set
     yield from _other_devices(inventory_base, _own)
 def _counts(_file):

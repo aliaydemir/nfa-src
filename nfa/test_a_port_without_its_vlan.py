@@ -206,6 +206,17 @@ class TwoScansTests(Fabric):
         self.assertEqual(self.scan(), [])
         self.assertEqual((self.summary["open_checks"], self.summary["vlans_seen"], self.summary["vlans_lacking"], self.summary["checks_retired"]), ([], [], {}, False))
 
+    def test_what_the_first_scan_finds_can_be_weeks_old(self):
+        """After an update from 0.1.85 the page said "since" the minute of the update."""
+        self.assertEqual([self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS}, minutes=1), self.scan({"Leaf1": LACKS}), self.scan({"Leaf1": LACKS})], [[], [], self.FOUND, self.FOUND])
+        self.assertEqual(self.summary["open_since"], [["vlan-missing", [["leaf1", "swp21"]], 0]])
+        self.assertIn("VLAN 102 of its configuration is not on the port<", self.page)
+        # What another switch loses later has its time
+        self.scan({"Leaf1": LACKS, "Leaf2": LACKS})
+        first = self.now
+        self.assertEqual(len(self.scan({"Leaf1": LACKS, "Leaf2": LACKS})), 2)
+        self.assertEqual(dict((ends[0][0], since) for _kind, ends, since in self.summary["open_since"]), {"leaf1": 0, "leaf2": first})
+
     def test_one_scan_is_nothing(self):
         """A configuration that is just being applied."""
         for _ in range(3):

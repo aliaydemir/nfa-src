@@ -316,7 +316,8 @@ class FabricCheckAnalyzer:
         self.unverified = set()
         self.unverified_since = {}
         self.open_since = {}        # when each open check was first seen; one that an older version found has 0
-        self.vlans_seen = {}        # a port that lacks a VLAN in one scan: when that was
+        self.vlans_compared_before = False      # what is missing in the first one may be so for weeks: nobody knows since when
+        self.vlans_seen = {}        # a port that lacks a VLAN in one scan: when that was, with a minus in the first scan that looks for it
         self.vlans_lacking = {}     # "host port" of a finding: the VLANs
         self.scope_changed = False
         self.links_checked = 0
@@ -362,6 +363,7 @@ class FabricCheckAnalyzer:
                 if isinstance(since, int) and since <= self.now)
             self.vlans_seen = {("vlan-missing", ((host, port),)): since
                                for host, port, since in summary.get("vlans_seen") or []}
+            self.vlans_compared_before = "ports_vlan_compared" in summary
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
                         for kind, ends in summary["open_checks"]}
@@ -700,11 +702,11 @@ class FabricCheckAnalyzer:
                 if not lacks:
                     continue
                 if check not in self.unverified:
-                    since = seen_before.get(check, seen_at)
-                    if seen_at - since < SECOND_LOOK_SEC:
+                    since = seen_before.get(check, seen_at if self.vlans_compared_before else -seen_at)
+                    if seen_at - abs(since) < SECOND_LOOK_SEC:
                         self.vlans_seen[check] = since
                         continue
-                    self.open_since[check] = since
+                    self.open_since[check] = max(since, 0)
                 self.vlans_lacking[" ".join(check[1][0])] = _few_vlans(lacks["missing"])
                 several = not lacks["missing"].isdigit()
                 self.findings.append({
@@ -970,7 +972,7 @@ class FabricCheckAnalyzer:
                     html.escape(str(finding["value_b"])),
                     html.escape(finding["detail"]) + (
                         ", since %s" % local_time(self.open_since[_finding_key(finding)])
-                        if finding["check"] == "vlan-missing" else ""),
+                        if finding["check"] == "vlan-missing" and self.open_since.get(_finding_key(finding)) else ""),
                 ))
         if not finding_html:
             if status == "current":

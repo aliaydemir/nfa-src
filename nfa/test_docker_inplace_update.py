@@ -2200,7 +2200,8 @@ class AgreementTest(unittest.TestCase):
         self.assertIn('        while sleep 2; do\n', ENTRYPOINT)
         self.assertIn('That includes a release whose nginx cannot take its port.', inside)
         self.assertIn('Should putting the files back fail as well (a full disk, for one), their copy '
-                      'is kept and every later start tries again; the page says that too.', inside)
+                      'is kept and every later start tries again. Until one succeeds nothing of NFA '
+                      'starts and no page answers: `sudo docker logs nfa` has the reason.', inside)
         self.assertIn("last.state === 'restoring'", (ROOT / 'html/setup.html').read_text(encoding='utf-8'))
 
     def test_the_download_is_the_archive_the_guide_names(self):

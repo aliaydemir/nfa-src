@@ -261,7 +261,8 @@ test('a container without volumes is named; a native install, mounted volumes an
     };
     const warned = await shown({ success: true, docker: true, volatile: ['settings', 'SSH keys', 'results'] });
     assert.equal(warned.style.display, 'block');
-    assert.match(text(warned), /^This container keeps its settings, SSH keys, results only inside itself\. No volume is mounted for them/);
+    assert.match(text(warned), /^This container keeps its settings, SSH keys, results only inside itself\. No volume is mounted for them, so creating the container again by hand discards them\./);
+    assert.match(text(warned), /The update on the Docker host moves them to volumes\./);
     assert.match(text(warned), /Persistent deployment in DOCKER\.md\.$/);
     for (const reply of [{ success: true, docker: false, volatile: [] }, { success: true, docker: true, volatile: [] }, { success: false }]) {
         assert.equal((await shown(reply)).style.display, 'none');

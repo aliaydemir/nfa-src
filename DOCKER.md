@@ -1158,8 +1158,8 @@ Collections belong to the mounted automation project. Declare them in a pinned
 the project's persistent `collections/` directory. This keeps core image builds
 available when Galaxy is down and prevents one hardcoded collection set from
 silently drifting beyond the controller version. For example, the cl-auto
-automation family declares `ansible.utils >=6,<7`; it does not use
-`nvidia.nvue`, `community.general`, or `ansible.netcommon`.
+automation family declares `ansible.utils >=6,<7` and `ansible.posix`; it does
+not use `nvidia.nvue`, `community.general`, or `ansible.netcommon`.
 
 A mount or file copy alone does not enable the VLAN/VRF reports or Fabric
 Config/Editor/Migration/Deploy tools.
@@ -2495,7 +2495,8 @@ sudo docker ps -a --filter name=nfa          # Container status
 ### Built-in tools
 
 Available inside the container shell:
-`exa`, `nano`, `tmux`, `colordiff`, `dos2unix`, `bash-completion`,
+`exa`, `nano`, `tmux`, `colordiff`, `dos2unix`, `bash-completion` (off until
+`. /usr/share/bash-completion/bash_completion`),
 `net-tools`, `bzip2`, `jq`, `git`, `curl`, `tcpdump`, `ansible`,
 `ansible-playbook`, and `ansible-galaxy`. The controller baseline also includes
 `netaddr`; project-specific lint/development tools are not part of the runtime

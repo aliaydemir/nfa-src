@@ -2255,7 +2255,7 @@ def inplace_update_requires_host(display, exit_code):
 if action == 'env':
     docker = os.path.exists('/.dockerenv')
     # What a container holds without a volume is gone when it is created
-    # again, as an update does. Name what has no mount of its own.
+    # again by hand. Name what has no mount of its own.
     volatile = []
     if docker:
         home = os.path.expanduser('~' + nfa_user)

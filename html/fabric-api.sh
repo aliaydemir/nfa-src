@@ -8952,8 +8952,7 @@ host_vars_dir = f"{ansible_dir}/inventory/host_vars"
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 
 try:
-    with open(bgp_file, 'r') as f:
-        bgp_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+    bgp_data = _load_inventory_yaml(bgp_file)
     
     profiles = bgp_data.get('bgp_profiles', {})
     route_map_to_target = {}
@@ -9086,7 +9085,7 @@ bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 # Build route_map -> target_vrf mapping from bgp_profiles
 try:
     with open(bgp_file, 'r') as f:
-        bgp_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+        bgp_data = yaml.load(f, Loader=_HostLoader)
     
     profiles = bgp_data.get('bgp_profiles', {})
     
@@ -9171,7 +9170,7 @@ host_vars_dir = f"{ansible_dir}/inventory/host_vars"
 
 try:
     with open(bgp_file, 'r') as f:
-        data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        data = yaml.load(f, Loader=_HostLoader) or {}
     
     profiles = data.get('bgp_profiles') or {}
     
@@ -12112,7 +12111,7 @@ try:
     
     if os.path.exists(bgp_profiles_file):
         with open(bgp_profiles_file, 'r') as f:
-            bgp_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+            bgp_data = yaml.load(f, Loader=_HostLoader) or {}
             bgp_profiles = bgp_data.get('bgp_profiles') or {}
     
     def _pg_bfd_on(pg_config):

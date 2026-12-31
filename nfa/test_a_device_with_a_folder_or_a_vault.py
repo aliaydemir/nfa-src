@@ -108,11 +108,16 @@ class DeviceTests(unittest.TestCase):
         for password in ("open", VAULT):
             file.write_text(HOST.replace("PASSWORD", password))
             answers.append({action: run_action(body, request, self.root) for action, (body, request) in READ.items()})
+        # the password of a peer group stands in the file of the BGP profiles
+        (self.root / "inventory/group_vars/all/bgp_profiles.yaml").write_text(SHARED["bgp_profiles"].replace(
+            "peer_type: external", 'peer_type: external, password: !vault "$ANSIBLE_VAULT;1.1;AES256"'))
+        answers.append({action: run_action(body, request, self.root) for action, (body, request) in READ.items()})
         for action in READ:
             with self.subTest(action):
                 self.assertTrue(answers[0][action]["success"])
                 self.assertIn("RED" if "leak" in action else "leaf-01", json.dumps(answers[0][action]))
                 self.assertEqual(answers[1][action], answers[0][action])
+                self.assertEqual(answers[2][action], answers[0][action])
         shown = get_device(self.root, "leaf-01")
         self.assertEqual(shown["config"]["vrfs"]["RED"]["bgp"]["peers"]["192.0.2.0"]["password"], "(encrypted)")
         self.assertTrue(run_action(*[WRITE["create-bond"][n] for n in (0, 2)], self.root)["success"])

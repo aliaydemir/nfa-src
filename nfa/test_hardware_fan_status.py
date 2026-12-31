@@ -281,6 +281,35 @@ class FanPipelineTests(unittest.TestCase):
                 for path in checker.state_dir.iterdir():
                     path.unlink()
 
+    def test_a_second_fan_beside_one_that_stands_still(self):
+        """With the settings NFA is shipped with a slow fan counted as told beside a dead one. When it stopped as well nobody
+        heard of it, and each time that it was slow the dead one was told again: 100 messages in three days."""
+        dead, slow, well = 0, 6000, 10374
+        both = 'CRITICAL:[["fan","FAN3/1"],["fan","FAN4/1"]]'
+        for title, speeds, told, before in (
+                ("slow, then it stops", [well, slow, slow, slow, dead, dead], [(0, "FAN3/1"), (4, "FAN4/1")], None),
+                ("slow in every second scan", [slow, well] * 72, [(0, "FAN3/1")], None),
+                ("slow for an hour, well for an hour", ([slow] * 6 + [well] * 6) * 12, [(0, "FAN3/1")], None),
+                # What 0.1.85 has left: both of them, and no word which one was only slow. The dead one is told once more
+                ("slow at the update, then it stops", [slow, slow, dead, dead], [(0, "FAN3/1"), (3, "FAN4/1")], both)):
+            with self.subTest(title):
+                checker = check_alerts.NFAAlerts(self.root)
+                checker.config['alert_strategy'] = {'always_immediate': ['fan_critical_failure']}
+                checker.config['frequency'] = {'min_interval_minutes': 30}
+                if before:
+                    checker.set_alert_state('inetsw2', 'fan_speed', before)
+                begin, sent = time.time(), []
+                for scan, speed in enumerate(speeds):
+                    self.raw.write_text(fan_section(HEALTHY_FANS.replace('10320', '0').replace('10374', str(speed))))
+                    with mock.patch('time.time', return_value=begin + 600 * scan), mock.patch.object(
+                            checker, 'send_notification', side_effect=lambda _title, text, *_args: sent.append((scan, text)) or True):
+                        checker.check_always_immediate_alerts(['inetsw2'])
+                self.assertEqual([scan for scan, _text in sent], [scan for scan, _fan in told], sent)
+                for (_scan, fan), (_when, text) in zip(told, sent):
+                    self.assertIn(fan, text)
+                for path in checker.state_dir.iterdir():
+                    path.unlink()
+
     def test_alert_delivery_retries_and_stale_data_cannot_notify(self):
         checker = check_alerts.NFAAlerts(self.root)
         self.raw.write_text(fan_section(REPORTED_FANS))

@@ -1283,17 +1283,22 @@ class NFAAlerts:
             severity, title = grade, title_prefix + ' ' + grade.title()
         rank = self._state_severity_rank
         grades = {(item['kind'], item['name']): rank(item.get('severity') or grade) for item in evidence['issues']}
+        if critical_only and state.startswith('CRITICAL') and 2 in grades.values():
+            # The state is what was told, and that a part is only near its limit is not told here
+            components = {part for part in components if grades.get(part, 2) > 1}
+            state = grade + ':' + json.dumps(sorted(components), separators=(',', ':'))
         parts = {} if state == 'OK' else {' '.join(part): int(grades.get(part, rank(grade))) for part in components}
         news, told_now = self._news(
             device, alert_type, {name: level for name, level in parts.items() if level > 1 or not critical_only},
-            {' '.join(part): int(rank(previous)) for part in failed}, set() if state == 'OK' else {' '.join(part) for part in components - failing})
+            {' '.join(part): int(min(rank(previous), grades.get(part, 2))) for part in failed},
+            set() if state == 'OK' else {' '.join(part) for part in components - failing})
         if critical_only and evidence["grade"] == "WARNING":
             # Only a complete recheck can downgrade a previously critical fan.
             if rechecked and previous.startswith("CRITICAL"):
                 self.record_state_without_delivery(device, alert_type, state)
             return
         if state != 'OK' and not news:
-            if failed <= components and rank(state) >= rank(previous):
+            if (failed <= components or critical_only and rank(previous) < 2) and rank(state) >= rank(previous):
                 # The same, or one that was told is back
                 self.set_alert_state(device, alert_type, state)
                 return

@@ -2391,9 +2391,9 @@
                 return;
             }
             document.body.style.visibility = 'visible';
-            loadDeviceList();
+            await loadDeviceList();
         }
-        initPage();
+        const deviceListReady = initPage();
         
         // Get device name from URL and seed a history state for direct links.
         let deviceName = getDeviceNameFromLocation();
@@ -2488,6 +2488,7 @@
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
                 if (!data.success) throw new Error(data.error || 'no answer');
+                await deviceListReady;      // whether the switch answered at all stands there
                 if (!isCurrent()) return;
                 const index = D.index(data.reports), status = deviceStatuses.get(requestContext.device);
                 const detail = D.device(index, requestContext.device, { ...data.wiring, unreachable: Boolean(status) && !['OK', 'UNKNOWN'].includes(status) });

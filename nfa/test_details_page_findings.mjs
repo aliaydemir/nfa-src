@@ -13,10 +13,12 @@ const source = page.slice(page.indexOf('        async function loadFindings('), 
 const element = tag => ({ tag, children: [], dataset: {}, hidden: false, textContent: '', className: '',
     appendChild(child) { this.children.push(child); return child; }, replaceChildren() { this.children = []; } });
 function open(answer, { status = 'OK' } = {}) {
-    const box = element('div'), state = { generation: 1, asked: [] };
-    const context = vm.createContext({ console, Date, encodeURIComponent,
+    const box = element('div'), state = { generation: 1, asked: [], statuses: new Map() };
+    // The list of the switches comes after the reports, with their states
+    const deviceListReady = new Promise(done => setImmediate(() => { state.statuses.set('leaf-01', status); done(); }));
+    const context = vm.createContext({ console, Date, encodeURIComponent, deviceListReady,
         document: { getElementById: () => box, createElement: element }, window: { TopologyV2Details: D },
-        deviceStatuses: new Map([['leaf-01', status]]), isCurrentDeviceRequest: (_device, generation) => generation === state.generation,
+        deviceStatuses: state.statuses, isCurrentDeviceRequest: (_device, generation) => generation === state.generation,
         fetch: async url => { state.asked.push(url); return answer(); } });
     vm.runInContext(source + '\nthis.load = loadFindings;', context);
     const text = node => [node.textContent, ...node.children.map(text)].filter(Boolean).join(' | ');
@@ -58,7 +60,8 @@ test('nothing found, no report, no answer: three different things', async () => 
     }
 });
 
-test('a switch that does not answer', async () => {
+test('a switch that does not answer, also when the page is opened with its address', async () => {
+    // "Nothing found" in green: judged before the page knew that it is unreachable
     const view = open(reply({}), { status: 'UNREACHABLE' });
     await view.load('leaf-01');
     assert.match(view.text(), /^1 finding \| Unreachable/);

@@ -120,12 +120,12 @@ def kind_of_line(line):
         lambda name: re.sub(r"(?<!\d)[0-9]{1,3}(?!\d)", keep, name[0]), line, flags=re.I))[:100]
 
 
-def rarest_first(texts, device=False):
+def rarest_first(texts, device=False, often=None):
     """*texts*, those first that are said once: why it broke, and not one of the ten links that went down with it.
-    *device*: each begins with the name of its switch."""
+    *device*: each begins with the name of its switch. *often*: {text: how many lines it stands for}."""
     alike = [re.sub(r"[\d.:]+", "#", text.partition(": ")[2] if device else text) for text in texts]
-    often = Counter(alike)
-    return [text for _count, text in sorted(((often[key], text) for key, text in zip(alike, texts)), key=lambda row: row[0])]
+    count = Counter(alike)
+    return [text for _count, text in sorted((((often or {}).get(text, count[key]), text) for key, text in zip(alike, texts)), key=lambda row: row[0])]
 
 
 def read_stable_pipeline_file(path, run_manifest=None):
@@ -710,8 +710,10 @@ class NFAAlerts:
             said[self.NAMED] = 0
             known.update({(name, grade): [True, now, 0] for name, grade in told.items()})
         # What passed without a word, and is there again after more than an hour, is news
-        still = {name for (name, _grade), (told, _seen, _back) in known.items() if told}
-        said = {name: grade for name, grade in said.items() if name in still or not name.startswith((*self.PASSING.values(),))}
+        passes, still = (lambda name: name.startswith((*self.PASSING.values(),))), Counter()
+        for (name, grade), (told, _seen, _back) in known.items():
+            still[name] = max(still[name], grade * bool(told))
+        said = {name: min(grade, still[name]) if passes(name) else grade for name, grade in said.items() if still[name] or not passes(name)}
         if known:
             self._keep(now, path, said, known)
         height = dict(said)
@@ -725,14 +727,15 @@ class NFAAlerts:
                 less[name] = max(level, less.get(name, 0))
         waits = less.keys() | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
         # Of critical ones without a name there can be fewer: three at times, and one now
-        passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))}
+        passed = {name for name in {*said, *less} if passes(name) and (name not in items or items[name] < said.get(name, 0))}
         away = {name: level for name, level in less.items() if (name not in items or name.startswith("critical ")) and name not in passed}
         due = (any(grade > height.get(name, 0) for name, grade in items.items()) and "news"
                or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits - passed))
 
         def told_now():
             self._leave_out(known, items)
-            known.update({(name, grade): [True, now, known.get((name, grade), (0, 0, 0))[2]] for name, grade in items.items()})
+            known.update({(name, level): [True, now, known.get((name, level), (0, 0, 0))[2]]
+                          for name, grade in items.items() for level in (range(2, grade + 1) if passes(name) else (grade,))})
             # Of what comes and goes it says just that: there for an hour, or gone for one, is something else
             return self._keep(now, path, {**items, **dict.fromkeys(away, -1), self.NAMED: 0}, known)
         return due, told_now, {name: level for name, level in away.items() if not name.startswith("number ")}
@@ -2385,6 +2388,15 @@ class NFAAlerts:
                     lines[kind_of_line(line)] = line
         return lines
 
+    @staticmethod
+    def _everyday(line, switches):
+        """What a server that reboots makes a switch write: "links" of its ports, "sessions with hosts" on a port that are
+        none of *switches*, or None. A provider or a firewall has an address, and is told by its name."""
+        if re.match(r"kernel: (?!peerlink\b).*\bswp\d.*\blink\b.*\bdown\b", line, re.I):
+            return "links"
+        host = re.search(r"%ADJCHANGE: neighbor swp\d+(?:s\d+)?\(([^).]+)[^)]*\) .*\bDown\b", line)
+        return "sessions with hosts" if host and host[1].lower() not in switches else None
+
     def check_log_alerts(self, device):
         """Check for critical system logs"""
         if not self.config.get('alert_types', {}).get('log_alerts', True):
@@ -2425,8 +2437,8 @@ class NFAAlerts:
             pass
         elif self.should_send_alert(device, "system_logs", current_state, news=bool(news)):
             if current_state == "CRITICAL":
-                newest = [*lines][::-1]
-                shown = [line for told in (False, True) for line in rarest_first([lines[key] for key in newest if (key not in news) == told])]
+                # Of what is new the oldest first: the cause, and then what followed from it
+                shown = [line for told in (False, True) for line in rarest_first([lines[key] for key in ([*lines][::-1] if told else lines) if (key not in news) == told])]
                 self.send_stateful_notification(
                     "Critical System Logs",
                     f"Found {counts['critical']} critical log entries" + (f": {self._names_text(shown)}" if shown else ""),
@@ -3378,19 +3390,33 @@ class NFAAlerts:
         # as numbers a second one was told at nine in the morning
         said, passing = self._summary_said(), {}
 
-        def named(texts):
+        def named(texts, often=None):
             passing.update(dict.fromkeys(texts, 2))
             texts = [text if len(text) <= 120 else text[:119] + "…" for told in (False, True)
-                     for text in rarest_first([text for name, text in texts.items() if (name in said) == told], device=True)]
+                     for text in rarest_first([text for name, text in texts.items() if (name in said) == told], device=True, often=often)]
             return f" ({'; '.join(texts[:2])}{f' (+{len(texts) - 2} more)' if len(texts) > 2 else ''})" if texts else ""
 
         if log_stats.get('critical', 0) > 0:
-            # That a link went down is one line of the whole network, the last one: servers reboot
-            # all day, and LLDP, BGP and MLAG name the link that matters
-            lines = [(f"{device}: {kind}", f"{device}: {line}") for device in devices for kind, line in reversed(self._log_lines(device, "CRITICAL").items())]
-            links = {text: re.sub(r"\S*\d\S*", "#", text.partition(": ")[2]) for _name, text in lines if re.search(r"\blink\b.*\bdown\b", text, re.I)}
-            critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named({
-                self.PASSING["critical log entries"] + links.get(text, name): text for name, text in sorted(lines, key=lambda row: row[1] in links)}))
+            # What servers that reboot leave behind all day is one line of the whole network, after
+            # the others: LLDP, BGP and MLAG name the link or session that matters. A rack that goes
+            # dark among them is news: four times as many
+            lines, everyday, often = {}, {}, {}
+            switches = {device.lower().partition(".")[0] for device in devices}
+            for device in devices:
+                for kind, line in self._log_lines(device, "CRITICAL").items():
+                    what = self._everyday(line, switches)
+                    if what:
+                        everyday.setdefault(what, []).append(f"{device}: {line}")
+                    else:
+                        lines[f"{device}: {kind}"] = f"{device}: {line}"
+            for what, texts in sorted(everyday.items()):
+                # The report has room for twenty lines of a switch, there can be more
+                full = max(Counter(text.partition(": ")[0] for text in texts).values()) >= 20
+                lines[what] = f"{len(texts)}{'+' * full} {what}, as {texts[-1]}" if len(texts) > 1 else texts[0]
+                often[lines[what]] = len(texts)
+            critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named(
+                {self.PASSING["critical log entries"] + name: text for name, text in lines.items()}, often))
+            passing.update({self.PASSING["critical log entries"] + what: 2 + (len(texts).bit_length() - 1) // 2 for what, texts in everyday.items()})
         if log_stats.get('warnings', 0) > 0:
             warning_issues.append(f"Logs: {log_stats['warnings']} warning entries")
         if log_stats.get('errors', 0) > 0:
@@ -3631,7 +3657,7 @@ class NFAAlerts:
                  for place, part in enumerate(re.split("[_:]", summary_signature)) if part != "0"}
         items.update(passing)
         if passing:
-            summary_signature += "_passing_" + hashlib.sha256(json.dumps(sorted(passing)).encode()).hexdigest()
+            summary_signature += "_passing_" + hashlib.sha256(json.dumps(sorted(passing.items())).encode()).hexdigest()
 
         def without_a_name(count, left):
             """Of what has names their number is no news of its own: three of four that come and go."""

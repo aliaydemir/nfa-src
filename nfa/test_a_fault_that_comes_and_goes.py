@@ -141,15 +141,49 @@ class SecondCriticalTests(Site):
         self.assertEqual([bool(line) for line in sent], [True] + [False] * 11)
         # What else is critical is told beside them, and first
         two = {"leaf-01": [self.OOM.format(7), link.format(20), link.format(22)], "leaf-02": [link.format(21)]}
-        self.assertIn(f"(leaf-01: {self.OOM.format(7)}; ", self.told(500, two))
+        self.assertIn(f"(leaf-01: {self.OOM.format(7)}; 3 links, as leaf-02: ", self.told(500, two))
+
+    def test_servers_that_speak_bgp(self):
+        """Hosts with FRR, and DPUs, have a session with their leaf in place of a bond: 36 red summaries a day."""
+        down = "bgpd[7]: [PXVXG-TFNNT] %ADJCHANGE: neighbor swp{0}(server-{0}) in vrf default Down Interface down"
+        self.scan(0)
+        self.assertEqual([bool(self.told(10 + 40 * number, {f"leaf-0{1 + number % 4}": [down.format(number)]})) for number in range(12)], [True] + [False] * 11)
+
+    def test_a_rack_that_goes_dark(self):
+        """48 lines read as one cable. When a server elsewhere had rebooted an hour before there was no message at all."""
+        link = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave"
+        one, rack = {"leaf-01": [link.format(9)]}, lambda servers: {leaf: [link.format(port) for port in range(1, servers + 1)] for leaf in ("leaf-07", "leaf-08")}
+        self.scan(0)
+        self.assertEqual(self.told(10, one), f"[CRITICAL] Logs: 1 critical log entries (leaf-01: {link.format(9)})")
+        self.assertEqual(self.told(50, {**one, **rack(12)}), f"[CRITICAL] Logs: 25 critical log entries (25 links, as leaf-08: {link.format(12)})")
+        # They leave the last three hours one by one, that is no news; a second rack is. The report has twenty lines of a switch, there can be more
+        self.assertEqual([self.told(90, rack(12)), self.told(130, rack(3)), self.told(230, one)], [None] * 3)
+        self.assertIn("(40+ links, as leaf-08: ", self.told(330, rack(20)))
+
+    def test_what_only_has_the_words_of_an_everyday_line(self):
+        """The disk of a leaf fell off its bus, and no message of thirty hours said so: "a link went down" had been told an hour before."""
+        everyday = ["kernel: bond9: (slave swp9): link status definitely down, disabling slave", "bgpd[7]: %ADJCHANGE: neighbor swp3(server-3) in vrf default Down Interface down"]
+        for line in ("kernel: ata1: SATA link down (SStatus 1 SControl 300)", "kernel: peerlink: (slave swp49): link status definitely down, disabling slave",
+                     "clagd[1690]: Peer link is down; checking if the peer switch is alive.", "bgpd[7]: %ADJCHANGE: neighbor 192.0.2.5(isp-link-2) in vrf default Down BGP Notification send",
+                     "bgpd[7]: %ADJCHANGE: neighbor swp1(leaf-02.example.com) in vrf default Down Interface down"):
+            with self.subTest(line):
+                self.scan(0)
+                self.told(10, {"leaf-01": [*everyday, line]})
+                self.assertIn(f"leaf-07: {line}"[:119], self.told(50, {"leaf-01": [*everyday, line], "leaf-07": [line]}) or "")
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
 
     def test_why_it_broke_stands_before_what_followed(self):
         """switchd was killed, and seconds later its sessions went down: "10 critical log entries (... swp2 Down; ... swp1 Down (+8 more))"."""
         self.scan(0)
         self.assertIn(f"(leaf-02: {self.OOM.format(4)}; leaf-02: ", self.told(10, {"leaf-02": [self.OOM.format(4), *(self.DOWN.format(port) for port in range(1, 7))]}))
+        # Two switches of one age run out of memory in one night: the cause is there twice, and the one line for their links stands for ten
+        link = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave"
+        both = {leaf: [self.OOM.format(4), *map(link.format, range(1, 6))] for leaf in ("leaf-03", "leaf-04")}
+        self.assertIn(f"(leaf-03: {self.OOM.format(4)}; leaf-04: {self.OOM.format(4)} (+", self.told(250, both))
         # A spine dies as well, and the disk of a leaf begins to fail
         disk = "smartd[8]: FAILED SMART self-check"
-        self.assertIn(f"(leaf-07: {disk}; ", self.told(50, {"leaf-07": [disk], **{f"leaf-0{leaf}": [self.DOWN.format(leaf)] for leaf in (1, 3, 4, 5, 6, 8)}}))
+        self.assertIn(f"(leaf-07: {disk}; ", self.told(500, {"leaf-07": [disk], **{f"leaf-0{leaf}": [self.DOWN.format(leaf)] for leaf in (1, 3, 4, 5, 6, 8)}}))
 
     def test_the_same_again_after_hours_beside_another(self):
         """The one at eleven at night was told at nine in the morning: the last summary had said the same at six in the evening."""

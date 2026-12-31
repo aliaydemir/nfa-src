@@ -876,7 +876,14 @@ class LogLineTests(AlertSite):
         link = "[CRITICAL] Dec 31 03:00:0{0} leaf-01 kernel: bond{0}: (slave swp{0}): link status definitely down"
         self.scan()
         self.assertRegex(self.scan(self.OOM.format(4242), *map(link.format, range(1, 9)))[0],
-                         r"^Critical System Logs: Found 9 critical log entries: kernel: Out of memory: Killed process 4242 \(switchd\), kernel: bond8: ")
+                         r"^Critical System Logs: Found 9 critical log entries: kernel: Out of memory: Killed process 4242 \(switchd\), kernel: bond1: ")
+
+    def test_the_cause_among_lines_that_are_there_once(self):
+        """leaf-02 lost its MLAG peer and one firewall as well, once each: of equals the newest stood first, and the cause in no message of 28 hours."""
+        after = [f"[CRITICAL] Dec 31 03:41:5{second} leaf-01 {line}" for second, line in enumerate((
+            "clagd[9]: Peer link is down; checking if the peer switch is alive.", "bgpd[7]: neighbor peerlink.4094(leaf-02) Down Interface down", "bgpd[7]: neighbor 192.0.2.1(fw-01) Down Interface down"))]
+        self.scan()
+        self.assertRegex(self.scan(self.OOM.format(4242), *after)[0], r": kernel: Out of memory: Killed process 4242 \(switchd\), clagd\[9\]: Peer link is down")
 
     def test_a_line_with_other_numbers_is_the_same_line(self):
         """The whole line of the kernel has six, and a power supply says how much it gives: 36 messages a day."""

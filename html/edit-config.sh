@@ -225,10 +225,10 @@ def src_mtime(dev):
     return newest([p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p)))
 
 
-# The templates count as well: a pull brings them beside the variables
+# The templates and what a role sets itself count as well: a pull brings them beside the variables
 project = os.path.dirname(os.path.dirname(hostvars_dir))
-templates = [os.path.join(root, fn) for part in [os.path.join(project, 'templates'), *glob.glob(os.path.join(project, 'roles', '*', 'templates'))]
-             for root, _dirs, files in os.walk(part) for fn in files if not fn.startswith('.')]
+parts = [os.path.join(project, 'templates')] + [part for name in ('templates', 'defaults', 'vars') for part in glob.glob(os.path.join(project, 'roles', '*', name))]
+templates = [os.path.join(root, fn) for part in parts for root, _dirs, files in os.walk(part) for fn in files if not fn.startswith('.')]
 global_mt = max(newest(var_files(groupvars_dir)) if groupvars_dir else 0.0, newest(templates))
 
 if req:

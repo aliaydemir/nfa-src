@@ -120,7 +120,8 @@ class ValidateDeviceListTests(unittest.TestCase):
     def test_a_template_that_a_pull_brought_makes_the_files_old(self):
         """A changed template, and Diff said "All Devices Synchronized": only the variables counted."""
         for name, old in (("roles/nvue_yaml/templates/bgp.j2", True), ("roles/nvue_yaml/templates/parts/port.j2", True), ("templates/base.j2", True),
-                          ("roles/nvue_yaml/README.md", False), ("roles/nvue_yaml/tasks/main.yml", False), ("roles/nvue_yaml/templates/.bgp.j2.swp", False)):
+                          ("roles/nvue_yaml/defaults/main.yml", True), ("roles/nvue_yaml/vars/main.yml", True), ("roles/nvue_yaml/README.md", False),
+                          ("roles/nvue_yaml/tasks/main.yml", False), ("roles/nvue_yaml/templates/.bgp.j2.swp", False)):
             with self.subTest(name):
                 path = self.root / "ansible" / name
                 path.parent.mkdir(parents=True, exist_ok=True)

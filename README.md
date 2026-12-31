@@ -3263,7 +3263,7 @@ What reports and messages say differently on a network that has not changed:
   modes. It can name one that has been there for long.
 - **Hardware**: a service that starts with the switch and does not run is named, `frr`
   and `switchd` as critical, `nvued`, `lldpd` and `clagd` as a warning. The export has
-  a column `services` at its end.
+  a column `services` at its end. The summary names the switches with a critical part.
 - **Routes**: a VRF that lost its BGP routes stops being an open issue when they are
   back, not a day later. The summary names such VRFs, ends of a link with different
   MTUs and critical EVPN Multihoming segments; it counted none of them.

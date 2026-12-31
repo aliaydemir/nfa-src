@@ -2732,6 +2732,8 @@ def generate_hardware_html(collection_unavailable=False):
             "generated_at": generated_at,
             "collection_status": published_status,
             **summary_counts,
+            # For the messages, none of hundreds
+            "critical_devices": sorted(info["device"] for info in summary["critical_devices"][:500]),
         }) + "\n",
     )
 

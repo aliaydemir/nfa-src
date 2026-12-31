@@ -3210,8 +3210,11 @@ class NFAAlerts:
         
         # Generate an aggregate open-issues summary. Warning-only reports must
         # not be sent as green/healthy.
+        # The switches by name, when the page and this list are of one report
+        broken = (self._load_domain_summary("hardware-summary.json") or {}).get("critical_devices") or []
+        broken = broken if len(broken) == hardware_stats.get('critical', 0) else []
         if hardware_stats.get('critical', 0) > 0:
-            critical_issues.append(f"🔥 Hardware: {hardware_stats['critical']} devices with critical issues")
+            critical_issues.append(f"🔥 Hardware: {hardware_stats['critical']} devices with critical issues" + (f" ({self._names_text(broken)})" if broken else ""))
         if hardware_stats.get('warnings', 0) > 0:
             warning_issues.append(
                 f"Hardware: {hardware_stats['warnings']} devices with warnings"
@@ -3480,7 +3483,7 @@ class NFAAlerts:
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
-                             ("neighbors", sorted((device, *neighbor[:2]) for device, neighbor in lost))):
+                             ("neighbors", sorted((device, *neighbor[:2]) for device, neighbor in lost)), ("hardware", broken)):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
@@ -3496,6 +3499,9 @@ class NFAAlerts:
         without_a_name("number bgp down", bgp_stats["down"] - len(grades))
         without_a_name("critical BGP neighbors", bgp_stats.get("critical", 0) > grades.count(2))
         without_a_name("BGP warnings", bgp_stats.get("warnings", 0) > grades.count(1) + sum(bool(row.get("no_prefixes")) for row in rows))
+        items.update({f"critical hardware on {device}": 2 for device in broken})
+        if broken:
+            without_a_name("critical hardware issues", 0)
         items.update((f"{what} on {device}", 2 if severity == "CRITICAL" else 1) for (severity, what), names in stopped.items() for device in names)
         items.update({f"{device} unreachable": 2 for device in unreachable_names})
         without_a_name("number failed", asset_stats["failed"] - len(unreachable_names))

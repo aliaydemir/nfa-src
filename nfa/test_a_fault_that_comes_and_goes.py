@@ -279,6 +279,20 @@ class ComesAndGoesTests(Site):
             ((_minute, _severity, lines),) = self.scan(minute, stats={"bgp": {"critical": 1, "down": 1}})
             self.assertEqual(lines, [f"[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost {spine})"])
 
+    def test_the_hardware_of_a_second_switch(self):
+        """One had been critical for weeks. That another one was as well, now and then, stood nowhere at 9:00, and a swap was no news."""
+        broken = lambda *names: {"stats": {"hardware": {"critical": len(names)}}, "reports": {"hardware": {"critical_devices": sorted(names)}}}
+        for minute in range(0, 200, 10):
+            self.scan(minute, **broken("leaf-08", *["leaf-02"] * (minute >= 60 and minute // 10 % 2)))
+        line = "[CRITICAL] 🔥 Hardware: {} devices with critical issues ({})"
+        self.assertEqual([(minute, lines) for minute, _severity, lines in self.sent], [
+            (0, [line.format(1, "leaf-08")]), (70, [line.format(2, "leaf-02, leaf-08")])])
+        self.scan(200, **{**broken("leaf-08"), "unreachable": ["leaf-07"]})
+        self.assertEqual(self.sent[-1][2][-1], "[WARNING] Comes and goes, not there in this scan: critical hardware on leaf-02")
+        self.scan(400, **broken("leaf-08"))
+        self.scan(440, **broken("leaf-05"))
+        self.assertEqual(self.sent[-1][2], [line.format(1, "leaf-05")])
+
     def test_duplicate_addresses_that_come_and_go(self):
         """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""
         twice = lambda *hosts: {"duplicate": {"active": len(hosts), "active_ips": [f"10.1.0.{host} in VLAN 102" for host in hosts], "active_ip_signature": f"{sum(hosts):064}"}} if hosts else {}

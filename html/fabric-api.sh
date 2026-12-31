@@ -979,10 +979,15 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
     return _refs
 
 def _closed_files(_inventory_base, _include_group_vars=True):
-    # What Ansible reads and the web server may not, by the path below the inventory
+    # What Ansible reads and the web server may not, by the path below the inventory:
+    # files, and folders that it cannot look into
     import os as _ros
-    return sorted(_ros.path.relpath(_p, _inventory_base) for _p in _iter_inventory_var_files(_inventory_base, _include_group_vars)
-                  if _ros.path.exists(_p) and not _ros.access(_p, _ros.R_OK))
+    _paths = _iter_inventory_var_files(_inventory_base, _include_group_vars)
+    for _kind in ("host_vars", "group_vars") if _include_group_vars else ("host_vars",):
+        _top = _ros.path.join(_inventory_base, _kind)
+        _paths += [_top] + ([_ros.path.join(_at, _dir) for _at, _dirs, _names in _ros.walk(_top) for _dir in _dirs] if _include_group_vars else [])
+    return sorted(_ros.path.relpath(_p, _inventory_base) for _p in _paths
+                  if _ros.path.exists(_p) and not _ros.access(_p, _ros.R_OK | _ros.X_OK if _ros.path.isdir(_p) else _ros.R_OK))
 
 def _refuse_unwritable(_inventory_base, _files, _name):
     # Before an action that rewrites every file with _name, or deletes what it
@@ -6203,9 +6208,9 @@ try:
     # group_vars, which can also carry vrfs) so no dangling refs are left.
     updated_hosts = []
     update_errors = {}
-    _note = ''
+    inventory_base = os.path.join(ansible_dir, 'inventory')
+    _note = _not_written_note(inventory_base, {}, _ref_summary(sorted(map(str, _leaving)), 3, ', ')) if _leaving else ''
     if original_name != profile_name:
-        inventory_base = os.path.join(ansible_dir, 'inventory')
         host_vars_dir = os.path.join(inventory_base, 'host_vars')
         ref_files = _iter_inventory_var_files(inventory_base, _exclude=(bgp_file,))
         for hv in ref_files:

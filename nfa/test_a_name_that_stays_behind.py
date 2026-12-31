@@ -126,6 +126,19 @@ class RenameTests(unittest.TestCase):
                 self.assertTrue(answer["success"], answer)
                 self.assertEqual(answer["warning"], f"NFA may not read group_vars/all/vault.yml, host_vars/leaf1/vault.yml. Look whether {request.get('original_name') or request['profile_name']} stands there.")
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_folder_that_the_web_server_cannot_look_into(self):
+        """The folder of a device or of a group: the VLAN of a port in it was deleted without a word."""
+        self.project(leaf1="")
+        for name in ("host_vars/leaf7", "group_vars/hall2"):
+            folder = self.inventory / name
+            folder.mkdir()
+            (folder / "main.yml").write_text(HOST)
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o700)
+        answer = run_action(BODIES["delete_vlan"], {"profile_name": "WEB"}, self.root)
+        self.assertEqual((answer["success"], answer.get("warning")), (True, "NFA may not read group_vars/hall2, host_vars/leaf7. Look whether WEB stands there."))
+
     def test_nothing_that_such_a_file_uses_is_deleted(self):
         self.project(leaf1=HOST + TWICE)
         answer = run_action(BODIES["delete_bgp_profile"], {"profile_name": "TENANT"}, self.root)

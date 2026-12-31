@@ -143,6 +143,22 @@ class PeerGroupReferenceTest(unittest.TestCase):
             "Nothing was changed. The web server may not read host_vars/exit2.yaml, and External can stand there as well. Give it read access first."))
         self.assertEqual(self.groups("SHARED_BLEAF"), ["Underlay", "External"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_the_folder_of_a_device_that_nfa_may_not_read(self):
+        """The group left the profile without a word, and the peer of exit2 named one that is not there."""
+        folder = self.inventory / "host_vars/exit2"
+        folder.mkdir()
+        (folder / "main.yml").write_text("vrfs: {red: {bgp: {bgp_profile: SHARED_BLEAF, peers: {192.0.2.9: {peer_group: External}}}}}\n")
+        (self.inventory / "host_vars/exit2.yaml").unlink()
+        (self.inventory / "host_vars/exit1.yaml").write_text("vrfs: {}\n")
+        for closed, open_mode, named in ((folder / "main.yml", 0o600, "host_vars/exit2/main.yml"), (folder, 0o700, "host_vars/exit2")):
+            with self.subTest(named):
+                closed.chmod(0)
+                result = self.save("SHARED_BLEAF", peer_groups={"Underlay": group()}, removed_peer_groups=["External"])
+                closed.chmod(open_mode)
+                self.assertEqual((result["success"], result.get("warning")), (True, f"NFA may not read {named}. Look whether External stands there."))
+                self.profiles_file.write_text(textwrap.dedent(PROFILES))
+
     def test_refused_together_with_a_profile_rename(self):
         # host_vars still carry the old profile name when the check runs
         before = self.snapshot()

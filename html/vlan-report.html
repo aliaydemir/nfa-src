@@ -2492,7 +2492,9 @@
             // The leak behind a locked box. Its entry is for the subnet and the VRF the VLAN had
             const oldLeak = leakLocked && leakingEnabled ? leaksOfProfile(originalName)[0] : null;
             const networkAddr = sviEnabled ? ipToNetwork((vrrEnabled ? data.vrr_vip : data.gateway_ip).trim()) : '';
-            const leakMoves = !!oldLeak && (networkAddr !== oldLeak.subnet || data.vrf !== oldLeak.vrf);
+            // In another VRF it goes on when a target imports from that one as well, through the same route-map
+            const leakReaches = !!oldLeak && sviEnabled && (data.vrf === oldLeak.vrf || leakTargets({ subnet: oldLeak.subnet, vrf: data.vrf }).length > 0);
+            const leakMoves = !!oldLeak && (networkAddr !== oldLeak.subnet || !leakReaches);
 
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
@@ -2517,8 +2519,8 @@
                     
                     // A leak that is there and stays is no request: a device can lack
                     // it on purpose. With another subnet it goes on where it was
-                    const wantsLeak = leakingEnabled && sviEnabled && networkAddr.includes('/')
-                        && (oldLeak ? leakMoves && data.vrf === oldLeak.vrf : !leakLocked && leakTargetVrf && leakRouteMap);
+                    let wantsLeak = leakingEnabled && sviEnabled && networkAddr.includes('/')
+                        && (oldLeak ? leakMoves && leakReaches : !leakLocked && leakTargetVrf && leakRouteMap);
                     try {
                         let leakOn = null;
                         if (leakMoves) {
@@ -2528,7 +2530,9 @@
                                 leakOn = gone.devices_updated;
                                 leakingMsg = ` The leak of ${oldLeak.subnet} was removed.`;
                             }
-                            if (gone.still_in) leakingMsg += `\nWarning: ${gone.still_in}`;
+                            if (gone.still_in) leakingMsg += `\nWarning: ${gone.still_in}${wantsLeak ? ` Add ${networkAddr} there as well.` : ''}`;
+                            // Only the file of a group had it: no other device gets the new one
+                            if (gone.still_in && !(gone.count > 0)) wantsLeak = false;
                         }
                         if (wantsLeak) {
                             const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: oldLeak ? oldLeak.routeMap : leakRouteMap, ...(leakOn && { devices: leakOn }) });

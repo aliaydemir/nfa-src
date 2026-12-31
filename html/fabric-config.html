@@ -1145,7 +1145,7 @@
         let editVlanRevision = null;  // vlanProfilesRevision when the open Edit VLAN form was filled
         let portProfiles = {};  // Global SW Port profiles
         let leakedSubnets = {};  // Subnet -> {target_vrf, route_map}
-        let editVlanInitialLeak = null;  // Leak state when the Edit VLAN modal opened: {subnet, route_map, target_vrf, vrf}
+        let editVlanInitialLeak = null;  // Leak state when the Edit VLAN modal opened: {subnet, route_map, target_vrf, vrf, lacked_on, info}
         let editVlanLeakTargetsVrf = null;  // VRF the Edit VLAN leak target list was loaded for (null: not loaded)
 
         // Helper: Escape a value for safe insertion into innerHTML / HTML attributes
@@ -3689,21 +3689,13 @@
                     route_map: leakInfo.route_map,
                     target_vrf: leakTargetNow,
                     vrf: document.getElementById('edit-vlan-vrf').value,
-                    lacked_on: lackedHere ? selectedDevice : null
+                    lacked_on: lackedHere ? selectedDevice : null,
+                    info: leakInfo
                 };
                 document.getElementById('edit-vlan-leaking-enabled').checked = !lackedHere;
                 document.getElementById('edit-vlan-leaking-fields').classList[lackedHere ? 'remove' : 'add']('visible');
 
-                // Load targets and select the current one
-                loadEditVlanLeakingTargets().then(() => {
-                    const select = document.getElementById('edit-vlan-leak-target-vrf');
-                    for (let opt of select.options) {
-                        if (leakTargetNow && opt.value === leakTargetNow) {
-                            opt.selected = true;
-                            break;
-                        }
-                    }
-                });
+                loadEditVlanLeakingTargets();
             } else {
                 editVlanInitialLeak = null;
                 document.getElementById('edit-vlan-leaking-enabled').checked = false;
@@ -3786,6 +3778,9 @@
                     if (targets.length === 0) {
                         select.innerHTML = '<option value="">No leaking configured for this VRF</option>';
                     }
+                    // The target that the subnet has already, on this device or on the others
+                    const now = [...select.options].find(option => option.value && option.value === editVlanInitialLeak?.target_vrf);
+                    if (now) now.selected = true;
                 }
             } catch (e) {
                 select.innerHTML = '<option value="">Error loading VRFs</option>';
@@ -3826,7 +3821,7 @@
             if (typeof editVlanRevision === 'string') data.expected_revision = editVlanRevision;
             
             // Read before the request: the form can show another VLAN when the answer comes
-            let initialLeak = editVlanInitialLeak;
+            const initialLeak = editVlanInitialLeak;
             const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
             const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
             // A target is taken only from the list loaded for the VRF
@@ -3835,10 +3830,7 @@
             const leakTargetsLoaded = sviEnabled && editVlanLeakTargetsVrf === data.vrf;
             const leakTargetVrf = leakTargetsLoaded ? leakTargetSelect.value : '';
             const leakRouteMap = leakTargetsLoaded ? (leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '') : '';
-            // Not ticked on the page of a device that lacks the leak: no request
-            // to take it from the others, which keep it for the subnet they get
-            const othersKeep = !!initialLeak?.lacked_on && !leakingEnabled;
-            const leakTargetNames = escapeHtml(othersKeep ? initialLeak.target_vrf : leakTargetsOf(leakTargetSelect).join(', '));
+            const leakTargetNames = leakTargetsOf(leakTargetSelect).join(', ');
             const subnet = sviEnabled ? (vrrEnabled ? data.vrr_vip : data.gateway_ip).trim() : '';
             const networkAddr = (subnet && ipToNetwork(subnet)) || '';
 
@@ -3857,66 +3849,68 @@
                 if (result.success) {
                     // Handle leaking changes (add / remove / re-point on subnet change)
                     let leakingMsg = '';
-                    // The initial leak is an entry for the VRF the VLAN was in
-                    const leakVrfMoved = !!initialLeak && sviEnabled && data.vrf !== initialLeak.vrf;
+                    const leakNote = (colour, title, text) => { leakingMsg += `<p${colour ? ` style="color: ${colour};"` : ''}>${title ? `<strong>${title}:</strong> ` : ''}${escapeHtml(text)}</p>`; };
+                    // The leak that is there goes on with the VLAN, on the devices that have it: one can
+                    // lack it on purpose. It ends with the tick or the SVI, with another route-map, and
+                    // in a VRF from which it reaches nobody. On the page of a device that lacks it the
+                    // box speaks for that device alone, and the others keep theirs. Without a target
+                    // (the list has not loaded) it stays as it is
+                    const lackedOn = initialLeak?.lacked_on;
+                    const vrfStays = data.vrf === initialLeak?.vrf;
+                    const leakGoesOn = !!initialLeak && sviEnabled && (lackedOn
+                        ? vrfStays || !!initialLeak.info.target_sources && leakTargetsFor(initialLeak.info, data.vrf).length > 0
+                        : leakingEnabled && (leakTargetVrf && leakRouteMap ? leakRouteMap === initialLeak.route_map : vrfStays));
+                    const leakMoves = leakGoesOn && networkAddr !== initialLeak.subnet;
+                    const asksForLeak = leakingEnabled && sviEnabled && (!leakGoesOn || !!lackedOn);
+                    const adds = [];
 
-                    const routeMap = othersKeep ? (leakVrfMoved ? '' : initialLeak.route_map) : leakTargetVrf && leakRouteMap;
-                    // Where to add it: a leak that is there goes on where it was, and where it
-                    // was asked for, as a device can lack it on purpose. A new one (null)
-                    // reaches every device with the prefix-list
-                    const sameList = !!initialLeak && routeMap === initialLeak.route_map;
-                    let leakOn = sameList && leakingEnabled && initialLeak.lacked_on ? [initialLeak.lacked_on] : null;
-                    const leakStays = sameList && !leakOn && !leakVrfMoved && networkAddr === initialLeak.subnet;
-                    const wantsLeak = (leakingEnabled || othersKeep) && routeMap && sviEnabled && networkAddr && !leakStays;
-
-                    // Remove the old leak when leaking was enabled at open and is
-                    // now off, or when the subnet/route-map/VRF changed while enabled.
-                    // An empty leakRouteMap while still enabled means the target
-                    // list has not loaded - leave the existing leak untouched,
-                    // unless the VLAN left the VRF that leak was for.
-                    if (initialLeak &&
-                        (!(leakingEnabled || othersKeep) || !sviEnabled || networkAddr !== initialLeak.subnet || leakVrfMoved ||
-                         (routeMap && routeMap !== initialLeak.route_map))) {
+                    if (initialLeak && (!leakGoesOn || leakMoves)) {
+                        let gone = {};
                         try {
-                            const removeResult = await postStep(saveBtn, 'remove-subnet-leak', { subnet: initialLeak.subnet, route_map: initialLeak.route_map });
-                            if (removeResult.success) {
-                                if (removeResult.count > 0) {
-                                    if (sameList && removeResult.devices_updated) leakOn = [...removeResult.devices_updated, ...(leakOn || [])];
-                                    leakingMsg += `<p><strong>Leaking removed:</strong> ${initialLeak.subnet} (${removeResult.count} device(s))</p>`;
-                                }
-                                if (removeResult.still_in) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(removeResult.still_in)}</p>`;
-                                initialLeak = null;
-                            } else {
-                                leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking removal failed:</strong> ${escapeHtml(removeResult.error || 'Unknown error')}</p>`;
-                            }
+                            gone = await postStep(saveBtn, 'remove-subnet-leak', { subnet: initialLeak.subnet, route_map: initialLeak.route_map });
+                            if (!gone.success) leakNote('#ff6b6b', 'Leaking removal failed', gone.error || 'Unknown error');
                         } catch (e) {
                             console.error('Leaking error:', e);
-                            leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking removal failed:</strong> ${escapeHtml(e.message)}</p>`;
+                            leakNote('#ff6b6b', 'Leaking removal failed', e.message);
+                        }
+                        const moves = leakMoves && !!networkAddr;
+                        if (gone.success && gone.count > 0) leakNote('', 'Leaking removed', `${initialLeak.subnet} (${gone.count} device(s))`);
+                        if (gone.success && gone.still_in) leakNote('#ffb74d', '', gone.still_in + (moves ? ` Add ${networkAddr} there as well.` : ''));
+                        if (moves && !gone.success) {
+                            leakNote('#ff6b6b', 'Not leaked', `${networkAddr}. The entry of ${initialLeak.subnet} can still be in the prefix-list ${initialLeak.route_map}: look there in Fabric Editor, then tick the box here again.`);
+                        } else if (moves && (gone.count > 0 || !gone.still_in)) {
+                            adds.push({ route_map: initialLeak.route_map, devices: gone.count > 0 && gone.devices_updated || null,
+                                names: leakTargetsFor(initialLeak.info, data.vrf).join(', ') || `prefix-list ${initialLeak.route_map}` });
                         }
                     }
+                    if (asksForLeak && leakTargetVrf && leakRouteMap && networkAddr) {
+                        // A new leak reaches every device with the prefix-list
+                        const same = adds.find(add => add.route_map === leakRouteMap);
+                        if (!same) adds.push({ route_map: leakRouteMap, devices: lackedOn ? [lackedOn] : null, names: leakTargetNames });
+                        else if (same.devices) same.devices = [...same.devices, lackedOn];
+                    } else if (asksForLeak || leakMoves && !networkAddr) {
+                        // Asked for, and not even tried: said like a refused one
+                        leakNote('#ff6b6b', 'Leaking failed', leakTargetVrf && leakRouteMap || !asksForLeak
+                            ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.');
+                    } else if (leakGoesOn && !leakMoves && leakTargetVrf && leakTargetVrf !== initialLeak.target_vrf && initialLeak.target_vrf) {
+                        // Another target behind the same route-map: nothing to change
+                        if (vrfStays) leakNote('#ffb74d', 'Leak target not changed', `${initialLeak.target_vrf} and ${leakTargetVrf} import through the same route-map ${leakRouteMap}; ${networkAddr} stays leaked to ${leakTargetNames}.`);
+                        else leakNote('', 'Leaking', `${networkAddr} → ${leakTargetNames}`);
+                    }
 
-                    if (wantsLeak) {
+                    for (const add of adds) {
                         try {
-                            const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: routeMap, ...(leakOn && { devices: leakOn }) });
+                            const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: add.route_map, ...(add.devices && { devices: add.devices }) });
                             if (leakResult.success) {
-                                if (leakResult.count > 0) {
-                                    leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetNames} (${leakResult.count} device(s))</p>`;
-                                }
-                                if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
+                                if (leakResult.count > 0) leakNote('', 'Leaking', `${networkAddr} → ${add.names} (${leakResult.count} device(s))`);
+                                if (leakResult.not_on) leakNote('#ffb74d', '', leakResult.not_on);
                             } else {
-                                leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(leakResult.error || 'Unknown error')}</p>`;
+                                leakNote('#ff6b6b', 'Leaking failed', leakResult.error || 'Unknown error');
                             }
                         } catch (e) {
                             console.error('Leaking error:', e);
-                            leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(e.message)}</p>`;
+                            leakNote('#ff6b6b', 'Leaking failed', e.message);
                         }
-                    } else if (leakStays && leakingEnabled && initialLeak.target_vrf && leakTargetVrf && leakTargetVrf !== initialLeak.target_vrf) {
-                        // Another target behind the same route-map: nothing to change
-                        leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(initialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${leakTargetNames}.</p>`;
-                    } else if (leakingEnabled && sviEnabled && !initialLeak) {
-                        // A ticked leak that is not in place and was not attempted is
-                        // reported like a refused one (an existing leak is left as it is)
-                        leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${(leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.'}</p>`;
                     }
 
                     if (document.getElementById('edit-vlan-original-name').value === originalName) closeEditFormModal();

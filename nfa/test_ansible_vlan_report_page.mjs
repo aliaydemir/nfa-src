@@ -366,6 +366,18 @@ test('edit: the leak of a VLAN goes with its subnet, on the devices that have it
         assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[old], []]);
         assert.equal(p.alerts.at(-1), 'VLAN updated successfully! The leak of 10.33.0.0/24 was removed. Run Generate, then Deploy, to apply changes.');
     }
+    // Unless a VRF with services for all of them imports from the new one as well: "already leaked" stays true
+    const shared = { ...LEAK, target_vrfs: ['blue', 'grey'], target_sources: { blue: ['red', 'green'], grey: ['red'] } };
+    const green = { 'edit-vlan-vrf': { innerHTML: '<option value="green">green</option>' } };
+    p = await saveEditedLeak({ success: true, count: 2 }, { locked: true, leaked: shared, removed, form: green });
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
+    p = await saveEditedLeak({ success: true, count: 2 }, { locked: true, leaked: shared, removed, form: { ...green, 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[old], [{ subnet: '10.44.0.0/24', route_map: 'IMPORT_X', devices: ['edge-1', 'edge-2'] }]]);
+    // Only the file of a group has it: the new subnet went to the one leaf with a list of its own, which lacked the leak on purpose
+    const still = '10.33.0.0/24 is still in the prefix-list IMPORT_X of edge-1, which comes from group_vars/edge.yaml.';
+    p = await saveEditedLeak({ success: true, count: 1 }, { locked: true, leaked: LEAK, removed: { count: 0, devices_updated: [], still_in: still }, form: { 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[old], []]);
+    assert.ok(p.alerts.at(-1).includes(`\nWarning: ${still} Add 10.44.0.0/24 there as well.`), p.alerts.at(-1));
     // An entry that cannot be removed is said
     p = await saveEditedLeak(NO_PREFIX_LIST, { locked: true, leaked: LEAK, removed: { success: false, error: 'disk full' }, form: { 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
     assert.ok(p.alerts.at(-1).includes('\nWarning: Leaking was NOT configured: the leak of 10.33.0.0/24 could not be removed: disk full\n'), p.alerts.at(-1));

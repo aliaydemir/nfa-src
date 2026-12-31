@@ -268,10 +268,10 @@ test('edit: the leak of a VLAN goes with its subnet, on the devices that have it
 });
 
 test('edit: on the page of a device that lacks the leak the box speaks for that device', async () => {
-    const lacking = async change => {
-        const p = open({ 'get-vrfs': { success: true, vrfs: VRFS }, 'get-leaking-targets': targetsReply('IMPORT_Y'),
+    const lacking = async (change, targets = targetsReply('IMPORT_Y'), leak = {}) => {
+        const p = open({ 'get-vrfs': { success: true, vrfs: VRFS }, 'get-leaking-targets': targets,
             'add-subnet-leak': { success: true, count: 1 }, 'remove-subnet-leak': { success: true, count: 2, devices_updated: ['leaf1', 'leaf2'] } });
-        p.seed({ vlanProfiles: PROFILES, selectedDevice: 'leaf3', leakedSubnets: { '10.50.0.0/24': { ...LEAKED['10.50.0.0/24'], not_on: ['leaf3'] } } });
+        p.seed({ vlanProfiles: PROFILES, selectedDevice: 'leaf3', leakedSubnets: { '10.50.0.0/24': { ...LEAKED['10.50.0.0/24'], not_on: ['leaf3'], ...leak } } });
         await p.run('editVlan("VLAN_NEW")');
         await settle();
         assert.equal(p.element('edit-vlan-leaking-enabled').checked, false);
@@ -285,13 +285,17 @@ test('edit: on the page of a device that lacks the leak the box speaks for that 
     let [gone, added, html] = await lacking(p => p.change('edit-vlan-description', { value: 'another text' }));
     assert.deepEqual([gone, added], [[], []]);
     assert.ok(!html.includes('Leaking'), html);
-    // ticked: this device gets it as well
-    const tick = async p => {
-        await p.change('edit-vlan-leaking-enabled', { checked: true });
-        await p.change('edit-vlan-leak-target-vrf', { value: 'infra' });
-    };
+    // ticked: this device gets it as well, for the target that the others have
+    const tick = p => p.change('edit-vlan-leaking-enabled', { checked: true });
     [gone, added] = await lacking(tick);
     assert.deepEqual([gone, added], [[], [{ ...old, devices: ['leaf3'] }]]);
+    // which nobody offers any more: nothing is sent, and the answer says so
+    [gone, added, html] = await lacking(tick, { success: true, leaking_map: { exit: [{ target_vrf: 'tenant9', route_map: 'IMPORT_Y' }] } });
+    assert.deepEqual([gone, added], [[], []]);
+    assert.ok(html.includes(NO_TARGET), html);
+    // another target: for this device, and the others keep theirs
+    [gone, added] = await lacking(async p => { await tick(p); await p.change('edit-vlan-leak-target-vrf', { value: 'tenant9' }); }, SHARED_TARGETS);
+    assert.deepEqual([gone, added], [[], [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_Y', devices: ['leaf3'] }]]);
     // another subnet: the others keep the leak, and this one stays without
     const move = p => p.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
     [gone, added, html] = await lacking(move);
@@ -300,8 +304,53 @@ test('edit: on the page of a device that lacks the leak the box speaks for that 
     [gone, added] = await lacking(async p => { await tick(p); await move(p); });
     assert.deepEqual([gone, added], [[old], [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1', 'leaf2', 'leaf3'] }]]);
     // another VRF: the leak was one of the VRF it leaves
-    [gone, added] = await lacking(p => p.change('edit-vlan-vrf', { value: 'storage' }));
+    const toStorage = p => p.change('edit-vlan-vrf', { value: 'storage' });
+    [gone, added] = await lacking(toStorage);
     assert.deepEqual([gone, added], [[old], []]);
+    // unless infra imports from the new one as well: it goes on for the others
+    [gone, added, html] = await lacking(toStorage, targetsReply('IMPORT_Y'), { target_sources: { infra: ['exit', 'storage'] } });
+    assert.deepEqual([gone, added], [[], []]);
+    assert.ok(!html.includes('Leaking'), html);
+});
+
+test('edit: a leak that reaches its target from the new VRF as well stays where it is', async () => {
+    // a VRF with services for all tenants imports from each of them through one route-map
+    const both = { success: true, leaking_map: { exit: [{ target_vrf: 'infra', route_map: 'IMPORT_X' }], storage: [{ target_vrf: 'infra', route_map: 'IMPORT_X' }] } };
+    const p = await dialog({ leaked: true, replies: { 'get-leaking-targets': both, 'remove-subnet-leak': { success: true, count: 1, devices_updated: ['leaf1'] } } });
+    await p.change('edit-vlan-vrf', { value: 'storage' });
+    assert.equal(p.element('edit-vlan-leak-target-vrf').value, 'infra');
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
+    assert.ok(!p.html().includes('Leaking'), p.html());
+    // with another subnet it moves, on the devices that have it
+    await p.run('editVlan("VLAN_NEW")');
+    await settle();
+    await p.change('edit-vlan-vrf', { value: 'storage' });
+    await p.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')],
+        [[{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }], [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1'] }]]);
+});
+
+test('edit: a leak that could not be taken away, or that a group has, is not given to everybody', async () => {
+    const move = async reply => {
+        const p = await dialog({ leaked: true, replies: { 'remove-subnet-leak': reply } });
+        await p.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
+        await p.run('saveVlanEdit()');
+        await settle();
+        assert.deepEqual(p.posts('add-subnet-leak'), []);
+        return p.html();
+    };
+    for (const [reply, reason] of [[{ success: false, error: 'leaf<7> is closed' }, 'leaf&lt;7&gt; is closed'], [() => { throw new Error('the answer was lost'); }, 'the answer was lost']]) {
+        const html = await move(reply);
+        assert.ok(html.includes(`<strong>Leaking removal failed:</strong> ${reason}`), html);
+        assert.ok(html.includes('<strong>Not leaked:</strong> 10.51.0.0/24. The entry of 10.50.0.0/24 can still be in the prefix-list IMPORT_X'), html);
+    }
+    // only the file of a group has it: one leaf with a list of its own got the new subnet, and nobody else
+    const html = await move({ success: true, count: 0, devices_updated: [], still_in: '10.50.0.0/24 is still in the prefix-list IMPORT_X of leaf1, which comes from group_vars/leafs.yaml.' });
+    assert.ok(html.includes('which comes from group_vars/leafs.yaml. Add 10.51.0.0/24 there as well.') && !html.includes('failed'), html);
 });
 
 test('edit: while somebody else saves or deploys, the steps after the first wait', async () => {

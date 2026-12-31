@@ -21,7 +21,9 @@ import assets_api  # noqa: E402
 # Runs the function of the collector here, with the commands of one switch.
 SSH = r"""#!/bin/bash
 host=${*: -2:1}; host=${host#*@}
+echo "$host" >> "${0%/*}/asked"
 [ "$host" != 192.0.2.4 ] || exit 255
+[ "$host" != "$LOST" ] || [ "$(grep -cx "$host" "${0%/*}/asked")" -gt 1 ] || exit 255
 sudo() {
     case "$host $*" in
         "192.0.2.1 -n dmidecode -s system-serial-number") echo MT1 ;;
@@ -49,15 +51,31 @@ class AssetsSudoTests(unittest.TestCase):
             (self.root / name).write_text(text)
             (self.root / name).chmod(0o755)
 
-    def collect(self):
+    def collect(self, ping="#!/bin/sh\n", **environment):
+        (self.root / "ping").write_text(ping)
         user = subprocess.run(["id", "-gn"], capture_output=True, text=True, check=True).stdout.strip()
         result = subprocess.run(["bash", str(NFA / "assets.sh")], capture_output=True, text=True, timeout=60, env={
             **os.environ, "NFA_CONFIG_HELPER": "/nonexistent", "WEB_ROOT": str(self.web),
             "NFA_MONITOR_LOCK_FILE": str(self.root / "lock"), "ASSETS_WEB_GROUP": user,
             "NFA_DEVICES_FILE": str(self.root / "devices.yaml"), "NFA_ASSETS_FILE": str(self.root / "assets.ini"),
             "ASSETS_SSH_BIN": str(self.root / "ssh"), "ASSETS_PING_BIN": str(self.root / "ping"),
-            "ASSETS_SUDO_BIN": "false"})
+            "ASSETS_SUDO_BIN": "false", **environment})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def statuses(self):
+        return {line.split()[0]: line.split()[7] for line in (self.root / "assets.ini").read_text().splitlines()[3:]}
+
+    def test_one_lost_connection_is_not_a_switch_that_is_gone(self):
+        """Every report of that scan was without the switch, and "Device Unreachable" went out."""
+        self.collect(LOST="192.0.2.3")
+        self.assertEqual(self.statuses(), {"leaf-01": "OK", "leaf-02": "OK", "leaf-03": "OK", "leaf-04": "SSH-FAILED"})
+        asked = (self.root / "asked").read_text().split()
+        self.assertEqual([asked.count(f"192.0.2.{number}") for number in (1, 2, 3, 4)], [1, 1, 2, 2])
+        # One that does not even answer ping is off: it does not hold up the scan.
+        (self.root / "asked").unlink()
+        self.collect(ping='#!/bin/sh\nfor a; do :; done; [ "$a" != 192.0.2.4 ]\n')
+        self.assertEqual(self.statuses()["leaf-04"], "NO-INFO")
+        self.assertEqual((self.root / "asked").read_text().split().count("192.0.2.4"), 1)
 
     def test_the_reason_reaches_the_page(self):
         self.collect()

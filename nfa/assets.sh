@@ -299,7 +299,7 @@ collect_over_ssh() {
 
 process_one() {
     local ip=$1 user=$2 host=$3 row_file=$4
-    local ping_reachable=true now cached_data
+    local ping_reachable=true now asked cached_data
     local c_ip c_mac c_serial c_model c_release c_uptime c_last_seen
     local -a family=()
     [[ "$ip" == *:* ]] && family=(-6)
@@ -311,7 +311,17 @@ process_one() {
 
     # ICMP is only a classification hint.  Devices that filter ping are still
     # queried over SSH and are reported OK when the authoritative command works.
+    asked=$SECONDS
     if collect_over_ssh "$ip" "$user" "$host" "$row_file" "$now"; then
+        return 0
+    fi
+    # It answers ping: one connection that a busy management network lost is not
+    # a switch that is gone. Ask again, but not one that took the connection and
+    # then hung.
+    if [[ "$ping_reachable" == "true" ]] \
+        && (( SECONDS - asked <= ASSETS_SSH_CONNECT_TIMEOUT + 1 )) \
+        && sleep 2 \
+        && collect_over_ssh "$ip" "$user" "$host" "$row_file" "$now"; then
         return 0
     fi
 

@@ -495,16 +495,19 @@ def warn_on_fabric_owned_addresses(design):
     # The design also lists the switches with their own SVI and VRR rows,
     # which are the very addresses this check compares against. Reporting
     # them filled the first ten entries and hid a real collision behind "...".
+    # A plan without a table of its switches has only their names to tell.
     try:
         switch_names = ai_generate.switch_names_from_ipam(design)
+        called_switch = lambda name: (ai_generate._map_switch_role('', name) is not None
+                                      and not ai_generate._NONSWITCH_RE.search(name))
     except Exception:
-        switch_names = set()
+        switch_names, called_switch = set(), lambda name: False
     collisions = []
     for host in design.get('hosts') or []:
         hostname = (host or {}).get('hostname') or '(unnamed)'
         # The set already contains unambiguous short labels. Never shorten
         # a second, different FQDN into one of those labels.
-        if switch_names and ai_generate.ai_p2p._device_name(hostname) in switch_names:
+        if (switch_names and ai_generate.ai_p2p._device_name(hostname) in switch_names) or called_switch(hostname):
             continue
         for assignment in (host or {}).get('assignments') or []:
             addr = (assignment or {}).get('ip')

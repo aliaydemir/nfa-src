@@ -189,6 +189,14 @@ class FabricAddressCollisionTest(unittest.TestCase):
         self.assertIn("bmc-17", warnings[0])
         self.assertNotIn("ctrl-leaf", warnings[0].lower())
 
+    def test_a_plan_without_a_table_of_its_switches(self):
+        rows = {"ctrl-leaf-01": "10.2.243.61", "ctrl-leaf-02": "10.2.243.60", "UFM-01": "10.2.243.60", "ctrl-server-leaf": "10.2.243.62"}
+        _, warnings = self.run_check({"hosts": [{"hostname": name, "assignments": [{"role_or_interface": "vlan7", "ip": ip}]}
+                                                for name, ip in rows.items()]}, with_generator=True)
+        self.assertEqual(1, len(warnings))
+        self.assertIn("design assigns 2 address(es)", warnings[0])
+        self.assertNotIn("ctrl-leaf", warnings[0])
+
     def test_both_switch_addresses_are_reported_together(self):
         _owned, warnings = self.run_check({"hosts": [
             {"hostname": "UFM-01", "assignments": [

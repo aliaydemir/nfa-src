@@ -274,10 +274,10 @@ class MessageTests(faults.Site):
                  r"^MTU mismatches: 1; .*; ports without a VLAN of their configuration: 2\. .*Open checks: mtu-mismatch leaf-01/swp1 ↔ spine-01/swp3; vlan-missing leaf-02/bond7;"),
                 ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0; ports without a VLAN of their configuration: 0\. "),
                 (one, "VLAN Missing on a Port", "^leaf-02/swp21 VLAN 102"),
-                ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again\. See the Fabric-Check analysis page\.$"),
+                ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again, and no other finding of Fabric Check is open any more\. See the Fabric-Check analysis page\.$"),
                 (two, "VLAN Missing on a Port", "^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102"),
                 ({"open_checks": [], "vlans_missing": 0, "devices_covered": 1}, "VLAN Back on the Port",
-                 r"^leaf-02/bond7, leaf-02/swp21 have the VLANs of their configuration again\. .* Only 1 of 2 devices were collected"),
+                 r"^leaf-02/bond7, leaf-02/swp21 have the VLANs of their configuration again, and .* Only 1 of 2 devices were collected"),
                 ({"open_checks": [link], "mtu_mismatches": 1}, "Fabric Link Mismatches", "^MTU mismatches: 1; "),
                 ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0\. ")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")

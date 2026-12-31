@@ -4596,7 +4596,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             ports = [self._link_text(ends) for _kind, ends in told_checks]
             title = "VLAN Back on the Port"
             message = (f"{self._names_text(ports)} {'have the VLANs of their' if len(ports) > 1 else 'has the VLANs of its'} "
-                       "configuration again. See the Fabric-Check analysis page.")
+                       "configuration again, and no other finding of Fabric Check is open any more. See the Fabric-Check analysis page.")
         if coverage != "current":
             message += self._partial_coverage_note(stats, "devices_covered")
         if severity == "OK":

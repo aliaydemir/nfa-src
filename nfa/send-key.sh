@@ -75,8 +75,11 @@ check_dependencies() {
             echo "=================================="
             if [ -f "$DEFAULT_SSH_KEY" ]; then
                 echo -e "${GREEN}Default key found: ${DEFAULT_SSH_KEY}${NC}"
-                echo -n -e "${YELLOW}Use this key? [Y/n]: ${NC}"
-                read -r USE_DEFAULT
+                USE_DEFAULT=Y           # with -p nobody is there to answer
+                if [ -z "$PASSWORD" ]; then
+                    echo -n -e "${YELLOW}Use this key? [Y/n]: ${NC}"
+                    read -r USE_DEFAULT
+                fi
                 if [[ "$USE_DEFAULT" =~ ^[Nn]$ ]]; then
                     echo -e "${YELLOW}Enter path to your SSH public key:${NC}"
                     read -r CUSTOM_KEY_PATH
@@ -91,8 +94,11 @@ check_dependencies() {
                 fi
             else
                 echo -e "${YELLOW}Default SSH key not found: ${DEFAULT_SSH_KEY}${NC}"
-                echo -n -e "${YELLOW}Generate new SSH key? [Y/n]: ${NC}"
-                read -r GENERATE_KEY
+                GENERATE_KEY=Y
+                if [ -z "$PASSWORD" ]; then
+                    echo -n -e "${YELLOW}Generate new SSH key? [Y/n]: ${NC}"
+                    read -r GENERATE_KEY
+                fi
                 if [[ "$GENERATE_KEY" =~ ^[Nn]$ ]]; then
                     echo -e "${YELLOW}Enter path to your SSH public key:${NC}"
                     read -r CUSTOM_KEY_PATH

@@ -75,6 +75,24 @@ class SendKeyTests(unittest.TestCase):
         self.assertIsNone(rule)
         self.assertNotIn("sudo -S", calls)
 
+    def test_with_a_password_nobody_is_asked(self):
+        """"Non-interactive mode", says the help: it asked "Use this key? [Y/n]" and waited."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            (root / ".ssh").mkdir(mode=0o700)
+            for name in ("ssh", "ssh-copy-id", "sshpass"):
+                (root / "bin" / name).write_text(STAND_IN)
+                (root / "bin" / name).chmod(0o755)
+            (root / "load_devices.sh").write_text("load_devices() { declare -gA devices=([192.0.2.1]='cumulus demo-leaf-01'); }\n")
+            (root / "send-key.sh").write_text((ROOT / "nfa/send-key.sh").read_text(encoding="utf-8"))
+            environment = dict(os.environ, HOME=directory, SEEN=directory, ANSWER="fresh", PASSWORD_WANTED=PASSWORD, PATH=f"{root / 'bin'}:{os.environ['PATH']}")
+            for state in ("a new key", "the key that is there"):
+                with self.subTest(state):
+                    result = subprocess.run(["bash", str(root / "send-key.sh"), "-p", PASSWORD, "--no-sudo"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=environment)
+                    self.assertEqual((result.returncode, "[Y/n]" in result.stdout, "SENT" in result.stdout), (0, False, True), result.stdout + result.stderr)
+                    self.assertTrue((root / ".ssh/id_ed25519.pub").is_file())
+
     def test_a_failure_says_why(self):
         # A wrong password behind PAM: ssh gives no reason, the last line is the notice
         for answer, reason in (("wrong", "(Permission denied: this password was not accepted)"),

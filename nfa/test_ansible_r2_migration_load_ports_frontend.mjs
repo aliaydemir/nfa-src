@@ -75,8 +75,7 @@ test('several such devices are listed one by one', async () => {
 test('a device whose variables are in a host_vars directory is named with its own warning', async () => {
     // No <host>.yaml: the device has no rows, and there is no second file to remove
     const text = 'leaf-03 keeps its variables in host_vars/leaf-03/, which NFA does not read. What this page shows ' +
-        'is not what Ansible loads, and a change made here would be written to leaf-03.yaml, which Ansible ' +
-        'ignores next to host_vars/leaf-03/.';
+        'is not what Ansible loads, and a change made here is refused: Ansible ignores leaf-03.yaml next to host_vars/leaf-03/.';
     const {load, alerts} = page({'leaf-03': leaf({host_vars_warning: text, config: {}}), 'leaf-02': leaf()});
     assert.deepEqual(await load('leaf-03', 'leaf-02'), ['leaf-02/swp1']);
     assert.deepEqual(alerts, [['host_vars Warning', text + ONE]]);

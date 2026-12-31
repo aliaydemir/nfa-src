@@ -4990,6 +4990,7 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 | Another name, or a deletion | of a profile, while its name stands in a file that NFA cannot write (a key that is there twice, a tab), or while NFA may not read the file of a device; of a peer group that a peer, an override or a listen range of a device names |
 | The first VLAN, port profile or BGP profile of a project | while another file has the others, or `group_vars/all.yml` the variables of all devices: Ansible would read the new file instead. When only the port profiles stand elsewhere, a VLAN is created without its own |
 | What a device has from `group_vars` | the first VRF, VLAN profile, port, bond or DHCP relay in its own file: that file would replace the list of the group as a whole. The answer names the file of the group, where it can be added |
+| A device with a folder `host_vars/<device>/`, or a file there without an extension or with `.json` | the same: Ansible does not read the file that NFA would write beside it, or no longer the other one |
 
 What is in the inventory already is not refused: an edit is checked for what it changes,
 the addresses of a VLAN as a whole. A file of a group that NFA may not read, a vault for

@@ -45,7 +45,8 @@ from test_fabric_api_integrity import (
 )
 from test_fabric_api_interface_edit import UPDATE_EXTERNAL_PEER_BODY
 
-# A value Ansible reads and the list's PyYAML loader does not
+# A value that the writing loader reads and the list's PyYAML loader does not
+ODD = "odd: !!custom value\n"
 VAULTED = "snmp_secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162636465\n"
 
 
@@ -54,7 +55,7 @@ class SharedConfirmationNamesTest(PeerModelCase):
 
     def setUp(self):
         super().setUp()
-        (self.host_vars / "edge-c.yaml").write_text(textwrap.dedent(EDGE) + VAULTED)
+        (self.host_vars / "edge-c.yaml").write_text(textwrap.dedent(EDGE) + ODD)
 
     def _refused(self, result, verb, named):
         self.assertEqual((result.get("success"), result.get("shared"), result.get("shared_with")),

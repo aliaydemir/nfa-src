@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""The variables of a device in a folder of its own, or with an encrypted password among them.
+
+"VRF created on 3 device(s)!" was written to host_vars/leaf-01.yaml, which Ansible does not
+read beside a folder host_vars/leaf-01/: the switch never got it. And one inline !vault value,
+as ansible-vault encrypt_string makes it, closed the page of its device, and left the device
+out of every report.
+"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_ansible_config_get_device import get_device
+from test_fabric_api_integrity import _heredoc_body, run_action
+
+PLAIN = "python3 << 'PYTHON'\n"
+WRITE = {
+    "create_vrf_bulk": (_heredoc_body("create_vrf_bulk() {"), "vrfs", {"devices": ["leaf-01"], "vrf_name": "BLUE", "l3vni": 104001, "vxlan_int": "4001", "bgp_profile": "OVERLAY"}),
+    "create_vrf": (_heredoc_body("create_vrf() {"), "vrfs", {"device": "leaf-01", "vrf_name": "BLUE", "l3vni": 104001, "vxlan_int": "4001", "bgp_profile": "OVERLAY"}),
+    "assign_vlans": (_heredoc_body("assign_vlans() {"), "vlan_templates", {"device": "leaf-01", "vlans": ["WEB"]}),
+    "create-bond": (_heredoc_body("    create-bond)"), "bonds", {"device": "leaf-01", "bond_name": "bond1"}),
+}
+READ = {
+    "get_vlan_report": (_heredoc_body("get_vlan_report() {"), {}),
+    "get_fabric_port_state": (_heredoc_body("get_fabric_port_state() {", PLAIN), {}),
+    "get-all-leaked-subnets": (_heredoc_body('    "get-all-leaked-subnets")'), {}),
+    "check-subnet-leak": (_heredoc_body('    "check-subnet-leak")', PLAIN), {"subnet": "10.2.1.0/24"}),
+    "get-leaking-targets": (_heredoc_body('    "get-leaking-targets")', PLAIN), {}),
+    "list-vtep-devices": (_heredoc_body("    list-vtep-devices)", PLAIN), {}),
+    "list-external-peers": (_heredoc_body("    list-external-peers)", PLAIN), {}),
+}
+SHARED = {
+    "bgp_profiles": "bgp_profiles:\n  OVERLAY: {}\n  EXIT:\n    fabric_exit: true\n    peer_groups: {External: {peer_type: external}}\n"
+                    "    ipv4_unicast_af: {route_import: {from_vrf: [RED], route_map: LEAK_IN}}\n",
+    "vlan_profiles": "vlan_profiles:\n  WEB:\n    vlans:\n      101: {description: web, l2vni: 10101}\n",
+    "sw_port_profiles": "sw_port_profiles:\n  SERVER: {sw_port_mode: access, access_vlan: 101}\n",
+}
+HOST = """vtep: {state: true}
+vlan_templates: [WEB]
+interfaces:
+  swp1: {sw_port_profile: SERVER}
+  swp9: {ip: 192.0.2.1/31}
+vrfs:
+  RED:
+    bgp:
+      bgp_profile: EXIT
+      peers:
+        192.0.2.0:
+          peer_group: External
+          password: PASSWORD
+policies:
+  prefix_list:
+    LEAK_IN:
+      10: {match: 10.2.1.0/24, max_prefix_len: 32}
+"""
+VAULT = "!vault |\n            $ANSIBLE_VAULT;1.1;AES256\n            61626364"
+
+
+class DeviceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.hosts = self.root / "inventory/host_vars"
+        self.hosts.mkdir(parents=True)
+        (self.root / "inventory/group_vars/all").mkdir(parents=True)
+        (self.root / "inventory/inventory.ini").write_text("[leaf]\nleaf-01\n")
+        for name, text in SHARED.items():
+            (self.root / f"inventory/group_vars/all/{name}.yaml").write_text(text)
+
+    def test_what_ansible_would_not_read_is_refused(self):
+        for files, read, why in ((["leaf-01/main.yml"], "leaf-01/", "leaf-01.yaml, which it does not read beside that"),
+                                 (["leaf-01/main.yml", "leaf-01.yaml"], "leaf-01/", "leaf-01.yaml, which it does not read beside that"),
+                                 (["leaf-01"], "leaf-01", "leaf-01.yaml, which it does not read beside that"),
+                                 (["leaf-01.yml", "leaf-01.yaml"], "leaf-01.yml", "leaf-01.yaml, which it does not read beside that"),
+                                 (["leaf-01.json"], "leaf-01.json", "leaf-01.yaml, which would hide them")):
+            for name in files:
+                (self.hosts / name).parent.mkdir(exist_ok=True)
+                (self.hosts / name).write_text('{"bgp_asn": 65001}\n')
+            before = {path: path.read_text() for path in self.hosts.rglob("*") if path.is_file()}
+            for action, (body, key, request) in WRITE.items():
+                with self.subTest(action, files=files):
+                    answer = run_action(body, request, self.root)
+                    self.assertIs(answer["success"], False, answer)
+                    if action != "create-bond" or "leaf-01.yaml" in files:      # that one needs a file to begin with
+                        self.assertIn(f"Ansible reads the variables of leaf-01 from host_vars/{read}, and NFA would write to host_vars/{why}. "
+                                      f"Add {key} there, in Fabric Editor", json.dumps(answer))
+                    self.assertEqual({path: path.read_text() for path in self.hosts.rglob("*") if path.is_file()}, before)
+            for name in files:
+                (self.hosts / name).unlink()
+            if (self.hosts / "leaf-01").is_dir():
+                (self.hosts / "leaf-01").rmdir()
+
+    def test_the_only_file_of_a_device_is_written(self):
+        for name in ("leaf-01.yml", "leaf-01.yaml"):
+            for action, (body, key, request) in WRITE.items():
+                with self.subTest(action, file=name):
+                    (self.hosts / name).write_text("bgp_asn: 65001\n")
+                    self.assertTrue(run_action(body, request, self.root)["success"])
+                    self.assertIn(f"\n{key}:", (self.hosts / name).read_text())
+            (self.hosts / name).unlink()
+
+    def test_an_encrypted_value_hides_nothing(self):
+        file = self.hosts / "leaf-01.yaml"
+        answers = []
+        for password in ("open", VAULT):
+            file.write_text(HOST.replace("PASSWORD", password))
+            answers.append({action: run_action(body, request, self.root) for action, (body, request) in READ.items()})
+        for action in READ:
+            with self.subTest(action):
+                self.assertTrue(answers[0][action]["success"])
+                self.assertIn("RED" if "leak" in action else "leaf-01", json.dumps(answers[0][action]))
+                self.assertEqual(answers[1][action], answers[0][action])
+        shown = get_device(self.root, "leaf-01")
+        self.assertEqual(shown["config"]["vrfs"]["RED"]["bgp"]["peers"]["192.0.2.0"]["password"], "(encrypted)")
+        self.assertTrue(run_action(*[WRITE["create-bond"][n] for n in (0, 2)], self.root)["success"])
+        self.assertIn(VAULT.splitlines()[1], file.read_text())       # a save leaves it as it is
+
+
+if __name__ == "__main__":
+    unittest.main()

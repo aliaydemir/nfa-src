@@ -155,8 +155,7 @@ class GetDeviceTest(unittest.TestCase):
         self.assertEqual(data["config"], {})
         self.assertEqual(data["host_vars_warning"], (
             "leaf-08 keeps its variables in host_vars/leaf-08/, which NFA does not read. What this page shows "
-            "is not what Ansible loads, and a change made here would be written to leaf-08.yaml, which Ansible "
-            "ignores next to host_vars/leaf-08/."))
+            "is not what Ansible loads, and a change made here is refused: Ansible ignores leaf-08.yaml next to host_vars/leaf-08/."))
 
     def test_host_without_host_vars_still_succeeds_with_empty_config(self):
         data = get_device(self.ansible_dir, "leaf-05")

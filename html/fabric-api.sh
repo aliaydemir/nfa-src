@@ -1595,8 +1595,16 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
     # Why _key cannot be added to the file of a device that has it from a group:
     # it would replace that of the group as a whole. None when there is nothing
     # to lose. A device whose groups cannot be told may be in each of them.
+    import os as _ros
     if hasattr(_host, "keys") and _key in _host:
         return None
+    # Of these Ansible reads the first that is there, and nothing of the others
+    _files = [_device + _ext for _ext in ("", ".yml", ".yaml", ".json") if _ros.path.exists(_ros.path.join(_inventory_base, "host_vars", _device + _ext))]
+    _ours = _device + (".yml" if _device + ".yml" in _files and _device + ".yaml" not in _files else ".yaml")
+    if _files and _files[0] != _ours:
+        return "Ansible reads the variables of {0} from host_vars/{1}, and NFA would write to host_vars/{2}, {3}. Add {4} there, in Fabric Editor".format(
+            _device, _files[0] + ("/" if _ros.path.isdir(_ros.path.join(_inventory_base, "host_vars", _files[0])) else ""), _ours,
+            "which would hide them" if _files[0].endswith(".json") else "which it does not read beside that", _key)
     _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
     if not _value or not hasattr(_value, "__iter__") or isinstance(_value, str) and "{{" not in _value:
         return None
@@ -2979,8 +2987,8 @@ if os.path.exists(_bare):
     else:
         host_vars_warning = (
             f"{hostname} keeps its variables in {_shadow}, which NFA does not read. "
-            f"What this page shows is not what Ansible loads, and a change made here "
-            f"would be written to {hostname}.yaml, which Ansible ignores next to {_shadow}.")
+            f"What this page shows is not what Ansible loads, and a change made here is refused: "
+            f"Ansible ignores {hostname}.yaml next to {_shadow}.")
 # Fallback: try inventory.ini first, then hosts
 hosts_file = None
 for name in ['inventory.ini', 'hosts']:
@@ -3010,7 +3018,12 @@ try:
         # say whether host_vars or vlan_profiles.yaml (below) is broken.
         host_vars_stream = io.BytesIO(host_vars_raw)
         host_vars_stream.name = host_vars_file
-        config = yaml.load(host_vars_stream, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+            pass
+        # A password that ansible-vault encrypted (!vault) does not close the page of the device
+        _HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: '(encrypted)' if _tag == 'vault'
+                                          else _node.value if isinstance(_node, yaml.ScalarNode) else None)
+        config = yaml.load(host_vars_stream, Loader=_HostLoader) or {}
     
     sys.path.insert(0, os.environ.get('NFA_DIR', ''))
     try:
@@ -5214,8 +5227,7 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     seen_hosts.add(hostname)
     
     try:
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+        host_data = _load_inventory_yaml(host_file)
         _count_vlans(hostname, host_data)
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
@@ -5247,6 +5259,11 @@ import json
 import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
+
+class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+# A value that ansible-vault encrypted (!vault) is no reason to leave out the device
+_HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: _node.value if isinstance(_node, yaml.ScalarNode) else None)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 inventory_base = os.path.join(ansible_dir, 'inventory')
@@ -5302,7 +5319,7 @@ for host_file in sorted(glob.glob(os.path.join(host_vars_dir, '*.yaml')) +
     seen_hosts.add(hostname)
     try:
         with open(host_file, 'r') as f:
-            host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+            host_data = yaml.load(f, Loader=_HostLoader) or {}
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
         continue
@@ -8956,8 +8973,7 @@ try:
             continue
         _seen_hosts.add(_stem)
         try:
-            with open(yaml_file, 'r') as f:
-                device_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+            device_data = _load_inventory_yaml(yaml_file)
             # With what the device has from its groups; its own variables go before those
             _from_groups = _inherited_vars(f"{ansible_dir}/inventory", _stem)
             if any(_key not in (device_data or {}) and not _from_groups.get(_key, (None, '', True))[2] for _key in ('common_policies', 'policies')):
@@ -9047,6 +9063,11 @@ import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
 
+class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+# A value that ansible-vault encrypted (!vault) is no reason to leave out the device
+_HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: _node.value if isinstance(_node, yaml.ScalarNode) else None)
+
 try:
     params = json.loads(os.environ.get('POST_DATA') or '{}')
 except:
@@ -9084,7 +9105,7 @@ try:
         _seen_hosts.add(_stem)
         try:
             with open(yaml_file, 'r') as f:
-                device_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+                device_data = yaml.load(f, Loader=_HostLoader)
             if not device_data:
                 continue
             
@@ -9139,6 +9160,11 @@ import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
 
+class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+# A value that ansible-vault encrypted (!vault) is no reason to leave out the device
+_HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: _node.value if isinstance(_node, yaml.ScalarNode) else None)
+
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 bgp_file = f"{ansible_dir}/inventory/group_vars/all/bgp_profiles.yaml"
 host_vars_dir = f"{ansible_dir}/inventory/host_vars"
@@ -9173,7 +9199,7 @@ try:
         _seen_hosts.add(_stem)
         try:
             with open(yaml_file, 'r') as f:
-                device_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+                device_data = yaml.load(f, Loader=_HostLoader)
             if not device_data:
                 continue
             vrfs = device_data.get('vrfs') or {}
@@ -11975,6 +12001,11 @@ import os
 import sys
 import glob
 
+class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+# A value that ansible-vault encrypted (!vault) is no reason to leave out the device
+_HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: _node.value if isinstance(_node, yaml.ScalarNode) else None)
+
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 
 try:
@@ -12015,7 +12046,7 @@ try:
 
         try:
             with open(host_file, 'r') as f:
-                host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+                host_data = yaml.load(f, Loader=_HostLoader) or {}
             
             # Check if vtep.state is true
             vtep_config = host_data.get('vtep') or {}
@@ -12057,6 +12088,11 @@ import re
 import sys
 import glob
 import ipaddress
+
+class _HostLoader(getattr(yaml, 'CSafeLoader', yaml.SafeLoader)):
+    pass
+# A value that ansible-vault encrypted (!vault) is no reason to leave out the device
+_HostLoader.add_multi_constructor('!', lambda _loader, _tag, _node: _node.value if isinstance(_node, yaml.ScalarNode) else None)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 
@@ -12291,7 +12327,7 @@ try:
         # host_vars file must not blank the whole Fabric Exit page
         try:
             with open(host_file, 'r') as f:
-                host_data = yaml.load(f, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader)) or {}
+                host_data = yaml.load(f, Loader=_HostLoader) or {}
             if not isinstance(host_data, dict):
                 host_data = {}
 

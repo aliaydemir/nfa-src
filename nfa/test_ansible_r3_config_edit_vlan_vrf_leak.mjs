@@ -261,13 +261,12 @@ test('edit: a new leak names every VRF behind the route-map, as text', async () 
 });
 
 test('edit: another target behind the same route-map is reported as not changed', async () => {
-    const p = await dialog({ leaked: true,
-        replies: { 'get-leaking-targets': SHARED_TARGETS, 'add-subnet-leak': { success: true, count: 0 } } });
+    const p = await dialog({ leaked: true, replies: { 'get-leaking-targets': SHARED_TARGETS } });
     assert.equal(p.element('edit-vlan-leak-target-vrf').value, 'infra');
     await p.change('edit-vlan-leak-target-vrf', { value: 'red<1>' });
     await p.run('saveVlanEdit()');
     await settle();
-    assert.deepEqual(p.posts('remove-subnet-leak'), []);
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
     assert.ok(p.html().includes('<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> infra and red&lt;1&gt; ' +
         'import through the same route-map IMPORT_X; 10.50.0.0/24 stays leaked to infra, red&lt;1&gt;.</p>'), p.html());
 });

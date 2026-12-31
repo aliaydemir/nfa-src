@@ -3837,7 +3837,7 @@
 
                     // A leak that is there and stays is no request: a device can lack it on purpose
                     const leakStays = !!editVlanInitialLeak && !leakVrfMoved && networkAddr === editVlanInitialLeak.subnet
-                        && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf === editVlanInitialLeak.target_vrf;
+                        && leakRouteMap === editVlanInitialLeak.route_map;
                     const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr && !leakStays;
 
                     // Remove the old leak when leaking was enabled at open and is
@@ -3881,9 +3881,6 @@
                             if (leakResult.success) {
                                 if (leakResult.count > 0) {
                                     leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
-                                } else if (editVlanInitialLeak && editVlanInitialLeak.target_vrf && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
-                                    // Another target behind the same route-map: nothing to change
-                                    leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
                                 }
                                 if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
                             } else {
@@ -3893,6 +3890,9 @@
                             console.error('Leaking error:', e);
                             leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(e.message)}</p>`;
                         }
+                    } else if (leakStays && leakingEnabled && editVlanInitialLeak.target_vrf && leakTargetVrf && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
+                        // Another target behind the same route-map: nothing to change
+                        leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
                     } else if (leakingEnabled && sviEnabled && !editVlanInitialLeak) {
                         // A ticked leak that is not in place and was not attempted is
                         // reported like a refused one (an existing leak is left as it is)

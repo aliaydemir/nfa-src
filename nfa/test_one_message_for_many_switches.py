@@ -50,8 +50,8 @@ class ManySwitchesTests(unittest.TestCase):
         (self.root / "monitor-results").mkdir()
         (self.root / "notifications.yaml").write_text(CONFIG)
 
-    def scan(self, switches, answer=200, watchdog=None):
-        """One run over {switch: rows of its sessions}; returns what Slack was sent."""
+    def scan(self, switches, answer=200, watchdog=None, brief=False):
+        """One run over {switch: rows of its sessions}; returns what Slack was sent. *brief*: all that are down are in their first minutes."""
         sent = []
 
         def post(_url, json, timeout):
@@ -67,7 +67,7 @@ class ManySwitchesTests(unittest.TestCase):
             silent = sum(row.get("no_prefixes", False) for row in rows)
             stats[switch] = {"data_status": "current", "neighbors": rows, "total_neighbors": len(rows),
                              "established_neighbors": len(rows) - down, "down_neighbors": down,
-                             "critical_neighbors": down - shut, "warning_neighbors": shut + silent, "flap_only_warnings": 0}
+                             "critical_neighbors": 0 if brief else down - shut, "warning_neighbors": shut + silent + (down - shut if brief else 0), "flap_only_warnings": 0}
         results = self.root / "monitor-results"
         (results / "bgp_history.json").write_text(json.dumps({"current_bgp_stats": stats}))
         if watchdog is not None:
@@ -170,6 +170,17 @@ class ManySwitchesTests(unittest.TestCase):
         self.assertEqual([scan(minutes) for minutes in (None, 8, None, 2, None, 12, 1, None, 7)], [[], ["BGP Neighbors Down"], *[[]] * 7])
         # Its end is told when it has stayed away for an hour
         self.assertEqual([scan(None) for _ in range(7)], [[]] * 5 + [["BGP Neighbors Recovered"], []])
+
+    def test_short_drops_do_not_keep_an_outage_open(self):
+        """Down for twenty minutes, then for one or two of every twenty: "BGP Neighbors Down" was the last word for days."""
+        def scan(minutes):
+            rows = session("spine-1", "swp1", minutes) + session("spine-2", "swp2")
+            brief = minutes is not None and minutes < 5
+            sent = self.scan({"leaf-001": [{**row, "health": "warning" if brief else "critical"} if row["state"] == "idle" else row for row in rows]}, brief=brief)
+            self.later(10)
+            return [title for title, *_ in sent]
+        self.assertEqual([scan(minutes) for minutes in (8, 18, None, 8)], [["BGP Neighbors Down"], [], [], []])
+        self.assertEqual([title for turn in range(12) for title in scan(None if turn % 2 else 2)], ["BGP Neighbors Recovered"])
 
     def test_a_session_without_prefixes_keeps_no_outage_open(self):
         """"BGP Neighbors Recovered" came when the week of the server's session was over."""

@@ -519,6 +519,18 @@ class BgpNeighborStateTests(AlertSite):
             self.alerts().check_network_alerts(HOST)
         self.assertEqual([severity for severity, title, _device in self.sent if "BGP Neighbor" in title], ["WARNING", "CRITICAL"])
 
+    def test_short_drops_after_an_outage_are_a_warning(self):
+        """spine-02 was down twice, and after that for two minutes now and then: "critical" was the last word for days."""
+        for minutes in (10, 20, None, 10, *[None, 2] * 6):
+            row = {**neighbor("idle" if minutes else "established"), "peer_hostname": "spine-02"}
+            if minutes:
+                row.update(down_since=time.time() - 60 * minutes, health="critical" if minutes > 5 else "warning")
+            self.bgp_history([row], down_neighbors=int(bool(minutes)), critical_neighbors=int((minutes or 0) > 5), warning_neighbors=int(minutes == 2),
+                             total_neighbors=1, established_neighbors=int(not minutes))
+            self.alerts().check_network_alerts(HOST)
+            self.pass_time(HOST, "bgp_neighbors", 10)
+        self.assertEqual([severity for severity, title, _device in self.sent if "BGP Neighbor" in title], ["CRITICAL", "WARNING"])
+
     def test_a_neighbor_down_past_the_threshold_is_critical(self):
         self.bgp_history([neighbor("idle"), neighbor(flaps_1h=4)],
                          critical_neighbors=2, down_neighbors=1)

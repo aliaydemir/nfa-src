@@ -2892,7 +2892,9 @@ class NFAAlerts:
                             recovered = shut is not None
                             ended = self._critical_bypass_transition(
                                 device, "bgp_neighbors", "OK" if recovered else "WARNING")
-                            self._news(device, "bgp_neighbors", {} if recovered else self._bgp_items(device, "WARNING", silent=False))
+                            # A neighbor in its first minutes is not told here, and does not hold back the end either
+                            self._news(device, "bgp_neighbors", {name: grade for name, grade in self._bgp_items(device, "WARNING", silent=False).items()
+                                                                 if grade > 1 and not recovered})
                             if ended:
                                 if not send_recovery:
                                     self.record_state_without_delivery(
@@ -4701,9 +4703,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         # What went down a moment ago is told when it lasts
         brief = {name for name, grade in items.items() if grade == 1 and " " not in name and name} if state == "CRITICAL" else set()
         if not news - brief:
-            # All that were lost are back, and a warning stays: that takes the place of the outage
+            # Those that were lost for longer are back, and a warning stays: that takes the place of the outage
             over = (state == "WARNING" and self.get_alert_state(device, "bgp_neighbors") == "CRITICAL"
-                    and not self._lost_neighbors(device) and not self._end_waits(device, "bgp_neighbors", state))
+                    and 2 not in items.values() and not self._end_waits(device, "bgp_neighbors", state))
             return over and self.should_send_alert(device, "bgp_neighbors", state), told_now
         return self.should_send_alert(device, "bgp_neighbors", state, news=True), lambda sent: told_now(
             sent, {name: grade for name, grade in items.items() if name not in brief})

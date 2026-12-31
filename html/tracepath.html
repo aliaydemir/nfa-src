@@ -212,6 +212,16 @@
             color: #888;
         }
         
+        .results-warnings {
+            margin: 12px 20px 0;
+            padding: 8px 12px 8px 28px;
+            background: #35270f;
+            color: #ffb74d;
+            border: 1px solid #6d511d;
+            border-radius: 6px;
+            font-size: 13px;
+        }
+
         .results-content {
             padding: 20px;
             min-height: 200px;
@@ -568,6 +578,7 @@
             </div>
             <div class="results-info" id="resultsInfo" aria-live="polite"></div>
         </div>
+        <ul class="results-warnings" id="resultsWarnings" aria-live="polite" hidden></ul>
         <div class="results-content" id="resultsContent" aria-live="polite" aria-busy="false">
             <div class="placeholder-text">
                 Enter source and destination IP addresses and click Trace to discover the network path
@@ -1099,7 +1110,13 @@
                 if (warning.code === 'destination_vrf_corrected' && warning.requested_vrf && warning.detected_vrf) {
                     return `Destination VRF requested ${warning.requested_vrf}, used ${warning.detected_vrf}.`;
                 }
-                return toText(warning.message || warning.code).trim();
+                const message = toText(warning.message || warning.code).trim();
+                // Which switches, and how old
+                const names = (Array.isArray(warning.devices) ? warning.devices : []).filter(name => typeof name === 'string' && !message.includes(name));
+                const minutes = Math.round(warning.age_seconds / 60);
+                const more = [names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : ''),
+                    minutes > 0 ? `${minutes < 120 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`} old` : ''].filter(Boolean).join('; ');
+                return message && more ? `${message.replace(/\.$/, '')} (${more}).` : message;
             }).filter(Boolean);
         }
 
@@ -1112,16 +1129,15 @@
             resultsInfo.textContent = baseText && warningText
                 ? `${baseText} • ${warningText}`
                 : (baseText || warningText);
-
-            const tooltipLines = [...warnings];
             if (data && data.path_basis) {
-                tooltipLines.push('Path inferred from cached FIB and active LLDP data.');
-            }
-            if (tooltipLines.length > 0) {
-                resultsInfo.title = tooltipLines.join('\n');
+                resultsInfo.title = 'Path inferred from cached FIB and active LLDP data.';
             } else {
                 resultsInfo.removeAttribute('title');
             }
+
+            const list = document.getElementById('resultsWarnings');
+            list.replaceChildren(...warnings.map(text => Object.assign(document.createElement('li'), { textContent: text })));
+            list.hidden = warnings.length === 0;
         }
         
         async function fetchPath(sourceIp, destIp, srcVrf, dstVrf, signal) {

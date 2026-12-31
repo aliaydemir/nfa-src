@@ -312,6 +312,7 @@ class TracepathResolutionTests(unittest.TestCase):
             f.write("summary", summary)
             result = f.run(*args)
             self.assertIn("partial_snapshot", warning_codes(result))
+            self.assertEqual([warning["devices"] for warning in result["warnings"] if warning["code"] == "partial_snapshot"], [["leaf-02"]])
             self.assertFalse(result["data_quality"]["complete"])
             self.assertEqual(result["path"][-1]["snapshot_status"], "stale")
             self.assertFalse(result["path"][-1].get("is_destination"))

@@ -1941,6 +1941,7 @@ def load_data_quality(all_data, summary, invalid_files):
             'Trace uses partial fabric data; one or more device snapshots are stale or unavailable.',
             stale_devices=counts.get('stale', 0),
             unavailable_devices=counts.get('unavailable', 0),
+            devices=sorted(mismatch | {host for host, device in expected.items() if device.get('status', 'current') != 'current'}),
         )
 
     timestamp = parse_iso_timestamp(quality.get('timestamp'))

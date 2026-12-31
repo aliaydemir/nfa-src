@@ -382,3 +382,20 @@ test('swap, IP and VRF edits clear completed traces, including the old heading a
         assert.equal(fields.resultsInfo.title, undefined, input);
     }
 });
+
+test('the warnings of a path stand on the page, with the switches and the age', async () => {
+    let warnings = [
+        { code: 'partial_snapshot', message: 'One or more device snapshots are stale or unavailable.', devices: ['leaf-1', 'leaf-2', 'leaf-3', 'leaf-4', 'leaf-5', 'leaf-7'] },
+        { code: 'stale_snapshot', message: 'Fabric data is older than the Tracepath freshness threshold.', age_seconds: 2700 },
+        { code: 'silent_port', message: 'LLDP is silent on leaf-9 swp1.', devices: ['leaf-9'] }];
+    const { context, fields } = await start({ detect: () => ['blue'], trace: params => ({ ...inferred(params), warnings }) });
+    let shown;
+    fields.resultsWarnings.replaceChildren = (...items) => { shown = items.map(item => item.textContent); };
+    await context.tracePath();
+    assert.deepEqual(shown, ['One or more device snapshots are stale or unavailable (leaf-1, leaf-2, leaf-3, leaf-4, leaf-5 and 1 more).',
+        'Fabric data is older than the Tracepath freshness threshold (45 min old).', 'LLDP is silent on leaf-9 swp1.']);
+    assert.equal(fields.resultsWarnings.hidden, false);
+    warnings = [];
+    await context.tracePath();
+    assert.deepEqual([shown, fields.resultsWarnings.hidden], [[], true]);
+});

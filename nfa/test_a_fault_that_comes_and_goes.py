@@ -15,6 +15,7 @@ import contextlib
 import io
 import itertools
 import json
+import random
 import sys
 import tempfile
 import time
@@ -173,6 +174,13 @@ class ComesAndGoesTests(Site):
             self.assertLessEqual(len(self.sent), most, mode)
             for path in (self.root / "alert-states").iterdir():
                 path.unlink()
+
+    def test_there_in_one_scan_of_every_hour(self):
+        """What a job at :17 of every hour does. The scans come a little early or late, and every second one was news."""
+        chance = random.Random(1)
+        for minute in range(0, 1440, 10):
+            self.scan(minute + chance.uniform(-0.7, 0.7), isolated("leaf-03") if minute % 60 == 10 else None, "immediate")
+        self.assertEqual([severity for _minute, severity, _text in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL"])
 
     def test_what_was_there_for_long_and_comes_back_is_told(self):
         """Hours between two looks are no hour in which it was away."""

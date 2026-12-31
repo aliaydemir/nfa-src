@@ -763,8 +763,8 @@ class ReachabilityTests(AlertSite):
                     self.age_delivery(device, key, 3600)
                     poll(down)
                 self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL"])
-                # After an hour in which it answered it is another one, though the end of the last was not told
-                self.age_known(device, key, 61)
+                # After an hour (and ten minutes) in which it answered it is another one, though the end of the last was not told
+                self.age_known(device, key, 71)
                 poll(True)
                 self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL", "CRITICAL"])
                 # The next day it is one like any other: its end is told at once

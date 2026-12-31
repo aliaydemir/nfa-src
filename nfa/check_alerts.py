@@ -594,7 +594,8 @@ class NFAAlerts:
     def _remember(self, now, path, items, told_before=None, unread=()):
         """(what the last message said, {name: grade}; {(name, grade): [told, last seen, back since]}) of the file *path*.
 
-        A grade that was told is known for as long as it is there and for an hour after that. What
+        A grade that was told is known for as long as it is there and for an hour after that (and
+        ten minutes: what is there in one scan of every hour comes a little earlier or later). What
         comes back later is news, and for some hours still known to come and go.
         *told_before*: what the state of the alert names. An older version kept nothing else, and
         an MLAG pair that was first seen from one side has another name now. One of *unread* is
@@ -605,7 +606,7 @@ class NFAAlerts:
             before = {name: grade for name, grade in (told_before or {}).items() if name not in {row[0] for row in rows}}
             known = {(name, level): [True, last, 0] for name, grade in before.items() for level in range(1, grade + 1)}
             for name, grade, told, seen, back in rows:
-                recent = seen >= last or self._within(seen, self.SAME_FAULT_SECONDS)
+                recent = seen >= last or self._within(seen, self.SAME_FAULT_SECONDS + 600)
                 if recent or self._within(back, self.FLAPPING_SECONDS):
                     known[name, grade] = [told and recent, seen, back]
             said = {**said, **before}

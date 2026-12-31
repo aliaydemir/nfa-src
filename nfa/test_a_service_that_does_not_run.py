@@ -152,7 +152,7 @@ class AlertTests(rules.AlertSite):
         # Another one is news, and so is the same one when it was well for an hour
         self.assertEqual(self.scan(frr=STOPPED, nvued=STOPPED), [("CRITICAL", "Switch Service Critical", "frr is not running; nvued is not running")])
         self.assertEqual(self.scan(), [])
-        self.pass_time("leaf-01", "services", 61)
+        self.pass_time("leaf-01", "services", 71)
         self.assertEqual(self.scan(frr=STOPPED), [("CRITICAL", "Switch Service Critical", "frr is not running")])
 
 

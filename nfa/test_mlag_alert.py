@@ -81,7 +81,7 @@ class ImmediateModeTests(MlagSite):
         pause = {"min_interval_minutes": 600}
         self.assertEqual(self.scan(SPLIT), [BROKEN])
         for between in ((HEALTHY,), (HEALTHY, {}), (HEALTHY, {"border-02": HEALTHY["border-02"]}, HEALTHY)):
-            for minutes, told in ((10, []), (61, [BROKEN])):     # within an hour it is the same fault
+            for minutes, told in ((10, []), (61, []), (71, [BROKEN])):     # within an hour it is the same fault
                 self.assertEqual([self.scan(switches, **pause) for switches in between], [[]] * len(between))
                 self.age_known("_fabric", "mlag", minutes)
                 self.assertEqual(self.scan(SPLIT, **pause), told)

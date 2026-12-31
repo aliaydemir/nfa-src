@@ -220,6 +220,19 @@ test('Create derives the upstream from the host-level vxlan_int', async () => {
     assert.match(alertText(p), /DHCP Relay created successfully/);
 });
 
+test('a device that has its VRFs and VLANs from a group is offered them', async () => {
+    // "No tenant VRFs available", beside a table with these VRFs
+    const p = await open(deviceReply({ vrfs: undefined, vlan_templates: undefined }));
+    p.run('currentInherited = { vrfs: { names: ["default", "MGMT"] }, vlan_templates: { names: ["P_BMC_A", "P_BMC_B"] } }');
+    await p.context.openDhcpRelayModal();
+    assert.deepEqual(p.element('dhcp-relay-vrf').options.map(o => o.value), ['MGMT']);
+    assert.deepEqual(interfaceOptions(p), [['vlan101', false], ['vlan102', false]]);
+    // and what it has itself goes before that
+    p.run('currentDeviceConfig.vrfs = { BLUE: {} }');
+    await p.context.openDhcpRelayModal();
+    assert.deepEqual(p.element('dhcp-relay-vrf').options.map(o => o.value), ['BLUE']);
+});
+
 test('upstream precedence: the host mapping, which replaces the group mapping, before the VRF key', async () => {
     const upstreamFor = async reply => {
         const p = await open(reply);

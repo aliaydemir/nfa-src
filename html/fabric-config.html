@@ -5827,6 +5827,12 @@
             return vlanId ? `vlan${vlanId}_l3` : '';
         }
         
+        // The names of the VRFs or VLAN profiles of the open device: its own, or those that its groups give it
+        function namesOnDevice(key) {
+            const own = currentDeviceConfig?.[key];
+            return own ? (Array.isArray(own) ? own : Object.keys(own)) : currentInherited[key]?.names || [];
+        }
+
         async function openDhcpRelayModal(editIdx = null) {
             if (!selectedDevice) {
                 showAlert('Please select a device first');
@@ -5855,7 +5861,7 @@
                 const config = currentDeviceConfig;
                 
                 // Populate VRFs (exclude 'default' - DHCP relay is for tenant VRFs)
-                const vrfs = config.vrfs ? Object.keys(config.vrfs).filter(v => v !== 'default') : [];
+                const vrfs = namesOnDevice('vrfs').filter(v => v !== 'default');
                 if (vrfs.length === 0) {
                     vrfSelect.innerHTML = '<option value="">No tenant VRFs available</option>';
                 } else {
@@ -5864,8 +5870,8 @@
                 
                 // Populate L3 interfaces (vlanXX interfaces from vlan_templates)
                 const vlanInterfaces = [];
-                if (config.vlan_templates && vlanProfiles) {
-                    for (const templateName of config.vlan_templates) {
+                if (vlanProfiles) {
+                    for (const templateName of namesOnDevice('vlan_templates')) {
                         const vp = vlanProfiles[templateName];
                         if (vp && vp.vlan_id) {
                             // For range profiles, add all VLANs
@@ -5977,9 +5983,8 @@
             const vrfInterfaces = [];
             
             // Get vlan_templates for this device
-            const config = currentDeviceConfig;
-            if (config.vlan_templates && vlanProfiles) {
-                for (const templateName of config.vlan_templates) {
+            if (vlanProfiles) {
+                for (const templateName of namesOnDevice('vlan_templates')) {
                     const vp = vlanProfiles[templateName];
                     if (vp && vp.vlan_id) {
                         // Check if this VLAN profile belongs to the selected VRF

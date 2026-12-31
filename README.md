@@ -1234,9 +1234,10 @@ The complete version-1 registry is:
   switch lists, so there are more rows than in the BER and PFC/ECN reports. A
   bond can go down while its members keep their carrier. A window that is
   shorter than the time between two collections cannot be measured: it is 0
-  here and a dash on the page. A port whose counter could not
-  be read keeps its row, and so does a port that the latest complete carrier
-  collection did not list, until a second one confirms that it is gone. VLAN
+  here and a dash on the page. A port whose counter could not be read keeps its
+  row with the status of what was counted before, `ok` as a rule, and so does a
+  port that the latest complete carrier collection did not list, until a second
+  one confirms that it is gone. VLAN
   sub-interfaces have no row, and `total_ports` and `stability_percent` in
   `counts` are computed over these rows only, the second without `unread_ports`,
   the ports of switches that did not answer
@@ -3412,13 +3413,14 @@ above a port without information (`NO INFO`), as on the page.
   unticked. On an open Timeline without "Logs" it hid every new kind of event.
 - **A switch that answers ping** is asked twice for Assets. One lost connection was a critical
   "Device Unreachable", and a switch less in every report of that scan.
-- **Fewer messages**: a BGP session that flaps about three times an hour is told once, not
-  each time that the last hour has a third one. An update storm, a port that flaps, one
-  with bit errors, an optical module at its limit and log lines as well. A second port is
-  told, that one gets worse, and another critical line; the messages about bit errors and
-  optics name the ports, those about logs the lines. The cables of a switch that one scan
-  does not read are no warning any more; two in a row are. The summary has one line for a
-  switch that no report has, not one for each report.
+- **Fewer messages**: a BGP session that flaps about three times an hour is told once, not each
+  time that the last hour has a third one. In `immediate` mode so are an update storm, a port
+  that flaps, one with bit errors, an optical module at its limit and log lines; a second port
+  is told, that one gets worse, and another critical line, and the messages about bit errors and
+  optics name the ports, those about logs the lines. The cables of a switch that one scan does
+  not read are no warning any more; two in a row are. Those of a switch that is unreachable come
+  with the message about it. The summary has one line for a switch that no report has, not one
+  for each report.
 - **The default summary** names critical log lines, with their time, and the ports that flap,
   lose frames or have a bad optic, when that is critical, and a new one sends it again and
   stands first. Only none or some of them counted, and a second one waited for nine o'clock. The
@@ -3470,33 +3472,36 @@ above a port without information (`NO INFO`), as on the page.
 - **Predictive**: a warning has 48 hours at least, as its card says.
 - **A comment behind a value** of `/etc/nfa.conf` is no part of it any more. With
   `PUBLIC_EXPORTS=false # ticket 4711` the exports stood open, with `CABLE_CHECK=false # ...`
-  Cable Check, and Setup showed both as on; optics were collected with `SKIP_OPTICAL=true # ...`.
-  Of these two switches every value that does not say on is off.
+  Cable Check, and Setup showed both as on; optics were collected with
+  `SKIP_OPTICAL=true # ...`. Of these two switches every value but an empty one that does not
+  say on is off.
 - **`send-cmd`** refuses `nv config apply; nv show system` and `/sbin/reboot` as it does
   `nv config apply` and `reboot`.
 - **The start page** counts a port that its switch has shut and that is not in the plan as an
   open issue. It was on the Timeline only.
 - **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
-  were OK, and counted as stable. Its first card and those of EVPN-MH and MLAG say how many
-  there are. **Show All** takes back the filter of a column as well. A loss of routes that is
-  over is no red card any more and says since when. Packets that are discarded after a reboot
-  count. The file of Hardware has the reason, and a file saved after midnight the day of its
-  time.
+  were OK, and counted as stable; the export still has them as `ok`, and their number as
+  `unread_ports`. A card there, on EVPN-MH and on MLAG says how many there are. **Show All**
+  takes back the filter of a column as well. A loss of routes that is over is no red card any
+  more and says since when. Packets that are discarded after a reboot count. The file of
+  Hardware has the reason, and a file saved after midnight the day of its time.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and
   not the first twenty by name, go up to now, and show a day with a twelfth of the points: a
   large fabric cost the server half a gigabyte of memory for each chart. Enabled with a new
-  collector address, a switch no longer sends to the old one as well. **Remove Stack** closes
-  the page only when the stack is gone. The collector forgets a switch that is silent for 90
-  seconds, and not after five minutes: a pause was drawn as an outage and a burst. The update
-  gives it the new settings unless you changed `otel-config.yaml`; beside a container they are
-  taken over [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the next scan
-  can begin.
-- **The container**: `TZ` works. Both Compose files passed it on, and the image had no time
-  zone data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new
-  image; NFA put into an old container from inside stays in UTC and says so in its log. An
-  editor that holds `/etc/nfa.conf` open under its lock keeps nobody out any more.
+  collector address, a switch no longer sends to the old one as well. An address that was given
+  up before this update is not known: disable such a switch once, then enable it. **Remove
+  Stack** closes the page only when the stack is gone. The collector forgets a switch that is
+  silent for 90 seconds, and not after five minutes: a pause was drawn as an outage and a burst.
+  The update gives it the new settings unless you changed `otel-config.yaml`; beside a container
+  they are taken over [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the
+  next scan can begin.
+- **The container**: `TZ` works. Both Compose files passed it on, and the image had no time zone
+  data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new image; NFA
+  put into an old container from inside stays in UTC and says so in its log. An editor that
+  holds `/etc/nfa.conf` open under its lock keeps nobody out any more; until it is closed the
+  exports need a login and Cable Check is off.
 
 ## [06] dependency management
 
@@ -4594,7 +4599,7 @@ schedule go on by themselves. The old address stays where it was given to others
 |---|---|
 | **Provision → DHCP Server** | the ZTP Provision URL of each pool |
 | **Provision → ZTP → Quick Settings** | the image server |
-| **Telemetry** | enable it again with the new collector address, all at once or some at a time: a switch sends to the old one until then |
+| **Telemetry** | enable it again with the new collector address, all at once or some at a time: a switch sends to the old one until then. An address that was given up before NFA 0.1.87 is not known: disable such a switch first |
 | **Setup → Notifications** | the Server URL, which the buttons of a message lead to |
 
 Exit status `75` means another compatible collector currently owns the shared

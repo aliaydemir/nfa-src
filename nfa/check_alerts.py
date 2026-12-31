@@ -2335,6 +2335,20 @@ class NFAAlerts:
         else:
             current_state = "OK"
 
+        # Each kind of critical line is a fault of its own, that there are
+        # warnings is one. The lines are those of the report, the newest first.
+        lines = {}
+        for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or () if counts["critical"] > 0 else ():
+            if str(text).startswith("[CRITICAL] "):
+                line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[11:])
+                # Another process number is the same line, another port or address is not
+                lines.setdefault(re.sub(r"(?<![\w.:])\d+(?![\w.:])", "#", line), line)
+        items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1} if current_state == "WARNING" else {}
+        last = self.get_alert_state(device, "system_logs")
+        rank = int(self._state_severity_rank(last))
+        told = dict.fromkeys(items, rank) if rank and not self._alert_marker_file(device, "system_logs", "known").is_file() else None
+        news, told_now = self._news(device, "system_logs", items, told)
+
         send_recovery = self.config.get('frequency', {}).get(
             'send_recovery', True
         )
@@ -2342,19 +2356,22 @@ class NFAAlerts:
             self.record_state_without_delivery(
                 device, "system_logs", current_state
             )
-        elif self.should_send_alert(device, "system_logs", current_state):
+        elif items and not news and self._nothing_new(device, "system_logs", current_state, last):
+            pass
+        elif self.should_send_alert(device, "system_logs", current_state, news=bool(news)):
             if current_state == "CRITICAL":
+                shown = [lines[key] for key in sorted(lines, key=lambda key: key not in news)]
                 self.send_stateful_notification(
                     "Critical System Logs",
-                    f"Found {counts['critical']} critical log entries",
-                    "CRITICAL", device, "system_logs", current_state,
+                    f"Found {counts['critical']} critical log entries" + (f": {self._names_text(shown)}" if shown else ""),
+                    "CRITICAL", device, "system_logs", current_state, after=told_now,
                 )
             elif current_state == "WARNING":
                 self.send_stateful_notification(
                     "System Log Warning",
                     (f"Found {counts['errors']} error and "
                      f"{counts['warnings']} warning log entries"),
-                    "WARNING", device, "system_logs", current_state,
+                    "WARNING", device, "system_logs", current_state, after=told_now,
                 )
             else:
                 self.send_stateful_notification(

@@ -744,6 +744,42 @@ class LinkFlapTests(AlertSite):
         self.assertEqual([self.scan() for _ in range(8)], [*[[]] * 5, ["RECOVERED"], [], []])
 
 
+class LogLineTests(AlertSite):
+    OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
+    DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
+
+    def scan(self, *lines, warnings=0):
+        (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
+            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings, "error": 0, "info": 3}},
+            "recent_messages": {HOST: [*lines, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
+        texts, checker = [], self.alerts()
+        checker.send_notification = lambda title, message, *_more: texts.append(f"{title}: {message}") or True
+        checker.check_log_alerts(HOST)
+        self.assertFalse(checker.had_error)
+        if (self.root / "alert-states" / f"{HOST}_system_logs.known").is_file():
+            self.pass_time(HOST, "system_logs", 10)
+        return texts
+
+    def test_the_line_stands_in_the_message(self):
+        """"Found 1 critical log entries", and nobody was told of a second kind while the first one was in the log."""
+        self.assertEqual(self.scan(warnings=2), ["System Log Warning: Found 0 error and 2 warning log entries"])
+        self.assertEqual(self.scan(self.OOM.format(4242), warnings=2), ["Critical System Logs: Found 1 critical log entries: kernel: Out of memory: Killed process 4242 (switchd)"])
+        # The same with another process number, then another line; within half an hour of a message it waits
+        same = self.OOM.format(77), self.OOM.format(4242)
+        self.assertEqual([self.scan(*same, warnings=2), self.scan(self.DISK.format("swp"), *same), self.scan(self.DISK.format("swp"), *same)], [[], [], [
+            "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 77 (switchd)"]])
+
+    def test_one_that_comes_and_goes_is_told_once(self):
+        for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):
+            with self.subTest(title):
+                self.scan()
+                sent = [text for turn in range(72) for text in (self.scan() if turn % 2 else self.scan(*lines, warnings=warnings))]
+                self.assertEqual([text.partition(":")[0] for text in sent], [title])
+                self.assertEqual([text for _ in range(8) for text in self.scan()], ["System Logs Clear: No critical, error, or warning log entries detected"])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+
 class BgpWarningTests(AlertSite):
     def test_a_warning_names_its_neighbors(self):
         """"Processed BGP analysis reports that a neighbor is in a warning state", of a switch with 34 of them."""

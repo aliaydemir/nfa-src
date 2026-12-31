@@ -821,17 +821,18 @@ class TracepathResolutionTests(unittest.TestCase):
     def test_a_report_of_ten_minutes_ago_is_not_old_when_the_clock_was_changed(self):
         """After the change in spring it was called 70 minutes old, after the one in autumn 50 minutes ahead."""
         now = datetime.now(timezone.utc)
+        noon = 12 - now.hour  # where it is noon now: such a rule cannot say that a clock goes back over the new year
 
         def zone(change, begins):
             """A time zone whose summer time begins or ends that many minutes from now."""
-            wall = now + timedelta(hours=1 if begins else 2, minutes=change)
+            wall = now + timedelta(hours=noon if begins else noon + 1, minutes=change)
             rule = "%d/%s" % (wall.timetuple().tm_yday - 1, wall.strftime("%H:%M:%S"))
             other = "%d/03:00:00" % ((wall.timetuple().tm_yday + 100) % 365)
-            return "CET-1CEST,%s,%s" % ((rule, other) if begins else (other, rule))
-        for change, begins, offset in ((-5, True, 1), (-15, True, 2), (-5, False, 2), (-30, False, 1), (5, False, 2)):
+            return "CET%dCEST%d,%s,%s" % (-noon, -noon - 1, *((rule, other) if begins else (other, rule)))
+        for change, begins, offset in ((-5, True, 0), (-15, True, 1), (-5, False, 1), (-30, False, 0), (5, False, 1)):
             with self.subTest(change=change, begins=begins), Fabric() as f:
                 f.write("summary", dict(f.read("summary"), timestamp=now.isoformat()))
-                written = (now + timedelta(hours=offset, minutes=-10)).strftime("%Y-%m-%d %H-%M-%S")
+                written = (now + timedelta(hours=noon + offset, minutes=-10)).strftime("%Y-%m-%d %H-%M-%S")
                 (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
                     "Created on " + written + "\n" + lldp_text().split("\n", 1)[1])
                 f.env["TZ"] = zone(change, begins)

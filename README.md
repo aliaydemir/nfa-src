@@ -3371,9 +3371,12 @@ above a port without information (`NO INFO`), as on the page.
   a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
 - **Commands** and the Command Runner of Details: a `grep` that finds nothing is no failure any
   more; both wait while the switch answers another command, and show what came before a
-  deadline. A byte that is no UTF-8 no longer costs the whole answer.
-- **Logs**: a text search opens the lines that have the text, and the file has these alone.
-  It chose the switches, and showed all of their lines.
+  deadline. A byte that is no UTF-8 no longer costs the whole answer. `grep -c` is allowed.
+- **Details**: its tabs wait for each other. Two of them, opened in a second, ended in
+  "Another command is already running on this device". A live capture that could not begin
+  no longer ends in "Capture complete", and leaving a running one asks first.
+- **Logs**: a text search opens the lines that have the text, for the first ten switches, and
+  the file has these alone. It chose the switches, and showed all of their lines.
 - **Tracepath** writes its warnings under the result, with the switches and the age they are
   about. They were in a tooltip, and a tablet has none.
 - **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in

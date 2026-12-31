@@ -66,7 +66,7 @@ _zone=${TZ:-UTC}
 _zone=${_zone#:}
 if grep -qs ' /etc/localtime ' /proc/self/mountinfo; then
     export TZ=:/etc/localtime
-elif [ "$_zone" = UTC ]; then
+elif [ "$_zone" = UTC ] || [ "$_zone" = /etc/localtime ]; then
     :       # as in the image
 elif [[ "$_zone" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$_zone" ]; then
     ln -sfn "/usr/share/zoneinfo/$_zone" /etc/localtime && printf '%s\n' "$_zone" > /etc/timezone || true

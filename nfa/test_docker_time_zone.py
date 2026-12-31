@@ -49,7 +49,7 @@ class TimeZoneTests(unittest.TestCase):
     def test_the_zone_reaches_what_cron_starts(self):
         self.assertEqual(self.start('Europe/Istanbul'), ('Europe/Istanbul', 'Europe/Istanbul', 'Europe/Istanbul', ''))
         self.assertEqual(self.start(':Europe/Istanbul')[:3], ('Europe/Istanbul',) * 3)
-        for zone in ('UTC', None):          # nothing is touched
+        for zone in ('UTC', None, ':/etc/localtime'):          # nothing is touched
             self.assertEqual(self.start(zone), (zone or '', '', 'UTC', ''))
 
     def test_a_zone_that_nobody_knows_is_utc_for_all_and_the_log_says_so(self):

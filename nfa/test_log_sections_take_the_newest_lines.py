@@ -24,7 +24,7 @@ passed over before its lines are counted.
 from __future__ import annotations
 
 import atexit
-from datetime import datetime, timedelta
+from datetime import datetime
 import functools
 import os
 from pathlib import Path
@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -260,7 +261,7 @@ class NewestLinesTests(unittest.TestCase):
         # Then its file is read. rsyslog of the switch writes the first form.
         said = ["switchd[7806]: hal_mlx_platform.c:812 CRIT [event] Firmware boot failure returned from the SDK (5)",
                 "switchd[7806]: switchd.c:5470 Startup complete.", "switchd[7806]: switchd.c:2210 [event] SIGTERM signal received. Switchd terminating"]
-        three_hours_ago = datetime.now() - timedelta(hours=3)  # its day is that of the switch, yesterday right after midnight
+        three_hours_ago = datetime.fromtimestamp(time.time() - 3 * 3600)  # its day is that of the switch, yesterday right after midnight
         for now, before in (("%Y-%m-%dT05:00:00.123456+00:00", "2020-01-01T05:00:00.123456+00:00"), ("%b %d 05:00:00", "Jan 99 05:00:00")):
             with self.subTest(form=now):
                 now = three_hours_ago.strftime(now)
@@ -269,7 +270,7 @@ class NewestLinesTests(unittest.TestCase):
 
     def test_what_the_collection_leaves_in_the_file_of_a_stopped_nvued(self):
         # The file has no process number: "nvued:   ERROR:". A virtual switch has no VPD, and every collection asks for it.
-        now = (datetime.now() - timedelta(hours=3)).strftime("%Y-%m-%dT05:00:00.123456+00:00")
+        now = datetime.fromtimestamp(time.time() - 3 * 3600).strftime("%Y-%m-%dT05:00:00.123456+00:00")
         failed = f"{now} leaf01 nvued:   ERROR: Thread-3 cue_acl_v1 commit failed: invalid rule"
         vpd = f"{now} leaf01 nvued:   ERROR: Thread-9 cue_platform_v1.native native.py:2493 Failed to read VPD data"
         for virt, expected in (("kvm", [failed]), ("none", [vpd] * 30)):

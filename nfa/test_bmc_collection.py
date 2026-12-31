@@ -1,7 +1,7 @@
 """BMC source isolation, FDB semantics, history and fabric publication tests."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 import os
 from pathlib import Path
 import shutil
@@ -43,8 +43,8 @@ class BmcObservationTests(unittest.TestCase):
     def test_created_timestamp_prevents_copied_lldp_from_appearing_current(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "lldp.json"
-            for delta in (-3600, 0, 3600):
-                created = datetime.now() + timedelta(seconds=delta)
+            for delta in (-7200, 0, 7200):  # an hour is nothing in the night in which summer time ends
+                created = datetime.fromtimestamp(time.time() + delta)
                 path.write_text(json.dumps({"created": created.strftime("%Y-%m-%d %H-%M-%S"),
                                             "neighbors": {}}))
                 self.assertEqual(switch_uplinks(path, {"oob1"}), None if delta else {})
@@ -57,7 +57,7 @@ class BmcObservationTests(unittest.TestCase):
             for minutes, window, current in ((20, "", True), (31, "", False), (40, "60", True), (61, "60", False)):
                 with self.subTest(minutes=minutes, window=window), \
                         patch.dict(os.environ, {"MONITOR_DATA_MAX_AGE_MINUTES": window}):
-                    collected = datetime.now() - timedelta(minutes=minutes)
+                    collected = datetime.fromtimestamp(time.time() - minutes * 60)
                     path.write_text(json.dumps({"created": collected.strftime("%Y-%m-%d %H-%M-%S"), "neighbors": {}}))
                     os.utime(path, (collected.timestamp(), collected.timestamp()))
                     self.assertEqual(switch_uplinks(path, {"oob1"}), {} if current else None)

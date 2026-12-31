@@ -151,7 +151,7 @@ class Fabric:
         for name, payload in devices.items():
             (self.tables_dir / (name + ".json")).write_text(json.dumps(payload))
         (self.tables_dir / "summary.json").write_text(json.dumps({
-            "timestamp": datetime.now().isoformat(), "complete": True,
+            "timestamp": datetime.now().astimezone().isoformat(), "complete": True,
             "status_counts": {"current": len(devices), "stale": 0, "unavailable": 0},
         }))
         self.env = dict(os.environ, NFA_DIR=str(root / "nfa"), WEB_ROOT=str(root / "web"))
@@ -801,7 +801,7 @@ class TracepathResolutionTests(unittest.TestCase):
 
     def test_data_of_the_last_scan_is_not_called_old(self):
         def age(f, minutes):
-            stamp = datetime.now() - timedelta(minutes=minutes)
+            stamp = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).astimezone()
             f.write("summary", dict(f.read("summary"), timestamp=stamp.isoformat()))
             (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
                 "Created on " + stamp.strftime("%Y-%m-%d %H-%M-%S") + "\n" + lldp_text().split("\n", 1)[1])

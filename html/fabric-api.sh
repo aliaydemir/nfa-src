@@ -3320,6 +3320,13 @@ if data.get('device'):
         exit(0)
 
 # Write back (full config, not just vlan_profiles)
+if not os.path.exists(vlan_file):
+    try:
+        _begin_file(vlan_file, 'vlan_profiles')
+    except ValueError as e:
+        print(json.dumps({'success': False, 'error': str(e)}))
+        sys.exit(0)
+
 _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(vlan_file), suffix='.tmp')
 _nfa_mode_floor(_tmp_fd, vlan_file)
 try:

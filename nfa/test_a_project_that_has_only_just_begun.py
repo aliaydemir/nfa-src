@@ -19,12 +19,13 @@ from ruamel.yaml import YAML
 import fabric_transactions
 from test_fabric_api_integrity import _heredoc_body, run_action
 
-BODIES = {name: _heredoc_body(name + "() {") for name in ("create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile", "create_vlan")}
+BODIES = {name: _heredoc_body(name + "() {") for name in ("create_bgp_profile", "create_vrf_bulk", "assign_vlans", "create_port_profile", "create_vlan", "bulk_create_vlans")}
 BODIES["get_bgp_profiles"] = _heredoc_body("get_bgp_profiles() {", opener="python3 << 'PYTHON'\n")
 FIRST = {   # what the first one of each kind is saved with, and where
     "create_bgp_profile": ("bgp_profiles", {"profile_name": "EXIT", "peer_groups": {}}),
     "create_port_profile": ("sw_port_profiles", {"profile_name": "ACCESS_101", "sw_port_mode": "access", "access_vlan": 101}),
     "create_vlan": ("vlan_profiles", {"profile_name": "WEB", "vlan_id": 101, "description": "web", "l2vni": 10101}),
+    "bulk_create_vlans": ("vlan_profiles", {"profile_name": "MANY", "start_id": 101, "end_id": 103, "l2vni_offset": 10000}),
 }
 NOTE = "# leaf-01, rack 12, ordered for hall 3\n#\n# lo_ip and bgp_asn: ask the NOC before you enter them\n"
 

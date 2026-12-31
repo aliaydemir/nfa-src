@@ -549,6 +549,17 @@ test('edit: a leaked VLAN opens with the entry of its route-map selected and loc
     assert.ok(!p.alerts.join('').includes('eaking'), p.alerts.join(''));
 });
 
+test('port profile: a file that NFA may not read is named after a deletion', async () => {
+    const note = 'NFA may not read group_vars/all/vault.yml. Look whether SERVER stands there.';
+    for (const [reply, said] of [[{}, []], [{ warning: note }, ['Port profile deleted.\nNote: ' + note]]]) {
+        const p = open({ 'delete-port-profile': { success: true, deleted: 'SERVER', ...reply } });
+        await p.run('openDeletePortProfileModal("SERVER"); confirmDeletePortProfile()');
+        await settle();
+        assert.deepEqual(p.posts('delete-port-profile'), [{ profile_name: 'SERVER' }]);
+        assert.deepEqual(p.alerts.slice(0, said.length || undefined), said);
+    }
+});
+
 // ---------------------------------------------------------------------------
 // Delete VLAN: the leak of its subnet stays and the page says so
 // ---------------------------------------------------------------------------

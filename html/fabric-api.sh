@@ -960,13 +960,20 @@ def _scan_peer_group_refs(_inventory_base, _yaml, _profile, _groups):
                       for _pr, _pg in _named if _pg is not None and str(_pg) in _want]
     return _refs
 
+def _closed_files(_inventory_base, _include_group_vars=True):
+    # What Ansible reads and the web server may not, by the path below the inventory
+    import os as _ros
+    return sorted(_ros.path.relpath(_p, _inventory_base) for _p in _iter_inventory_var_files(_inventory_base, _include_group_vars)
+                  if _ros.path.exists(_p) and not _ros.access(_p, _ros.R_OK))
+
 def _refuse_unwritable(_inventory_base, _files, _name):
     # Before an action that rewrites every file with _name, or deletes what it
     # names. Ansible reads a file with a key that is there twice, with a warning,
     # and takes the last one; it reads two << and a tab behind a colon. The loader
     # that writes the file refuses all of them: the old name stayed there, and the
-    # answer said "updated successfully". A file that the web server may not read
-    # was passed over in the same way.
+    # answer said "updated successfully". The file of a device that the web server
+    # may not read was passed over in the same way. A closed file of another kind
+    # is a vault as a rule, with passwords in it: _not_written_note names it.
     import json as _rjson
     import os as _ros
     import sys as _rsys
@@ -974,9 +981,9 @@ def _refuse_unwritable(_inventory_base, _files, _name):
     def _refuse(_text):
         print(_rjson.dumps({"success": False, "error": _text}))
         _rsys.exit(0)
-    _unread = [_ros.path.relpath(_p, _inventory_base) for _p in _iter_inventory_var_files(_inventory_base) if not _ros.access(_p, _ros.R_OK)]
+    _unread = _closed_files(_inventory_base, False)
     if _unread:
-        _refuse("Nothing was changed. The web server may not read {}, and {} can stand there as well. Give it read access first.".format(_ref_summary(sorted(_unread), 5, ", "), _name))
+        _refuse("Nothing was changed. The web server may not read {}, and {} can stand there as well. Give it read access first.".format(_ref_summary(_unread, 5, ", "), _name))
     _bad, _last = [], False
     for _p in sorted(set(_ros.path.join(_inventory_base, _f) for _f in _files)):
         _file = _ros.path.relpath(_p, _inventory_base)
@@ -1024,11 +1031,16 @@ def _vlan_template_files(_inventory_base, _yaml, _name):
             _files.append(_p)
     return _files
 
-def _not_written_note(_errors, _name):
-    # For the answer of an action that could not write some of the files
-    _texts = [_f + " (" + _why + ")" for _f, _why in sorted(_errors.items())]
-    return "{} still stands in {}{}, which NFA could not write. Change it there before you deploy.".format(
-        _name, ", ".join(_texts[:5]), " and " + str(len(_texts) - 5) + " more" if len(_texts) > 5 else "")
+def _not_written_note(_inventory_base, _errors, _name):
+    # For the answer of an action that could not write some of the files, or not
+    # look into them
+    _notes, _closed = [], _closed_files(_inventory_base)
+    if _errors:
+        _notes.append("{} still stands in {}, which NFA could not write. Change it there before you deploy.".format(
+            _name, _ref_summary([_f + " (" + _why + ")" for _f, _why in sorted(_errors.items())], 5, ", ")))
+    if _closed:
+        _notes.append("NFA may not read {}. Look whether {} stands there.".format(_ref_summary(_closed, 5, ", "), _name))
+    return " ".join(_notes)
 
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Ports/bonds whose sw_port_profile still points at _profile (dangling
@@ -1881,10 +1893,18 @@ def _load_group_all(_inventory_base, _yaml, _fname, _key):
 
 def _defined_elsewhere(_file, _key):
     # [(file, value)] of the group_vars files that set _key, for a project in
-    # which the file of NFA is not there; no value from one that cannot be read
+    # which the file of NFA is not there; no value from one that is no YAML. Not
+    # those that Ansible never loads, nor those that the web server may not read:
+    # ansible-vault makes its files like that, and they hold passwords.
     import os as _ros
+    _dir = _ros.path.dirname(_ros.path.dirname(_file))
+    _groups = _inventory_group_names(_ros.path.dirname(_dir))
     _found = []
-    for _p in _ansible_var_files(_ros.path.dirname(_ros.path.dirname(_file)), True):
+    for _p in _ansible_var_files(_dir, True):
+        _rel = _ros.path.relpath(_p, _ros.path.dirname(_dir))
+        if (_var_file_never_loaded(_rel, _groups) or _p not in _ansible_entity_files(_dir, _group_var_name(_rel.split(_ros.sep)))
+                or not _ros.access(_p, _ros.R_OK)):
+            continue
         try:
             _cfg = _load_inventory_yaml(_p)
             if _key in _cfg:
@@ -1893,21 +1913,32 @@ def _defined_elsewhere(_file, _key):
             _found.append((_p, None))
     return _found
 
-def _begin_file(_file, _key):
-    # The folder for the first entry of a file in group_vars/all; an error where
-    # the new file would hide something. Of two files that set _key Ansible takes
-    # one as a whole, and beside a folder group_vars/all it does not read all.yml.
+def _begin_problem(_file, _key):
+    # Why NFA cannot begin its file of _key in group_vars/all, None when it can:
+    # the new file would hide something. Beside a folder group_vars/all Ansible
+    # does not read all.yml, and of two files that set _key it takes one as a whole.
     import os as _ros
     _dir = _ros.path.dirname(_file)
     _groups = _ros.path.dirname(_dir)
-    for _p, _value in _defined_elsewhere(_file, _key):
-        raise ValueError("group_vars/{} has the {} of this project, or cannot be read. Ansible takes those of one file only: "
-                         "add this one there, in Fabric Editor. Nothing was saved".format(_ros.path.relpath(_p, _groups), _key))
     if not _ros.path.isdir(_dir):
         for _p in _ansible_entity_files(_groups, "all"):
-            raise ValueError("This project has its variables in group_vars/{}, which Ansible does not read any more once there is a folder "
-                             "group_vars/all, where the {} belong. Move the file into that folder first. Nothing was saved".format(_ros.path.basename(_p), _key))
-        _ros.makedirs(_dir, exist_ok=True)
+            return ("This project has its variables in group_vars/{}, which Ansible does not read any more once there is a folder "
+                    "group_vars/all, where the {} belong. Make that folder on the server and move the file into it first").format(_ros.path.basename(_p), _key)
+    for _p, _value in _defined_elsewhere(_file, _key):
+        _rel = _ros.path.relpath(_p, _groups)
+        if _value is None:
+            return "group_vars/{} is empty under {}, or no valid YAML. Correct it first, in Fabric Editor".format(_rel, _key)
+        return ("The {} of this project stand in group_vars/{}, and NFA reads and writes those of group_vars/all/{} only. "
+                "Move them there first, in Fabric Editor").format(_key, _rel, _ros.path.basename(_file))
+    return None
+
+def _begin_file(_file, _key):
+    # The folder for the first entry of a file in group_vars/all, or an error
+    import os as _ros
+    _problem = _begin_problem(_file, _key)
+    if _problem:
+        raise ValueError(_problem + ". Nothing was saved")
+    _ros.makedirs(_ros.path.dirname(_file), exist_ok=True)
 
 def _profile_missing(_bgp_file, _yaml, _name):
     # Why a VRF cannot have the BGP profile _name, None when it can. Without the
@@ -6011,6 +6042,7 @@ try:
     # group_vars, which can also carry vrfs) so no dangling refs are left.
     updated_hosts = []
     update_errors = {}
+    _note = ''
     if original_name != profile_name:
         inventory_base = os.path.join(ansible_dir, 'inventory')
         host_vars_dir = os.path.join(inventory_base, 'host_vars')
@@ -6018,6 +6050,8 @@ try:
         for hv in ref_files:
             try:
                 hv_cfg = _load_if_named(yaml, hv, original_name)
+            except OSError:
+                continue    # _not_written_note names it
             except Exception as _we:
                 update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
                 continue
@@ -6047,6 +6081,7 @@ try:
                 except Exception as _we:
                     if os.path.exists(_hpath): os.unlink(_hpath)
                     update_errors[os.path.relpath(hv, inventory_base)] = str(_we)
+        _note = _not_written_note(inventory_base, update_errors, original_name)
 
     _resp = {
         'success': True,
@@ -6054,7 +6089,9 @@ try:
         'updated_hosts': updated_hosts
     }
     if update_errors:
-        _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, original_name))
+        _resp['update_errors'] = update_errors
+    if _note:
+        _resp['warning'] = _note
     print(json.dumps(_resp))
 
 except Exception as e:
@@ -6191,10 +6228,11 @@ try:
         if os.path.exists(_tmp_path): os.unlink(_tmp_path)
         raise
     
-    print(json.dumps({
+    _note = _not_written_note(f"{ansible_dir}/inventory", {}, profile_name)
+    print(json.dumps(dict({
         'success': True,
         'message': f'BGP profile {profile_name} deleted successfully'
-    }))
+    }, **({'warning': _note} if _note else {}))))
 
 except Exception as e:
     print(json.dumps({
@@ -6567,12 +6605,15 @@ except:
 # every inventory var file (host_vars *.yaml/*.yml + group_vars)
 updated_hosts = []
 update_errors = {}
+_note = ''
 if original_name != profile_name:
     inventory_base = f"{ansible_dir}/inventory"
     host_vars_dir = os.path.join(inventory_base, 'host_vars')
     for hv in _iter_inventory_var_files(inventory_base, _exclude=(port_file,)):
         try:
             hv_cfg = _load_if_named(yaml, hv, original_name)
+        except OSError:
+            continue    # _not_written_note names it
         except Exception as _we:
             update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
             continue
@@ -6602,6 +6643,7 @@ if original_name != profile_name:
             except Exception as _we:
                 if os.path.exists(_hpath): os.unlink(_hpath)
                 update_errors[os.path.relpath(hv, inventory_base)] = str(_we)
+    _note = _not_written_note(inventory_base, update_errors, original_name)
 
 # The devices this change reaches, whichever page it is made on. A group file
 # can have ports too: it reaches those of its group
@@ -6612,7 +6654,9 @@ _resp = {'success': True, 'profile_name': profile_name, 'updated_hosts': updated
 if _group_files:
     _resp['group_files'] = _group_files
 if update_errors:
-    _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, original_name))
+    _resp['update_errors'] = update_errors
+if _note:
+    _resp['warning'] = _note
 print(json.dumps(_resp))
 PYTHON
 }
@@ -6682,7 +6726,8 @@ _refuse_unwritable(f"{ansible_dir}/inventory", [], profile_name)
 _yaml_drop(config, 'sw_port_profiles', [profile_name])
 _atomic_write_many(yaml, [(config, port_file)])
 
-print(json.dumps({'success': True, 'deleted': profile_name}))
+_note = _not_written_note(f"{ansible_dir}/inventory", {}, profile_name)
+print(json.dumps(dict({'success': True, 'deleted': profile_name}, **({'warning': _note} if _note else {}))))
 PYTHON
 }
 
@@ -6870,21 +6915,25 @@ try:
             'stp_bpduguard': stp_bpduguard
         })
         _writes.append((port_config, port_profiles_file))
-    for _config, _file in _writes:
-        if not os.path.exists(_file):
-            _begin_file(_file, 'vlan_profiles' if _file == vlan_profiles_file else 'sw_port_profiles')
+    if not os.path.exists(vlan_profiles_file):
+        _begin_file(vlan_profiles_file, 'vlan_profiles')
+    # The VLAN does not need the port profile
+    _no_port_profile = _begin_problem(port_profiles_file, 'sw_port_profiles') if _port_profile_created and not os.path.exists(port_profiles_file) else None
+    if _no_port_profile:
+        _writes.pop()
+        _no_port_profile = f'Port profile {access_profile_name} was not created. {_no_port_profile}'
 
     # Two-phase commit: both files are staged first, renamed only after both
     # dumps succeeded
     _atomic_write_many(yaml, _writes)
 
-    _note = _l3vni_vlan_note(_owners, [vlan_id])
+    _note = '. '.join(filter(None, (_l3vni_vlan_note(_owners, [vlan_id]), _no_port_profile)))
     print(json.dumps(dict({
         'success': True,
         'message': f'VLAN {vlan_id} created successfully',
         'vlan_profile': profile_name,
-        'port_profile': access_profile_name,
-        'port_profile_created': _port_profile_created
+        'port_profile': None if _no_port_profile else access_profile_name,
+        'port_profile_created': _port_profile_created and not _no_port_profile
     }, **({'warning': _note} if _note else {}))))
 
 except json.JSONDecodeError as e:
@@ -7223,6 +7272,8 @@ _group_templates = _vlan_templates_in_group_vars(inventory_base)
 for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file, port_profiles_file)):
     try:
         hv_cfg = _load_if_named(yaml, hv, profile_name)
+    except OSError:
+        continue    # _not_written_note names it
     except Exception as _we:
         update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
         continue
@@ -7262,7 +7313,10 @@ _resp = {
 if _pp_kept:
     _resp['port_profiles_kept'] = _pp_kept
 if update_errors:
-    _resp.update(update_errors=update_errors, warning=_not_written_note(update_errors, profile_name))
+    _resp['update_errors'] = update_errors
+_note = _not_written_note(inventory_base, update_errors, profile_name)
+if _note:
+    _resp['warning'] = _note
 print(json.dumps(_resp))
 PYTHON
 }
@@ -7981,6 +8035,8 @@ try:
         for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file,)):
             try:
                 hv_cfg = _load_if_named(yaml, hv, original_name)
+            except OSError:
+                continue    # _not_written_note names it
             except Exception as _we:
                 update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
                 continue
@@ -8032,8 +8088,9 @@ try:
         _resp['warning'] = (f'Only the profile name was changed. {profile_name} holds {len(existing_vlans)} VLANs; '
                             'their description, L2VNI and SVI settings cannot be edited in this form and were left unchanged. '
                             'Edit them in inventory/group_vars/all/vlan_profiles.yaml.')
-    if update_errors:
-        _resp['warning'] = ' '.join(filter(None, (_resp.get('warning'), _not_written_note(update_errors, original_name))))
+    _note = _not_written_note(inventory_base, update_errors, original_name) if is_rename else ''
+    if _note:
+        _resp['warning'] = ' '.join(filter(None, (_resp.get('warning'), _note)))
     print(json.dumps(_resp))
 
 except Exception as e:

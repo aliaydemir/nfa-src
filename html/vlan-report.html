@@ -3217,6 +3217,7 @@
                 
                 if (result.success) {
                     closeDeletePortProfileModal();
+                    if (result.warning) alert(`Port profile deleted.\nNote: ${result.warning}`);
                     await loadData();
                 } else {
                     alert('Error: ' + (result.error || 'Unknown error'));

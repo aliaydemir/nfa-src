@@ -2259,7 +2259,7 @@ html += `
                 if (result.success) {
                     closeDeleteBgpProfileModal();
                     loadData();
-                    alert('BGP profile deleted successfully!');
+                    alert('BGP profile deleted successfully!' + (result.warning ? `\n\nNote: ${result.warning}` : ''));
                 } else {
                     let msg = 'Error: ' + (result.error || 'Unknown error');
                     if (result.in_use && result.in_use.length) {

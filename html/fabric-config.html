@@ -4497,8 +4497,8 @@
                         '<div style="color: #ccc;">' +
                         '<p><strong>VLAN Profile:</strong> ' + escapeHtml(result.vlan_profile) + '</p>' +
                         // create-vlan reuses an ACCESS_VLAN_<id> profile that is already there
-                        '<p><strong>Port Profile:</strong> ' + escapeHtml(result.port_profile) +
-                        (result.port_profile_created === false ? ' (already existed, left as it is)' : '') + '</p>';
+                        (result.port_profile ? '<p><strong>Port Profile:</strong> ' + escapeHtml(result.port_profile) +
+                        (result.port_profile_created === false ? ' (already existed, left as it is)' : '') + '</p>' : '');
                     if (assignedCount > 0) {
                         msg += '<p><strong>Assigned to:</strong> ' + selectedDevice + '</p>';
                     }

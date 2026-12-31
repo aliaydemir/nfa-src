@@ -9,6 +9,7 @@ does not exist: "VRF created", and Generate failed. The first BGP profile could 
 
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -114,10 +115,34 @@ class NewProjectTests(unittest.TestCase):
                     file.write_text(f"{key}: {{OLD: {{}}}}\n")
                     before = sorted(self.inventory.rglob("*"))
                     self.assertEqual(self.act(action, **request)["error"], (
-                        f"group_vars/{name} has the {key} of this project, or cannot be read. Ansible takes those of one file only: "
-                        "add this one there, in Fabric Editor. Nothing was saved"))
+                        f"The {key} of this project stand in group_vars/{name}, and NFA reads and writes those of group_vars/all/{key}.yaml only. "
+                        "Move them there first, in Fabric Editor. Nothing was saved"))
                     self.assertEqual(sorted(self.inventory.rglob("*")), before)
                     shutil.rmtree(self.inventory / "group_vars")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_files_that_hold_up_nothing(self):
+        """A vault that only its owner may read, a group that the inventory does not have, an all.yml that is left beside the folder."""
+        for action, (key, request) in FIRST.items():
+            for name, mode in (("all/vault.yml", 0), ("old_hall.yml", 0o644), ("all.yml", 0o644)):
+                with self.subTest(action, file=name):
+                    file = self.inventory / "group_vars" / name
+                    (self.inventory / "group_vars/all").mkdir(parents=True)
+                    file.write_text(f"{key}: {{OLD: {{}}}}\n")
+                    file.chmod(mode)
+                    self.assertTrue(self.act(action, **request)["success"])
+                    shutil.rmtree(self.inventory / "group_vars")
+
+    def test_a_vlan_without_its_port_profile(self):
+        """The port profiles stand in a file of another name: no VLAN at all could be created any more."""
+        ports = self.inventory / "group_vars/all/ports.yaml"
+        ports.parent.mkdir(parents=True)
+        ports.write_text("sw_port_profiles: {SERVER: {sw_port_mode: access, access_vlan: 5}}\n")
+        answer = self.act("create_vlan", **FIRST["create_vlan"][1])
+        self.assertEqual((answer["success"], answer["port_profile"], answer["port_profile_created"], answer["warning"]), (
+            True, None, False, "Port profile ACCESS_VLAN_101 was not created. The sw_port_profiles of this project stand in group_vars/all/ports.yaml, "
+                               "and NFA reads and writes those of group_vars/all/sw_port_profiles.yaml only. Move them there first, in Fabric Editor"))
+        self.assertEqual(sorted(path.name for path in ports.parent.iterdir()), ["ports.yaml", "vlan_profiles.yaml"])
 
     def test_the_variables_of_all_devices_stand_in_a_file(self):
         """The first profile made a folder group_vars/all, and Ansible read all.yml no more: NTP and DNS were gone from every switch."""

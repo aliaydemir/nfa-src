@@ -95,6 +95,22 @@ class RenameTests(unittest.TestCase):
                     False, f"Nothing was changed. The web server may not read host_vars/leaf2.yaml, and {name} can stand there as well. Give it read access first."))
                 self.assertEqual([self.files()[f"group_vars/all/{shared}.yaml"] for shared in SHARED], list(SHARED.values()))
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_vault_holds_up_nothing(self):
+        """ansible-vault makes a file that only its owner may read: no profile could get another name, or be deleted."""
+        for name in ("group_vars/all/vault.yml", "host_vars/leaf1/vault.yml"):
+            vault = self.inventory / name
+            vault.parent.mkdir(exist_ok=True)
+            vault.write_text("snmp_secret: x\n")
+            vault.chmod(0)
+        (self.inventory / "host_vars/leaf9.yaml").symlink_to("nowhere.yaml")
+        for action, request in {**ACTIONS, "delete_bgp_profile": {"profile_name": "TENANT"}, "delete_port_profile": {"profile_name": "SERVER"}, "delete_vlan": {"profile_name": "WEB"}}.items():
+            with self.subTest(action):
+                self.project(leaf1="")
+                answer = run_action(BODIES[action], request, self.root)
+                self.assertTrue(answer["success"], answer)
+                self.assertEqual(answer["warning"], f"NFA may not read group_vars/all/vault.yml, host_vars/leaf1/vault.yml. Look whether {request.get('original_name') or request['profile_name']} stands there.")
+
     def test_nothing_that_such_a_file_uses_is_deleted(self):
         self.project(leaf1=HOST + TWICE)
         answer = run_action(BODIES["delete_bgp_profile"], {"profile_name": "TENANT"}, self.root)

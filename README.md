@@ -4987,12 +4987,13 @@ A save is refused, and nothing is written, when a switch or the fabric cannot us
 | Bond | the name of a port or a VRF of the device; a member that is an uplink or in the MLAG peerlink, carries subinterfaces or is broken out |
 | Port or subinterface | a VLAN profile on an uplink; an address of another port, or one in the subnet of a VLAN of the switch; a breakout that is taken away while its ports are configured, or given to a member of a bond |
 | Fabric Exit peer | an address outside the subnet of the local IP, unless its peer group has `multihop_ttl`. Without a prefix length the local IP is a /31, with IPv6 a /127 |
-| Another name, or a deletion | of a profile, while its name stands in a file that NFA cannot write (a key that is there twice, a tab) or may not read; of a peer group that a peer, an override or a listen range of a device names |
-| The first VLAN, port profile or BGP profile of a project | while another file has the others, or `group_vars/all.yml` the variables of all devices: Ansible would read the new file instead |
+| Another name, or a deletion | of a profile, while its name stands in a file that NFA cannot write (a key that is there twice, a tab), or while NFA may not read the file of a device; of a peer group that a peer, an override or a listen range of a device names |
+| The first VLAN, port profile or BGP profile of a project | while another file has the others, or `group_vars/all.yml` the variables of all devices: Ansible would read the new file instead. When only the port profiles stand elsewhere, a VLAN is created without its own |
 | What a device has from `group_vars` | the first VRF, VLAN profile, port, bond or DHCP relay in its own file: that file would replace the list of the group as a whole. The answer names the file of the group, where it can be added |
 
 What is in the inventory already is not refused: an edit is checked for what it changes,
-the addresses of a VLAN as a whole.
+the addresses of a VLAN as a whole. A file of a group that NFA may not read, a vault for
+example, holds up nothing: the answer to another name or a deletion names it.
 
 VLANs, VRFs and ports in `group_vars` count for every device of the group. NFA reads the
 groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of Ansible: a

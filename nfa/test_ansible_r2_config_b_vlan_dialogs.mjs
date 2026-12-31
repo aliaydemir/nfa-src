@@ -570,6 +570,8 @@ test('create: a port profile that already existed is not announced as created', 
     assert.ok((await create({ port_profile_created: true })).includes('<p><strong>Port Profile:</strong> ACCESS_VLAN_330</p>'));
     // the answer of a server that does not say
     assert.ok((await create({})).includes('<p><strong>Port Profile:</strong> ACCESS_VLAN_330</p>'));
+    const without = await create({ port_profile: null, port_profile_created: false, warning: 'Port profile ACCESS_VLAN_330 was not created.' });
+    assert.ok(!without.includes('Port Profile:') && without.includes('Port profile ACCESS_VLAN_330 was not created.'), without);
 });
 
 test('delete: a port profile that was kept is named with the reason', async () => {

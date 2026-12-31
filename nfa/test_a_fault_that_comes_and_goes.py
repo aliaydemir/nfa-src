@@ -47,12 +47,12 @@ class Site(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root, self.start, self.sent = Path(temporary.name), time.time(), []
+        self.root, self.start, self.sent, self.titles = Path(temporary.name), time.time(), [], []
         (self.root / "monitor-results/summary").mkdir(parents=True)
         (self.root / "monitor-results/hardware-data").mkdir()
 
-    def scan(self, minute, reports=None, mode="summary", stats=None, unreachable=(), stopped=None):
-        """The messages of the scan: [(minute, severity, the lines or the text)]"""
+    def scan(self, minute, reports=None, mode="summary", stats=None, unreachable=(), stopped=None, monday=None):
+        """The messages of the scan: [(minute, severity, the lines or the text)]; *monday*: the weekly report is due"""
         (self.root / "notifications.yaml").write_text(
             "notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\n"
             f"alert_strategy: {{mode: {mode}}}\nfrequency: {{min_interval_minutes: 30, retry_interval_minutes: 5, send_recovery: {self.recovery}}}\n")
@@ -64,8 +64,9 @@ class Site(unittest.TestCase):
         checker = check_alerts.NFAAlerts(self.root)
         checker.run_manifest, checker.get_inventory_devices = None, lambda: list(LEAVES)
         before, clock = len(self.sent), itertools.count()       # it does not stand still during a scan
-        checker.send_notification = lambda title, message, severity, device, alert_type="": (self.sent.append(
+        checker.send_notification = lambda title, message, severity, device, alert_type="": (self.titles.append(title) or self.sent.append(
             (minute, severity, message.partition("Open Issues:\n")[2].splitlines() if "Total Devices" in message else message)) or True)
+        checker.due_summary_slot, checker.due_weekly_slot = lambda: None, lambda: monday
         with mock.patch("time.time", lambda: now + next(clock) / 1000), contextlib.redirect_stdout(io.StringIO()):
             if mode in ("immediate", "fabric", "duplicate", "lldp"):
                 checker.get_duplicate_stats = lambda: defaultdict(int, coverage_current=8, coverage_expected=8, **(stats or {}).get("duplicate", {}))
@@ -82,7 +83,7 @@ class Site(unittest.TestCase):
                 checker.get_asset_stats = lambda *_: defaultdict(int, successful=8 - len(unreachable), failed=len(unreachable), unreachable=len(unreachable),
                                                                  statuses=dict.fromkeys(unreachable, "unreachable"))
                 with mock.patch.object(check_alerts, "read_stable_pipeline_file", lambda path, manifest=None: path.read_text()):
-                    self.assertTrue(checker.send_summary_alert(list(LEAVES), include_schedule=False, evaluate_change_thresholds=mode == "change_only"))
+                    self.assertTrue(checker.send_summary_alert(list(LEAVES), include_schedule=bool(monday), evaluate_change_thresholds=mode == "change_only"))
         return self.sent[before:]
 
 
@@ -398,6 +399,16 @@ class ComesAndGoesTests(Site):
         with mock.patch("time.time", lambda: self.start + 3600):
             self.assertEqual([checker.should_send_summary_alert("other", due=due, include_schedule=schedule) for due in (True, False) for schedule in (True, False)],
                              [True, True, True, False])
+
+    def test_the_weekly_report_keeps_its_title(self):
+        """The routes that come and go were there on Monday at 9:00 and away in the last message, and the report was one of many."""
+        for minute in range(0, 70, 10):
+            self.scan(minute, isolated("leaf-03") if minute // 10 % 2 else None)
+        self.assertEqual(len(self.scan(70, isolated("leaf-03"), monday="2026-W53")), 1)
+        self.assertEqual(self.titles[-1], "Network Health Summary (Weekly Report)")
+        # That there is something new is what the title of another one says
+        self.scan(110, isolated("leaf-03", "leaf-05"), monday="2027-W01")
+        self.assertEqual(self.titles[-1], "Network Health Summary")
 
     def test_one_of_two_that_is_well_again_is_no_alarm(self):
         self.assertEqual([len(self.scan(minute, isolated(*names), "immediate")) for minute, names in (

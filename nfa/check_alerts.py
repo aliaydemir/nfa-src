@@ -3554,7 +3554,7 @@ class NFAAlerts:
         last_weekly = self.get_alert_state("network_summary", "last_weekly_report")
         weekly_due_only = (
             bool(include_schedule and due_weekly and due_weekly != last_weekly)
-            and not signature_changed
+            and not (signature_changed and due)
             and not metric_changes
         )
 

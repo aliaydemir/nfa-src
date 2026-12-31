@@ -14,6 +14,7 @@ harness of test_fabric_api_integrity.py.
 from __future__ import annotations
 
 import shutil
+import os
 import tempfile
 import textwrap
 import unittest
@@ -130,6 +131,17 @@ class PeerGroupReferenceTest(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
                 self.assertIs(self.save("OTHER", peer_groups={}, removed_peer_groups=["External"])["success"], True)
                 self.profiles_file.write_text(textwrap.dedent(PROFILES))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_the_file_of_a_device_that_nfa_may_not_read(self):
+        (self.inventory / "host_vars/exit1.yaml").write_text("vrfs: {}\n")
+        hidden = self.inventory / "host_vars/exit2.yaml"
+        hidden.chmod(0)
+        result = self.save("SHARED_BLEAF", peer_groups={"Underlay": group()}, removed_peer_groups=["External"])
+        hidden.chmod(0o600)
+        self.assertEqual((result["success"], result.get("error")), (False,
+            "Nothing was changed. The web server may not read host_vars/exit2.yaml, and External can stand there as well. Give it read access first."))
+        self.assertEqual(self.groups("SHARED_BLEAF"), ["Underlay", "External"])
 
     def test_refused_together_with_a_profile_rename(self):
         # host_vars still carry the old profile name when the check runs

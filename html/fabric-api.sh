@@ -5798,6 +5798,7 @@ try:
             _groups = ', '.join(sorted(set(r['peer_group'] for r in _pg_refs)))
             print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change the name in host_vars, first. Nothing was changed.'}))
             sys.exit(0)
+        _refuse_unwritable(os.path.join(ansible_dir, 'inventory'), [], _ref_summary(sorted(map(str, _leaving)), 3, ', '))
 
     if original_name != profile_name:
         _base = os.path.join(ansible_dir, 'inventory')

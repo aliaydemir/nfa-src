@@ -242,6 +242,21 @@ class AlertTests(AlertSite):
                 # and the limit itself is one
                 self.assertEqual(self.scan(*[{name: VALUES[name][0]}] * 4), ["WARNING"])
 
+    def test_a_value_that_comes_and_goes(self):
+        """What a job of every twenty minutes does to the CPU: 72 messages a day, in the default mode as well."""
+        for name, (warning, critical) in VALUES.items():
+            for bypass in (False, True) if name in ("cpu", "asic") else (False,):
+                with self.subTest(name, bypass=bypass):
+                    self.scan(*[{}] * 8, bypass=bypass)
+                    high = {name: critical + margin(name, critical)}
+                    self.assertEqual(self.scan(*[high, {}] * 12, bypass=bypass), ["CRITICAL"])
+                    self.assertEqual(self.scan(*[{}] * 6, bypass=bypass), ["RECOVERED"])
+                    # A warning for some hours, and critical again: that is news
+                    self.now += 6 * 3600
+                    between = [{name: warning}] * 12
+                    self.assertEqual(self.scan(high, *between, high, bypass=bypass), ["CRITICAL", "CRITICAL"] if bypass else ["CRITICAL", "WARNING", "CRITICAL"])
+                    self.scan(*[{}] * 8, bypass=bypass)
+
     def test_two_disks_have_a_grade_each(self):
         """/ is critical and is emptied, /var beside it was a warning and is no more than that."""
         def root(used):
@@ -280,7 +295,7 @@ class AlertTests(AlertSite):
                 ("load", 1.6, 1.2, 0.92, r"; {}warning threshold: 1/core$")):
             for value, near in ((inside, "still near the "), (at, "")):
                 with self.subTest(name, value=value):
-                    self.scan(*[{}] * 5)
+                    self.scan(*[{}] * 8)
                     self.assertEqual(self.scan({name: over}), ["CRITICAL"])
                     messages.clear()
                     self.assertEqual(self.scan({name: at}, *[{name: value}] * 4), ["WARNING"])

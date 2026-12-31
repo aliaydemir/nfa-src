@@ -133,6 +133,8 @@ class HardwareDeliveryTests(AlertSite):
             for key in ("cpu_temp", "asic_temp"):
                 self.assertEqual(checker.get_alert_state(HOST, key), "CRITICAL")
             self.sample(ok + "CPU-Package-Sensor 50\nAsic-Temp-Sensor 65\n")
+            for key in ("cpu_temp", "asic_temp"):
+                self.pass_time(HOST, key, 24 * 60)
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2 + ["RECOVERED"] * 2
                          + ["CRITICAL"] * 2 + ["RECOVERED"] * 2)
 
@@ -174,6 +176,8 @@ class HardwareDeliveryTests(AlertSite):
             checker = self.sample(warning, True)
             for key in ("cpu_temp", "asic_temp"):
                 self.assertEqual(checker.get_alert_state(HOST, key), "WARNING")
+                # Within an hour it would be the same fault
+                self.pass_time(HOST, key, 71)
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 4)
         self.sample(normal, True)
         self.sample(normal, True)
@@ -220,6 +224,7 @@ class HardwareDeliveryTests(AlertSite):
             self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
             self.sample("Core 0: +60°C\nCore 1: +62°C", bypass)
             self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
+            self.pass_time(HOST, "cpu_temp", 24 * 60)
 
     def test_unconfirmed_legacy_active_state_is_announced_once(self):
         a = self.alerts()
@@ -270,6 +275,11 @@ class HardwareDeliveryTests(AlertSite):
         self.sample("MEM_KB: 100 0")
         checker = self.sample("MEM_KB: 100 50")
         self.assertEqual(checker.get_alert_state(HOST, "memory_usage"), "OK")
+        # The same fault within an hour, and a new one after that
+        self.sample("MEM_KB: 100 10")
+        self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
+        self.sample("MEM_KB: 100 50")
+        self.age_known(HOST, "memory_usage", 71)
         self.sample("MEM_KB: 100 10")
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
 
@@ -277,12 +287,18 @@ class HardwareDeliveryTests(AlertSite):
         for bypass in (False, True):
             with self.subTest(bypass=bypass):
                 self.sent.clear()
-                for temperature in (90, 60, 60, 90, 90):
+                for temperature in (90, 60, 60, 90, 60):
+                    self.sample(f"Core 0: +{temperature}°C", bypass)
+                self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])      # within an hour it is one
+                self.age_known(HOST, "cpu_temp", 71)
+                for temperature in (90, 90):
                     self.sample(f"Core 0: +{temperature}°C", bypass)
                 self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2)
-                self.age_delivery(HOST, "cpu_temp", 3600)
+                self.pass_time(HOST, "cpu_temp", 24 * 60)
+                self.sample("Core 0: +60°C", bypass)
                 self.sample("Core 0: +60°C", bypass)
                 self.assertEqual(self.sent[-1][0], "RECOVERED")
+                self.pass_time(HOST, "cpu_temp", 24 * 60)
 
     def test_hottest_sensor_and_no_false_recovery_on_zero(self):
         self.check_sensor_transition(False)

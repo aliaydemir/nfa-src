@@ -1166,12 +1166,16 @@ class NFAAlerts:
                     self.set_alert_state(device, "cpu_fault_cores", recorded)
                 if missing and self._state_severity_rank(state) < self._state_severity_rank(open_state):
                     continue
+            last = self.get_alert_state(device, key)
+            news, told_now = self._value_news(device, key, state, last)
             if bypass is not None and not self._critical_bypass_transition(device, key, state):
                 continue
             if state == "OK" and not send_recovery:
                 self.record_state_without_delivery(device, key, state)
                 continue
-            if not self.should_send_alert(device, key, state):
+            if state != "OK" and not news and self._nothing_new(device, key, state, last):
+                continue
+            if not self.should_send_alert(device, key, state, news=bool(news)):
                 continue
             name = f"{label} {metric}"
             if state == "OK":
@@ -1186,8 +1190,13 @@ class NFAAlerts:
                 title, detail = f"{icon}{level} {name}", f"{near}threshold: {threshold:g}{unit}"
             self.send_stateful_notification(
                 title, f"{label} {metric.lower()}: {value:.1f}{unit} ({detail})",
-                "RECOVERED" if state == "OK" else state, device, key, state,
+                "RECOVERED" if state == "OK" else state, device, key, state, after=told_now,
             )
+
+    def _value_news(self, device, key, state, last):
+        """_news of a value, which has no names: it is at a limit, or not."""
+        named = lambda state: {"": int(self._state_severity_rank(state))} if self._state_severity_rank(state) else {}
+        return self._news(device, key, named(state), named(last))
 
     def check_power_supply_alert(self, device, power):
         self.check_component_alert(device, power, 'power_supply',
@@ -1349,13 +1358,16 @@ class NFAAlerts:
             self.record_state_without_delivery(device, alert_type, current_state)
             return
 
+        news, told_now = self._value_news(device, alert_type, current_state, last_state)
         send_recovery = self.config.get('frequency', {}).get(
             'send_recovery', True
         )
         if current_state == "OK" and not send_recovery:
             self.record_state_without_delivery(device, alert_type, current_state)
             return
-        if not self.should_send_alert(device, alert_type, current_state):
+        if current_state != "OK" and not news and self._nothing_new(device, alert_type, current_state, last_state):
+            return
+        if not self.should_send_alert(device, alert_type, current_state, news=bool(news)):
             return
 
         load_context = (
@@ -1366,19 +1378,19 @@ class NFAAlerts:
             self.send_stateful_notification(
                 "🔥 Critical CPU Load",
                 f"{load_context}; {near}critical threshold: {load_critical:g}/core",
-                "CRITICAL", device, alert_type, current_state
+                "CRITICAL", device, alert_type, current_state, after=told_now
             )
         elif current_state == "WARNING":
             self.send_stateful_notification(
                 "⚠️ High CPU Load",
                 f"{load_context}; {near}warning threshold: {load_warning:g}/core",
-                "WARNING", device, alert_type, current_state
+                "WARNING", device, alert_type, current_state, after=told_now
             )
         else:
             self.send_stateful_notification(
                 "CPU Load Recovered",
                 f"{load_context}; back below {load_warning:g}/core",
-                "RECOVERED", device, alert_type, current_state
+                "RECOVERED", device, alert_type, current_state, after=told_now
             )
 
     def _watchdog_events_with_retry(self, device, key, kind):

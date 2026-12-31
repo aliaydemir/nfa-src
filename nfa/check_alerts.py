@@ -2345,7 +2345,7 @@ class NFAAlerts:
             current_state = "OK"
 
         # Each kind of critical line is a fault of its own, that there are
-        # warnings is one. The lines are those of the report, the newest first.
+        # warnings is one. The lines are those of the report, the oldest first.
         lines = {}
         for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or () if counts["critical"] > 0 else ():
             if str(text).startswith("[CRITICAL] "):

@@ -242,6 +242,8 @@ class TwoScansTests(Fabric):
         self.scan({"Leaf2": {"bond1": many}})
         self.assertEqual(self.scan({"Leaf2": {"bond1": many}}), [("Leaf2", "bond1", "VLANs 10,12,14,16,18,20 (+9 more) of its configuration are not on the port")])
         self.assertEqual((self.rows[0]["value_a"], self.rows[0]["value_b"]), ("11,13,15,17,19,21 (+9 more)", "10-40"))
+        # The number of the VLANs, not of their ranges: the loss of 200-300 beside six others was no news
+        self.assertEqual(fabric_check._few_vlans("101,103,105,107,109,111,200-300,400"), "101,103,105,107,109,111 (+102 more)")
 
     def test_a_port_with_802_1x_has_the_vlan_of_the_radius_server(self):
         (self.root / "configs/Leaf1.txt").write_text("nv set interface swp20-21 dot1x eap enabled\nnv set interface swp21 bridge domain br_default access 102\n")

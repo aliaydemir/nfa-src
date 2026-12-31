@@ -195,9 +195,10 @@ def parse_configured_mtus(config_text):
 
 
 def _few_vlans(text):
-    """The first of "101,103-110,..."."""
+    """The first of "101,103-110,...", and the number of VLANs in the rest."""
     ranges = text.split(",")
-    return ",".join(ranges[:6]) + (" (+%d more)" % (len(ranges) - 6) if len(ranges) > 6 else "")
+    more = sum(int(last or first) - int(first) + 1 for first, _, last in (part.partition("-") for part in ranges[6:]))
+    return ",".join(ranges[:6]) + (" (+%d more)" % more if more else "")
 
 
 def format_speed(mbps):

@@ -7,6 +7,7 @@ as ansible-vault encrypt_string makes it, closed the page of its device, and lef
 out of every report.
 """
 
+import itertools
 import json
 import tempfile
 import unittest
@@ -71,17 +72,18 @@ class DeviceTests(unittest.TestCase):
             (self.root / f"inventory/group_vars/all/{name}.yaml").write_text(text)
 
     def test_what_ansible_would_not_read_is_refused(self):
-        for files, read, why in ((["leaf-01/main.yml"], "leaf-01/", "leaf-01.yaml, which it does not read beside that"),
+        empty, full = '{"bgp_asn": 65001}\n', '{"vrfs": {"OLD": {"l3vni": 104009}}, "vlan_templates": ["SPARE"], "bonds": {"bond9": {}}}\n'
+        for (files, read, why), text in itertools.product(((["leaf-01/main.yml"], "leaf-01/", "leaf-01.yaml, which it does not read beside that"),
                                  (["leaf-01/main.yml", "leaf-01.yaml"], "leaf-01/", "leaf-01.yaml, which it does not read beside that"),
                                  (["leaf-01"], "leaf-01", "leaf-01.yaml, which it does not read beside that"),
                                  (["leaf-01.yml", "leaf-01.yaml"], "leaf-01.yml", "leaf-01.yaml, which it does not read beside that"),
-                                 (["leaf-01.json"], "leaf-01.json", "leaf-01.yaml, which would hide them")):
+                                 (["leaf-01.json"], "leaf-01.json", "leaf-01.yaml, which would hide them")), (empty, full)):
             for name in files:
                 (self.hosts / name).parent.mkdir(exist_ok=True)
-                (self.hosts / name).write_text('{"bgp_asn": 65001}\n')
+                (self.hosts / name).write_text(text)
             before = {path: path.read_text() for path in self.hosts.rglob("*") if path.is_file()}
             for action, (body, key, request) in WRITE.items():
-                with self.subTest(action, files=files):
+                with self.subTest(action, files=files, text=text):
                     answer = run_action(body, request, self.root)
                     self.assertIs(answer["success"], False, answer)
                     if action != "create-bond" or "leaf-01.yaml" in files:      # that one needs a file to begin with

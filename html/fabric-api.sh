@@ -1636,8 +1636,6 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
     # it would replace that of the group as a whole. None when there is nothing
     # to lose. A device whose groups cannot be told may be in each of them.
     import os as _ros
-    if hasattr(_host, "keys") and _key in _host:
-        return None
     # Of these Ansible reads the first that is there, and nothing of the others
     _files = [_device + _ext for _ext in ("", ".yml", ".yaml", ".json") if _ros.path.exists(_ros.path.join(_inventory_base, "host_vars", _device + _ext))]
     _ours = _device + (".yml" if _device + ".yml" in _files and _device + ".yaml" not in _files else ".yaml")
@@ -1645,6 +1643,8 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
         return "Ansible reads the variables of {0} from host_vars/{1}, and NFA would write to host_vars/{2}, {3}. Add {4} there, in Fabric Editor".format(
             _device, _files[0] + ("/" if _ros.path.isdir(_ros.path.join(_inventory_base, "host_vars", _files[0])) else ""), _ours,
             "which would hide them" if _files[0].endswith(".json") else "which it does not read beside that", _key)
+    if hasattr(_host, "keys") and _key in _host:
+        return None
     _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
     if not _value or not hasattr(_value, "__iter__") or isinstance(_value, str) and "{{" not in _value:
         return None
@@ -1656,12 +1656,14 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
         _gone and ", and {} would be gone from the device".format(_ref_summary(_gone, 4, ", ")) or "", _file, _key, _device)
 
 def _new_host_mapping(_inventory_base, _device, _host, _key):
-    # An empty _key in the file of a device; an error where that would hide what
-    # its groups set. Needs NFA_VALIDATORS_DEF.
+    # _key in the file of a device, empty when it has none; an error where that
+    # would hide what its groups set, or where Ansible does not read the file.
+    # Needs NFA_VALIDATORS_DEF.
     _taken = _inherited_problem(_inventory_base, _device, _host, _key)
     if _taken:
         raise ValueError(_taken + ". Nothing was changed")
-    _yaml_set(_host, _key, {})
+    if _key not in _host:
+        _yaml_set(_host, _key, {})
 
 def _group_var_name(_parts):
     import os as _ros
@@ -3714,12 +3716,11 @@ if os.path.exists(host_file):
         host_data = yaml.load(f) or {}
 
 # Initialize vrfs if not exists
-if 'vrfs' not in host_data:
-    try:
-        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
-    except ValueError as e:
-        print(json.dumps({'success': False, 'error': str(e)}))
-        sys.exit(0)
+try:
+    _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
+except ValueError as e:
+    print(json.dumps({'success': False, 'error': str(e)}))
+    sys.exit(0)
 
 # Check if VRF already exists
 if vrf_name in host_data['vrfs']:
@@ -4027,8 +4028,7 @@ for device in devices:
 
         # Initialize vrfs if not exists
         _new_vrfs = 'vrfs' not in host_data
-        if _new_vrfs:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
 
         # Skip devices where this VRF already exists (mirror single-device create_vrf)
         if vrf_name in host_data['vrfs']:
@@ -4402,11 +4402,10 @@ def _assign(device):
             host_data = yaml.load(f) or {}
 
     # Initialize vrfs if not exists
-    if 'vrfs' not in host_data:
-        try:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
-        except ValueError as e:
-            return {'success': False, 'error': str(e)}
+    try:
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'vrfs')
+    except ValueError as e:
+        return {'success': False, 'error': str(e)}
 
     _read_definitions()
 
@@ -10166,8 +10165,7 @@ try:
         host_data = yaml.load(f) or {}
     
     # Initialize bonds if not exists
-    if 'bonds' not in host_data:
-        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
+    _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
     
     # Check if bond already exists
     if bond_name in host_data['bonds']:
@@ -10604,8 +10602,7 @@ try:
 
     if interface_type == 'bond':
         # Update bond
-        if 'bonds' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
         if interface_name not in host_data['bonds']:
             _name_err = _v_new_bond_name_error(interface_name, _with_inherited(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces', 'vrfs'))
             if _name_err:
@@ -10735,8 +10732,7 @@ try:
     
     elif interface_type == 'breakout':
         # Physical port with breakout config
-        if 'interfaces' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10813,8 +10809,7 @@ try:
 
         # Add to target bond
         if target_bond:
-            if 'bonds' not in host_data:
-                _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
             if target_bond not in host_data['bonds']:
                 _name_err = _v_new_bond_name_error(target_bond, _with_inherited(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces', 'vrfs'))
                 if _name_err:
@@ -10828,8 +10823,7 @@ try:
 
         # Update description on interface; a bond slave must not carry its own
         # L2/L3 config, so drop sw_port_profile/ip/vrf from its interface entry.
-        if 'interfaces' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
 
@@ -10850,8 +10844,7 @@ try:
                 if 'bond_members' in old_bond and interface_name in old_bond['bond_members']:
                     _leave_bond(old_bond, interface_name)
         
-        if 'interfaces' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -10894,8 +10887,7 @@ try:
         if '.' in interface_name:
             parent_if, sub_id = interface_name.rsplit('.', 1)
             
-            if 'interfaces' not in host_data:
-                _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
             if parent_if not in host_data['interfaces']:
                 _yaml_set(host_data['interfaces'], parent_if, {})
             _parent_port = _port_stanza(host_data['interfaces'], parent_if)
@@ -11010,8 +11002,7 @@ try:
                 if 'bond_members' in old_bond and interface_name in old_bond['bond_members']:
                     _leave_bond(old_bond, interface_name)
         
-        if 'interfaces' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
         if interface_name not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], interface_name, {})
         
@@ -11261,8 +11252,7 @@ try:
         exit(0)
 
     # Create subinterface
-    if 'interfaces' not in host_data:
-        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+    _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
 
     # Add subinterface
     _new_sub = {
@@ -11831,8 +11821,7 @@ try:
             sys.exit(0)
 
         # Update subinterface
-        if 'interfaces' not in host_data:
-            _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
+        _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'interfaces')
 
         if parent_if not in host_data['interfaces']:
             _yaml_set(host_data['interfaces'], parent_if, {'description': 'External BGP'})

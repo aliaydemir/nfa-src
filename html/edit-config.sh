@@ -258,7 +258,9 @@ for dev in devices:
     except OSError:
         missing.append(dev)
         continue
-    if max(src_mtime(dev), global_mt) > gmt:
+    # A clone or a pull writes the files of one commit one after the other, the
+    # generated ones first when they are in git: that makes none of them old
+    if max(src_mtime(dev), global_mt) > gmt + 5:
         stale.append(dev)
 
 print(json.dumps({

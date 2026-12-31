@@ -131,6 +131,22 @@ class ValidateDeviceListTests(unittest.TestCase):
                 self.assertEqual((state["needs_generate"], len(state["stale_devices"])), (old, len(self.devices) if old else 0))
                 path.unlink()
 
+    def test_the_files_of_one_commit_are_of_one_age(self):
+        """A project with its generated files in git: after each clone all of them were "older than the variables", by a millisecond."""
+        project = self.root / "ansible"
+        for name in ("roles/nvue_yaml/templates/bgp.j2", "inventory/group_vars/all.yaml", f"inventory/host_vars/{self.devices[0]}.yaml"):
+            path = project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("a: 1\n")
+        begun = time.time() - 100
+        order = sorted(str(path) for path in project.rglob("*") if path.is_file()) + sorted(str(path) for path in self.generated.glob("*.yaml"))
+        for number, path in enumerate(sorted(order, key=lambda name: "generated" not in name)):       # as git writes them
+            os.utime(path, (begun + number / 1000,) * 2)
+        state = lambda: self.validate("action=validate&state=only")["generate_state"]["stale_devices"]
+        self.assertEqual(state(), [])
+        os.utime(project / f"inventory/host_vars/{self.devices[0]}.yaml", (begun + 20,) * 2)        # saved after that
+        self.assertEqual(state(), [self.devices[0]])
+
     def test_the_state_says_which_file_it_is(self):
         one, two, three = self.devices[:3]
         state = lambda: self.validate(f"action=validate&state=only&devices={one},{two},{three}")["generate_state"]["generated"]

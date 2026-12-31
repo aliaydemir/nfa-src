@@ -835,10 +835,10 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0):
+    def scan(self, *lines, warnings=0, errors=0):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
-            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings, "error": 0, "info": 3}},
-            "recent_messages": {HOST: [*lines, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
+            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings, "error": errors, "info": 3}},
+            "recent_messages": {HOST: [*lines, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
         checker.send_notification = lambda title, message, *_more: texts.append(f"{title}: {message}") or True
         checker.check_log_alerts(HOST)
@@ -849,7 +849,7 @@ class LogLineTests(AlertSite):
 
     def test_the_line_stands_in_the_message(self):
         """"Found 1 critical log entries", and nobody was told of a second kind while the first one was in the log."""
-        self.assertEqual(self.scan(warnings=2), ["System Log Warning: Found 0 error and 2 warning log entries"])
+        self.assertEqual(self.scan(warnings=2, errors=1), ["System Log Warning: Found 1 error and 2 warning log entries: zebra[7]: not installed, snmpd[1]: x"])
         self.assertEqual(self.scan(self.OOM.format(4242), warnings=2), ["Critical System Logs: Found 1 critical log entries: kernel: Out of memory: Killed process 4242 (switchd)"])
         # The same with another process number, then another line; within half an hour of a message it waits
         same = self.OOM.format(77), self.OOM.format(4242)
@@ -1082,6 +1082,10 @@ class SlackLinkTests(AlertSite):
                 self.assertEqual(self.payload(name), {
                     "type": "button", "text": "View Dashboard",
                     "url": "https://nfa.example"})
+
+    def test_the_name_of_a_fabric_wide_alert_is_not_shown(self):
+        for name, shown in (("_fabric", "Fabric"), ("leaf-01", "leaf-01"), ("53 switches", "53 switches")):
+            self.assertEqual(self.payload(name, server_url="")["attachments"][0]["fields"][0], {"title": "Device", "value": shown, "short": True})
 
     def test_the_summary_text_uses_the_slack_link_syntax(self):
         source = Path(check_alerts.__file__).read_text(encoding="utf-8")

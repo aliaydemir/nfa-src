@@ -998,7 +998,7 @@ class NFAAlerts:
                     "title": plain(title),
                     "text": plain(message).replace(plain(own_link), own_link),
                     "fields": [
-                        {"title": "Device", "value": plain(device), "short": True},
+                        {"title": "Device", "value": plain("Fabric" if device == "_fabric" else device), "short": True},
                         {"title": "Time", "value": timestamp, "short": True}
                     ],
                     "actions": actions
@@ -2347,12 +2347,13 @@ class NFAAlerts:
         # Each kind of critical line is a fault of its own, that there are
         # warnings is one. The lines are those of the report, the oldest first.
         lines = {}
-        for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or () if counts["critical"] > 0 else ():
-            if str(text).startswith("[CRITICAL] "):
-                # Without its time and the name of the switch, and without the clock of the kernel
-                line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[11:])
-                line = re.sub(r"^(kernel: )?\[ *\d+\.\d+\] ", lambda clock: clock[1] or "", line)
-                lines[kind_of_line(line)] = line
+        for grade in ("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR"):
+            for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or ():
+                if str(text).startswith(f"[{grade}] "):
+                    # Without its time and the name of the switch, and without the clock of the kernel
+                    line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[len(grade) + 3:])
+                    line = re.sub(r"^(kernel: )?\[ *\d+\.\d+\] ", lambda clock: clock[1] or "", line)
+                    lines[kind_of_line(line)] = line
         items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1} if current_state == "WARNING" else {}
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
@@ -2379,8 +2380,8 @@ class NFAAlerts:
             elif current_state == "WARNING":
                 self.send_stateful_notification(
                     "System Log Warning",
-                    (f"Found {counts['errors']} error and "
-                     f"{counts['warnings']} warning log entries"),
+                    (f"Found {counts['errors']} error and {counts['warnings']} warning log entries"
+                     + (f": {self._names_text([*lines.values()][::-1])}" if lines else "")),
                     "WARNING", device, "system_logs", current_state, after=told_now,
                 )
             else:

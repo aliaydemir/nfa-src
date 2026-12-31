@@ -3469,6 +3469,8 @@ class NFAAlerts:
             report_stats["Optical"] = optical_stats
         if duplicate_stats:
             report_stats["Duplicate IP"] = duplicate_stats
+        # One switch that did not answer is missing in all of them: one line
+        partial = {}
         for label, report in report_stats.items():
             if report.get("coverage_partial"):
                 expected = report.get("coverage_expected")
@@ -3477,7 +3479,9 @@ class NFAAlerts:
                     f" ({current}/{expected} devices current)"
                     if expected is not None and current is not None else ""
                 )
-                warning_issues.append(f"{label}: partial collection coverage{suffix}")
+                partial.setdefault(suffix, []).append(label)
+        for suffix, labels in partial.items():
+            warning_issues.append(f"{', '.join(labels)}: partial collection coverage{suffix}")
         
         # Create summary signature for state tracking (include optical and LLDP).
         # Only actionable counts belong here: a port or device moving between

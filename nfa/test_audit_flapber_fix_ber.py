@@ -500,6 +500,17 @@ class AwaitingPortsInTheSummaryTests(AlertSiteTestCase):
         )
         self.assertIn("Awaiting Sample: 0     Idle: 1", message)
 
+    def test_a_switch_that_no_report_has_is_one_line(self):
+        """It was one for each report, seven beside "1 devices unreachable"."""
+        gone = dict(coverage_partial=True, coverage_current=0)
+        (_severity, _title, message), = self.summary(
+            {"ber": gone, "bgp": gone, "link-flap": dict(gone, coverage_expected=2)}
+        )
+        self.assertEqual(self.open_issues(message), [
+            "[WARNING] BGP, BER: partial collection coverage (0/1 devices current)",
+            "[WARNING] Link Flap: partial collection coverage (0/2 devices current)",
+        ])
+
     def test_switch_returning_on_its_first_samples_ends_with_a_healthy_summary(self):
         def run(ber):
             return [

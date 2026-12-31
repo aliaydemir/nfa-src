@@ -315,6 +315,12 @@ class ManySwitchesTests(unittest.TestCase):
         run._deliver_held()
         self.assertEqual(sent, [("Critical System Logs on 8 switches", "leaf-001, leaf-002, leaf-003 ... and 5 more. For example leaf-001: bgpd[0]: neighbor swp0(spine-00) Down; "
                                  "leaf-006: smartd[812]: /dev/sda, FAILED SMART self-check; leaf-007: switchd[9]: x (+1 other)")])
+        # A spine dies, and the leaves notice it in three ways
+        sent.clear()
+        said = [f"bgpd[{number}]: neighbor swp{number} Down {why}" for number, why in enumerate(("Interface down", "BFD down", "Hold Timer Expired") * 3)] + ["smartd[812]: FAILED"]
+        run._held = [check_alerts._Alert("Critical System Logs", text, "CRITICAL", leaf, "system_logs", "CRITICAL", None) for leaf, text in zip(leaves(10), said)]
+        run._deliver_held()
+        self.assertIn("For example leaf-001: bgpd[0]: neighbor swp0 Down Interface down; leaf-010: smartd[812]: FAILED; ", sent[0][1])
 
 
 if __name__ == "__main__":

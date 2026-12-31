@@ -81,6 +81,13 @@ class RecentMessagesTests(unittest.TestCase):
         self.assertTrue(all(line.startswith("[CRITICAL] ") for line in recent))
         self.assertEqual(clocks(recent), clocks(["x " + line for line in lines[10:]]))
 
+    def test_the_newest_of_each_kind_is_among_them(self):
+        # switchd was killed, and 24 bonds went down in the seconds after it
+        cause = "Dec 04 20:30:01 leaf01 kernel: Out of memory: Killed process 77 (switchd)"
+        links = ["Dec 04 20:30:%02d leaf01 kernel: bond%d: (slave swp%d): link status definitely down" % (2 + index, index, index) for index in range(24)]
+        content = "__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\nSYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed([cause, *links])) + "\n"
+        self.assertEqual(self.summary(content)["recent_messages"]["leaf01"], ["[CRITICAL] " + line for line in [cause, *links[5:]]])
+
     def test_the_newest_warnings_follow_the_errors(self):
         # A fabric whose only finding is a warning reached Ask-AI as a count
         # without a text.

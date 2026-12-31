@@ -120,6 +120,14 @@ def kind_of_line(line):
         lambda name: re.sub(r"(?<!\d)[0-9]{1,3}(?!\d)", keep, name[0]), line, flags=re.I))[:100]
 
 
+def rarest_first(texts, device=False):
+    """*texts*, those first that are said once: why it broke, and not one of the ten links that went down with it.
+    *device*: each begins with the name of its switch."""
+    alike = [re.sub(r"[\d.:]+", "#", text.partition(": ")[2] if device else text) for text in texts]
+    often = Counter(alike)
+    return [text for _count, text in sorted(((often[key], text) for key, text in zip(alike, texts)), key=lambda row: row[0])]
+
+
 def read_stable_pipeline_file(path, run_manifest=None):
     """Read a stable file and, when available, bind it to the pipeline window.
 
@@ -678,6 +686,7 @@ class NFAAlerts:
 
     # What leaves the last hours by itself, by its count: each one is told, and not that one of several is gone
     PASSING = {"critical log entries": "critical log line of ", "critical link flaps": "flapping port "}
+    NAMED = "each line and port by its name"        # in the file of a version that names them
 
     def _summary_said(self):
         """{name: grade or count} of what the last summary said."""
@@ -687,18 +696,22 @@ class NFAAlerts:
             return {}
 
     def _summary_due(self, items):
-        """(whether the summary has something to tell, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}.
+        """(whether the summary has something to tell, "news" when that is new or worse, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}.
 
         What the last one did not say, and no other of the last hour, is told at once. What comes and
         goes is told once: that it is over, or less, or there again, has to last for an hour.
         """
         now, path = time.time(), self._alert_marker_file("network_summary", "last_summary", "known")
         said, known = self._remember(now, path, items)
-        for count, passing in self.PASSING.items():
-            if count in said and not any(name.startswith(passing) for name in said):       # by a version that did not name them
-                told = {name: grade for name, grade in items.items() if name.startswith(passing)}
-                said.update(told)
-                known.update({(name, grade): [True, now, 0] for name, grade in told.items()})
+        if self.NAMED not in said:       # an older version counted them: what is there now is what it told
+            told = {name: grade for count, passing in self.PASSING.items() if said.get(count, 0) > 0
+                    for name, grade in items.items() if name.startswith(passing)}
+            said.update(told)
+            said[self.NAMED] = 0
+            known.update({(name, grade): [True, now, 0] for name, grade in told.items()})
+        # What passed without a word, and is there again after more than an hour, is news
+        still = {name for (name, _grade), (told, _seen, _back) in known.items() if told}
+        said = {name: grade for name, grade in said.items() if name in still or not name.startswith((*self.PASSING.values(),))}
         if known:
             self._keep(now, path, said, known)
         height = dict(said)
@@ -714,14 +727,14 @@ class NFAAlerts:
         # Of critical ones without a name there can be fewer: three at times, and one now
         passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))}
         away = {name: level for name, level in less.items() if (name not in items or name.startswith("critical ")) and name not in passed}
-        due = (any(grade > height.get(name, 0) for name, grade in items.items())
+        due = (any(grade > height.get(name, 0) for name, grade in items.items()) and "news"
                or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits - passed))
 
         def told_now():
             self._leave_out(known, items)
             known.update({(name, grade): [True, now, known.get((name, grade), (0, 0, 0))[2]] for name, grade in items.items()})
             # Of what comes and goes it says just that: there for an hour, or gone for one, is something else
-            return self._keep(now, path, {**items, **dict.fromkeys(away, -1)}, known)
+            return self._keep(now, path, {**items, **dict.fromkeys(away, -1), self.NAMED: 0}, known)
         return due, told_now, {name: level for name, level in away.items() if not name.startswith("number ")}
 
     def _nothing_new(self, device, alert_type, state, told):
@@ -948,8 +961,11 @@ class NFAAlerts:
                 kinds = {}
                 for alert in alerts:
                     # Each one has another port or neighbor: three examples of the same, and the disk that fails was not told
-                    kinds.setdefault(re.sub(r"[\d.:]+", "#", alert.message), alert)
-                text = f"{names}. For example " + "; ".join(f"{alert.device}: {alert.message}" for alert in [*kinds.values()][:3]) + (
+                    kinds.setdefault(re.sub(r"[\d.:]+", "#", alert.message), []).append(alert)
+                # What most of them say, and then what the fewest do
+                most, *others = sorted(kinds.values(), key=len, reverse=True)
+                text = f"{names}. For example " + "; ".join(
+                    f"{alert.device}: {alert.message}" for alert, *_same in [most, *sorted(others, key=len)][:3]) + (
                     f" (+{len(kinds) - 3} other)" if len(kinds) > 3 else "")
             if alert_type == "bgp_neighbors" and severity == "CRITICAL":
                 title, text = "🔥 BGP down", self._lost_by([alert.device for alert in alerts]) + names
@@ -2409,7 +2425,8 @@ class NFAAlerts:
             pass
         elif self.should_send_alert(device, "system_logs", current_state, news=bool(news)):
             if current_state == "CRITICAL":
-                shown = [lines[key] for key in sorted([*lines][::-1], key=lambda key: key not in news)]
+                newest = [*lines][::-1]
+                shown = [line for told in (False, True) for line in rarest_first([lines[key] for key in newest if (key not in news) == told])]
                 self.send_stateful_notification(
                     "Critical System Logs",
                     f"Found {counts['critical']} critical log entries" + (f": {self._names_text(shown)}" if shown else ""),
@@ -3363,13 +3380,17 @@ class NFAAlerts:
 
         def named(texts):
             passing.update(dict.fromkeys(texts, 2))
-            texts = [text if len(text) <= 120 else text[:119] + "…" for name, text in sorted(texts.items(), key=lambda row: row[0] in said)]
+            texts = [text if len(text) <= 120 else text[:119] + "…" for told in (False, True)
+                     for text in rarest_first([text for name, text in texts.items() if (name in said) == told], device=True)]
             return f" ({'; '.join(texts[:2])}{f' (+{len(texts) - 2} more)' if len(texts) > 2 else ''})" if texts else ""
 
         if log_stats.get('critical', 0) > 0:
+            # That a link went down is one line of the whole network, the last one: servers reboot
+            # all day, and LLDP, BGP and MLAG name the link that matters
+            lines = [(f"{device}: {kind}", f"{device}: {line}") for device in devices for kind, line in reversed(self._log_lines(device, "CRITICAL").items())]
+            links = {text: re.sub(r"\S*\d\S*", "#", text.partition(": ")[2]) for _name, text in lines if re.search(r"\blink\b.*\bdown\b", text, re.I)}
             critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named({
-                f"{self.PASSING['critical log entries']}{device}: {kind}": f"{device}: {line}"
-                for device in devices for kind, line in reversed(self._log_lines(device, "CRITICAL").items())}))
+                self.PASSING["critical log entries"] + links.get(text, name): text for name, text in sorted(lines, key=lambda row: row[1] in links)}))
         if log_stats.get('warnings', 0) > 0:
             warning_issues.append(f"Logs: {log_stats['warnings']} warning entries")
         if log_stats.get('errors', 0) > 0:
@@ -3691,7 +3712,7 @@ class NFAAlerts:
 
         # Check if summary changed, a change_threshold tripped, or a daily/weekly slot is due
         last_signature = self.get_alert_state("network_summary", "last_summary")
-        signature_changed = summary_signature != last_signature
+        signature_changed = summary_signature != last_signature or due == "news"
         due_daily = self.due_summary_slot() if include_schedule else None
         due_weekly = self.due_weekly_slot() if include_schedule else None
         last_weekly = self.get_alert_state("network_summary", "last_weekly_report")
@@ -4597,7 +4618,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                   severity_rank=None, due=True):
         """Check if summary should be sent based on changes, metric deltas, or schedule
 
-        *due*: the change is no thing that comes and goes and was told (_summary_due).
+        *due*: the change is no thing that comes and goes and was told (_summary_due). "news" is
+        told also when the last summary said the same: it was over in between.
         """
         retry_interval = self.get_frequency_seconds('retry_interval_minutes', 5)
         last_attempt = self._read_marker_time(
@@ -4609,7 +4631,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         last_signature = self.get_alert_state("network_summary", "last_summary")
         
         # Send if summary state changed or a change_threshold metric delta tripped
-        if current_signature != last_signature and due or force_metric_change:
+        if (current_signature != last_signature or due == "news") and due or force_metric_change:
             # A changed summary waits out the same throttle as every other
             # alert unless the overall state got worse. The change is not
             # lost: the stored signature stays the delivered one.

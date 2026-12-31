@@ -871,6 +871,13 @@ class LogLineTests(AlertSite):
         self.assertEqual([self.scan(*same, warnings=2), self.scan(self.DISK.format("swp"), *same), self.scan(self.DISK.format("swp"), *same)], [[], [], [
             "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 4242 (switchd)"]])
 
+    def test_why_it_broke_stands_before_what_followed(self):
+        """switchd was killed, its bonds went down with it: "Out of memory" stood behind "(+8 more)", in no message of the night."""
+        link = "[CRITICAL] Dec 31 03:00:0{0} leaf-01 kernel: bond{0}: (slave swp{0}): link status definitely down"
+        self.scan()
+        self.assertRegex(self.scan(self.OOM.format(4242), *map(link.format, range(1, 9)))[0],
+                         r"^Critical System Logs: Found 9 critical log entries: kernel: Out of memory: Killed process 4242 \(switchd\), kernel: bond8: ")
+
     def test_a_line_with_other_numbers_is_the_same_line(self):
         """The whole line of the kernel has six, and a power supply says how much it gives: 36 messages a day."""
         killed = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: [{0}.42] Out of memory: Killed process {0} (nvued) total-vm:{0}kB, anon-rss:{0}kB, UID:0"

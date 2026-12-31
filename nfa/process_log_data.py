@@ -1874,6 +1874,16 @@ class LogAnalyzer:
 
         return sorted(entries, key=logged_at)[-limit:]
 
+    def _newest_of_each_kind(self, device_name, entries, limit):
+        """The same, with the newest of each kind among them: twenty links that
+        went down at once say last what happened, and hide why."""
+        entries = self._newest_entries(device_name, entries, len(entries)) if entries else []
+        newest = {re.sub(r"[\d.:]+", "#", entry.get('message', '') if isinstance(entry, dict) else str(entry)): number
+                  for number, entry in enumerate(entries)}
+        last = set(newest.values())
+        chosen = sorted(range(len(entries)), key=lambda number: (number in last, number))[-limit:]
+        return [entries[number] for number in sorted(chosen)]
+
     def clocks_off(self):
         """Seconds to add to the time of a switch whose clock is wrong.
 
@@ -1906,7 +1916,7 @@ class LogAnalyzer:
         for device, categories in self.log_analysis.items():
             msgs = []
             for severity, limit in (("critical", 20), ("error", 10), ("warning", 5)):
-                for entry in self._newest_entries(device, categories.get(severity, []), limit):
+                for entry in self._newest_of_each_kind(device, categories.get(severity, []), limit):
                     text = entry.get('message', str(entry)) if isinstance(entry, dict) else str(entry)
                     msgs.append(f"[{severity.upper()}] {text[:200]}")
             if msgs:

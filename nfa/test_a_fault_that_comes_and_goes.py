@@ -127,10 +127,50 @@ class SecondCriticalTests(Site):
         self.told(10, {"leaf-01": [self.DOWN.format(1)]})
         path = self.root / "alert-states/network_summary_last_summary.known"
         last, said, rows = json.loads(path.read_text())
-        path.write_text(json.dumps([last, {name: grade for name, grade in said.items() if "log line" not in name}, [row for row in rows if "log line" not in row[0]]]))
+        path.write_text(json.dumps([last, {name: grade for name, grade in said.items() if "log line" not in name and name != check_alerts.NFAAlerts.NAMED},
+                                    [row for row in rows if "log line" not in row[0]]]))
         both = {"leaf-01": [self.DOWN.format(1)], "leaf-02": [self.OOM.format(4)]}
         self.assertEqual([self.told(50, both), self.told(90, both)], [None, None])
         self.assertIn("leaf-03: x[1]: y", self.told(130, {**both, "leaf-03": ["x[1]: y"]}))
+
+    def test_servers_that_reboot_are_no_summary_each(self):
+        """In a network where nothing was wrong 44 reboots a day made 34 red summaries: each bond was a line of its own."""
+        link = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave"
+        self.scan(0)
+        sent = [self.told(10 + 40 * number, {f"leaf-0{1 + number % 4}": [link.format(number)], f"leaf-0{1 + (number + 1) % 4}": [link.format(number + 1)]}) for number in range(12)]
+        self.assertEqual([bool(line) for line in sent], [True] + [False] * 11)
+        # What else is critical is told beside them, and first
+        two = {"leaf-01": [self.OOM.format(7), link.format(20), link.format(22)], "leaf-02": [link.format(21)]}
+        self.assertIn(f"(leaf-01: {self.OOM.format(7)}; ", self.told(500, two))
+
+    def test_why_it_broke_stands_before_what_followed(self):
+        """switchd was killed, and seconds later its sessions went down: "10 critical log entries (... swp2 Down; ... swp1 Down (+8 more))"."""
+        self.scan(0)
+        self.assertIn(f"(leaf-02: {self.OOM.format(4)}; leaf-02: ", self.told(10, {"leaf-02": [self.OOM.format(4), *(self.DOWN.format(port) for port in range(1, 7))]}))
+        # A spine dies as well, and the disk of a leaf begins to fail
+        disk = "smartd[8]: FAILED SMART self-check"
+        self.assertIn(f"(leaf-07: {disk}; ", self.told(50, {"leaf-07": [disk], **{f"leaf-0{leaf}": [self.DOWN.format(leaf)] for leaf in (1, 3, 4, 5, 6, 8)}}))
+
+    def test_the_same_again_after_hours_beside_another(self):
+        """The one at eleven at night was told at nine in the morning: the last summary had said the same at six in the evening."""
+        line, port = {"leaf-05": ["x[1]: y"]}, {"leaf-05": {"swp5": 30}}
+        for other, again in (({"lines": line}, {"lines": {**line, "leaf-02": [self.OOM.format(4)]}}), ({"flaps": port}, {"flaps": {**port, "leaf-01": {"swp1": 24}}})):
+            with self.subTest(again):
+                self.assertEqual([bool(self.told(minute, **case)) for minute, case in (
+                    (0, other), (40, again), (80, again), (120, other), (300, other), (340, again), (350, again))],
+                                 [True, True, False, False, False, True, False])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_count_that_is_away_is_not_one_of_an_older_version(self):
+        """"Comes and goes, not there in this scan: critical link flaps", and the next port that flapped was in no message."""
+        port = lambda leaf, name: {"flaps": {leaf: {name: 30}}}
+        self.told(0)
+        self.assertEqual([self.told(minute, **case) for minute, case in ((10, port("leaf-01", "swp1")), (20, {}), (40, port("leaf-01", "swp1")), (50, {}))][1:], [None] * 3)
+        with mock.patch.dict(QUIET, isolated("leaf-03")):       # another fault sends the summary, while the port is quiet
+            self.told(60)
+            self.assertIn("Comes and goes, not there in this scan: critical link flaps", " ".join(self.sent[-1][2]))
+            self.assertIn("leaf-04 swp9: 30 in the last hour", self.told(100, **port("leaf-04", "swp9")) or "nothing")
 
 
 class ComesAndGoesTests(Site):

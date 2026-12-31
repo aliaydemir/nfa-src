@@ -56,6 +56,42 @@ test('the page of the switch reads it from the kernel', () => {
     assert.deepEqual([...context.shutPortsOf('')], []);
 });
 
+const turns = page => page.match(/ {8}let switchTurn = [^\n]*\n {8}function askSwitch\([^]*?\n {8}\}\n/)[0];
+
+test('the tabs of a switch wait for each other, and for a command of somebody else', async () => {
+    // Ports, then BGP half a second later: "Another command is already running on this device"
+    let generation = 1, busy = 2, running = 0, hold = null;
+    const asked = [];
+    const context = vm.createContext({
+        setTimeout: done => setImmediate(done), isCurrentDeviceRequest: (_device, one) => one === generation,
+        getDeviceRequestContext: () => ({ device: 'leaf-0' + generation, generation }),
+        fetch: async (address, options) => {
+            asked.push(options.body);
+            assert.equal(running, 0, options.body + ' beside another one');
+            if (options.body === 'hangs') await new Promise(resolve => { hold = resolve; });
+            else { running += 1; await new Promise(resolve => setTimeout(resolve, 5)); running -= 1; }
+            if (options.body === 'lost') throw new Error('Failed to fetch');
+            return { ok: true, status: 200, json: async () => (busy-- > 0 ? { success: false, error_code: 'device_busy' } : { success: true, output: options.body }) };
+        },
+    });
+    vm.runInContext(turns(read('html/device.html')), context);
+    const ask = async body => (await (await context.askSwitch({ body })).json()).output;
+    assert.deepEqual(await Promise.all([ask('ports'), ask('bgp')]), ['ports', 'bgp']);
+    assert.deepEqual(asked, ['ports', 'ports', 'ports', 'bgp']);
+    // One that fails does not hold up the next
+    const [lost, next] = await Promise.allSettled([ask('lost'), ask('logs')]);
+    assert.deepEqual([lost.reason.message, next.value], ['Failed to fetch', 'logs']);
+    // Another switch does not wait for this one, and nobody asks this one again
+    const old = ask('hangs');
+    await new Promise(resolve => setImmediate(resolve));
+    generation = 2;
+    assert.equal(await ask('ports'), 'ports');
+    busy = 1;
+    hold();
+    assert.equal(await old, undefined);
+    assert.equal(asked.filter(command => command === 'hangs').length, 1);
+});
+
 test('the switch is asked one thing at a time', async () => {
     // The server refuses a second command while one runs: the table or the
     // reasons were missing when both were sent at once.
@@ -64,7 +100,8 @@ test('the switch is asked one thing at a time', async () => {
     const running = [], asked = [], box = { hidden: true, textContent: '' }, shown = [];
     const answers = { 'nv show interface --view=brief': 'swp2 down', 'ip link show': '4: swp2: <UP> state DOWN\n    link/ether 00 protodown on  protodown_reason <bpduguard> ' };
     const context = vm.createContext({
-        console, setElementMessage() {}, setPreformattedOutput: (id, text) => shown.push(text), populatePortList() {}, isCurrentDeviceRequest: () => true,
+        console, setTimeout, setElementMessage() {}, setPreformattedOutput: (id, text) => shown.push(text), populatePortList() {}, isCurrentDeviceRequest: () => true,
+        getDeviceRequestContext: () => ({ device: 'leaf-01', generation: 1 }),
         document: { getElementById: id => (id === 'portsShut' ? box : { classList: { contains: () => false } }) },
         fetch: async (address, options) => {
             const { command } = JSON.parse(options.body);
@@ -75,7 +112,7 @@ test('the switch is asked one thing at a time', async () => {
             return { json: async () => ({ success: true, output: answers[command] }) };
         },
     });
-    vm.runInContext(page.match(/ {8}const SHUT_REASONS = \{[\s\S]*?\n {8}\};\n/)[0].replace('const ', 'var ') + pick('shutPortsOf') + pick('loadShutPorts') + pick('loadPortStatus'), context);
+    vm.runInContext(page.match(/ {8}const SHUT_REASONS = \{[\s\S]*?\n {8}\};\n/)[0].replace('const ', 'var ') + turns(page) + pick('shutPortsOf') + pick('loadShutPorts') + pick('loadPortStatus'), context);
     assert.equal(await context.loadPortStatus({ device: 'leaf-01', generation: 1 }), true);
     assert.deepEqual(asked, ['nv show interface --view=brief', 'ip link show']);          // both over when it says "loaded"
     assert.deepEqual([shown, box.hidden, box.textContent], [['swp2 down'], false, 'Shut by the switch itself: swp2 (BPDU guard)']);

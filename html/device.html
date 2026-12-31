@@ -1507,6 +1507,26 @@
             return Boolean(device) && device === deviceName && generation === deviceRequestGeneration;
         }
 
+        // A switch takes one command at a time, for 30 seconds at the most, and every tab of this
+        // page has some: one after the other, and again while somebody else's is running
+        let switchTurn = { generation: null, last: null };
+        function askSwitch(options) {
+            const context = getDeviceRequestContext();
+            const before = switchTurn.generation === context.generation ? switchTurn.last : null;
+            const turn = (async () => {
+                await before;
+                for (const end = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
+                    const response = await fetch('/fabric-api.sh?action=run-device-command', options);
+                    if (!response.ok) return response;
+                    const data = await response.json();
+                    if (data.error_code !== 'device_busy' || Date.now() > end ||
+                        !isCurrentDeviceRequest(context.device, context.generation)) return { ok: true, status: response.status, json: async () => data };
+                }
+            })();
+            switchTurn = { generation: context.generation, last: turn.catch(() => {}) };
+            return turn;
+        }
+
         function setElementMessage(elementOrId, message, className = '') {
             const element = typeof elementOrId === 'string'
                 ? document.getElementById(elementOrId)
@@ -2184,7 +2204,7 @@
             setNvtStatus('Running...', 'running');
 
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nvt'}),
@@ -2275,7 +2295,7 @@
         // Load only port list (for command runner dropdown, without showing in Ports tab)
         async function loadPortListOnly(requestContext = getDeviceRequestContext()) {
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nv show interface --view=brief'})
@@ -2598,7 +2618,7 @@
         async function loadShutPorts(requestContext) {
             const box = document.getElementById('portsShut');
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'ip link show'})
@@ -2618,7 +2638,7 @@
             setElementMessage('portsContent', 'Loading interfaces...', 'loading');
             document.getElementById('portsShut').hidden = true;
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nv show interface --view=brief'})
@@ -2663,7 +2683,7 @@
             out.textContent = `Fetching ${cmd} from ${requestContext.device}...`;
             status.textContent = '';
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: cmd})
@@ -2750,7 +2770,7 @@
             if (!requestContext.device) return false;
             if (loadBgp) setElementMessage('bgpContent', 'Loading VRFs...', 'loading');
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nv show vrf'})
@@ -2794,7 +2814,7 @@
         async function loadBondList(requestContext = getDeviceRequestContext()) {
             if (!requestContext.device) return false;
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nv show interface bonds'})
@@ -3000,7 +3020,7 @@
         async function loadCaptureInterfaces(requestContext = getDeviceRequestContext()) {
             if (!requestContext.device) return false;
             try {
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nv show interface --view=brief'})
@@ -4448,7 +4468,7 @@
                     cmd = `sudo vtysh -c "show bgp vrf ${vrf} summary"`;
                 }
                     
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: cmd})
@@ -4655,7 +4675,7 @@
             
             try {
                 // Run l1-show for detailed info
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: `sudo l1-show ${port}`})
@@ -4742,7 +4762,7 @@
             
             try {
                 const cmd = `sudo journalctl -p ${priorityMap[severity]} -n 100 --no-pager`;
-                const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                const response = await askSwitch({
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: cmd})

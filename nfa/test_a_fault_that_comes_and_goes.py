@@ -203,6 +203,9 @@ class ComesAndGoesTests(Site):
     def test_the_names_of_what_comes_and_goes(self):
         ends = [["leaf-01", "swp1"], ["spine-01", "swp3"]]
         for more, name in (
+                # What the summary only counts, like a power supply that comes and goes
+                ({"stats": {"hardware": {"critical": 2}}}, "critical hardware issues"), ({"stats": {"duplicate": {"active": 1}}}, "duplicate addresses"),
+                ({"stats": {"ber": {"critical": 1}, "link-flap": {"warnings": 3}}}, "critical BER, link flaps"),
                 ({"reports": isolated("leaf-03")}, "isolated VNIs leaf-03 100102"), ({"unreachable": ["leaf-07"]}, "leaf-07 unreachable"),
                 ({"stopped": {"leaf-05": {"frr": services.STOPPED}}}, "frr is not running on leaf-05"),
                 ({"reports": {"fabric-check": {"open_checks": [["mtu-mismatch", ends]]}}}, "mtu mismatch leaf-01/swp1 ↔ spine-01/swp3"),

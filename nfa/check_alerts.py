@@ -3430,10 +3430,14 @@ class NFAAlerts:
             lldp_stats['warnings'], lldp_stats['no_info'],
             duplicate_signature,
         )))
-        # The same with a name for each, for what comes and goes (_summary_due)
-        items = {name: value for name, value in (
-            (f"number {place}", int(part)) if part.isdecimal() else (f"number {part}", 1)
-            for place, part in enumerate(re.split("[_:]", summary_signature))) if value}
+        # The same with a name for each, for what comes and goes (_summary_due); "number 7"
+        # is one that the summary does not show, or names one by one
+        words = ["", "hardware warnings", "critical hardware issues", "hardware without telemetry", "", "critical log entries", "log warnings", "log errors", "",
+                 "", "BGP warnings", "critical BGP neighbors", "", "", "", "", "", "", "BER warnings", "critical BER", "", "link flaps", "critical link flaps", "",
+                 *([""] if optical_skipped else ["optical warnings", "critical optics", "optics without light", "unplugged optics", "", ""]), "", "", "",
+                 *(["", ""] if duplicate_skipped else ["duplicate addresses", "quiesced duplicate addresses"])]
+        items = {(words[place:place + 1] or [""])[0] or (f"number {place}" if part.isdecimal() else f"number {part}"): int(part) if part.isdecimal() else 1
+                 for place, part in enumerate(re.split("[_:]", summary_signature)) if part != "0"}
         if bgp_stats.get("unresolved", 0):
             items["number unresolved"] = bgp_stats["unresolved"]
             summary_signature += f"_bgp_unresolved_{bgp_stats['unresolved']}"

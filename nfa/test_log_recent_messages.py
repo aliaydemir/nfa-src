@@ -86,7 +86,11 @@ class RecentMessagesTests(unittest.TestCase):
         cause = "Dec 04 20:30:01 leaf01 kernel: Out of memory: Killed process 77 (switchd)"
         links = ["Dec 04 20:30:%02d leaf01 kernel: bond%d: (slave swp%d): link status definitely down" % (2 + index, index, index) for index in range(24)]
         content = "__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\nSYSTEM_CRITICAL_LOGS:\n" + "\n".join(reversed([cause, *links])) + "\n"
-        self.assertEqual(self.summary(content)["recent_messages"]["leaf01"], ["[CRITICAL] " + line for line in [cause, *links[5:]]])
+        with_it = self.summary(content)["recent_messages"]["leaf01"]
+        self.assertEqual(with_it, ["[CRITICAL] " + line for line in [cause, *links[4:]]])
+        # Three hours later the cause is no longer in the log: no old line may take its place, it would be told as a new one
+        without = self.summary(content.replace(cause + "\n", ""))["recent_messages"]["leaf01"]
+        self.assertEqual(without, with_it[1:])
 
     def test_the_newest_warnings_follow_the_errors(self):
         # A fabric whose only finding is a warning reached Ask-AI as a count

@@ -1875,13 +1875,14 @@ class LogAnalyzer:
         return sorted(entries, key=logged_at)[-limit:]
 
     def _newest_of_each_kind(self, device_name, entries, limit):
-        """The same, with the newest of each kind among them: twenty links that
-        went down at once say last what happened, and hide why."""
+        """The same, and the newest of each kind beside them: twenty links that
+        went down at once say last what happened, and hide why. Not in place of
+        one of them: when that kind had left the last hours, an older line came
+        back into the report, and was told as a new one."""
         entries = self._newest_entries(device_name, entries, len(entries)) if entries else []
         newest = {re.sub(r"[\d.:]+", "#", entry.get('message', '') if isinstance(entry, dict) else str(entry)): number
                   for number, entry in enumerate(entries)}
-        last = set(newest.values())
-        chosen = sorted(range(len(entries)), key=lambda number: (number in last, number))[-limit:]
+        chosen = {*sorted(newest.values())[-limit:], *range(len(entries))[-limit:]}
         return [entries[number] for number in sorted(chosen)]
 
     def clocks_off(self):

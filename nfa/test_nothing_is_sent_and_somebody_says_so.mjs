@@ -105,3 +105,18 @@ test('the memory of Ask-AI does not open when it could not be read', async () =>
     await page.saveMemory();
     assert.deepEqual(posted, [{ learnings: [{ text: 'rack 1 is dgx-02' }, { text: 'leaf-07 is in the lab' }], read: ['rack 1 is dgx-02'] }]);
 });
+
+// Two tabs of Ask-AI, a question in each: after a reload the first one had the conversation of the second
+test('each tab of Ask-AI keeps its own conversation, and a new one goes on with the last', () => {
+    const storage = () => { const map = new Map(); return { getItem: key => map.get(key) ?? null, setItem: (key, value) => { map.set(key, String(value)); }, removeItem: key => { map.delete(key); } }; };
+    const shared = storage(), code = between(ai, '// ===================== LOCALSTORAGE', 'function saveChatToStorage() {');
+    const load = session => { const page = vm.createContext({ localStorage: shared, sessionStorage: session }); vm.runInContext(code + 'this.store = chatStore;', page); return page.store; };
+    const first = storage(), second = storage();
+    load(first).setItem('chat', 'about leaf-01');
+    assert.deepEqual([load(second).getItem('chat'), load(second).getItem('chat')], ['about leaf-01', 'about leaf-01']);     // opened, and loaded again
+    load(second).setItem('chat', 'about spine-02');
+    assert.deepEqual([load(first).getItem('chat'), load(second).getItem('chat'), load(storage()).getItem('chat')], ['about leaf-01', 'about spine-02', 'about spine-02']);
+    load(second).removeItem('chat');
+    assert.deepEqual([load(first).getItem('chat'), load(second).getItem('chat')], ['about leaf-01', null]);
+    assert.doesNotMatch(ai.replace(code, ''), /localStorage\.\w+\((?:STORAGE_KEY|CHAT_JOB_KEY)/);
+});

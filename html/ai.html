@@ -561,6 +561,31 @@ function sanitizeStoredChatMessage(msg) {
 }
 
 // ===================== LOCALSTORAGE =====================
+// Each tab keeps its own conversation over a reload, and a new one goes on
+// with the last. With one place for all, the tab that wrote last took the
+// question and the answer of the others.
+let tabWasHere = false;
+try {
+    tabWasHere = sessionStorage.getItem('nfa_ai_tab') === '1';
+    sessionStorage.setItem('nfa_ai_tab', '1');
+} catch (e) {}
+const chatStore = {
+    getItem(key) {
+        if (tabWasHere) return sessionStorage.getItem(key);
+        const last = localStorage.getItem(key);
+        if (last !== null) sessionStorage.setItem(key, last);
+        return last;
+    },
+    setItem(key, value) {
+        localStorage.setItem(key, value);
+        sessionStorage.setItem(key, value);
+    },
+    removeItem(key) {
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
+    },
+};
+
 function saveChatToStorage() {
     try {
         // Bound nested provenance data as well as message count. Timeline-heavy
@@ -571,20 +596,20 @@ function saveChatToStorage() {
             toSave.shift();
             serialized = JSON.stringify(toSave);
         }
-        localStorage.setItem(STORAGE_KEY, serialized);
+        chatStore.setItem(STORAGE_KEY, serialized);
     } catch (e) {
         try {
             const fallback = chatHistory.slice(-10).map(sanitizeStoredChatMessage).filter(Boolean);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(fallback));
+            chatStore.setItem(STORAGE_KEY, JSON.stringify(fallback));
         } catch (fallbackError) {
-            try { localStorage.removeItem(STORAGE_KEY); } catch (removeError) {}
+            try { chatStore.removeItem(STORAGE_KEY); } catch (removeError) {}
         }
     }
 }
 
 function loadChatFromStorage() {
     try {
-        const saved = localStorage.getItem(STORAGE_KEY);
+        const saved = chatStore.getItem(STORAGE_KEY);
         if (saved) {
             const parsed = JSON.parse(saved);
             chatHistory = Array.isArray(parsed) ? parsed.slice(-50)
@@ -1926,12 +1951,12 @@ function renderChatOutcome(data) {
 }
 
 // The active background job survives a page reload: its id + question are kept
-// in localStorage while the job runs and removed on every terminal outcome.
+// in the tab while the job runs and removed on every terminal outcome.
 const CHAT_JOB_KEY = 'nfa_ai_chat_job';
 
 function saveActiveChatJob(jobId, question, kind) {
     try {
-        localStorage.setItem(CHAT_JOB_KEY, JSON.stringify({
+        chatStore.setItem(CHAT_JOB_KEY, JSON.stringify({
             job_id: String(jobId), question: String(question ?? ''),
             kind: kind === 'analyze' ? 'analyze' : 'chat', ts: Date.now(),
         }));
@@ -1939,12 +1964,12 @@ function saveActiveChatJob(jobId, question, kind) {
 }
 
 function clearSavedChatJob() {
-    try { localStorage.removeItem(CHAT_JOB_KEY); } catch (e) {}
+    try { chatStore.removeItem(CHAT_JOB_KEY); } catch (e) {}
 }
 
 function loadSavedChatJob() {
     try {
-        const raw = localStorage.getItem(CHAT_JOB_KEY);
+        const raw = chatStore.getItem(CHAT_JOB_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' &&
@@ -2181,7 +2206,7 @@ function clearChat() {
         analyzeButton.removeAttribute('aria-busy');
     }
     chatHistory = [];
-    try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+    try { chatStore.removeItem(STORAGE_KEY); } catch(e) {}
     const area = document.getElementById('chatArea');
     area.innerHTML = '<div class="msg msg-system">Chat cleared. Ask anything about your fabric.</div>' + getSuggestionsHTML();
 }

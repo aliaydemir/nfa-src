@@ -359,7 +359,7 @@ write_file() {
     tmp_file=$(mktemp "${full_path}.XXXXXX.tmp" 2>/dev/null) || tmp_file="${full_path}.$$.tmp"
 
     local write_json
-    write_json=$(FULL_PATH="$full_path" TMP_TARGET="$tmp_file" CONTENT_LENGTH="${CONTENT_LENGTH:-}" python3 -c '
+    write_json=$(EDITOR_TOP="$EDITOR_ROOT" FULL_PATH="$full_path" TMP_TARGET="$tmp_file" CONTENT_LENGTH="${CONTENT_LENGTH:-}" python3 -c '
 import hashlib, json, os, sys
 
 raw_len = os.environ.get("CONTENT_LENGTH", "").strip()
@@ -394,7 +394,7 @@ full_path = os.environ["FULL_PATH"]
 exists = os.path.isfile(full_path)
 # A directory is not an existing file, so it would pass create_only and an
 # empty expected_revision, and the final mv would drop the temp file into it.
-if os.path.isdir(full_path):
+if os.path.isdir(full_path) or full_path.endswith("/"):
     print(json.dumps({"status": "isdir"}))
     sys.exit(0)
 current_revision = ""
@@ -430,7 +430,21 @@ elif not isinstance(content, str):
 encoded = content.encode("utf-8")
 try:
     if create_only:
-        # The new name can stand in a folder that is not there yet
+        # The new name can stand in a folder that is not there yet. Of the
+        # folder leaf-01, leaf-01.yml and leaf-01.yaml Ansible reads the first
+        # alone: the new one must not take the variables of that file away.
+        above = os.path.dirname(os.path.normpath(full_path))
+        name = ""
+        while not os.path.isdir(above):
+            above, name = os.path.split(above)
+        if name and os.path.basename(above) in ("host_vars", "group_vars"):
+            moved = os.path.normpath(os.path.join(os.environ["EDITOR_TOP"], str(data.get("renamed_from") or "")))
+            for old in (name + ".yml", name + ".yaml", name + ".json"):
+                if os.path.isfile(os.path.join(above, old)) and os.path.join(above, old) != moved:
+                    print(json.dumps({"status": "hides", "error": (
+                        "Not created: once there is a folder {1}/, Ansible reads nothing of {0} any more. "
+                        "Write into {0}, or rename that file to {1}/{0} first").format(old, name)}))
+                    sys.exit(0)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
     with open(os.environ["TMP_TARGET"], "wb") as f:
         f.write(encoded)
@@ -477,6 +491,10 @@ print(json.dumps({
             # save conflict and hide this text.
             rm -f "$tmp_file" 2>/dev/null
             json_response '{"success": false, "stale_page": true, "error": "This page was loaded before NFA was updated and can no longer create or rename files. Nothing was changed. Copy any unsaved text, reload the page and try again."}'
+            return
+            ;;
+        hides)
+            json_response "$(WRITE_JSON="$write_json" python3 -c 'import json, os; print(json.dumps({"success": False, "error": json.loads(os.environ["WRITE_JSON"])["error"]}))')"
             return
             ;;
         badrevision)

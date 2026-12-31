@@ -220,7 +220,7 @@ test('Rename copies the buffer and deletes the old file only at the revision it 
     assert.deepEqual(plain(calls), [
         ['read', { file: 'd/a.yaml' }],
         // page_api: the backend creates a file only for a page that deletes with POST
-        ['write', '/ansible-api?action=write&file=d%2Fb.yaml', { content: 'a: 2\n', create_only: true, page_api: 2 }],
+        ['write', '/ansible-api?action=write&file=d%2Fb.yaml', { content: 'a: 2\n', create_only: true, renamed_from: 'd/a.yaml', page_api: 2 }],
         ['delete', { file: 'd/a.yaml', expected_revision: 'r0' }],
     ]);
     assert.deepEqual(page.shown.at(-1), ['success', 'Renamed: a.yaml → b.yaml']);

@@ -4198,6 +4198,7 @@
                     body: JSON.stringify({
                         content: content.replace(/^#\s*filename:.*\n?/i, ''),
                         create_only: true,
+                        renamed_from: oldPath,
                         page_api: 2
                     })
                 }).then(r => r.json());

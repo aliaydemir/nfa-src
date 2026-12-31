@@ -131,13 +131,36 @@ class FileNameTests(EditorFilesCase):
     def test_a_new_name_can_stand_in_a_folder_that_is_not_there_yet(self):
         # A message says "Rename the file to all/all.yml": the same write, then the deletion
         body = {"content": "mtu: 9216\n", "create_only": True, "page_api": 2}
-        self.assertTrue(self.write("leaf1/main.yml", body)["success"])
+        self.assertTrue(self.write("leaf1/main.yml", {**body, "renamed_from": "inventory/host_vars/leaf1.yaml"})["success"])
         self.assertEqual((self.host_vars / "leaf1/main.yml").read_text(), "mtu: 9216\n")
         # Not below a file, and not by a save
         for name, sent in (("leaf1.yaml/main.yml", body), ("leaf9/main.yml", {"content": "x: 1\n", "expected_revision": ""})):
             self.assertEqual(self.write(name, sent), {"success": False, "error": "Failed to write file"})
         self.assertEqual(self.names(), ["leaf1", "leaf1.yaml"])
         self.assertEqual(self.leaf.read_text(), "mtu: 9216\n")
+
+    def test_a_new_folder_does_not_hide_the_file_of_a_device(self):
+        """host_vars/leaf1/vault.yml beside leaf1.yaml: "Saved", and Ansible had no VLAN, VRF or port of that switch any more."""
+        body = {"content": "x: 1\n", "create_only": True, "page_api": 2}
+        groups = self.repo / "inventory/group_vars"
+        groups.mkdir()
+        (groups / "all.yml").write_text("ntp: [192.0.2.1]\n")
+        (self.host_vars / "DC1.Leaf.02.json").write_text("{}\n")
+        before = sorted(map(str, self.repo.joinpath("inventory").rglob("*")))
+        for name, folder, old in (("leaf1/vault.yml", "leaf1", "leaf1.yaml"), ("leaf1/vars/more/vault.yml", "leaf1", "leaf1.yaml"), ("./leaf1/vault.yml", "leaf1", "leaf1.yaml"),
+                                  ("DC1.Leaf.02/x.yml", "DC1.Leaf.02", "DC1.Leaf.02.json"), ("../group_vars/all/x.yml", "all", "all.yml")):
+            for more in ({}, {"renamed_from": "inventory/host_vars/leaf2.yaml"}):
+                with self.subTest(name, **more):
+                    self.assertEqual(self.write(name, {**body, **more}), {"success": False, "error": (
+                        f"Not created: once there is a folder {folder}/, Ansible reads nothing of {old} any more. "
+                        f"Write into {old}, or rename that file to {folder}/{old} first")})
+        # The name of a folder is not that of a file, and leaves none behind
+        for name in ("leaf1/", "leaf7/", "leaf7/vars/"):
+            self.assertEqual(self.write(name, body), {"success": False, "error": "Path is a directory, not a file"})
+        self.assertEqual(sorted(map(str, self.repo.joinpath("inventory").rglob("*"))), before)
+        # A device without a file, and a folder of another kind
+        self.assertTrue(self.write("leaf7/vault.yml", body)["success"])
+        self.assertTrue(self.write("../leaf1/readme.yml", body)["success"])
 
 
 class SearchTests(EditorFilesCase):

@@ -129,7 +129,7 @@ test('Timeline shows when the pipeline ran', async () => {
         });
         return elements.lastUpdated.textContent;
     };
-    const manifest = value => ({ ok: true, json: async () => value });
+    const manifest = value => ({ ok: true, headers: { get: () => 'Tue, 08 Dec 2026 19:12:00 GMT' }, json: async () => value });
     assert.equal(await shown(manifest({ completed_at: '2026-12-08T19:10:03Z' })),
         'Pipeline: 2026-12-08 22:10:03 — 2 event(s) retained');
     for (const answer of [manifest({}), manifest(null), { ok: false }]) {

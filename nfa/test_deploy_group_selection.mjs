@@ -19,7 +19,7 @@ for (const [page, callback, args] of pages) {
         for (const second of ['leaf-b', 'leaf_a', 'leaf_2d_a', 'leaf.a']) {
             const devices = ['leaf-a', second, 'spine'].map(role => ({
                 role, key: vm.runInNewContext(encoder, {group: role, role}),
-                dataset: {ip: role}, checked: false
+                dataset: {ip: role}, value: role, checked: false
             }));
             const noop = () => {};
             const scope = {
@@ -27,7 +27,8 @@ for (const [page, callback, args] of pages) {
                     querySelectorAll: selector => devices.filter(d => selector.includes('data-group="' + d.key + '"')),
                     getElementById: () => ({checked: true})
                 },
-                updateSelectedCount: noop, bcSetSel: noop, bcUpdateCounts: noop, updateCounts: noop
+                updateSelectedCount: noop, bcSetSel: noop, bcUpdateCounts: noop, updateCounts: noop,
+                syncDeviceCheckboxes: (name, on) => devices.filter(d => d.value === name).forEach(d => { d.checked = on; })
             };
             vm.runInNewContext(fn, scope);
             scope[callback](...(page === 'telemetry' ? ['enable'] : []), devices[0].key, ...args);

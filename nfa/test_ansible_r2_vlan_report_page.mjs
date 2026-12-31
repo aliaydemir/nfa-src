@@ -539,6 +539,14 @@ test('edit: a leaked VLAN opens with the entry of its route-map selected and loc
     assert.equal(p.element('edit-vlan-leak-target-vrf').disabled, true);
     const chosen = p.element('edit-vlan-leak-target-vrf').options.filter(o => o.selected && o.value);
     assert.deepEqual(chosen.map(o => [o.textContent, o.dataset.routemap]), [[SHARED_ENTRY, 'IMPORT_X']]);
+
+    // Another description is no request for that leak: a device can lack it on purpose
+    p.element('edit-vlan-description').value = 'another text';
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.equal(p.posts('update-vlan')[0].description, 'another text');
+    assert.deepEqual(p.posts('add-subnet-leak'), []);
+    assert.ok(!p.alerts.join('').includes('eaking'), p.alerts.join(''));
 });
 
 // ---------------------------------------------------------------------------

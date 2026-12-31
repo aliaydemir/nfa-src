@@ -213,11 +213,13 @@ test('edit: without a VRF change the leak is saved and kept as before', async ()
     assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }]);
     assert.ok(p.html().includes('<p><strong>Leaking:</strong> 10.50.0.0/24 → infra (2 device(s))</p>'), p.html());
 
-    // an existing leak, saved untouched: nothing is removed
-    p = await dialog({ leaked: true, replies: { 'add-subnet-leak': { success: true, count: 0 } } });
+    // an existing leak, saved untouched: nothing is removed, and no device that lacks it on purpose gets it
+    p = await dialog({ leaked: true });
+    await p.change('edit-vlan-description', { value: 'another text' });
     await p.run('saveVlanEdit()');
     await settle();
-    assert.deepEqual(p.posts('remove-subnet-leak'), []);
+    assert.equal(p.posts('update-vlan')[0].description, 'another text');
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
     assert.ok(!p.html().includes('Leaking'), p.html());
 
 });

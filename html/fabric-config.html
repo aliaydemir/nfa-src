@@ -3835,7 +3835,10 @@
                         if (subnet) networkAddr = ipToNetwork(subnet) || '';
                     }
 
-                    const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr;
+                    // A leak that is there and stays is no request: a device can lack it on purpose
+                    const leakStays = !!editVlanInitialLeak && !leakVrfMoved && networkAddr === editVlanInitialLeak.subnet
+                        && leakRouteMap === editVlanInitialLeak.route_map && leakTargetVrf === editVlanInitialLeak.target_vrf;
+                    const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr && !leakStays;
 
                     // Remove the old leak when leaking was enabled at open and is
                     // now off, or when the subnet/route-map/VRF changed while enabled.

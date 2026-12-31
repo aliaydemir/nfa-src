@@ -2526,7 +2526,8 @@
                                 ];
                                 const networkAddr = networkOctets.join('.') + '/' + mask;
                                 
-                                try {
+                                // A leak that is there and stays is no request: a device can lack it on purpose
+                                if (!(leakLocked && leakedSubnets[networkAddr])) try {
                                     const leakResp = await fetch('/fabric-api.sh?action=add-subnet-leak', {
                                         method: 'POST',
                                         headers: { 'Content-Type': 'application/json' },

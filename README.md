@@ -3459,6 +3459,10 @@ above a port without information (`NO INFO`), as on the page.
 - **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
   logs of a switch; Commands and the Command Runner are open to administrators only.
 - **Predictive**: a warning has 48 hours at least, as its card says.
+- **`PUBLIC_EXPORTS=false` and `CABLE_CHECK=false`** in `/etc/nfa.conf` count with a comment
+  behind them as well (`false # ticket 4711`), and every value that does not say on is off. The
+  exports, or Cable Check, stood open, and Setup showed them as on. `send-cmd` refuses
+  `nv config apply; nv show system` and `/sbin/reboot` as it does `nv config apply` and `reboot`.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and
@@ -3637,8 +3641,8 @@ than 0 included, or `(no output)`. A switch that took no command is listed at
 the end with the reason `ssh` gave. A ping that is not answered does not decide.
 
 **Command safety:** `send-cmd` refuses high-impact commands such as `mlxlink`,
-`onie-install`, reboot/shutdown, ZTP, and NVUE configuration
-apply/replace/save operations by default. Put
+`onie-install`, reboot/shutdown/poweroff, ZTP, and NVUE configuration
+apply/replace/save operations by default, wherever in the line they stand. Put
 `NFA_ALLOW_DANGEROUS_COMMANDS=true` in front of `send-cmd` only for an explicit maintenance window.
 
 A scoped `monitor.sh --only <scope>` run collects and regenerates only the

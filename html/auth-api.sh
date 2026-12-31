@@ -190,14 +190,15 @@ get_nfa_hostname() {
 
 # CABLE_CHECK in /etc/nfa.conf, read as auth-guard.sh reads it: on unless a
 # line switches it off. A file that is there and cannot be read counts as
-# off; so does one line that says off among several, and one that is locked
-# for more than a second.
+# off; so does one line that says off among several, or says neither, and
+# one that is locked for more than a second.
 cable_check_enabled() {
-    local program='{ name = $1; gsub(/^[ \t]+|[ \t]+$/, "", name) }
+    local program='{ name = $1; gsub(/^[ \t]*(export[ \t]+)?|[ \t]+$/, "", name) }
         name == "CABLE_CHECK" {
             value = tolower(substr($0, index($0, "=") + 1))
+            sub(/[ \t]#.*$/, "", value)
             gsub(/^[ \t"\047]+|[ \t\r"\047]+$/, "", value)
-            if (value ~ /^(false|0|no|n|off)$/) off = 1
+            if (value !~ /^(true|1|yes|y|on)?$/) off = 1
         }
         END { exit off ? 1 : 0 }'
     [ -e "$NFA_CONFIG_FILE" ] || return 0
@@ -390,6 +391,11 @@ case "$ACTION" in
 
         if ! acquire_users_read_lock; then
             json_response '{"success": false, "error": "Authentication database is unavailable"}'
+            exit 0
+        fi
+        if [ ! -r "$USERS_FILE" ]; then
+            # "Invalid username or password" sent the administrator after a password
+            json_response '{"success": false, "error": "The server cannot read its list of users (/etc/nfa-users.conf). No password was checked."}'
             exit 0
         fi
         if verify_credentials "$USERNAME" "$PASSWORD"; then

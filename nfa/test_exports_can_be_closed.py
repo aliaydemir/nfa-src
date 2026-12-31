@@ -90,8 +90,10 @@ class SiteFileTests(SiteFile):
 
 class GateTests(StateDirectory):
     OFF = ("PUBLIC_EXPORTS=false\n", 'PUBLIC_EXPORTS="false"\n', "PUBLIC_EXPORTS=OFF\n", "PUBLIC_EXPORTS=0\n",
-           "PUBLIC_EXPORTS=true\nPUBLIC_EXPORTS=no\n", "PUBLIC_EXPORTS = false\n")
-    ON = ("", "PUBLIC_EXPORTS=true\n", "PUBLIC_EXPORTS=\n", "#PUBLIC_EXPORTS=false\n", "CABLE_CHECK=false\n")
+           "PUBLIC_EXPORTS=true\nPUBLIC_EXPORTS=no\n", "PUBLIC_EXPORTS = false\n",
+           # They stood open for everybody, and nothing said so: a comment behind the value, a typing error, a line for a shell
+           "PUBLIC_EXPORTS=false # ticket 4711\n", 'PUBLIC_EXPORTS="false"\t# ticket 4711\n', "PUBLIC_EXPORTS=false;\n", "PUBLIC_EXPORTS=disabled\n", "export PUBLIC_EXPORTS=false\n")
+    ON = ("", "PUBLIC_EXPORTS=true\n", "PUBLIC_EXPORTS=\n", "#PUBLIC_EXPORTS=false\n", "CABLE_CHECK=false\n", "PUBLIC_EXPORTS=true # was false until March\n", "PUBLIC_EXPORTS= # as shipped\n")
 
     def gate(self, uri, cookie=None, public=True):
         environment = {"NFA_GATE_PUBLIC": "1"} if public else {}
@@ -178,7 +180,7 @@ class SwitchSettingTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit):
             exec(compile(code, "setup-api.sh", "exec"), {
                 "action": action, "post_data": fields, "read_conf": conf.copy, "write_conf": write_conf,
-                "sys": sys, "json": json, "WRITE_CONF_DIVERGED_ERROR": "diverged"})
+                "sys": sys, "json": json, "re": re, "WRITE_CONF_DIVERGED_ERROR": "diverged"})
         return json.loads(output.getvalue())
 
     def test_setup_reads_and_writes_each_switch_for_itself(self):

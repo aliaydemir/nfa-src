@@ -1063,7 +1063,7 @@ def read_conf():
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
                     k, v = line.split('=', 1)
-                    conf[k.strip()] = v.strip().strip('"').strip("'")
+                    conf[re.sub(r'^export\s+', '', k.strip())] = v.strip().strip('"').strip("'")
     except Exception:
         pass
     return conf
@@ -1932,8 +1932,12 @@ if action == 'set-hostname':
 # it off; html/auth-guard.sh and html/auth-api.sh read the keys the same way.
 CABLE_CHECK_OFF_VALUES = ('false', '0', 'no', 'n', 'off')
 
+def says_on(value):
+    # "false # ticket 4711" and "false;" as well: what does not say on is off
+    return re.split(r'\s#', value)[0].strip(' \t"\'').casefold() in ('', 'true', '1', 'yes', 'y', 'on')
+
 def switched_on(key):
-    return read_conf().get(key, 'true').strip().casefold() not in CABLE_CHECK_OFF_VALUES
+    return says_on(read_conf().get(key, 'true'))
 
 def answer_switch(key):
     print(json.dumps({'success': True, 'enabled': switched_on(key)}))
@@ -3606,7 +3610,7 @@ if action == 'backup-import':
         result['changed'] = [key for key in NFA_PREF_KEYS if before.get(key, '') != after.get(key, '')]
         for key in ('CABLE_CHECK', 'PUBLIC_EXPORTS'):
             if key in result['changed']:
-                result[key.lower()] = after[key].casefold() not in CABLE_CHECK_OFF_VALUES
+                result[key.lower()] = says_on(after[key])
         try:
             import base64
             if web_root not in sys.path:

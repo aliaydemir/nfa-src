@@ -55,6 +55,22 @@ class SendCmdTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 
+    def test_what_changes_a_switch_is_refused_wherever_it_stands(self):
+        """README: "refuses high-impact commands". "nv config apply; nv show system" applied, and "/sbin/reboot" was asked of every switch."""
+        refused = ("sudo reboot", "sudo reboot; hostname", "/sbin/reboot", "(reboot)", "uptime&&reboot", "sudo bash -c 'reboot'", "sudo /usr/sbin/shutdown -r now", "sudo poweroff", "sudo init 6", "sudo ztp -R", "sudo /usr/sbin/ztp;id",
+                   "nv config apply", "nv config apply; nv show system", "nv config apply&& id", "nv  config  save|cat", "/usr/bin/nv config replace /tmp/x", "echo $(nv config save)", "sudo mlxlink -d x", "sudo /usr/bin/mlxlink -d x", "sudo onie-install -a")
+        runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d")
+        inventory = self.root / "devices.yaml"
+        inventory.write_text("defaults:\n  username: cumulus\ndevices:\n  192.0.2.1: leaf-01 @leaf\n")
+        (self.root / "ssh").write_text('#!/bin/bash\necho "${!#}" >> "$CALLS"\n')
+        for commands, code in ((refused, 1), (runs, 0)):
+            for command in commands:
+                with self.subTest(command):
+                    self.calls.write_text("")
+                    result = subprocess.run(["bash", str(SCRIPT), "-f", str(inventory), "-c", command], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                                            env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "CALLS": str(self.calls), "NFA_ALLOW_DANGEROUS_COMMANDS": "false"})
+                    self.assertEqual((result.returncode, "Refusing high-impact" in result.stdout, command in self.calls.read_text().splitlines()), (code, bool(code), not code), result.stdout)
+
     def test_a_command_without_the_option_runs_nothing(self):
         """"send-cmd uptime" ran what stands in the commands file, on every switch."""
         self.calls.write_text("")

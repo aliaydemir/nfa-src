@@ -159,6 +159,19 @@ class StateDirectory(unittest.TestCase):
 
 # ── the session ─────────────────────────────────────────────────────────────
 
+class UnreadableUsersTests(StateDirectory):
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 000")
+    def test_a_list_of_users_that_cannot_be_read_is_no_wrong_password(self):
+        """After a restore by hand, or a chown over /etc: "Invalid username or password", for the right ones."""
+        body = "username=admin&password=right&remember=false"
+        login = lambda: json.loads(self.run_script(self.api, None, body=body, QUERY_STRING="action=login", REQUEST_METHOD="POST", CONTENT_LENGTH=str(len(body))).split("\n\n", 1)[1])
+        self.assertEqual(login()["error"], "Invalid username or password")
+        users = self.state / "users.conf"
+        users.chmod(0)
+        self.addCleanup(users.chmod, 0o600)
+        self.assertEqual(login(), {"success": False, "error": "The server cannot read its list of users (/etc/nfa-users.conf). No password was checked."})
+
+
 class CableSessionTests(StateDirectory):
     def open(self, **environment):
         headers, answer = self.auth("cable", cookie=None, method="POST", **environment)
@@ -303,10 +316,12 @@ class CableSwitchTests(StateDirectory):
         "NFA_HOSTNAME=lab\nCABLE_CHECK=false\nSKIP_ALERTS=false\n",
         # Setup reads the key without the blanks around it and shows the switch as off
         " CABLE_CHECK=false\n", "CABLE_CHECK = false\n",
+        # What does not say on is off
+        "CABLE_CHECK=false # ticket 4711\n", "CABLE_CHECK=false;\n", "CABLE_CHECK=maybe\n", "export CABLE_CHECK=no\n",
     )
     ON = (
         "", "NFA_HOSTNAME=lab\n", "CABLE_CHECK=true\n", 'CABLE_CHECK="true"\n',
-        "CABLE_CHECK=on\n", "CABLE_CHECK=\n", "CABLE_CHECK=maybe\n",
+        "CABLE_CHECK=on\n", "CABLE_CHECK=\n", "CABLE_CHECK=yes # for the cabling team\n",
         # Not this key
         "#CABLE_CHECK=false\n", "XCABLE_CHECK=false\n", "CABLE_CHECK_X=false\n",
         "SKIP_ALERTS=false\n", "NOT CABLE_CHECK=false\n",
@@ -694,7 +709,7 @@ class SwitchSettingTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit):
             exec(self.handlers(), {
                 "action": action, "post_data": fields, "read_conf": conf.copy,
-                "write_conf": write_conf, "sys": sys, "json": json,
+                "write_conf": write_conf, "sys": sys, "json": json, "re": re,
                 "WRITE_CONF_DIVERGED_ERROR": "diverged",
             })
         return json.loads(output.getvalue())
@@ -709,8 +724,11 @@ class SwitchSettingTests(unittest.TestCase):
         self.assertEqual(self.request(conf, "set-cable-check", enabled=True),
                          {"success": True, "enabled": True})
         self.assertEqual(conf, {"CABLE_CHECK": "true"})
-        for spelled in ("OFF", "no", "0", "N", " False "):
-            self.assertIs(self.request({"CABLE_CHECK": spelled}, "get-cable-check")["enabled"], False)
+        # As auth-guard.sh and auth-api.sh read it, also what read_conf leaves of '"false" # ticket 4711'
+        for spelled, on in (("OFF", False), ("no", False), ("0", False), ("N", False), (" False ", False), ("false # ticket 4711", False), ('false" # ticket 4711', False), ("false;", False),
+                            ("maybe", False), ("", True), ("Yes", True), ("1", True), ("true # was false", True)):
+            with self.subTest(spelled):
+                self.assertIs(self.request({"CABLE_CHECK": spelled}, "get-cable-check")["enabled"], on)
 
     def test_setup_takes_a_json_boolean_only_and_reports_a_failed_write(self):
         for value in ("false", 0, None, "", []):

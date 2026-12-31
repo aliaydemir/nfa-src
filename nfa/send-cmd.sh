@@ -130,10 +130,13 @@ else
 fi
 
 if [[ "${NFA_ALLOW_DANGEROUS_COMMANDS:-false}" != "true" ]]; then
+    # Where a command stands: "reboot; hostname", "(reboot)", "/sbin/reboot" and bash -c "reboot" as
+    # well. The file /var/log/ztp.log and what grep looks for in quotes are none.
+    before=$'(^|[[:space:];|&({`]|bin/|-c[[:space:]]*["\'])' after=$'([[:space:];|&)}`"\'<>]|$)'
     for command in "${commands[@]}"; do
-        if [[ "$command" =~ (^|[[:space:]])(mlxlink|onie-install|reboot|shutdown)([[:space:]]|$) ]] || \
-           [[ "$command" =~ (^|[[:space:]])nv[[:space:]]+config[[:space:]]+(apply|replace|save)([[:space:]]|$) ]] || \
-           [[ "$command" =~ (^|[[:space:]])ztp([[:space:]]|$) ]]; then
+        if [[ "$command" =~ $before(mlxlink|onie-install|reboot|shutdown|poweroff|halt|ztp)$after ]] || \
+           [[ "$command" =~ ${before}init[[:space:]]+[06]$after ]] || \
+           [[ "$command" =~ ${before}nv[[:space:]]+config[[:space:]]+(apply|replace|save)$after ]]; then
             echo "ERROR: Refusing high-impact command by default: $command"
             echo "Set NFA_ALLOW_DANGEROUS_COMMANDS=true only for an explicit maintenance window."
             exit 1

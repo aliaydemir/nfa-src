@@ -207,7 +207,7 @@ class CommandDeadlineTests(unittest.TestCase):
         """"Failed: 5", all red, where no switch had the line."""
         nothing = "(no line matches)\n"
         for command, said, success, output in (
-                ("sudo journalctl -n 200 | grep 'link down'", "", True, nothing),
+                ("sudo journalctl -n 200 | grep 'link down'", "", True, nothing), ("sudo journalctl -n 200 | grep -E 'link down|link up'", "", True, nothing),
                 ("nv show interface | grep -v up | grep -i x", "", True, nothing), ("nv show interface | grep -c up", "0\\r\\n", True, "0\n"),
                 ("sudo journalctl -n 200 | grep 'link down'", "sudo: a password is required\\n", False, "sudo: a password is required\n"),
                 ("nv show interface swp99", "", False, ""), ("nv show interface | grep up | sort", "", False, "")):

@@ -22,6 +22,12 @@ WRITE = {
     "create_vrf": (_heredoc_body("create_vrf() {"), "vrfs", {"device": "leaf-01", "vrf_name": "BLUE", "l3vni": 104001, "vxlan_int": "4001", "bgp_profile": "OVERLAY"}),
     "assign_vlans": (_heredoc_body("assign_vlans() {"), "vlan_templates", {"device": "leaf-01", "vlans": ["WEB"]}),
     "create-bond": (_heredoc_body("    create-bond)"), "bonds", {"device": "leaf-01", "bond_name": "bond1"}),
+    "save-evpn-mh": (_heredoc_body('    "save-evpn-mh")'), "evpn_mh", {"device": "leaf-01", "evpn_mh": {"sysmac": "44:38:39:ff:00:01"}}),
+    "save-dhcp-relay": (_heredoc_body('    "save-dhcp-relay")'), "dhcp_relay", {"device": "leaf-01", "vrf": "BLUE", "interfaces": ["vlan101"], "servers": ["192.0.2.9"], "upstream": ["vlan4001_l3"]}),
+}
+DELETE = {
+    "delete-evpn-mh": (_heredoc_body('    "delete-evpn-mh")'), "evpn_mh", {"device": "leaf-01"}),
+    "delete-dhcp-relay": (_heredoc_body('    "delete-dhcp-relay")'), "dhcp_relay", {"device": "leaf-01", "index": 0}),
 }
 READ = {
     "get_vlan_report": (_heredoc_body("get_vlan_report() {"), {}),
@@ -94,6 +100,25 @@ class DeviceTests(unittest.TestCase):
                 (self.hosts / name).unlink()
             if (self.hosts / "leaf-01").is_dir():
                 (self.hosts / "leaf-01").rmdir()
+
+    def test_nothing_is_changed_or_deleted_where_ansible_does_not_look(self):
+        """Beside the folder of a vault "DHCP relay saved" and "deleted" stood for a file that Ansible does not read."""
+        (self.hosts / "leaf-01").mkdir()
+        (self.hosts / "leaf-01/vault.yml").write_text("snmp_secret: x\n")
+        text = "evpn_mh: {sysmac: '44:38:39:ff:00:09', df_preference: 50000}\ndhcp_relay:\n  - {vrf: BLUE, interfaces: [vlan101], servers: [192.0.2.8], upstream: [vlan4001_l3]}\n"
+        (self.hosts / "leaf-01.yaml").write_text(text)
+        edit = {name: (body, key, {**request, "index": 0}) for name, (body, key, request) in WRITE.items() if name in ("save-evpn-mh", "save-dhcp-relay")}
+        for action, (body, key, request) in {**edit, **DELETE}.items():
+            with self.subTest(action):
+                self.assertEqual(run_action(body, request, self.root), {"success": False, "error": (
+                    "Ansible reads the variables of leaf-01 from host_vars/leaf-01/, and NFA would write to host_vars/leaf-01.yaml, which it does not read beside that. "
+                    f"{'Remove' if action in DELETE else 'Add'} {key} there, in Fabric Editor. Nothing was changed")})
+                self.assertEqual((self.hosts / "leaf-01.yaml").read_text(), text)
+        (self.hosts / "leaf-01/vault.yml").unlink()
+        (self.hosts / "leaf-01").rmdir()
+        for action, (body, key, request) in {**edit, **DELETE}.items():
+            with self.subTest(action, alone=True):
+                self.assertTrue(run_action(body, request, self.root)["success"])
 
     def test_the_only_file_of_a_device_is_written(self):
         for name in ("leaf-01.yml", "leaf-01.yaml"):

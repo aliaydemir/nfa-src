@@ -1065,7 +1065,7 @@ def _not_written_note(_inventory_base, _errors, _name):
         _notes.append("NFA may not read {}. Look whether {} stands there.".format(_ref_summary(_closed, 5, ", "), _name))
     return " ".join(_notes)
 
-def _broken_file_problem(_inventory_base, _yaml, _name):
+def _broken_file_problem(_inventory_base, _yaml, _name, _what="deleted"):
     # Before _name is deleted because nothing uses it: a file that is no valid
     # YAML says that of nothing. None when _name stands in no such file.
     import os as _ros
@@ -1081,8 +1081,8 @@ def _broken_file_problem(_inventory_base, _yaml, _name):
         except Exception as _e:
             _mark = getattr(_e, "problem_mark", None)
             _broken.append(_ros.path.relpath(_p, _inventory_base) + (" (line {})".format(_mark.line + 1) if _mark else ""))
-    return "{} was not deleted. It stands in {} no valid YAML, and may be in use there: {}. Correct {} in Fabric Editor first.".format(
-        _name, "a file that is" if len(_broken) == 1 else "files that are", _ref_summary(sorted(_broken), 5, ", "),
+    return "{} was not {}. It stands in {} no valid YAML, and may be in use there: {}. Correct {} in Fabric Editor first.".format(
+        _name, _what, "a file that is" if len(_broken) == 1 else "files that are", _ref_summary(sorted(_broken), 5, ", "),
         "it" if len(_broken) == 1 else "them") if _broken else None
 
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
@@ -1666,18 +1666,26 @@ def _vrf_name_taken(_inventory_base, _device, _host, _vrf):
             return "{} has an interface with the name {} already; choose another name for the VRF".format(_device, _vrf)
     return None
 
-def _inherited_problem(_inventory_base, _device, _host, _key):
-    # Why _key cannot be added to the file of a device that has it from a group:
-    # it would replace that of the group as a whole. None when there is nothing
-    # to lose. A device whose groups cannot be told may be in each of them.
+def _not_the_file_of_ansible(_inventory_base, _device, _key, _verb="Add"):
+    # Why NFA does not write _key to the file of a device: Ansible reads another
+    # one. None when it is the one that Ansible reads.
     import os as _ros
     # Of these Ansible reads the first that is there, and nothing of the others
     _files = [_device + _ext for _ext in ("", ".yml", ".yaml", ".json") if _ros.path.exists(_ros.path.join(_inventory_base, "host_vars", _device + _ext))]
     _ours = _device + (".yml" if _device + ".yml" in _files and _device + ".yaml" not in _files else ".yaml")
-    if _files and _files[0] != _ours:
-        return "Ansible reads the variables of {0} from host_vars/{1}, and NFA would write to host_vars/{2}, {3}. Add {4} there, in Fabric Editor".format(
-            _device, _files[0] + ("/" if _ros.path.isdir(_ros.path.join(_inventory_base, "host_vars", _files[0])) else ""), _ours,
-            "which would hide them" if _files[0].endswith(".json") else "which it does not read beside that", _key)
+    if not _files or _files[0] == _ours:
+        return None
+    return "Ansible reads the variables of {0} from host_vars/{1}, and NFA would write to host_vars/{2}, {3}. {5} {4} there, in Fabric Editor".format(
+        _device, _files[0] + ("/" if _ros.path.isdir(_ros.path.join(_inventory_base, "host_vars", _files[0])) else ""), _ours,
+        "which would hide them" if _files[0].endswith(".json") else "which it does not read beside that", _key, _verb)
+
+def _inherited_problem(_inventory_base, _device, _host, _key):
+    # Why _key cannot be added to the file of a device that has it from a group:
+    # it would replace that of the group as a whole. None when there is nothing
+    # to lose. A device whose groups cannot be told may be in each of them.
+    _taken = _not_the_file_of_ansible(_inventory_base, _device, _key)
+    if _taken:
+        return _taken
     if hasattr(_host, "keys") and _key in _host:
         return None
     _value, _file, _sure = _inherited_vars(_inventory_base, _device).get(_key, (None, "", True))
@@ -1690,10 +1698,14 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
         _device, "has" if _sure else "may have", _key, _file, _key,
         _gone and ", and {} would be gone from the device".format(_ref_summary(_gone, 4, ", ")) or "", _file, _key, _device)
 
-def _host_file_data(_yaml, _file, _device):
+def _host_file_data(_yaml, _file, _device, _key, _verb="Add"):
     # What stands in the file of a device, nothing for one of the inventory that
-    # has none yet: the first save begins it. Needs NFA_VALIDATORS_DEF.
+    # has none yet: the first save begins it. An error where Ansible does not
+    # read what is saved there. Needs NFA_VALIDATORS_DEF.
     import os as _ros
+    _taken = _not_the_file_of_ansible(_ros.path.dirname(_ros.path.dirname(_file)), _device, _key, _verb)
+    if _taken:
+        raise ValueError(_taken + ". Nothing was changed")
     if _ros.path.exists(_file):
         with open(_file, "r") as _rf:
             return _yaml.load(_rf) or {}
@@ -5900,6 +5912,10 @@ try:
             print(json.dumps({'success': False, 'references': _pg_refs, 'error': f'Peer group {_groups} of BGP profile {original_name} is still used by host-level peers: {_named}. Removing or renaming it would leave their peer_group pointing at a group that no longer exists, and the configuration of those devices could not be generated. Delete these peers on Fabric Exit, or change the name in host_vars, first. Nothing was changed.'}))
             sys.exit(0)
         _refuse_unwritable(os.path.join(ansible_dir, 'inventory'), [], _ref_summary(sorted(map(str, _leaving)), 3, ', '))
+        _broken = next(filter(None, (_broken_file_problem(os.path.join(ansible_dir, 'inventory'), yaml, _g, 'changed') for _g in _leaving)), None)
+        if _broken:
+            print(json.dumps({'success': False, 'error': 'Peer group ' + _broken}))
+            sys.exit(0)
 
     if original_name != profile_name:
         _base = os.path.join(ansible_dir, 'inventory')
@@ -7364,6 +7380,10 @@ if _still_used:
     sys.exit(0)
 
 _refuse_unwritable(inventory_base, _vlan_template_files(inventory_base, yaml, profile_name), profile_name)
+_broken = _broken_file_problem(inventory_base, yaml, profile_name)
+if _broken:
+    print(json.dumps({'success': False, 'error': 'VLAN profile ' + _broken}))
+    sys.exit(0)
 
 # Delete from vlan_profiles. The comment lines that follow the profile
 # introduce the one after it and stay in the file.
@@ -9837,7 +9857,7 @@ try:
         sys.exit(0)
 
     # Load host_vars
-    host_data = _host_file_data(yaml, host_file, device)
+    host_data = _host_file_data(yaml, host_file, device, 'dhcp_relay')
     os.makedirs(host_vars_dir, exist_ok=True)
     
     _relays = host_data.get('dhcp_relay') or []
@@ -9977,10 +9997,7 @@ try:
         sys.exit(0)
 
     # Load host_vars
-    host_data = {}
-    if os.path.exists(host_file):
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device, 'dhcp_relay', 'Remove') if os.path.exists(host_file) else {}
     
     if 'dhcp_relay' not in host_data or not isinstance(index, int) or index < 0 or index >= len(host_data['dhcp_relay']):
         print(json.dumps({'success': False, 'error': 'DHCP relay entry not found'}))
@@ -10071,7 +10088,7 @@ try:
         print(json.dumps(_conflict))
         sys.exit(0)
 
-    host_data = _host_file_data(yaml, host_file, device)
+    host_data = _host_file_data(yaml, host_file, device, 'evpn_mh')
     os.makedirs(os.path.dirname(host_file), exist_ok=True)
 
     # Set evpn_mh: update an existing mapping in place so its other keys
@@ -10105,6 +10122,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -10141,8 +10159,7 @@ try:
         print(json.dumps({'success': False, 'error': f'Host file not found: {device}.yaml'}))
         sys.exit(0)
 
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device, 'evpn_mh', 'Remove')
 
     if 'evpn_mh' not in host_data:
         print(json.dumps({'success': False, 'error': 'EVPN Multihoming not configured'}))
@@ -10230,7 +10247,7 @@ if not os.path.exists(host_file):
 
 try:
     # Load host file
-    host_data = _host_file_data(yaml, host_file, device)
+    host_data = _host_file_data(yaml, host_file, device, 'bonds')
     
     # Initialize bonds if not exists
     _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
@@ -10630,7 +10647,7 @@ try:
         sys.exit(0)
 
     # Load host file
-    host_data = _host_file_data(yaml, host_file, device)
+    host_data = _host_file_data(yaml, host_file, device, 'bonds' if interface_type == 'bond' else 'interfaces')
 
     def _refuse(_why):
         print(json.dumps({'success': False, 'error': _why + '. Nothing was changed.'}))
@@ -16589,7 +16606,7 @@ try:
     command_ok = result.returncode == 0
     # A last grep that finds nothing ends with 1, and that is an answer; with -c it is a 0
     if (result.returncode == 1 and stdout.strip() in ('', '0') and not stderr.strip()
-            and re.search(r'\|\s*[ef]?grep\b[^|]*$', command)):
+            and len(pipeline_tokens) > 1 and pipeline_tokens[-1][0] == 'grep'):
         command_ok, stdout = True, stdout if stdout.strip() else '(no line matches)\n'
     response = {
         'success': command_ok,

@@ -94,6 +94,21 @@ class RenameTests(unittest.TestCase):
                 # The profile does not stand in leaf3, which is broken as well
                 self.project(leaf2="")
                 self.assertTrue(run_action(BODIES[action], {"profile_name": name}, self.root)["success"])
+        # Nor the VLAN profile that a device has, and the peer group that its peer names
+        broken = HOST + 'vlan_templates: [WEB]\nsnmp_location: "hall 1\n'
+        rename = {"original_name": "TENANT", "profile_name": "TENANT", "peer_groups": {"EXT": {"peer_type": "external"}}, "renamed_peer_groups": {"WAN": "EXT"}}
+        for action, request, text in (("delete_vlan", {"profile_name": "WEB"}, "VLAN profile WEB was not deleted"), ("update_bgp_profile", rename, "Peer group WAN was not changed")):
+            with self.subTest(action):
+                self.project(leaf1="", leaf2=broken + "# WAN\n", leaf3="")
+                shared = self.inventory / "group_vars/all/bgp_profiles.yaml"
+                shared.write_text("bgp_profiles:\n  TENANT:\n    peer_groups: {WAN: {peer_type: external}}\n")
+                before = self.files()
+                answer = run_action(BODIES[action], request, self.root)
+                self.assertEqual((answer["success"], self.files()), (False, before))
+                self.assertTrue(answer["error"].startswith(f"{text}. It stands in a file that is no valid YAML, and may be in use there: host_vars/leaf2.yaml"), answer)
+                self.project(leaf2="")
+                shared.write_text("bgp_profiles:\n  TENANT:\n    peer_groups: {WAN: {peer_type: external}}\n")
+                self.assertTrue(run_action(BODIES[action], request, self.root)["success"])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_a_file_that_the_web_server_may_not_read(self):

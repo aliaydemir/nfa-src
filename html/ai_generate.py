@@ -1393,7 +1393,8 @@ def _topology_links(p2p, member, device_aliases=None):
     between[(a, b)]: cables between two switch families (both directions).
     hosts[a]: cables from switch family a to devices that are no switch.
     endpoints[word]: the devices that are no switch, by the first word of
-    their name, each with its cables to the switch families. A device has
+    their name (with the code of a site before it: "mx-gpu" of mx-gpu-001),
+    each with its cables to the switch families. A device has
     the name topology.dot gives it: that of `device_aliases`, where it has one.
     """
     between, hosts, endpoints = {}, {}, {}
@@ -1423,8 +1424,9 @@ def _topology_links(p2p, member, device_aliases=None):
         # for them would be dead weight in the config.
         if _WS_RE.search(dev):
             continue
-        word = re.split(r"[-_]", dev, maxsplit=1)[0].lower()
-        if len(word) >= 3:
+        word = re.match(r"(?:[^-_]{1,2}[-_])*[^-_]{3,}", dev.lower())
+        if word:
+            word = word.group()
             cables = endpoints.setdefault(word, {}).setdefault(dev, {})
             cables[family] = cables.get(family, 0) + 1
     return between, hosts, endpoints

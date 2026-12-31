@@ -176,6 +176,13 @@ class FabricLayersTest(unittest.TestCase):
         self.assertEqual(self.found["^nas"]["group"], "fe")
         self.assertNotIn("special_rules", yaml.safe_load(self.text))
 
+    def test_a_server_whose_name_begins_with_the_code_of_its_site(self):
+        # The first word was "mx", too short for a pattern: all of them fell to the layer of unknown hosts.
+        design = site()
+        design.mesh(names("mx-gpu", 4), names("be-p1-leaf", 2))
+        found = categories(design.draft())
+        self.assertEqual(found["^mx-gpu"], {"pattern": "^mx-gpu", "layer": 23, "icon": "server", "group": "be"})
+
     def test_a_leaf_without_servers_in_the_design_is_no_top_row(self):
         design = site()
         design.mesh(design.switches("fe-svc-leaf", "fe_service_leaf", 2), names("fe-spine", 2))

@@ -187,7 +187,7 @@ is now in the group `www-data`, and a shell that was open before is not.
 
 ## [02] analysis coverage
 
-- **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset
+- **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset. The details also say when BFD is down under a session that is up: it goes on, and a dead neighbor is noticed after the hold time only
 - **sessions without prefixes**: an established session that brings no prefix any more, though
   it did before, is a warning once two scans in a row see it. A route filter that takes everything
   looks like that: the session stays up and the way is gone. It ends when prefixes come

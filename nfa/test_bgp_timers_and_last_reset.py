@@ -78,7 +78,8 @@ def peer(hostname="spine-a", keepalive=10, hold=30, configured=(10, 30), reset="
         entry["lastNotificationReason"] = notification
         entry["lastErrorCodeSubcode"] = "0604"
     if bfd:
-        entry["peerBfdInfo"] = {"type": "single hop", "status": "Up", "lastUpdate": "0:00:10:00"}
+        entry["peerBfdInfo"] = {"type": "single hop", "status": bfd if isinstance(bfd, str) else "Up", "lastUpdate": "0:00:10:00",
+                                **({"bfdLastUpdateEpoch": 1798726220} if isinstance(bfd, str) else {})}
     entry["connectRetryTimer"] = 10  # the last member, so a kept one is followed by a dropped one
     return entry
 
@@ -126,12 +127,12 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(records["default|swp1"], {
             "keepalive": 10, "hold_time": 30, "configured_keepalive": 10, "configured_hold_time": 30,
             "last_reset": "Hold Timer Expired", "last_reset_age": 3600, "peer_hostname": "spine-a", "bfd": True,
-            "description": "uplink to a"})
+            "bfd_state": "up", "bfd_since": None, "description": "uplink to a"})
         self.assertEqual(records["default|swp2"]["last_reset"], None)
         self.assertEqual(records["red|192.0.2.1"], {
             "keepalive": 10, "hold_time": 30, "configured_keepalive": None, "configured_hold_time": None,
             "last_reset": "BGP Notification received (Cease/Administrative Reset)", "last_reset_age": 3600,
-            "peer_hostname": "fw", "bfd": False, "description": ""})
+            "peer_hostname": "fw", "bfd": False, "bfd_state": None, "bfd_since": None, "description": ""})
 
     def test_unfiltered_and_single_vrf_documents_are_read_too(self):
         analyzer = BGPAnalyzer(tempfile.mkdtemp())
@@ -237,6 +238,20 @@ class AnalyzerTest(unittest.TestCase):
         self.assertEqual(row["last_reset"], "Hold Timer Expired")
         self.assertAlmostEqual(row["last_reset_at"], time.time() - 600, delta=5)
         self.assertIs(row["bfd"], True)
+
+    def test_a_session_that_is_up_without_its_bfd(self):
+        """A firewall rule dropped the BFD of an uplink: the session came back without it, and its details went on saying "BFD: on"."""
+        self.update("leaf-a", {"swp1": peer(bfd="Down")})
+        self.update("leaf-b", {"swp1": peer()})
+        report = self.report()
+        lost, well = (next(row for row in self.details(report).values() if row["device"] == name) for name in ("leaf-a", "leaf-b"))
+        self.assertEqual([(row["bfd"], row["bfd_lost"], row["bfd_since"]) for row in (lost, well)], [(True, "down", 1798726220), (True, None, None)])
+        line = re.search(r"kvRow\('BFD', (.*?)\) \+\n +kvRow\(", report, re.S).group(1)
+        said = subprocess.run(["node", "-e", "const bgpTime = at => 'T' + at; for (const d of JSON.parse(process.argv[1])) console.log(" + line + ")",
+                               json.dumps([lost, well, {"bfd": False}, {}])], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(said, ["on, but down since T1798726220: a dead neighbor is noticed after the hold time only", "on", "off", "n/a"])
+        # The export has a fixed set of columns
+        self.assertNotIn("bfd", (Path(self.tmp.name) / "export/bgp.json").read_text())
 
     def test_each_row_names_the_device_a_map_can_show_for_the_peer(self):
         def named(name, peers):

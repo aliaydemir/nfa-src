@@ -164,6 +164,8 @@ class BGPNeighbor:
     last_reset_at: Optional[float] = None
     peer_hostname: Optional[str] = None
     bfd: Optional[bool] = None
+    bfd_state: Optional[str] = None     # "up", "down", "admindown"
+    bfd_since: Optional[int] = None
     # The session runs with the timers it was established with: the
     # configured ones apply after its next reset (see mark_pending_timers).
     timers_pending: bool = False
@@ -1084,6 +1086,8 @@ class BGPAnalyzer:
                 if reason and isinstance(notification, str) and notification.strip():
                     reason = "%s (%s)" % (reason, " ".join(notification.split())[:120])
                 peer_host = peer.get("hostname")
+                bfd = peer.get("peerBfdInfo")
+                changed = bfd.get("bfdLastUpdateEpoch") if isinstance(bfd, dict) else None      # not before FRR 10
                 details[self.flap_peer_key(vrf, name)] = {
                     "keepalive": seconds(peer.get("bgpTimerKeepAliveIntervalMsecs")),
                     "hold_time": seconds(peer.get("bgpTimerHoldTimeMsecs")),
@@ -1092,7 +1096,9 @@ class BGPAnalyzer:
                     "last_reset": reason or None,
                     "last_reset_age": seconds(peer.get("lastResetTimerMsecs")),
                     "peer_hostname": str(peer_host)[:128] if isinstance(peer_host, str) and peer_host else None,
-                    "bfd": isinstance(peer.get("peerBfdInfo"), dict),
+                    "bfd": isinstance(bfd, dict),
+                    "bfd_state": str(bfd.get("status") or "").lower()[:20] or None if isinstance(bfd, dict) else None,
+                    "bfd_since": changed if type(changed) is int and changed > 0 else None,
                     "description": str(peer.get("nbrDesc") or ""),
                 }
         return details
@@ -1711,7 +1717,7 @@ class BGPAnalyzer:
                                     or neighbor.description)
             if detail:
                 for name in ("keepalive", "hold_time", "configured_keepalive",
-                             "configured_hold_time", "last_reset", "peer_hostname", "bfd"):
+                             "configured_hold_time", "last_reset", "peer_hostname", "bfd", "bfd_state", "bfd_since"):
                     setattr(neighbor, name, detail[name])
                 since = self.parse_uptime(neighbor.uptime)
                 age = self.reset_age(detail["last_reset_age"], since.total_seconds() if since is not None else None,
@@ -3560,6 +3566,9 @@ class BGPAnalyzer:
                 "last_reset": neighbor.last_reset or None,
                 "last_reset_at": epoch(neighbor.last_reset_at),
                 "bfd": neighbor.bfd,
+                # The session goes on without it: "on" said that a dead neighbor is noticed at once
+                "bfd_lost": neighbor.bfd_state if neighbor.state == BGPState.ESTABLISHED and neighbor.bfd_state not in (None, "up") else None,
+                "bfd_since": neighbor.bfd_since,
                 "prefixes_before": None,
                 "no_prefixes_since": epoch(neighbor.no_prefixes_since),
                 "prefixes_note": "",
@@ -3707,7 +3716,8 @@ class BGPAnalyzer:
                 kvRow('Configured Keepalive / Hold (s)', d.timers_configured == null ? 'n/a' : d.timers_configured) +
                 kvRow('Last Reset', d.last_reset == null ? '—' : d.last_reset +
                     (d.last_reset_at ? ' — ' + bgpTime(d.last_reset_at) : '')) +
-                kvRow('BFD', d.bfd == null ? 'n/a' : (d.bfd ? 'on' : 'off')) +
+                kvRow('BFD', d.bfd == null ? 'n/a' : (d.bfd ? 'on' : 'off') + (d.bfd_lost ? ', but ' + d.bfd_lost +
+                    (d.bfd_since ? ' since ' + bgpTime(d.bfd_since) : '') + ': a dead neighbor is noticed after the hold time only' : '')) +
                 kvRow('Messages RX (msgs/min, keepalives included)', d.msg_rate_per_min == null ? 'n/a' : d.msg_rate_per_min) +
                 kvRow('Description', d.description) +
                 '</div></div>';
@@ -4710,7 +4720,7 @@ class BGPAnalyzer:
              if key not in ("flaps_24h", "msg_rate_per_min", "timers",
                             "timers_configured", "timers_pending",
                             "down_since_at", "last_reset", "last_reset_at",
-                            "bfd", "no_prefixes_since", "prefixes_note")}
+                            "bfd", "bfd_lost", "bfd_since", "no_prefixes_since", "prefixes_note")}
             for row in row_details.values()
         ]
         export_artifacts.write_export(

@@ -174,6 +174,7 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
             return element('clsupportStatus').textContent;
         }
         await context.executeGenerateClSupport({ device: 'leaf-1', generation: 1 });
+        if (then === 'back') leaves = busy = false;
         if (then === 'other switch') await context.executeGenerateClSupport({ device: 'leaf-2', generation: 1 });
         if (then) for (const _look of [1, 2]) await context.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
         else if (reload) {
@@ -214,6 +215,9 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
     assert.deepEqual([left.sent.includes('start-clsupport'), left.notes], [true, []]);
     const missed = await generate({ after: [NEW], busy: true, leaves: true });
     assert.deepEqual([missed.sent.includes('start-clsupport'), missed.notes], [false, ['cl-support of leaf-1 was not started: busy']]);
+    // That note was there for a second, and back on the switch its tab said "Bundle ready" in green, of the old one
+    const back = await generate({ after: [OLD], busy: true, leaves: true, then: 'back' });
+    assert.deepEqual([back.status, back.sent.includes('start-clsupport')], ['cl-support was not started: busy. Below is the one from before.', false]);
 
     const busy = await generate({ after: [NEW], busy: true });
     assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);
@@ -245,7 +249,7 @@ test('Details asks before it gives up a running capture', async () => {
     context.activeCaptureContext = null;
     popped();
     assert.deepEqual(went, ['leaf-2', 'list', 'leaf-2']);
-    assert.match(page, /if \(clsupportPollingInterval \|\| activeCaptureContext\) \{\n\s+e\.preventDefault\(\)/);
+    assert.match(page, /if \(clsupportPollingInterval \|\| clsupportStarting \|\| activeCaptureContext\) \{\n\s+e\.preventDefault\(\)/);
 });
 
 // "Command is not allowed from Device Details": the button of every "nv set" that Ask-AI suggests led there

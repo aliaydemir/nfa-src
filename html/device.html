@@ -3975,6 +3975,8 @@
         let clsupportPollContext = null;
         let clsupportBefore = {};       // {device: files}: the bundles that were there when this page started a new one
         try { clsupportBefore = JSON.parse(sessionStorage.getItem('nfa_clsupport_before')) || {}; } catch (e) {}
+        let clsupportStarting = 0;      // starts that are on their way: a page that is left does not send them
+        const clsupportRefused = {};    // {device: why}: a start that failed when another switch was already on the screen
         function keepClsupportBefore(device, files) {
             if (files) clsupportBefore[device] = files; else delete clsupportBefore[device];
             try { sessionStorage.setItem('nfa_clsupport_before', JSON.stringify(clsupportBefore)); } catch (e) {}     // a reload is no other page
@@ -4089,7 +4091,7 @@
                 // Older bundles go when the new one is there. Without a new one the switch has said why
                 if (known !== clsupportBefore[requestContext.device]) return false;
                 const before = lsTransient ? null : known;
-                let failure = '';
+                let failure = clsupportRefused[requestContext.device] ? `cl-support was not started: ${clsupportRefused[requestContext.device]}` : '';
                 if (before) {
                     if (bundleLines.length && !before.includes(bundleLines[0])) {
                         keepClsupportBefore(requestContext.device, null);
@@ -4155,9 +4157,9 @@
         
         // Warn user before leaving page if cl-support or a capture is running
         window.addEventListener('beforeunload', function(e) {
-            if (clsupportPollingInterval || activeCaptureContext) {
+            if (clsupportPollingInterval || clsupportStarting || activeCaptureContext) {
                 e.preventDefault();
-                e.returnValue = (clsupportPollingInterval ? 'cl-support is still generating' : 'A capture is still running') + '. Are you sure you want to leave?';
+                e.returnValue = (clsupportStarting ? 'cl-support has not been started yet' : clsupportPollingInterval ? 'cl-support is still generating' : 'A capture is still running') + '. Are you sure you want to leave?';
                 return e.returnValue;
             }
         });
@@ -4266,6 +4268,8 @@
         async function executeGenerateClSupport(requestContext) {
             if (!requestContext || !requestContext.device) return false;
             const operationId = ++clsupportOperationId;
+            clsupportStarting += 1;
+            delete clsupportRefused[requestContext.device];
             clsupportRequestId += 1;        // a look that is on its way knows nothing of this one
             const statusEl = document.getElementById('clsupportStatus');
             const progressEl = document.getElementById('clsupportProgress');
@@ -4315,6 +4319,7 @@
                 return true;
             } catch (e) {
                 if (!isCurrentClSupportOperation(requestContext, operationId)) {
+                    clsupportRefused[requestContext.device] = e.message;
                     showNotification(`cl-support of ${requestContext.device} was not started: ${e.message}`, 'error');
                     return false;
                 }
@@ -4323,6 +4328,8 @@
                 btnEl.disabled = false;
                 btnEl.style.opacity = '1';
                 return false;
+            } finally {
+                clsupportStarting -= 1;
             }
         }
         

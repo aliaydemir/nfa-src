@@ -137,8 +137,10 @@ def _fabric_check(checks, state, tell):
         samples = {device: ({}, set(), set(checks), set()) for device in ports}
         def compared(kind, device, port):
             # A link that is down, or whose other end was not read, was not repaired
+            if kind == "vlan-missing":      # a bond has no state in "ports"
+                return port in (((wiring.get("bridge_vlans") or {}).get(device) or {}).get("checked") or ())
             other = str(((neighbors.get(device) or {}).get(port) or {}).get("device"))
-            return str((ports[device].get(port) or {}).get("oper")).upper() != "DOWN" and (kind == "vlan-missing" or other in samples)
+            return str((ports[device].get(port) or {}).get("oper")).upper() != "DOWN" and other in samples
         for row in _load(results / "export/fabric-check.json").get("rows") or ():
             a, b = ([row.get(f"{name}_{end}") for name in ("device", "port", "value")] for end in "ab")
             for (device, port, value), other in ((a, b), (b, a)):

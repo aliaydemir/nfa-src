@@ -56,7 +56,8 @@ class TimelineTests(unittest.TestCase):
         (self.lldp / "lldp_neighbors.json").write_text(json.dumps({"ports": {leaf: {
             f"swp{port}": {"oper": "DOWN" if (leaf, f"swp{port}") in down else "UP",
                            **({"shut_by": shut[leaf, f"swp{port}"]} if (leaf, f"swp{port}") in (shut or {}) else {})}
-            for port in (1, 2, 9)} for leaf in read}, "neighbors": {} if down else {
+            for port in (1, 2, 9)} for leaf in read}, "bridge_vlans": {leaf: {
+                "checked": [port for port in ("swp1", "swp2", "swp9", "bond22") if (leaf, port) not in down], "missing": {}} for leaf in read}, "neighbors": {} if down else {
                 leaf: {port: {"device": other, "port": theirs}} for leaf, port, other, theirs in (("leaf-01", "swp1", "leaf-02", "swp2"), ("leaf-02", "swp2", "leaf-01", "swp1")) if leaf in read}}))
         os.utime(self.lldp / "lldp_neighbors.json", (now, now))
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
@@ -142,10 +143,11 @@ class TimelineTests(unittest.TestCase):
     def test_nobody_repaired_what_cannot_be_compared(self):
         """A server that is switched off at night: "VLAN back on the port". A spine that died: "all right again"."""
         self.scan()
-        self.assertEqual(len(self.scan(links=[MTU, VLAN])), 3)
-        ends = [("leaf-01", "swp1"), ("leaf-02", "swp1"), ("leaf-02", "swp2")]
-        self.assertEqual([self.scan(down=ends), self.scan(read=("leaf-01",)), self.scan(down=ends), self.scan(links=[MTU], once=[VLAN]), self.scan(links=[MTU, VLAN])], [[]] * 5)
-        self.assertEqual(sorted(event[4] for event in self.scan()), ["link-matches", "link-matches", "vlan-back"])
+        bond = {**VLAN, "port_a": "bond22"}         # a server with two cables: the ports of the report are swp ports only
+        self.assertEqual(len(self.scan(links=[MTU, VLAN, bond])), 4)
+        ends = [("leaf-01", "swp1"), ("leaf-02", "swp1"), ("leaf-02", "swp2"), ("leaf-02", "bond22")]
+        self.assertEqual([self.scan(down=ends), self.scan(read=("leaf-01",)), self.scan(down=ends), self.scan(links=[MTU], once=[VLAN, bond]), self.scan(links=[MTU, VLAN, bond])], [[]] * 5)
+        self.assertEqual(sorted(event[4] for event in self.scan()), ["link-matches", "link-matches", "vlan-back", "vlan-back"])
 
     def test_two_differences_of_one_link(self):
         """Of two that began in one scan the Timeline had one, and with the first repair the link was all right."""

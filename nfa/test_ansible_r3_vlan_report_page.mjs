@@ -419,6 +419,23 @@ test('edit port profile: the answer names the devices, and a group file that has
     }
 });
 
+test('edit VLAN: a save takes nothing from the form of another VLAN that is open when the answer comes', async () => {
+    let p = null;
+    p = await editVlanDialog('GATEWAY', () => {
+        // GATEWAY closed and PAIR opened, with a leak that is not saved yet
+        p.run('closeEditModal(); editingVlanName = "PAIR"');
+        p.element('edit-vlan-original-name').value = 'PAIR';
+        p.element('edit-vlan-leaking-enabled').checked = true;
+        p.element('edit-vlan-leak-target-vrf').innerHTML = '<option value="blue" data-routemap="IMPORT_X">blue</option>';
+        p.element('edit-modal').classList.add('visible');
+        return { success: true };
+    });
+    await p.run('saveVlanEdit()');
+    assert.deepEqual(p.posts('add-subnet-leak'), []);
+    assert.deepEqual(p.alerts, ['VLAN updated successfully! Run Generate, then Deploy, to apply changes.']);
+    assert.ok(p.visible('edit-modal'));
+});
+
 test('edit VLAN: the description is shown as it is stored', async () => {
     // the table shows "-" for no description; a VLAN can be described by that text
     const cases = { DASH: '-', NO_DESC: '', NUMBER: '170', GATEWAY: 'lab-140' };

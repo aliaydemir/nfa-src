@@ -84,6 +84,7 @@ function open(replies = {}) {
             const call = { action: new URL(url, 'http://nfa.test').searchParams.get('action'),
                 body: options.body ? JSON.parse(options.body) : null };
             calls.push(call);
+            replies.meanwhile?.(call.action);
             if (replies[call.action] instanceof Error) throw replies[call.action];
             return { json: async () => replies[call.action] ?? { success: true } };
         },
@@ -331,6 +332,29 @@ test('create: the request names the selected device, and none when no device is 
     assert.equal('device' in p.posts('create-vlan')[0], false);
     p = await createRange({}, null);
     assert.equal('device' in p.posts('bulk-create-vlans')[0], false);
+});
+
+test('create, assign, remove: a change is for the device it was asked for, not the one shown when the answer comes', async () => {
+    let p = null;
+    const replies = { meanwhile: () => p.seed({ selectedDevice: 'edge-2' }) };
+    for (const id of ['330', '']) {
+        p = open({ ...replies, 'create-vlan': { success: true, vlan_profile: 'VLAN_330' }, 'bulk-create-vlans': { success: true, created_profiles: ['RANGE'] } });
+        p.seed({ selectedDevice: 'edge-1' });
+        p.set('vlan-description', { value: 'test' });
+        p.set('vlan-id', { value: id });
+        p.set('vlan-range-mode', { checked: !id });
+        p.set('vlan-start-id', { value: '700' });
+        p.set('vlan-end-id', { value: '701' });
+        await p.run('createVlan()');
+        assert.deepEqual(p.posts('assign-vlans'), [{ device: 'edge-1', vlans: [id ? 'VLAN_330' : 'RANGE'] }]);
+        assert.ok(p.modal().html.includes('<strong>Assigned to:</strong> edge-1<'), p.modal().html);
+    }
+    for (const run of ['unassignVlan("VLAN_330")', 'unassigningVrfName = "red"; confirmUnassignVrfAction()']) {
+        p = open(replies);
+        p.seed({ selectedDevice: 'edge-1' });
+        await p.run(run);
+        assert.ok(p.modal().html.includes(' removed from edge-1<'), p.modal().html);
+    }
 });
 
 test('create: a VLAN that was created but not assigned is not shown as a plain success', async () => {

@@ -3443,12 +3443,13 @@
         }
         
         async function unassignVlan(profileName) {
+            const device = selectedDevice;
             try {
                 const response = await fetch('/fabric-api.sh?action=unassign-vlan', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        device: selectedDevice,
+                        device: device,
                         vlan: profileName
                     })
                 });
@@ -3457,7 +3458,7 @@
                 
                 if (result.success) {
                     showOutputModal('VLAN Removed',
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(profileName)}" removed from ${escapeHtml(selectedDevice)}</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(profileName)}" removed from ${escapeHtml(device)}</div>` +
                         `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
                     selectDevice(selectedDevice);
@@ -3801,6 +3802,20 @@
             }
             if (typeof editVlanRevision === 'string') data.expected_revision = editVlanRevision;
             
+            // Read before the request: the form can show another VLAN when the answer comes
+            let initialLeak = editVlanInitialLeak;
+            const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
+            const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
+            // A target is taken only from the list loaded for the VRF
+            // that was saved: a target offered for another VRF imports
+            // from that VRF, not from this one
+            const leakTargetsLoaded = sviEnabled && editVlanLeakTargetsVrf === data.vrf;
+            const leakTargetVrf = leakTargetsLoaded ? leakTargetSelect.value : '';
+            const leakRouteMap = leakTargetsLoaded ? (leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '') : '';
+            const leakTargetNames = escapeHtml(leakTargetsOf(leakTargetSelect).join(', '));
+            const subnet = sviEnabled ? (vrrEnabled ? data.vrr_vip : data.gateway_ip).trim() : '';
+            const networkAddr = (subnet && ipToNetwork(subnet)) || '';
+
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
             
@@ -3816,28 +3831,12 @@
                 if (result.success) {
                     // Handle leaking changes (add / remove / re-point on subnet change)
                     let leakingMsg = '';
-                    const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
-                    const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
-                    // A target is taken only from the list loaded for the VRF
-                    // that was saved: a target offered for another VRF imports
-                    // from that VRF, not from this one
-                    const leakTargetsLoaded = sviEnabled && editVlanLeakTargetsVrf === data.vrf;
-                    const leakTargetVrf = leakTargetsLoaded ? leakTargetSelect.value : '';
-                    const leakRouteMap = leakTargetsLoaded ? (leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '') : '';
                     // The initial leak is an entry for the VRF the VLAN was in
-                    const leakVrfMoved = !!editVlanInitialLeak && sviEnabled && data.vrf !== editVlanInitialLeak.vrf;
-
-                    let networkAddr = '';
-                    if (sviEnabled) {
-                        const subnet = vrrEnabled
-                            ? document.getElementById('edit-vlan-vrr-vip').value.trim()
-                            : document.getElementById('edit-vlan-gateway-ip').value.trim();
-                        if (subnet) networkAddr = ipToNetwork(subnet) || '';
-                    }
+                    const leakVrfMoved = !!initialLeak && sviEnabled && data.vrf !== initialLeak.vrf;
 
                     // A leak that is there and stays is no request: a device can lack it on purpose
-                    const leakStays = !!editVlanInitialLeak && !leakVrfMoved && networkAddr === editVlanInitialLeak.subnet
-                        && leakRouteMap === editVlanInitialLeak.route_map;
+                    const leakStays = !!initialLeak && !leakVrfMoved && networkAddr === initialLeak.subnet
+                        && leakRouteMap === initialLeak.route_map;
                     const wantsLeak = leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled && networkAddr && !leakStays;
 
                     // Remove the old leak when leaking was enabled at open and is
@@ -3845,22 +3844,22 @@
                     // An empty leakRouteMap while still enabled means the target
                     // list has not loaded - leave the existing leak untouched,
                     // unless the VLAN left the VRF that leak was for.
-                    if (editVlanInitialLeak &&
-                        (!leakingEnabled || !sviEnabled || networkAddr !== editVlanInitialLeak.subnet || leakVrfMoved ||
-                         (leakRouteMap && leakRouteMap !== editVlanInitialLeak.route_map))) {
+                    if (initialLeak &&
+                        (!leakingEnabled || !sviEnabled || networkAddr !== initialLeak.subnet || leakVrfMoved ||
+                         (leakRouteMap && leakRouteMap !== initialLeak.route_map))) {
                         try {
                             const removeResp = await fetch('/fabric-api.sh?action=remove-subnet-leak', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ subnet: editVlanInitialLeak.subnet, route_map: editVlanInitialLeak.route_map })
+                                body: JSON.stringify({ subnet: initialLeak.subnet, route_map: initialLeak.route_map })
                             });
                             const removeResult = await removeResp.json();
                             if (removeResult.success) {
                                 if (removeResult.count > 0) {
-                                    leakingMsg += `<p><strong>Leaking removed:</strong> ${editVlanInitialLeak.subnet} (${removeResult.count} device(s))</p>`;
+                                    leakingMsg += `<p><strong>Leaking removed:</strong> ${initialLeak.subnet} (${removeResult.count} device(s))</p>`;
                                 }
                                 if (removeResult.still_in) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(removeResult.still_in)}</p>`;
-                                editVlanInitialLeak = null;
+                                initialLeak = null;
                             } else {
                                 leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking removal failed:</strong> ${escapeHtml(removeResult.error || 'Unknown error')}</p>`;
                             }
@@ -3880,7 +3879,7 @@
                             const leakResult = await leakResp.json();
                             if (leakResult.success) {
                                 if (leakResult.count > 0) {
-                                    leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
+                                    leakingMsg += `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetNames} (${leakResult.count} device(s))</p>`;
                                 }
                                 if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
                             } else {
@@ -3890,16 +3889,16 @@
                             console.error('Leaking error:', e);
                             leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${escapeHtml(e.message)}</p>`;
                         }
-                    } else if (leakStays && leakingEnabled && editVlanInitialLeak.target_vrf && leakTargetVrf && leakTargetVrf !== editVlanInitialLeak.target_vrf) {
+                    } else if (leakStays && leakingEnabled && initialLeak.target_vrf && leakTargetVrf && leakTargetVrf !== initialLeak.target_vrf) {
                         // Another target behind the same route-map: nothing to change
-                        leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(editVlanInitialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))}.</p>`;
-                    } else if (leakingEnabled && sviEnabled && !editVlanInitialLeak) {
+                        leakingMsg += `<p style="color: #ffb74d;"><strong>Leak target not changed:</strong> ${escapeHtml(initialLeak.target_vrf)} and ${escapeHtml(leakTargetVrf)} import through the same route-map ${escapeHtml(leakRouteMap)}; ${networkAddr} stays leaked to ${leakTargetNames}.</p>`;
+                    } else if (leakingEnabled && sviEnabled && !initialLeak) {
                         // A ticked leak that is not in place and was not attempted is
                         // reported like a refused one (an existing leak is left as it is)
                         leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${(leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.'}</p>`;
                     }
 
-                    closeEditFormModal();
+                    if (document.getElementById('edit-vlan-original-name').value === originalName) closeEditFormModal();
                     let msg = `<div style="color: #76b900; margin-bottom: 15px;">✓ VLAN "${data.profile_name}" updated successfully!</div>`;
                     if (leakingMsg) {
                         msg += `<div style="color: #ccc;">${leakingMsg}</div>`;
@@ -4080,6 +4079,7 @@
                 return;
             }
             
+            const device = selectedDevice;
             const assignBtn = document.getElementById('btn-assign-vlans');
             assignBtn.disabled = true;
             assignBtn.textContent = 'Assigning...';
@@ -4089,7 +4089,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        device: selectedDevice,
+                        device: device,
                         vlans: vlansToAssign
                     })
                 });
@@ -4099,7 +4099,7 @@
                 if (result.success) {
                     closeAssignVlanModal();
                     showOutputModal('VLANs Assigned',
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vlansToAssign.length} VLAN(s) assigned to ${escapeHtml(selectedDevice)}!</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vlansToAssign.length} VLAN(s) assigned to ${escapeHtml(device)}!</div>` +
                         `<div style="color: #ccc;">` +
                         `<p>Assigned: ${vlansToAssign.map(v => escapeHtml(v)).join(', ')}</p>` +
                         `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
@@ -4259,6 +4259,8 @@
         
         async function createVlan() {
             const createBtn = document.getElementById('btn-create-vlan');
+            // Read before the request: the page can show another device when the answer comes
+            const device = selectedDevice;
             const isRangeMode = document.getElementById('vlan-range-mode').checked;
             
             const description = document.getElementById('vlan-description').value.trim();
@@ -4305,7 +4307,7 @@
                 };
                 // The device the VLANs are created for: with it the server can
                 // refuse, before anything is written, VLANs it cannot be assigned
-                if (selectedDevice) data.device = selectedDevice;
+                if (device) data.device = device;
                 
                 createBtn.textContent = `Creating ${count} VLANs...`;
                 
@@ -4324,13 +4326,13 @@
 
                         let assignedCount = 0;
                         let assignError = '';
-                        if (selectedDevice && createdProfiles.length > 0) {
+                        if (device && createdProfiles.length > 0) {
                             createBtn.textContent = 'Assigning to device...';
                             try {
                                 const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ device: selectedDevice, vlans: createdProfiles })
+                                    body: JSON.stringify({ device: device, vlans: createdProfiles })
                                 });
                                 const assignResult = await assignResp.json();
                                 if (assignResult.success) assignedCount = 1;
@@ -4344,10 +4346,10 @@
                             `<p><strong>Profile:</strong> ${profileName}</p>` +
                             `<p><strong>Range:</strong> ${startId} - ${endId}</p>`;
                         if (assignedCount > 0) {
-                            msg += `<p><strong>Assigned to:</strong> ${selectedDevice}</p>`;
+                            msg += `<p><strong>Assigned to:</strong> ${device}</p>`;
                         }
                         if (assignError) {
-                            msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
+                            msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(device)}:</strong> ${escapeHtml(assignError)}</p>`;
                         }
                         if (result.warning) msg += `<p style="color: #ff9800;">${escapeHtml(result.warning)}</p>`;
                         msg += `<p style="margin-top: 15px; color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</p>` +
@@ -4413,7 +4415,12 @@
             }
             // The device the VLAN is created for: with it the server can refuse,
             // before anything is written, a VLAN it cannot be assigned
-            if (selectedDevice) data.device = selectedDevice;
+            if (device) data.device = device;
+            const leakingEnabled = document.getElementById('vlan-leaking-enabled').checked;
+            const leakTargetSelect = document.getElementById('vlan-leak-target-vrf');
+            const leakTargetVrf = leakTargetSelect.value;
+            const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
+            const leakTargetNames = escapeHtml(leakTargetsOf(leakTargetSelect).join(', '));
             
             createBtn.textContent = 'Creating...';
             
@@ -4432,13 +4439,13 @@
                     
                     let assignedCount = 0;
                     let assignError = '';
-                    if (selectedDevice) {
+                    if (device) {
                         createBtn.textContent = 'Assigning to device...';
                         try {
                             const assignResp = await fetch('/fabric-api.sh?action=assign-vlans', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ device: selectedDevice, vlans: [profileName] })
+                                body: JSON.stringify({ device: device, vlans: [profileName] })
                             });
                             const assignResult = await assignResp.json();
                             if (assignResult.success) assignedCount = 1;
@@ -4448,22 +4455,13 @@
                     
                     // Handle leaking if enabled
                     let leakingMsg = '';
-                    const leakingEnabled = document.getElementById('vlan-leaking-enabled').checked;
-                    const leakTargetSelect = document.getElementById('vlan-leak-target-vrf');
-                    const leakTargetVrf = leakTargetSelect.value;
-                    const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
                     // A ticked leak that is never attempted is reported like a refused one
                     if (leakingEnabled && sviEnabled) {
                         leakingMsg = `<p style="color: #ff6b6b;"><strong>Leaking failed:</strong> ${(leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.'}</p>`;
                     }
                     
                     if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled) {
-                        let subnet = '';
-                        if (vrrEnabled) {
-                            subnet = document.getElementById('vlan-vrr-vip').value.trim();
-                        } else {
-                            subnet = document.getElementById('vlan-gateway-ip').value.trim();
-                        }
+                        const subnet = vrrEnabled ? data.vrr_vip : data.gateway_ip;
                         
                         if (subnet) {
                             const networkAddr = ipToNetwork(subnet);
@@ -4478,7 +4476,7 @@
                                     if (leakResult.success) {
                                         leakingMsg = '';
                                         if (leakResult.count > 0) {
-                                            leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${escapeHtml(leakTargetsOf(leakTargetSelect).join(', '))} (${leakResult.count} device(s))</p>`;
+                                            leakingMsg = `<p><strong>Leaking:</strong> ${networkAddr} → ${leakTargetNames} (${leakResult.count} device(s))</p>`;
                                         }
                                         if (leakResult.not_on) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(leakResult.not_on)}</p>`;
                                     } else {
@@ -4500,10 +4498,10 @@
                         (result.port_profile ? '<p><strong>Port Profile:</strong> ' + escapeHtml(result.port_profile) +
                         (result.port_profile_created === false ? ' (already existed, left as it is)' : '') + '</p>' : '');
                     if (assignedCount > 0) {
-                        msg += '<p><strong>Assigned to:</strong> ' + selectedDevice + '</p>';
+                        msg += '<p><strong>Assigned to:</strong> ' + device + '</p>';
                     }
                     if (assignError) {
-                        msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(selectedDevice)}:</strong> ${escapeHtml(assignError)}</p>`;
+                        msg += `<p style="color: #ff9800;"><strong>Not assigned to ${escapeHtml(device)}:</strong> ${escapeHtml(assignError)}</p>`;
                     }
                     if (result.warning) msg += `<p style="color: #ff9800;">${escapeHtml(result.warning)}</p>`;
                     if (leakingMsg) {
@@ -4716,7 +4714,7 @@
                 if (result.success) {
                     closeVrfModal();
                     
-                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ VRF "${escapeHtml(vrfName)}" created on ${escapeHtml(selectedDevice)}</div>`;
+                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ VRF "${escapeHtml(vrfName)}" created on ${escapeHtml(data.devices[0])}</div>`;
                     
                     if (result.leaking_configured) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Route leaking configured:</div>`;
@@ -4941,7 +4939,7 @@
                     // Refresh first, then show modal
                     await selectDevice(selectedDevice);
                     showOutputModal('VRFs Assigned', 
-                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vrfs.length} VRF(s) assigned to ${selectedDevice}</div>` +
+                        `<div style="color: #76b900; margin-bottom: 15px;">✓ ${vrfs.length} VRF(s) assigned to ${request.device}</div>` +
                         (copied.length > 0 ? `<div style="color: #888; margin-bottom: 15px;">${copied.join('<br>')}</div>` : '') +
                         `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`,
                         'success', true);
@@ -4988,6 +4986,7 @@
             
             // closeUnassignVrfModal() clears unassigningVrfName
             const vrfName = unassigningVrfName;
+            const device = selectedDevice;
             closeUnassignVrfModal();
             
             try {
@@ -4995,7 +4994,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        device: selectedDevice,
+                        device: device,
                         vrf: vrfName
                     })
                 });
@@ -5006,7 +5005,7 @@
                     // Refresh first, then show modal
                     await selectDevice(selectedDevice);
                     
-                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(vrfName)}" removed from ${escapeHtml(selectedDevice)}</div>`;
+                    let message = `<div style="color: #76b900; margin-bottom: 15px;">✓ "${escapeHtml(vrfName)}" removed from ${escapeHtml(device)}</div>`;
                     if (result.leaking_removed && !result.leaking_cleanup_failed) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Leaking references also removed from BGP profiles</div>`;
                     }

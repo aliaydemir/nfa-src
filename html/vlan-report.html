@@ -2472,6 +2472,13 @@
             }
             if (typeof editVlanRevision === 'string') data.expected_revision = editVlanRevision;
             
+            // Read before the request: the form can show another VLAN when the answer comes
+            const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
+            const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
+            const leakTargetVrf = leakTargetSelect.value;
+            const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
+            const leakLocked = document.getElementById('edit-vlan-leaking-enabled').disabled;
+
             saveBtn.disabled = true;
             saveBtn.textContent = 'Saving...';
             
@@ -2487,25 +2494,15 @@
                 if (result.success) {
                     // Handle leaking if enabled
                     let leakingMsg = '';
-                    const leakingEnabled = document.getElementById('edit-vlan-leaking-enabled').checked;
-                    const leakTargetSelect = document.getElementById('edit-vlan-leak-target-vrf');
-                    const leakTargetVrf = leakTargetSelect.value;
-                    const leakRouteMap = leakTargetSelect.selectedOptions[0]?.dataset?.routemap || '';
                     // A requested leak the backend does not confirm is reported, not dropped.
                     // A locked (already leaked) checkbox is not a new request.
-                    const leakLocked = document.getElementById('edit-vlan-leaking-enabled').disabled;
                     let leakingWarn = (leakingEnabled && sviEnabled && !leakLocked)
                         ? ((leakTargetVrf && leakRouteMap) ? 'the SVI address is missing or has no /prefix length.' : 'no target VRF was selected.')
                         : '';
                     
                     if (leakingEnabled && leakTargetVrf && leakRouteMap && sviEnabled) {
                         // Get the subnet from IP
-                        let subnet = '';
-                        if (vrrEnabled) {
-                            subnet = document.getElementById('edit-vlan-vrr-vip').value.trim();
-                        } else {
-                            subnet = document.getElementById('edit-vlan-gateway-ip').value.trim();
-                        }
+                        const subnet = (vrrEnabled ? data.vrr_vip : data.gateway_ip).trim();
                         
                         if (subnet) {
                             // Convert IP to network
@@ -2551,7 +2548,7 @@
                         }
                     }
                     
-                    closeEditModal();
+                    if (editingVlanName === originalName) closeEditModal();
                     // With a line break the message stays until it is closed
                     const several = (result.devices || []).length > 1;
                     alert(`VLAN updated successfully!${leakingMsg}` +

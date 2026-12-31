@@ -224,6 +224,32 @@ test('edit: without a VRF change the leak is saved and kept as before', async ()
 
 });
 
+test('edit: a save takes nothing from the form of another VLAN that is open when the answer comes', async () => {
+    let p = null;
+    const replies = { 'update-vlan': async () => {
+        p.seed({ vlanProfiles: { ...PROFILES, OTHER: flat(600, { l2vni: 100600, vrf: 'storage', ip: '10.60.0.1/24' }) },
+            leakedSubnets: { ...LEAKED, '10.60.0.0/24': { target_vrf: 'tenant2', target_vrfs: ['tenant2'], route_map: 'IMPORT_Y' } } });
+        await p.run('editVlan("OTHER")');
+        await settle();
+        await p.change('edit-vlan-leaking-enabled', { checked: false });
+        return { success: true };
+    } };
+    p = await dialog({ leaked: true, replies });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[], []]);
+    assert.ok(p.html().includes('VLAN "VLAN_NEW" updated') && !p.html().includes('Leaking'), p.html());
+    // and what is typed there stays
+    assert.ok(p.element('vlan-edit-form-modal').classList.contains('visible'));
+
+    // what was asked for the VLAN that was saved is done all the same
+    p = await dialog({ leaked: true, replies });
+    await p.change('edit-vlan-leaking-enabled', { checked: false });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.deepEqual(p.posts('remove-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }]);
+});
+
 test('edit: a leak that a device has from its group is not called removed', async () => {
     const p = await dialog({ leaked: true, replies: { 'remove-subnet-leak': { success: true, count: 0, still_in: '10.50.0.0/24 is still in ... of <leaf2>' } } });
     await p.change('edit-vlan-leaking-enabled', { checked: false });

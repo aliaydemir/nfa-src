@@ -2263,7 +2263,7 @@ if action == 'env':
                             ('system settings', os.path.join(nfa_dir, 'system-config')),
                             ('SSH keys', os.path.join(home, '.ssh')),
                             ('results', os.path.join(nfa_dir, 'monitor-results'))):
-            if not os.path.ismount(path):
+            if not inplace_update_is_mounted(path):
                 volatile.append(label)
     answer = {'success': True, 'docker': docker, 'volatile': volatile}
     if docker:
@@ -2846,7 +2846,7 @@ def netagent_state():
             state['unit'] = False
         state['service'] = 'active' if netagent_process_alive() else 'inactive'
         state['container'] = True
-        state['volume'] = os.path.ismount(directory)
+        state['volume'] = inplace_update_is_mounted(directory)
         return state
     try:
         active = subprocess.run(['systemctl', 'is-active', 'netagent'],

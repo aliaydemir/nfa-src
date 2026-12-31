@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -125,8 +126,18 @@ class ContainerStorageWarningTests(unittest.TestCase):
                             ("SSH keys", "os.path.join(home, '.ssh')"),
                             ("results", "os.path.join(nfa_dir, 'monitor-results')")):
             self.assertIn("('%s', %s)" % (label, path), block)
-        self.assertIn("if not os.path.ismount(path):", block)
         self.assertIn("'volatile': volatile", block)
+
+    def test_a_volume_on_the_file_system_of_the_containers_root_is_one_too(self):
+        # As with Docker's storage driver vfs: the device is the same, only the mount table knows it
+        start = SETUP_API.index("    volatile = []\n")
+        block = textwrap.dedent(SETUP_API[start:SETUP_API.index("    answer = {'success'", start)])
+        mounted = {"/x/nfa/config", "/x/nfa/system-config"}
+        scope = {"os": os, "docker": True, "nfa_user": "nobody-here", "nfa_dir": "/x/nfa",
+                 "inplace_update_is_mounted": lambda path: path in mounted}
+        exec(block, scope)
+        self.assertEqual(scope["volatile"], ["SSH keys", "results"])
+        self.assertIn("state['volume'] = inplace_update_is_mounted(directory)", SETUP_API)
 
     def test_those_paths_are_the_volumes_of_the_persistent_deployment(self):
         for mount in ("/home/nfa/nfa/config", "/home/nfa/nfa/system-config", "/home/nfa/.ssh",

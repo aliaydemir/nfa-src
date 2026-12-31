@@ -192,6 +192,18 @@ server {
                 add_header X-Content-Type-Options nosniff always;
             }
         }
+        # A cl-support bundle or a capture that an administrator fetched from a
+        # switch, with its configuration and logs in it. The random name is no
+        # lock: the address stays in histories, proxy logs and tickets.
+        location ^~ /downloads/ {
+            auth_request /nfa-session-gate;
+            error_page 401 /login.html;
+            add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0";
+            add_header Pragma "no-cache";
+            add_header Expires "Thu, 01 Jan 1970 00:00:00 GMT";
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header X-Content-Type-Options nosniff always;
+        }
         location ^~ /hstr/ {
             auth_request /nfa-session-gate;
             error_page 401 /login.html;

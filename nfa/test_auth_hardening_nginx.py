@@ -292,6 +292,32 @@ class SessionGatedDirectoryTests(SiteFile):
         # The login page itself must not sit behind the gate.
         self.assertFalse(self.gated("/login.html"))
 
+    def test_what_was_fetched_from_a_switch_needs_a_session(self):
+        """A cl-support bundle, with the configuration and the logs of a switch, went to everybody who had its address."""
+        for name in ("nfa-leaf01-0123456789abcdef01234567.tar.xz", "nfa-leaf01-0123456789abcdef01234567.pcap", ".download-x", "notes.ini"):
+            with self.subTest(name):
+                self.assertTrue(self.gated("/downloads/" + name))
+                self.assertEqual(directive(self.chain("/downloads/" + name), "error_page"), "401 /login.html")
+                self.assertIsNone(directive(self.chain("/downloads/" + name), "autoindex"))
+
+    def test_an_old_download_goes_with_the_next_scan(self):
+        """It stayed until somebody fetched another one."""
+        text = (ROOT / "nfa/monitor.sh").read_text(encoding="utf-8")
+        function = text[text.index("prune_old_downloads() {"):]
+        function = function[:function.index("\n}\n") + 3]
+        self.assertIn("\nprune_orphaned_publish_stages\nprune_old_downloads\n", text)
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root, "downloads")
+            script = f'declare -a NFA_PRIV=(); WEB_ROOT="$1"\n{function}\nprune_old_downloads'
+            self.assertEqual(subprocess.run(["bash", "-c", script, "bash", root]).returncode, 0)       # no folder yet
+            folder.mkdir()
+            old = time.time() - 3700
+            for name, when in (("nfa-leaf01-a.tar.xz", old), (".download-b", old), ("nfa-leaf01-c.pcap", time.time()), ("notes.txt", old)):
+                (folder / name).write_text("x")
+                os.utime(folder / name, (when, when))
+            self.assertEqual(subprocess.run(["bash", "-c", script, "bash", root]).returncode, 0)
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), ["nfa-leaf01-c.pcap", "notes.txt"])
+
     def test_gate_location_is_internal_and_runs_the_shared_guard(self):
         gate = self.chain(GATE_URI)
         self.assertEqual(len(gate), 1)
@@ -731,8 +757,9 @@ class LiveNginxTests(unittest.TestCase):
         web = self.tmp / "web"
         state = self.tmp / "state"
         (state / "sessions").mkdir(parents=True)
-        for directory in ("configs", "hstr", "monitor-results/export"):
+        for directory in ("configs", "hstr", "monitor-results/export", "downloads"):
             (web / directory).mkdir(parents=True)
+        (web / "downloads/nfa-leaf01-0a.tar.xz").write_text("bundle\n")
         (web / "configs/leaf01.txt").write_text("hostname leaf01\n")
         (web / "configs/leaf01.yaml").write_text("- set: {}\n")
         (web / "hstr/Problems-1.ini").write_text("[problems]\n")
@@ -823,7 +850,7 @@ class LiveNginxTests(unittest.TestCase):
 
     def test_three_trees_need_a_session_and_exports_stay_public(self):
         gated = ("/configs/", "/configs/leaf01.txt", "/hstr/",
-                 "/hstr/Problems-1.ini", "/monitor-results/",
+                 "/hstr/Problems-1.ini", "/monitor-results/", "/downloads/nfa-leaf01-0a.tar.xz",
                  "/monitor-results/bgp-analysis.html",
                  "/monitor-results/export/bgp.json",
                  "/monitor-results/transceiver-export.json")

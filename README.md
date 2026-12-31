@@ -500,7 +500,8 @@ without those of Fabric Check, Duplicates and PFC/ECN.
 ### diagnostic bundle (cl-support)
 - **background generation**: runs `cl-support -M -T0` in background
 - **status polling**: real-time progress indicator
-- **download/delete**: manage bundle files directly from UI
+- **download/delete**: manage bundle files directly from UI. A download leaves a copy on
+  the server, for logged-in users only, until the first scan an hour later
 - **page exit warning**: prevents accidental navigation during generation
 
 ### security
@@ -907,7 +908,7 @@ systems; no browser session is required.
 > not enabled by default.
 
 The exports of this section are public. Everything under `/configs/`,
-`/hstr/` and `/monitor-results/` needs a login (see
+`/hstr/`, `/downloads/` and `/monitor-results/` needs a login (see
 [authentication](#10-authentication)); that includes the files behind these
 exports when they are requested by their directory path, such as
 `/monitor-results/export/<domain>.json`. Other content is served without a
@@ -3327,6 +3328,10 @@ cleared, a switch with a fixed address is monitored from that save on. **ZTP →
 Generated Configs** has a **Del** for each file. The case of a serial number no longer
 makes another switch. A switch that gets another name keeps its BMC mappings.
 
+A cl-support bundle or a capture that somebody downloaded from a switch lay under
+`/downloads/`, open to everybody with its address until the next download. It needs a
+session now and is removed an hour later.
+
 If you closed the public exports in `/etc/nginx/sites-available/nfa`: this update
 writes that file again and keeps yours as `nfa.before-update`. Setup has a box for it
 now, see [close the exports](#close-the-exports), which later updates keep.
@@ -3977,7 +3982,7 @@ switch is kept by an update and travels in a backup.
 
 ### login-protected paths:
 
-Every path under `/configs/`, `/hstr/` and `/monitor-results/`, directory
+Every path under `/configs/`, `/hstr/`, `/downloads/` and `/monitor-results/`, directory
 listings included, requires a valid session; the admin and the operator role
 both qualify. Without one the answer is HTTP 401 with the login page as its
 body, so `curl -f` fails. A script logs in once and keeps the cookie; a

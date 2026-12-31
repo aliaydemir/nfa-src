@@ -1206,6 +1206,15 @@ prune_orphaned_publish_stages() {
     return 0
 }
 
+prune_old_downloads() {
+    # A bundle or a capture that Details fetched from a switch is a large file with
+    # its configuration and logs. The next download removed it, however late that was.
+    [[ -d "$WEB_ROOT/downloads" ]] || return 0
+    "${NFA_PRIV[@]}" find "$WEB_ROOT/downloads" -maxdepth 1 -type f \
+        \( -name 'nfa-*' -o -name '.download-*' \) -mmin +60 -delete 2>/dev/null
+    return 0
+}
+
 complete_report_state() {
     local completed_at
     if [[ "$scoped_run" == "true" ]]; then
@@ -5368,6 +5377,7 @@ if [[ ! -w "$WEB_ROOT" ]]; then
 fi
 NFA_USER="${NFA_USER:-$(whoami)}"
 prune_orphaned_publish_stages
+prune_old_downloads
 load_devices "$SCRIPT_DIR/parse_devices.py" || exit 1
 if [[ "$scoped_run" != "true" ]]; then
     prune_retired_host_artifacts

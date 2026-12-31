@@ -111,6 +111,15 @@ class CommentBehindAValueTests(unittest.TestCase):
         console = {"re": re, "NFA_CONF": str(self.conf), "_CONF_CACHE": None}
         exec(cut("nfa/console-pty.py", "def _conf():"), console)
         self.assertEqual([console["_conf"]()[key] for key in ("NFA_USER", "ANSIBLE_DIR")], ["noc", str(project)])
+        # Five actions of the Fabric pages: Enable Telemetry ended with "Telemetry stack not installed"
+        fabric = (ROOT / "html/fabric-api.sh").read_text()
+        reads = re.findall(r"^( *)for line in \w+:\n +if line\.startswith\('NFA_DIR='\):\n +(nfa_dir = .*)\n +break\n", fabric, re.M)
+        self.assertEqual(len(reads), fabric.count("line.startswith('NFA_DIR=')"))
+        for _indent, read in reads:
+            for value in ("/home/noc/nfa # his", '"/home/noc/nfa"\t# ticket #4711', "/home/noc/nfa", "'/home/noc/nfa'"):
+                names = {"line": f"NFA_DIR={value}\n"}
+                exec(read, names)
+                self.assertEqual(names["nfa_dir"], "/home/noc/nfa")
         # The three shell programs
         shell = lambda text: subprocess.run(["bash", "-c", text], capture_output=True, text=True, timeout=30).stdout.strip()
         source = (ROOT / "nfa/get-configs.sh").read_text()

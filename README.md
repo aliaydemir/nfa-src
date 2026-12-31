@@ -4439,7 +4439,8 @@ attempt. When that error contains `Stale revision`, the line ends in
 ### dashboard features
 - **real-time metrics**: interface throughput, errors, drops
 - **chart visualization**: time-series graphs with device filtering, the 20 highest switches of a large
-  fabric; a switch that has stopped sending leaves a gap
+  fabric; a switch that has stopped sending leaves a gap. A point is the mean of two minutes, and in
+  the last 24 hours the highest of such means in six
 - **drops**: inbound and outbound discards and the drop events of a port together, as the alert
   `HighPacketDrops` counts them
 - **top interfaces**: top 20 interface utilization ranking across fabric

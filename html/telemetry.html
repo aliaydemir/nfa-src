@@ -1868,7 +1868,8 @@
         
         async function queryPrometheusRange(query, timeRange = '15m', step = '30s') {
             step = ({ '6h': 90, '24h': 360 }[timeRange] || 30) + 's';
-            if (parseInt(step) > 120) query = query.replaceAll('[2m]', `[${step}]`);
+            // A point of the day is the highest two minutes of its six. Their mean hid a burst, and drew a pause of the telemetry as a dip
+            if (parseInt(step) > 120) query = `max_over_time((${query})[${step}:2m])`;
             try {
                 const response = await fetch('/fabric-api.sh?action=prometheus-query-range', {
                     method: 'POST',

@@ -8898,7 +8898,7 @@ try:
     with open('/etc/nfa.conf') as f:
         for line in f:
             if line.startswith('NFA_DIR='):
-                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
+                nfa_dir = line.split('=', 1)[1].replace('\t', ' ').split(' #')[0].strip().strip('"\'')     # without a comment behind it
                 break
 except OSError:
     pass
@@ -9025,7 +9025,7 @@ try:
     with open('/etc/nfa.conf') as f:
         for line in f:
             if line.startswith('NFA_DIR='):
-                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
+                nfa_dir = line.split('=', 1)[1].replace('\t', ' ').split(' #')[0].strip().strip('"\'')     # without a comment behind it
                 break
 except OSError:
     pass
@@ -14522,7 +14522,7 @@ try:
     with open('/etc/nfa.conf', 'r') as f:
         for line in f:
             if line.startswith('NFA_DIR='):
-                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
+                nfa_dir = line.split('=', 1)[1].replace('\t', ' ').split(' #')[0].strip().strip('"\'')     # without a comment behind it
                 break
 except:
     pass
@@ -14588,7 +14588,7 @@ try:
     with open('/etc/nfa.conf', 'r') as f:
         for line in f:
             if line.startswith('NFA_DIR='):
-                nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
+                nfa_dir = line.split('=', 1)[1].replace('\t', ' ').split(' #')[0].strip().strip('"\'')     # without a comment behind it
                 break
 except:
     pass
@@ -14665,7 +14665,7 @@ try:
     conf_lines = read_config()['content'].splitlines(keepends=True)
     for line in conf_lines:
         if line.startswith('NFA_DIR='):
-            nfa_dir = line.strip().split('=', 1)[1].strip('"\'')
+            nfa_dir = line.split('=', 1)[1].replace('\t', ' ').split(' #')[0].strip().strip('"\'')     # without a comment behind it
             break
 except Exception as exc:
     print(json.dumps({

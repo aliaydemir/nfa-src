@@ -188,6 +188,23 @@ class ManySwitchesTests(unittest.TestCase):
         self.an_hour_later()
         self.assertEqual([len(self.scan(switches)) for switches in (both, both, more, more)], [0, 0, 1, 0])
 
+    def test_what_went_down_after_an_older_version_spoke_is_told(self):
+        """Two spines are upgraded in one night, and NFA between them: the second one was taken for the first."""
+        spines = lambda first, second: {"leaf-001": session("spine-1", "swp1", first) + session("spine-2", "swp2", second)}
+        for title, *after in (("while the first comes back", spines(None, 1), spines(None, 11)), ("all are up in between, and that is not told yet", spines(None, None), spines(None, 8)),
+                              ("both, one for a shorter time", spines(33, 12), spines(43, 22))):
+            with self.subTest(title):
+                self.assertEqual(len(self.scan(spines(12, None))), 1)
+                (self.root / "alert-states/leaf-001_bgp_neighbors.known").unlink()
+                sent = []
+                for switches in after:
+                    self.later(20)
+                    sent += self.scan(switches)
+                ((_title, text, *_more),) = sent
+                self.assertRegex(text, "^leaf-001 lost spine-2 ")
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
     def test_a_second_spine_is_one_more_message_for_all_of_its_leaves(self):
         first, second = ({leaf: session("spine-03", minutes=50) + session("spine-04", "swp34s0", down) for leaf in leaves(9)} for down in (None, 9))
         self.scan(first)

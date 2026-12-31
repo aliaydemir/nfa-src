@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import check_alerts
+import test_alert_delivery_rules as rules  # noqa: E402
 import generate_hardware_html as hardware
 from hardware_environment import parse_platform_environment, parse_sensor_alarms, START, END, SOURCE
 
@@ -426,9 +427,14 @@ pout1:       1.00 W
             checker.check_hardware_alerts('leaf04')
             self.assertEqual(send.call_count, 2)
             self.assertEqual(checker.get_alert_state('leaf04', 'power_supply'), 'OK')
-            self.raw.write_text(section('PSU1 psu bad'))
-            checker.check_hardware_alerts('leaf04')
-            self.assertEqual(send.call_count, 3)
+            # The same fault within an hour, and a new one after that
+            for minutes, count in ((0, 2), (71, 3)):
+                self.raw.write_text(section('PSU1 psu ok'))
+                checker.check_hardware_alerts('leaf04')
+                rules.AlertSite.age_known(self, 'leaf04', 'power_supply', minutes)
+                self.raw.write_text(section('PSU1 psu bad'))
+                checker.check_hardware_alerts('leaf04')
+                self.assertEqual(send.call_count, count)
 
     def test_initial_healthy_sample_is_silent_and_failed_delivery_retries(self):
         checker = check_alerts.NFAAlerts(self.root)

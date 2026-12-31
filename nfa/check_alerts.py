@@ -4662,9 +4662,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         it is critical. ``after`` keeps the names when the message is out.
         """
         items = self._bgp_items(device, state, silent)
-        # An outage that a version before this one reported
-        told = (items if self._state_severity_rank(self.get_alert_state(device, "bgp_neighbors"))
-                and not self._alert_marker_file(device, "bgp_neighbors", "known").is_file() else None)
+        said, told = int(self._state_severity_rank(self.get_alert_state(device, "bgp_neighbors"))), None
+        if said and not self._alert_marker_file(device, "bgp_neighbors", "known").is_file():
+            # An outage that a version before this one reported, and kept no names: what was down at that time
+            age = (time.time() - (self._read_marker_time(device, "bgp_neighbors", "timestamp") or time.time())) // 60
+            later = {f"{vrf}/{where}" for (vrf, where), neighbor in self._lost_neighbors(device).items() if self._newest_first(neighbor) < age}
+            told = {name: min(grade, said) for name, grade in items.items() if " " not in name and name not in later}
         news, told_now = self._news(device, "bgp_neighbors", items, told)
         # What went down a moment ago is told when it lasts
         brief = {name for name, grade in items.items() if grade == 1 and " " not in name and name} if state == "CRITICAL" else set()

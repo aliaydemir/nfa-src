@@ -55,7 +55,7 @@ class AddressPlanTests(unittest.TestCase):
         # Servers do not become switches by a word in their names, and NFA does not sign in to them
         servers = ("mgmt-01", "core-dns-1", "oob-console-01", "edge-proxy-1", "fw-log-01", "access-portal-1", "switch-manager-1", "leaf-collector-01", "tor-server-3",
                    "ntp-core-1")
-        switches = ("dc1-oob-tor-01", "oob-sw-3", "sspine2.dc.example", "border-01", "R01_LEAF_12", "oob-switch-1", "ams-core-1", "tor-14b")
+        switches = ("dc1-oob-tor-01", "oob-sw-3", "sspine2.dc.example", "border-01", "R01_LEAF_12", "oob-switch-1", "ams-core-1", "tor-14b", "bw1-sp2", "bl3")
         plan = parse(Sheet("Management", [["Hostname", "Mgmt IP", "BMC IP"]] + [[name, f"192.0.2.{number}", f"198.51.100.{number}"]
                                                                                for number, name in enumerate(servers + switches, 1)]))
         self.assertEqual(tuple(management(plan)), switches)
@@ -142,9 +142,17 @@ class AddressPlanTests(unittest.TestCase):
     def test_a_server_with_an_address_of_its_own_and_one_of_its_bmc(self):
         plan = parse(Sheet("Servers", [["Hostname", "IP Address", "BMC IP"], ["gpu-001", "192.0.2.1", "198.51.100.1"]]))
         self.assertEqual([(a["role_or_interface"], a["ip"]) for a in plan["hosts"][0]["assignments"]], [("IP Address", "192.0.2.1"), ("BMC IP", "198.51.100.1")])
-        # The subnet beside it does not make a table of subnets of it
-        plan = parse(Sheet("Servers", [["Hostname", "IP Address", "Subnet", "VLAN"], ["gpu-001", "192.0.2.1", "192.0.2.0/24", "100"]]))
-        self.assertEqual((plan["subnets"], [host["hostname"] for host in plan["hosts"]]), ([], ["gpu-001"]))
+        # The subnet beside it does not make a table of subnets of it, and is one all the same, once
+        plan = parse(Sheet("Servers", [["Hostname", "IP Address", "Subnet", "VLAN", "Gateway"]]
+                           + [[f"gpu-00{number}", f"192.0.2.{number}", "192.0.2.0/24", "100", "192.0.2.254"] for number in (1, 2, 3)]))
+        self.assertEqual([(host["hostname"], host["assignments"][0]["ip"]) for host in plan["hosts"]], [(f"gpu-00{number}", f"192.0.2.{number}") for number in (1, 2, 3)])
+        self.assertEqual(plan["subnets"], [{"name": "", "prefix": "192.0.2.0/24", "sheet": "Servers", "gateway": "192.0.2.254", "vlan": "100"}])
+        self.assertEqual((plan["warnings"], plan["total_records"]), ([], 4))
+        plan = parse(Sheet("SVI", [["VLAN", "Name", "Subnet", "Device", "IP Address", "Gateway", "VRF"]]
+                           + [[vlan, name, f"198.51.100.{start}/25", device, f"198.51.100.{start + number}", f"198.51.100.{start + 126}", "blue"]
+                              for vlan, name, start in (("100", "gpu", 0), ("200", "storage", 128)) for number, device in enumerate(("leaf-01", "leaf-02"), 1)]))
+        self.assertEqual([(net["name"], net["vlan"], net["vrf"], net["gateway"]) for net in plan["subnets"]], [("gpu", "100", "blue", "198.51.100.126"), ("storage", "200", "blue", "198.51.100.254")])
+        self.assertEqual([[a["ip"] for a in host["assignments"]] for host in plan["hosts"]], [["198.51.100.1", "198.51.100.129"], ["198.51.100.2", "198.51.100.130"]])
 
     def test_what_is_not_read_is_named(self):
         plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP", "Loopback0", "Loopback1 (VTEP)", "Mgmt Gateway", "Note"],
@@ -203,6 +211,10 @@ class InventoryPageTests(inventory.InventoryApiTests):
                    {"hostname": "gpu-1.dc.example", "sheet": "DNS", "assignments": [port("IP Address", "198.51.100.11")]},
                    {"hostname": "dns-1", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]},
                    {"hostname": "dns-2", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]}])
+        self.assertEqual(report["issues"], [])
+        # Switches whose names say nothing, with the gateway of a VLAN on each
+        report = self.use(fabric=[{"hostname": f"x{number}.dc.example", "role": "Leaf", "mgmt_ip": f"192.0.2.{number}", "sheet": "S"} for number in (1, 2, 3)],
+                          hosts=[{"hostname": f"x{number}", "sheet": "SVI", "assignments": [port("vlan100", "198.51.100.1")]} for number in (1, 2, 3)])
         self.assertEqual(report["issues"], [])
         # Two sites with a gpu-1 each have two of them
         report = self.use(hosts=[{"hostname": name, "sheet": "S", "assignments": [port("bond0", "198.51.100.11")]} for name in ("gpu-1.a.example", "gpu-1.b.example")])

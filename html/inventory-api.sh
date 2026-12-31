@@ -1053,6 +1053,7 @@ def address_issues(data):
     gateways = {plan_address(record.get('gateway')) for net, record in subnets if net and net.num_addresses > 4}
     gateways |= {gateway for _, _, _, net, gateway, _ in rows if net and net.num_addresses > 4}
     same = ai_generate.device_identity(data)
+    listed = ai_generate.switch_names_from_ipam(data)       # by its role, whatever its name is
     issues, owners, networks, strange = [], {}, {}, set()
     for name, _, _, net, _, _ in rows:
         networks.setdefault(same(name), set()).add(net)
@@ -1060,7 +1061,7 @@ def address_issues(data):
         if not name or ip is None:
             continue
         what = '%s of %s%s' % (ip, name, ' (%s)' % port if port else '')
-        switch = ai_generate._map_switch_role('', name) is not None
+        switch = same(name) in listed or ai_generate._map_switch_role('', name) is not None
         owners.setdefault((ip, vrf), {}).setdefault(same(name), (what, port, switch))
         if net and net.version == 4 and net.num_addresses > 2 and ip in (net.network_address, net.broadcast_address):
             issues.append({'severity': 'error', 'kind': 'address-unusable', 'message': '%s is the %s address of %s' % (

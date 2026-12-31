@@ -531,9 +531,6 @@ def _map_catalog(values):
             col_map.setdefault("type", idx)
     if "subnet" not in col_map and "network" not in col_map:
         return {}
-    heads = [_squash(raw) for raw in values]
-    if any(_is_hostname_header(sq) or _is_device_header(sq) for sq in heads) and any(_IP_RE.match(sq) for sq in heads):
-        return {}       # a host in each row, and the subnet it is in
     prefix_key = "subnet" if "subnet" in col_map else "network"
     extras = set(col_map) - {prefix_key}
     if not extras:
@@ -671,6 +668,10 @@ def _table(values):
     for kind, sniff in (("hosts", _map_assignment_blocks), ("l3_links", _map_l3), ("fabric", _map_fabric),
                         ("subnets", _map_catalog), ("wide_hosts", _map_wide_host)):
         found = sniff(values)
+        if found and kind == "subnets":
+            heads = [_squash(raw) for raw in values]
+            if any(_is_hostname_header(sq) or _is_device_header(sq) for sq in heads) and any(_IP_RE.match(sq) for sq in heads):
+                continue        # a host in each row, and the subnet it is in: _parse_sheet reads both
         if found:
             return kind, found
     return None
@@ -720,6 +721,7 @@ def _parse_sheet(sheet_name, rows):
     stats = _SheetStats(sheet_name)
     hosts = {}
     out = {"subnets": [], "fabric": [], "l3_links": []}
+    named = {}      # networks that stand beside the address of a device, each once
     state = None
     for values in rows:
         if not values:
@@ -727,6 +729,8 @@ def _parse_sheet(sheet_name, rows):
         table = _table(values)
         if table:
             state, header, known = table, values, _read_columns(table[1])
+            networks = _map_catalog(values) if table[0] == "wide_hosts" else {}
+            known.update(networks.values())
             continue
         if state is None:
             continue
@@ -743,6 +747,11 @@ def _parse_sheet(sheet_name, rows):
             _assignment_row(values, mapping, hosts, sheet_name, stats)
         elif category == "wide_hosts":
             _wide_host_row(values, mapping, hosts, sheet_name, stats)
+            if networks and _parse_prefix(_cell(values, networks, "_prefix"))[1] == "ok":
+                found = []
+                _catalog_row(values, networks, found, sheet_name, stats)
+                for record in found:
+                    named.setdefault(tuple(record.items()), record)
         elif category == "l3_links":
             _l3_row(values, mapping, out["l3_links"], sheet_name, stats)
         elif category == "fabric":
@@ -752,6 +761,7 @@ def _parse_sheet(sheet_name, rows):
     if state is None:
         return None, None
     out["hosts"] = list(hosts.values())
+    out["subnets"] += named.values()
     return out, stats.warnings()
 
 
@@ -769,7 +779,7 @@ def _unread_addresses(rows):
 
 # A name that ends, its number aside, in the word of a switch: dc1-oob-tor-01, sspine2. A server
 # can have such a word further in front: core-dns-1, fw-log-01, leaf-collector-01.
-_SWITCH_NAME_RE = re.compile(r"(?:leaf|spine|(?:^|[-_\d])(?:tor|sw|switch|border|edge|core|agg|fw|firewall))(?:[-_]?\d+)*[-_]?[ab]?$")
+_SWITCH_NAME_RE = re.compile(r"(?:leaf|spine|(?:^|[-_\d])(?:tor|sw|switch|border|edge|core|agg|fw|firewall|sp|lf|bl))(?:[-_]?\d+)*[-_]?[ab]?$")
 _SERVICE_NAME_RE = re.compile(r"(?:^|[-_\d])(?:ntp|dns|dhcp|db|sql|app|web|api|log|syslog|mail|smtp|ldap|nfs|k8s|vm|srv|svc|proxy|backup|monitor)(?:$|[-_\d])")
 
 

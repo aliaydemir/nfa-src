@@ -3312,7 +3312,9 @@ the group was written anew from what the form shows. Its password, `multihop_ttl
 
 Look once at leaked subnets that one device should not have: until now every save of
 such a VLAN, also of its description alone, wrote the subnet into the prefix-list of
-each device with that list. **Leak To** in VLAN Report says how many are without it.
+each device with that list. **Leak To** in VLAN Report says how many are without it. On
+the page of such a device in Fabric Config the box **Add Subnet to Leaking** is not
+ticked; ticked, it gives the leak to this device alone.
 
 A device with a folder `host_vars/<device>/` never got the VRFs and VLANs that a page
 gave it: they are in `host_vars/<device>.yaml`, which Ansible does not read beside the
@@ -5007,11 +5009,13 @@ example, holds up nothing: the answer to a new VRF, another name or a deletion n
 VLANs, VRFs and ports in `group_vars` count for every device of the group. NFA reads the
 groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of Ansible: a
 child group over its parent, then `ansible_group_priority`, then the last by name. Without
-such an INI file it does not know which devices a group has. An edit that they may not be
-able to use is saved then, and the answer says it. The page of a device in Fabric Config
-names the file that its VRFs, VLANs, DHCP relays, ports and bonds come from when that is one
-of a group; they are changed in that file, in Fabric Editor. VRF Report counts the devices
-that have a VRF in their own file.
+such an INI file, and for a device that the file does not name, it does not know the
+groups. An edit that these devices may not be able to use is saved then, and the answer
+says it. A folder in `host_vars` that is no device of the inventory, with old switches for
+example, does not count. The page of a device in Fabric Config names the file that its
+VRFs, VLANs, DHCP relays, ports and bonds come from when that is one of a group; they are
+changed in that file, in Fabric Editor. VRF Report counts the devices that have a VRF in
+their own file.
 
 Comments, anchors and merge keys (`<<`) stay in the files. A port that is written as
 another one (`*server`) is written out when it is edited alone.

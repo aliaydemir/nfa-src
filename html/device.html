@@ -1507,6 +1507,13 @@
             return Boolean(device) && device === deviceName && generation === deviceRequestGeneration;
         }
 
+        // Stop appears where Start was: the second click of a double click must not hit it
+        function showStopButton(button) {
+            button.style.display = 'inline-flex';
+            button.disabled = true;
+            setTimeout(() => { button.disabled = false; }, 700);
+        }
+
         // A switch takes one command at a time, for 30 seconds at the most, and every tab of this
         // page has some: one after the other, and again while somebody else's is running
         let switchTurn = { generation: null, last: null };
@@ -3174,9 +3181,8 @@
             const btnStartEl = document.getElementById('btnStartCapture');
             const btnStopEl = document.getElementById('btnStopCapture');
             
-            // Show stop button, hide start button
             btnStartEl.style.display = 'none';
-            btnStopEl.style.display = 'inline-flex';
+            showStopButton(btnStopEl);
             
             // Reset UI
             pcapResultEl.style.display = 'none';
@@ -3476,10 +3482,11 @@
                 document.getElementById('btnStartCapture').style.display = 'inline-flex';
                 document.getElementById('btnStopCapture').style.display = 'none';
                 const status = document.getElementById('captureStatus');
-                status.textContent = cleanupSucceeded
-                    ? 'Capture complete'
-                    : 'Capture complete - cleanup failed';
-                status.style.color = cleanupSucceeded ? '#76b900' : '#f44336';
+                // tcpdump says "listening on" when it has begun, or why it has not
+                const began = document.getElementById('liveOutput')?.textContent.includes('listening on ');
+                status.textContent = (began ? 'Capture complete' : 'Capture failed')
+                    + (cleanupSucceeded ? '' : ' - cleanup failed');
+                status.style.color = began && cleanupSucceeded ? '#76b900' : '#f44336';
                 if (!cleanupSucceeded) {
                     showNotification('Live capture cleanup failed', 'error');
                 }
@@ -3607,7 +3614,7 @@
             const btnStop = document.getElementById('btnStopTail');
             
             btnStart.style.display = 'none';
-            btnStop.style.display = 'inline-flex';
+            showStopButton(btnStop);
             statusEl.textContent = 'Starting...';
             statusEl.style.color = '#ff9800';
             outputEl.style.display = 'block';
@@ -4041,8 +4048,8 @@
                     btnEl.style.opacity = '1';
                     document.getElementById('clsupportDownloadBtn').disabled = false;
                     statusEl.textContent = psState === 'busy'
-                        ? 'Device busy - another command running, click Refresh to retry'
-                        : 'Device unreachable - click Refresh to retry';
+                        ? 'Device busy - another command running, press Check Status to try again'
+                        : 'Device unreachable - press Check Status to try again';
                     statusEl.style.color = '#ff9800';
                     clsupportFilePath = null;
                     clsupportSourceDevice = null;
@@ -4102,8 +4109,8 @@
                     btnEl.style.opacity = '1';
                     document.getElementById('clsupportDownloadBtn').disabled = false;
                     statusEl.textContent = lsData.error_code === 'device_busy'
-                        ? 'Device busy - another command running, click Refresh to retry'
-                        : 'Device unreachable - click Refresh to retry';
+                        ? 'Device busy - another command running, press Check Status to try again'
+                        : 'Device unreachable - press Check Status to try again';
                     statusEl.style.color = '#ff9800';
                     clsupportFilePath = null;
                     clsupportSourceDevice = null;
@@ -4165,7 +4172,7 @@
             const noteTransient = (message) => {
                 pollContext.errorCount++;
                 if (pollContext.errorCount >= CLSUPPORT_MAX_POLL_ERRORS) {
-                    giveUpPolling(message + ' - stopped checking, click Refresh to retry');
+                    giveUpPolling(message + ' - stopped checking, press Check Status to try again');
                     return;
                 }
                 const statusEl = document.getElementById('clsupportStatus');

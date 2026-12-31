@@ -220,6 +220,30 @@ test('a suggested change is copied and the Console opens, a check goes to Comman
     assert.deepEqual(opened, [['console', 'leaf-1'], ['console', 'leaf-1'], ['commands', ...fixes[2]], ['commands', ...fixes[3]]]);
 });
 
+test('a live capture that never began does not end in green, and a double click on Start does not hit Stop', async () => {
+    const page = read('html/device.html');
+    const end = async (said, cleanup = async () => {}) => {
+        const element = stubElements(), active = { device: 'leaf-1', generation: 1 };
+        const context = vm.createContext({ activeCaptureContext: active, liveCaptureFile: 'x', invalidateCaptureStartIntents() {}, isCurrentCapture: () => true, releaseCaptureContext() {},
+            isCurrentDeviceRequest: () => true, showNotification() {}, cleanupCaptureRemote: cleanup, document: { getElementById: element } });
+        element('liveOutput').textContent = said;
+        vm.runInContext(fragment(page, '        async function stopLiveCapture(', '        // ===================== LOG TAIL'), context);
+        await context.stopLiveCapture();
+        return [element('captureStatus').textContent, element('captureStatus').style.color];
+    };
+    assert.deepEqual(await end('tcpdump: swp99: No such device exists\n(SIOCGIFHWADDR: No such device)'), ['Capture failed', '#f44336']);
+    assert.deepEqual(await end('Initializing...'), ['Capture failed', '#f44336']);
+    assert.deepEqual(await end('tcpdump: listening on swp1, link-type EN10MB (Ethernet)\n0 packets captured'), ['Capture complete', '#76b900']);
+    assert.deepEqual(await end('tcpdump: listening on swp1', async () => { throw new Error('gone'); }), ['Capture complete - cleanup failed', '#f44336']);
+    const waits = [], button = { style: {} }, context = vm.createContext({ setTimeout: (done, wait) => waits.push([done, wait]) });
+    vm.runInContext(fragment(page, '        function showStopButton(', '        // A switch takes one command'), context);
+    context.showStopButton(button);
+    assert.deepEqual([button.disabled, waits[0][1]], [true, 700]);
+    waits[0][0]();
+    assert.equal(button.disabled, false);
+    assert.equal(page.match(/showStopButton\(btnStop/g).length, 2);
+});
+
 // "Capture failed - no data written", beside "892 packets captured": a colleague had pressed Delete All PCAP
 test('Delete All PCAP leaves the file of a capture that is running', async () => {
     const source = fragment(read('html/device.html'), '        async function executeDeleteAllPcap(', '        // Store the generated cl-support file path');

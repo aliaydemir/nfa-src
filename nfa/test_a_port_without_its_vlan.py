@@ -105,6 +105,8 @@ class ReadingTests(unittest.TestCase):
                 ("a range", port.replace("swp20", "swp[20-21]") + bridge.format("swp20 swp21"), {"checked": [], "missing": {}}),
                 ("a glob", port + bridge.format("glob swp20-21 swp22"), {"checked": [], "missing": {}}),
                 ("a template", "%for number in range(20, 22):\niface swp${number}\n    bridge-access 102\n%endfor\n" + bridge.format("swp20 swp21"), None),
+                ("with the other sign", "iface bond1\n    bridge_vids 101 103-105\n    bridge_pvid 101\n" + bridge.format("bond1").replace("bridge-", "bridge_").replace("vlan-aware", "vlan_aware"),
+                 {"checked": ["bond1"], "missing": {}}),
                 ("the older name of bridge-vids", "iface bond1\n    bridge-trunk 101 103-105\n    bridge-pvid 101\n" + bridge.format("bond1"), {"checked": ["bond1"], "missing": {}})):
             with self.subTest(name):
                 self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces=text)), answer)
@@ -133,7 +135,8 @@ class ReadingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "interfaces.d").mkdir()
-            (root / "interfaces").write_text(f"# made by NVUE\nsource {folder}/interfaces.d/*.intf\nauto swp20\niface swp20\n\talias to host-7\n\tbridge-access 102")
+            (root / "interfaces").write_text(f"# made by NVUE\nsource {folder}/interfaces.d/*.intf\nsource-directory {folder}/interfaces.d\n"
+                                            "auto swp20\niface swp20\n\talias to host-7\n\tbridge_access 102")
             (root / "interfaces.d/more.intf.old").write_text("iface swp20\n    bridge-access 7\n")
             (root / "interfaces.d/ports").write_text("iface swp20\n    bridge-access 7\n")
             (root / "interfaces.d/more.intf").write_text("auto br_default\niface br_default\n    bridge-ports swp20\n    bridge-vlan-aware yes\n")

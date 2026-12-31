@@ -958,8 +958,8 @@ execute_commands_optimized() {
         # is "-compressvlans" for an older one, "-color" for a newer one.
         echo ''
         echo '===BRIDGE_VLANS_START==='
-        grep -hsE '^[[:space:]]*(%|(iface|bridge-(access|vids|trunk|pvid|ports|allow-untagged|vlan-aware|vlan-vni-map))[[:space:]])' \
-            /etc/network/interfaces \$(sed -n 's/^[[:space:]]*source[[:space:]]*//p' /etc/network/interfaces 2>/dev/null)
+        grep -hsE '^[[:space:]]*(%|(iface|bridge[-_](access|vids|trunk|pvid|ports|allow[-_]untagged|vlan[-_]aware|vlan[-_]vni[-_]map))[[:space:]])' \
+            /etc/network/interfaces \$(sed -n 's/^[[:space:]]*source[[:space:]][[:space:]]*//p' /etc/network/interfaces 2>/dev/null)
         echo '---'
         (cd /sys/class/net && grep -Hs . */operstate)
         echo '---'

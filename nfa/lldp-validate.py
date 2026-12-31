@@ -258,6 +258,7 @@ def _parse_bridge_vlans(content):
         word, value = (line.split(None, 1) + [''])[:2]
         if word.startswith('%'):
             return None
+        word = word.replace('_', '-')       # ifupdown2 reads bridge_access as well
         if word == 'iface':
             stanza = {}
             stanzas.setdefault((value.split() or [''])[0], []).append(stanza)

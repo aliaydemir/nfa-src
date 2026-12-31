@@ -1868,8 +1868,9 @@
         
         async function queryPrometheusRange(query, timeRange = '15m', step = '30s') {
             step = ({ '6h': 90, '24h': 360 }[timeRange] || 30) + 's';
-            // A point of the day is the highest two minutes of its six. Their mean hid a burst, and drew a pause of the telemetry as a dip
-            if (parseInt(step) > 120) query = `max_over_time((${query})[${step}:2m])`;
+            // A point of the day is the highest two minutes of its six. Their mean hid a burst, and drew a pause of the telemetry as a dip.
+            // Every minute: windows that only touch miss what a counter gains between the last sample of one and the first of the next
+            if (parseInt(step) > 120) query = `max_over_time((${query})[${step}:1m])`;
             try {
                 const response = await fetch('/fabric-api.sh?action=prometheus-query-range', {
                     method: 'POST',

@@ -3,6 +3,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -37,7 +38,7 @@ class FabricConfigRoundtripTests(unittest.TestCase):
             self.assertEqual(target, str(self.conf))
             self.conf.write_text(content)
             return True
-        namespace = {'ensure_configuration_lock': lambda: None,
+        namespace = {'re': re, 'ensure_configuration_lock': lambda: None,
                      'config_owner': 'test', 'install_text_as_root': install_text}
         exec(WRITER.replace('/etc/nfa.conf', str(self.conf)), namespace)
         self.assertTrue(namespace['write_conf']({'ANSIBLE_DIR': str(path)}))

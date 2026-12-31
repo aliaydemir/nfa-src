@@ -45,7 +45,7 @@ IMAGE_LEVEL = (ROOT / 'docker' / 'IMAGE_LEVEL').read_text(encoding='utf-8')
 # avoided, raise docker/IMAGE_LEVEL as well, so that the refusal names the
 # image.
 BASE_LEVEL = '2\n'
-BASE_FINGERPRINT = '003d02257fa60ef5d4992392d8a786c46b9e62d688fb92c38ff24b337a773337'
+BASE_FINGERPRINT = 'f2cc739b7ae172c167f7f9157f3abb3e95487312fd9cad5894ed38732ad9285a'
 
 # What the Dockerfile copies that is no part of a release's files.
 BASE_COPIES = {

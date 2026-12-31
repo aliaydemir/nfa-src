@@ -59,6 +59,24 @@ if [ -z "${NFA_VRF_REEXEC:-}" ]; then
     echo "╚══════════════════════════════════════╝"
 fi
 
+# ─── Time zone ───
+# cron starts its jobs without the variables of the container: they read
+# /etc/localtime. So TZ goes there, and what the host mounted there into TZ.
+_zone=${TZ:-UTC}
+_zone=${_zone#:}
+if grep -qs ' /etc/localtime ' /proc/self/mountinfo; then
+    export TZ=:/etc/localtime
+elif [ "$_zone" = UTC ]; then
+    :       # as in the image
+elif [[ "$_zone" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] && [ -f "/usr/share/zoneinfo/$_zone" ]; then
+    ln -sfn "/usr/share/zoneinfo/$_zone" /etc/localtime && printf '%s\n' "$_zone" > /etc/timezone || true
+    export TZ="$_zone"
+else
+    # An image from before NFA 0.1.87 that was updated from inside has no such files
+    echo "⚠ TZ=$TZ is no time zone that this image knows, such as Europe/Istanbul; all times are in UTC" >&2
+    export TZ=UTC
+fi
+
 # ─── VRF Setup (Cumulus switch only) ───
 # With --network host on a Cumulus switch the container shares the switch's
 # network namespace but starts in the default VRF, while the devices NFA has

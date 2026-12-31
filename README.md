@@ -3419,6 +3419,10 @@ above a port without information (`NO INFO`), as on the page.
 - **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
   logs of a switch; Commands and the Command Runner are open to administrators only.
 - **Predictive**: a warning has 48 hours at least, as its card says.
+- **The container**: `TZ` works. Both Compose files passed it on, and the image had no time
+  zone data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new
+  image; NFA put into an old container from inside stays in UTC and says so in its log. An
+  editor that holds `/etc/nfa.conf` open under its lock keeps nobody out any more.
 
 ## [06] dependency management
 

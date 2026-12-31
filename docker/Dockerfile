@@ -17,11 +17,13 @@ ENV TZ=UTC
 # openssh-client + sshpass: SSH to switches
 # python3-yaml: devices.yaml parsing
 # ruamel.yaml via pip: comment-preserving YAML editing
+# /etc/localtime: a file below, not the link of tzdata. Docker would mount the
+# one of the host over the time zone that a link leads to
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nginx fcgiwrap \
     python3 python3-yaml python3-pip python3-jmespath python3-wheel \
     openssh-client sshpass \
-    sudo cron \
+    sudo cron tzdata \
     iproute2 iputils-ping dnsutils tcpdump \
     curl jq git bsdmainutils bsdextrautils util-linux procps \
     dos2unix bash-completion colordiff net-tools bzip2 nano vim \
@@ -31,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ruamel.yaml requests \
         ansible-core==2.17.14 netaddr==1.3.0 \
         openpyxl rich "websocket-client>=1.8,<2" \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /etc/localtime
 
 # Shell usability tools (eza as exa, syntax-highlighted nano, custom bashrc)
 ARG TARGETARCH

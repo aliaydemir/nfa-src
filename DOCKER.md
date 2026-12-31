@@ -231,6 +231,13 @@ whole pool; a request for `/configs/`, `/hstr/` or `/monitor-results/` then
 waits for its login check, and gets HTTP 500 when no worker has answered it
 within 60 seconds (see [login-protected paths](README.md#login-protected-paths)).
 
+The container runs in UTC. `-e TZ=Europe/Istanbul` on `docker run`, or
+`sudo env TZ=Europe/Istanbul docker compose ...`, sets the time zone of the pages,
+the messages and the schedule: the summaries of 09:00 and 17:00 come at these
+hours of that zone. With `-v /etc/localtime:/etc/localtime:ro` it is the one of
+the host. An image from before NFA 0.1.87 has no time zone data, also when NFA in
+it was updated from inside: there it stays UTC, and the start-up log says so.
+
 Management networks frequently permit SSH to the host but block HTTP, so the
 page never loads even though the container is healthy. Forward the port through
 the SSH session you already have and open the UI locally instead:

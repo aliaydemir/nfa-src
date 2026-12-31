@@ -377,7 +377,7 @@ def read_nfa_conf_values(*, with_revision=False):
             continue
         # Match bin/nfa-config.decode_value without executing any expansions.
         try:
-            raw = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", raw)     # a comment behind it
+            raw = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", raw)     # a comment behind it
             tokens = shlex.split(raw.strip(), comments=False, posix=True)
         except ValueError as exc:
             raise OSError(f'Invalid quoting for {key}') from exc
@@ -10758,7 +10758,7 @@ def action_sync_generated_configs():
             with open('/etc/nfa.conf', 'r') as f:
                 for line in f:
                     if line.strip().startswith('ANSIBLE_DIR='):
-                        ansible_dir = line.strip().split('=', 1)[1].strip('"').strip("'")
+                        ansible_dir = re.split(r'\s#', line.split('=', 1)[1])[0].strip().strip('"').strip("'")
                         break
         except Exception:
             pass

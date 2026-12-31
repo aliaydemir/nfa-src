@@ -1169,7 +1169,7 @@ class GlobalConfig:
             with open('/etc/nfa.conf', 'r') as f:
                 for line in f:
                     if line.startswith('NFA_DIR='):
-                        NfaDir = line.split('=', 1)[1].strip().strip('"').strip("'")
+                        NfaDir = re.split(r'\s#', line.split('=', 1)[1])[0].strip().strip('"').strip("'")
                         break
         except:
             pass

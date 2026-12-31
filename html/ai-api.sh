@@ -1304,7 +1304,7 @@ def _ansible_source_freshness():
         with open('/etc/nfa.conf', 'r') as config_file:
             for line in config_file:
                 if line.startswith('ANSIBLE_DIR='):
-                    ansible_dir = line.split('=', 1)[1].strip().strip("'\"")
+                    ansible_dir = re.split(r'\s#', line.split('=', 1)[1])[0].strip().strip("'\"")
                     break
     except OSError:
         pass
@@ -4273,7 +4273,7 @@ def _ansible_dir_from_conf():
                     # installer bare. Read with the quotes it was not a
                     # directory, and Ask-AI answered "No Ansible directory
                     # configured" on every installation set up from the page.
-                    value = line.strip().split('=', 1)[1].strip().strip('"').strip("'")
+                    value = re.split(r'\s#', line.split('=', 1)[1])[0].strip().strip('"').strip("'")
                     if value and value != 'NoNe' and os.path.isdir(value):
                         return value
                     break

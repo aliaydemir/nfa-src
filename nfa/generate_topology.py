@@ -64,7 +64,7 @@ def get_web_root():
         with open("/etc/nfa.conf", "r") as f:
             for line in f:
                 if line.startswith("WEB_ROOT="):
-                    web_root = line.strip().split("=", 1)[1]
+                    web_root = re.split(r"\s#", line.split("=", 1)[1])[0].strip().strip('"').strip("'")
                     break
     except (FileNotFoundError, IOError):
         pass

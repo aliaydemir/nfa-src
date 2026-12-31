@@ -108,7 +108,7 @@ def get_configs_dir():
             for line in handle:
                 line = line.strip()
                 if line.startswith("WEB_ROOT="):
-                    candidate = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    candidate = re.split(r"\s#", line.split("=", 1)[1])[0].strip().strip('"').strip("'")
                     if candidate:
                         web_root = candidate
                     break

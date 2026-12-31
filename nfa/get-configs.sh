@@ -39,6 +39,9 @@ load_nfa_runtime_config() {
         value="$raw"
         value="${value#"${value%%[![:space:]]*}"}"
         value="${value%"${value##*[![:space:]]}"}"
+        # A comment behind the value is no part of it, and none is a value
+        [[ "$value" == "#"* ]] && value=""
+        [[ "$value" =~ ^(\"[^\"]*\"|\'[^\']*\'|[^\"\'#[:space:]][^\"\'[:space:]]*)[[:space:]]+# ]] && value="${BASH_REMATCH[1]}"
         if [[ ${#value} -ge 2 ]]; then
             if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]] || \
                [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then

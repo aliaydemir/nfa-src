@@ -1063,7 +1063,7 @@ def read_conf():
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
                     k, v = line.split('=', 1)
-                    v = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^"'#](?:[^"']*?\S)?)\s+#.*""", r"\1", v)     # a comment behind it
+                    v = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^"'#\s](?:[^"']*?\S)??)\s+#.*)""", lambda m: m[1] or "", v)     # a comment behind it
                     conf[re.sub(r'^export\s+', '', k.strip())] = v.strip().strip('"').strip("'")
     except Exception:
         pass
@@ -1104,7 +1104,7 @@ def write_conf(pairs):
     output = []
     for line in current:
         stripped = line.strip()
-        key = stripped.split('=', 1)[0].strip() if '=' in stripped else ''
+        key = re.sub(r'^export\s+', '', stripped.split('=', 1)[0].strip()) if '=' in stripped else ''
         if stripped and not stripped.startswith('#') and key in keys:
             continue
         output.append(line)

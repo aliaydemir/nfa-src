@@ -13,16 +13,19 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "nfa"))
 import backup_import  # noqa: E402
+import deploy_events  # noqa: E402
 
 README = (ROOT / "README.md").read_text()
 SHOWN = README.split("### nfa.conf options", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
 LINES = ("SKIP_OPTICAL=true # two broken modules\nMONITOR_MAX_PARALLEL=20\t# don't overload it\nNFA_HOSTNAME=\"Lab #3\"   # hall 2\nNFA_CRON=*/10 * * * *  # as shipped\n"
          "WEB_ROOT='/var/www/html' # \"the\" folder\nPROMETHEUS_URL=http://localhost:9090/#graph\nTELEMETRY_COLLECTOR_VRF= # none\n")
-READ = {"SKIP_OPTICAL": "true", "MONITOR_MAX_PARALLEL": "20", "NFA_HOSTNAME": "Lab #3", "NFA_CRON": "*/10 * * * *", "WEB_ROOT": "/var/www/html", "PROMETHEUS_URL": "http://localhost:9090/#graph"}
+LINES += "PFC_ECN_PRIORITY=4 # queue 4, ticket #4711\nAI_PROXY_URL= # none\n"
+READ = {"PFC_ECN_PRIORITY": "4", "AI_PROXY_URL": "", "SKIP_OPTICAL": "true", "MONITOR_MAX_PARALLEL": "20", "NFA_HOSTNAME": "Lab #3", "NFA_CRON": "*/10 * * * *", "WEB_ROOT": "/var/www/html", "PROMETHEUS_URL": "http://localhost:9090/#graph"}
 
 
 class CommentBehindAValueTests(unittest.TestCase):
@@ -70,6 +73,52 @@ class CommentBehindAValueTests(unittest.TestCase):
         self.assertEqual(names["read_nfa_conf_values"](), {"SCAN_INTERVAL": "30"})
         lines = backup_import.export_preferences(LINES.splitlines(), ("SKIP_OPTICAL", "MONITOR_MAX_PARALLEL", "NFA_HOSTNAME"), lambda _value: True, [])
         self.assertEqual(dict(shlex.split(line)[0].split("=", 1) for line in lines), {key: READ[key] for key in ("SKIP_OPTICAL", "MONITOR_MAX_PARALLEL", "NFA_HOSTNAME")})
+
+
+    def test_a_line_with_export_is_replaced_not_doubled(self):
+        """"One line that says off among several": Setup said that the exports are on, and they stayed closed."""
+        self.conf.write_text("export PUBLIC_EXPORTS=false # ticket 4711\n# export PUBLIC_EXPORTS=no\nWEB_ROOT=/var/www/html\n")
+        setup = (ROOT / "html/setup-api.sh").read_text()
+        names = {"re": re, "ensure_configuration_lock": lambda: None, "config_owner": "", "install_text_as_root": lambda text, *_rest: self.conf.write_text(text) and True}
+        exec(setup[setup.index("def write_conf(pairs):"):setup.index("# Shared error for the None")].replace("'/etc/nfa.conf'", repr(str(self.conf))), names)
+        self.assertTrue(names["write_conf"]({"PUBLIC_EXPORTS": "true"}))
+        self.assertEqual(self.conf.read_text(), '# export PUBLIC_EXPORTS=no\nWEB_ROOT=/var/www/html\nPUBLIC_EXPORTS="true"\n')
+
+    def test_programs_that_read_one_value_themselves(self):
+        """Config Drift, Fabric Check and the maps looked below "/var/www/html # ...", and get-conf ended with "Invalid NFA_USER"."""
+        web, project = Path(self.conf.parent) / "web", Path(self.conf.parent) / "my ansible"
+        (web / "configs").mkdir(parents=True)
+        project.mkdir()
+        self.conf.write_text(f"WEB_ROOT={web} # the \"large\" disk\nANSIBLE_DIR=\"{project}\"\t# two words, ticket #4711\nNFA_USER=noc   # service account\nGET_CONFIGS_MAX_PARALLEL=5 # slow line\nNFA_HOSTNAME=lab-3 # hall 2\nNFA_DIR=/home/noc/nfa # his\n")
+        self.assertEqual(deploy_events.ansible_dir({}, str(self.conf)), str(project))
+
+        def cut(path, name, end="\n\n\n"):
+            source = (ROOT / path).read_text()
+            at = source.index(name)
+            return source[at:source.index(end, at)].replace("/etc/nfa.conf", str(self.conf))
+        for path, name, call, found in (
+                ("nfa/generate_topology.py", "def get_web_root():", "get_web_root", str(web)), ("nfa/generate_topology_full.py", "def get_web_root():", "get_web_root", str(web)),
+                ("nfa/lldp-validate.py", "def web_topology_directory():", "web_topology_directory", str(web / "topology")),
+                ("nfa/process_config_drift_data.py", "def get_configs_dir():", "get_configs_dir", str(web / "configs")),
+                ("nfa/process_fabric_check_data.py", "def get_configs_dir():", "get_configs_dir", str(web / "configs"))):
+            names = {"re": re, "os": os}
+            source = cut(path, name) if "generate_topology" not in path else cut(path, name, "\n\ndef ")
+            with self.subTest(path), mock.patch.dict(os.environ):
+                for variable in ("WEB_ROOT", "NFA_CONFIG_DRIFT_CONFIGS_DIR", "NFA_FABRIC_CHECK_CONFIGS_DIR"):
+                    os.environ.pop(variable, None)
+                exec(source, names)
+                self.assertEqual(names[call](), found)
+        console = {"re": re, "NFA_CONF": str(self.conf), "_CONF_CACHE": None}
+        exec(cut("nfa/console-pty.py", "def _conf():"), console)
+        self.assertEqual([console["_conf"]()[key] for key in ("NFA_USER", "ANSIBLE_DIR")], ["noc", str(project)])
+        # The three shell programs
+        shell = lambda text: subprocess.run(["bash", "-c", text], capture_output=True, text=True, timeout=30).stdout.strip()
+        source = (ROOT / "nfa/get-configs.sh").read_text()
+        name = re.search(r"^(\w+)\(\) \{", source, re.M)[1]
+        load = source[source.index(name + "() {"):source.index("\n}\n") + 3]
+        self.assertEqual(shell(f"{load}\n{name} '{self.conf}' && echo \"$NFA_USER|$WEB_ROOT|$GET_CONFIGS_MAX_PARALLEL\""), f"noc|{web}|5")
+        title = cut("html/auth-api.sh", "get_nfa_hostname() {", "\n}\n") + "\n}\n"
+        self.assertEqual(shell(f"NFA_CONFIG_FILE='{self.conf}'\n{title}get_nfa_hostname"), "lab-3")
 
 
 if __name__ == "__main__":

@@ -114,7 +114,7 @@ def _conf():
                     ln = ln.strip()
                     if ln and not ln.startswith("#") and "=" in ln:
                         k, v = ln.split("=", 1)
-                        c[k.strip()] = v.strip().strip('"').strip("'")
+                        c[k.strip()] = re.split(r"\s#", v)[0].strip().strip('"').strip("'")
         except Exception:
             pass
         _CONF_CACHE = c

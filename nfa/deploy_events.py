@@ -15,6 +15,7 @@ there.
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -38,7 +39,7 @@ def ansible_dir(environ=None, conf_path="/etc/nfa.conf"):
                 for line in handle:
                     line = line.strip()
                     if line.startswith("ANSIBLE_DIR="):
-                        value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        value = re.split(r"\s#", line.split("=", 1)[1])[0].strip().strip('"').strip("'")
         except OSError:
             return None
     return value if value.lower() not in _UNSET else None

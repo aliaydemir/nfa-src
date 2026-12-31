@@ -2965,12 +2965,7 @@ list_devices() {
     fi
 
     # Fallback: devices.yaml
-    local nfa_dir=""
-    if [[ -f /etc/nfa.conf ]]; then
-        nfa_dir=$(grep "^NFA_DIR=" /etc/nfa.conf | cut -d= -f2)
-    fi
-    nfa_dir="${nfa_dir:-/home/nfa/nfa}"
-    local devices_yaml="$nfa_dir/devices.yaml"
+    local devices_yaml="${NFA_DIR:-/home/nfa/nfa}/devices.yaml"
 
     export INVENTORY_FILE="$hosts_file"
     export DEVICES_YAML="$devices_yaml"
@@ -13345,7 +13340,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13515,7 +13510,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13688,7 +13683,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13853,7 +13848,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14064,7 +14059,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14135,7 +14130,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14231,7 +14226,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14405,7 +14400,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14752,7 +14747,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14825,7 +14820,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15054,7 +15049,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15271,7 +15266,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15493,7 +15488,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -16521,7 +16516,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -16829,7 +16824,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
-                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
+                            val = re.sub(r"""^(?:\s+#.*|\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*)""", lambda m: m[1] or "", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue

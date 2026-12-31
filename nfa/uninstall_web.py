@@ -174,7 +174,7 @@ def read_runtime_user() -> tuple[str, str]:
                 key, value = line.split("=", 1)
                 if key.strip() != "NFA_USER":
                     continue
-                value = value.strip()
+                value = re.split(r"\s#", value)[0].strip()      # a comment behind it
                 if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                     value = value[1:-1]
                 user = value

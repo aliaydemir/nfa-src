@@ -70,7 +70,7 @@ def web_topology_directory():
             with open("/etc/nfa.conf", "r", encoding="utf-8") as handle:
                 for line in handle:
                     if line.startswith("WEB_ROOT="):
-                        web_root = line.strip().split("=", 1)[1]
+                        web_root = re.split(r"\s#", line.split("=", 1)[1])[0].strip().strip('"').strip("'")
                         break
         except OSError:
             web_root = None

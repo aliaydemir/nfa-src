@@ -181,6 +181,29 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
     assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);
 });
 
+// Another switch in the list, or the Back button: the capture was stopped and deleted, and nobody asked
+test('Details asks before it gives up a running capture', async () => {
+    const page = read('html/device.html'), asked = [], went = [], pushed = [];
+    let popped = null;
+    const context = vm.createContext({ URL, activeCaptureContext: { device: 'leaf-1' }, deviceName: 'leaf-1', getDeviceNameFromLocation: () => 'leaf-2', showNoDeviceSelection: () => went.push('list'),
+        showConfirmModal: (title, message, callback, button) => asked.push({ title, message, callback, button }),
+        window: { location: { href: 'http://nfa.test/device.html?device=leaf-2' }, history: { pushState: (_state, _title, url) => pushed.push(url) },
+            addEventListener: (name, run) => { if (name === 'popstate') popped = run; } } });
+    vm.runInContext(fragment(page, '        function selectDevice(name', '            // Re-clicking the already-selected device') + '            went.push(nextDevice);\n        }\n', Object.assign(context, { went }));
+    context.selectDevice('leaf-2');
+    assert.deepEqual([asked.length, asked[0].button, went.length], [1, 'Leave', 0]);
+    assert.match(asked[0].message, /running on leaf-1\. When you leave the switch it is stopped, and its file is deleted/);
+    asked[0].callback();
+    assert.deepEqual(went, ['leaf-2']);
+    vm.runInContext(fragment(page, "        window.addEventListener('popstate'", '        // Tab switching with lazy loading'), context);
+    popped();
+    assert.deepEqual([asked.length, went, pushed], [2, ['leaf-2'], ['/device.html?device=leaf-1']]);    // the address stays that of the switch that is shown
+    context.activeCaptureContext = null;
+    popped();
+    assert.deepEqual(went, ['leaf-2', 'leaf-2']);
+    assert.match(page, /if \(clsupportPollingInterval \|\| activeCaptureContext\) \{\n\s+e\.preventDefault\(\)/);
+});
+
 const migration = read('html/fabric-migration.html');
 
 // Runs fragments of the Fabric Migration page and records the limit of every

@@ -1871,10 +1871,17 @@
             }
         }
         
-        function selectDevice(name, { updateHistory = true } = {}) {
+        function selectDevice(name, { updateHistory = true, leaveCapture = false } = {}) {
             const nextDevice = String(name || '');
             if (!nextDevice) return;
             const previousDevice = deviceName;
+
+            if (activeCaptureContext && !leaveCapture && nextDevice !== deviceName) {
+                showConfirmModal('A capture is running',
+                    `A packet capture is running on ${deviceName}. When you leave the switch it is stopped, and its file is deleted.`,
+                    () => selectDevice(nextDevice, { updateHistory, leaveCapture: true }), 'Leave');
+                return;
+            }
 
             // Re-clicking the already-selected device would tear down any running
             // capture/tail/cl-support work below; bail out to leave it running.
@@ -2440,6 +2447,14 @@
         // Handle browser back/forward
         window.addEventListener('popstate', () => {
             const historyDevice = getDeviceNameFromLocation();
+            if (activeCaptureContext && historyDevice !== deviceName) {
+                // Asked first: until then the address is that of the switch that is shown
+                const url = new URL(window.location.href);
+                url.searchParams.set('device', deviceName);
+                window.history.pushState({device: deviceName}, '', `${url.pathname}${url.search}${url.hash}`);
+                if (historyDevice) selectDevice(historyDevice);
+                return;
+            }
             if (historyDevice) selectDevice(historyDevice, { updateHistory: false });
             else showNoDeviceSelection();
         });
@@ -4078,11 +4093,11 @@
             }
         }
         
-        // Warn user before leaving page if cl-support is running
+        // Warn user before leaving page if cl-support or a capture is running
         window.addEventListener('beforeunload', function(e) {
-            if (clsupportPollingInterval) {
+            if (clsupportPollingInterval || activeCaptureContext) {
                 e.preventDefault();
-                e.returnValue = 'cl-support is still generating. Are you sure you want to leave?';
+                e.returnValue = (clsupportPollingInterval ? 'cl-support is still generating' : 'A capture is still running') + '. Are you sure you want to leave?';
                 return e.returnValue;
             }
         });

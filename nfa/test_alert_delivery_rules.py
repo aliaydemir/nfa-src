@@ -713,7 +713,8 @@ class ReachabilityTests(AlertSite):
                 self.assertTrue(a.record_alert_delivery(device, key, state))
                 self.assertFalse(self.alerts().should_send_alert(device, key, state))
 
-    def test_short_recovery_rearms_both_access_alerts(self):
+    def test_an_outage_that_comes_and_goes_is_told_once(self):
+        """A switch that answered in every second scan sent 72 messages a day."""
         for key, device in (("availability", "_fabric"), ("reachability", "leaf-b")):
             with self.subTest(key=key):
                 self.sent.clear()
@@ -735,14 +736,23 @@ class ReachabilityTests(AlertSite):
                 poll(True)
                 poll(False)
                 self.assertEqual(self.alerts().get_alert_state(device, key), "OK")
-                self.age_delivery(device, key, 3600)
-                poll(True)
-                poll(True)
-                self.assertEqual([row[0] for row in self.sent], ["CRITICAL"] * 2)
+                for down in (True, True, False, True, False):
+                    self.age_delivery(device, key, 3600)
+                    poll(down)
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL"])
+                # Its end is told when it has stayed away for an hour
+                self.pass_time(device, key, 61)
                 poll(False)
-                self.age_delivery(device, key, 3600)
-                poll(False)
-                self.assertEqual(self.sent[-1][0], "RECOVERED")
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"])
+                # The end of the next one is told at once, and its return once more
+                for down in (True, False, True, False, True, False):
+                    self.age_delivery(device, key, 3600)
+                    poll(down)
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"] * 2 + ["CRITICAL"])
+                # After an hour in which it answered it is another one, though the end of the last was not told
+                self.age_known(device, key, 61)
+                poll(True)
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"] * 2 + ["CRITICAL"] * 2)
 
     def run_check(self, statuses):
         alerts = self.alerts()

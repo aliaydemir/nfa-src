@@ -258,15 +258,25 @@ class FanPipelineTests(unittest.TestCase):
             self.assertEqual(send.call_args.args[2], 'RECOVERED')
             self.assertEqual(checker.get_alert_state('inetsw2', 'fan_speed'), 'OK')
 
-    def test_rechecked_warning_rearms_the_same_fan(self):
-        checker = check_alerts.NFAAlerts(self.root)
-        checker.config['alert_strategy'] = {'always_immediate': ['fan_critical_failure']}
-        with mock.patch.object(checker, 'send_notification', return_value=True) as send:
-            for rpm in (0, 6000, 0, 10320):
-                self.raw.write_text(fan_section(HEALTHY_FANS.replace('10320', str(rpm))))
-                checker.check_always_immediate_alerts(['inetsw2'])
-            self.assertEqual([c.args[2] for c in send.call_args_list],
-                             ['CRITICAL', 'CRITICAL', 'RECOVERED'])
+    def test_a_fan_that_stops_again_and_again(self):
+        """Within an hour it is the same fault, told once: with the settings NFA is shipped with that were 48 messages a day."""
+        for story, told in (
+                (((0, 0), (10, 6000), (20, 0), (30, 10320), (40, 0), (50, 10320), (90, 10320), (101, 10320)), ['CRITICAL', 'RECOVERED']),
+                # Only slow for an hour, and then it stands still: that is another one
+                (((0, 0), (10, 6000), (80, 6000), (90, 0), (100, 10320)), ['CRITICAL', 'CRITICAL', 'RECOVERED'])):
+            with self.subTest(story):
+                checker = check_alerts.NFAAlerts(self.root)
+                checker.config['alert_strategy'] = {'always_immediate': ['fan_critical_failure']}
+                checker.config['frequency'] = {'min_interval_minutes': 5}
+                begin = time.time()
+                with mock.patch.object(checker, 'send_notification', return_value=True) as send:
+                    for minute, rpm in story:
+                        self.raw.write_text(fan_section(HEALTHY_FANS.replace('10320', str(rpm))))
+                        with mock.patch('time.time', return_value=begin + 60 * minute):
+                            checker.check_always_immediate_alerts(['inetsw2'])
+                    self.assertEqual([c.args[2] for c in send.call_args_list], told)
+                for path in checker.state_dir.iterdir():
+                    path.unlink()
 
     def test_alert_delivery_retries_and_stale_data_cannot_notify(self):
         checker = check_alerts.NFAAlerts(self.root)

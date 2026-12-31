@@ -1271,14 +1271,26 @@ class NFAAlerts:
                     name for _, name in sorted(failed))
             state = grade + ':' + json.dumps(sorted(components), separators=(',', ':'))
             severity, title = grade, title_prefix + ' ' + grade.title()
+        rank = self._state_severity_rank
+        grades = {(item['kind'], item['name']): rank(item.get('severity') or grade) for item in evidence['issues']}
+        news, told_now = self._news(
+            device, alert_type, {} if state == 'OK' else {' '.join(part): int(grades.get(part, rank(grade))) for part in components},
+            {' '.join(part): int(rank(previous)) for part in failed}, set() if state == 'OK' else {' '.join(part) for part in components - failing})
         if critical_only and evidence["grade"] == "WARNING":
             # Only a complete recheck can downgrade a previously critical fan.
             if rechecked and previous.startswith("CRITICAL"):
                 self.record_state_without_delivery(device, alert_type, state)
             return
-        if self.should_send_alert(device, alert_type, state):
+        if state != 'OK' and not news and rank(previous):
+            if failed <= components and rank(state) >= rank(previous):
+                # The same, or one that was told is back
+                self.set_alert_state(device, alert_type, state)
+                return
+            if self._end_waits(device, alert_type):
+                return
+        if self.should_send_alert(device, alert_type, state, news=bool(news)):
             self.send_stateful_notification(
-                title, message, severity, device, alert_type, state)
+                title, message, severity, device, alert_type, state, after=told_now)
 
     def check_system_alerts(self, device):
         """Check system metrics that are collected with hardware telemetry."""
@@ -2459,12 +2471,18 @@ class NFAAlerts:
 
         return stats
 
+    def _access_news(self, device, key):
+        """_news of an outage, which has no names: it is there, or not."""
+        told = self._state_severity_rank(self.get_alert_state(device, key)) == 2
+        return self._news(device, key, {"": 2}, {"": 2} if told else None)
+
     def _check_access_recovery(self, device, key, title, message):
         """Re-arm on a confirmed good sample even while delivery is throttled.
 
         An outstanding receipt allows a later healthy poll to send the
         deferred recovery. A new outage replaces that receipt.
         """
+        self._news(device, key, {})
         previous = self.get_alert_state(device, key, require_receipt=False)
         receipt = self._alert_marker_file(device, key, "delivered")
         try:
@@ -2498,7 +2516,7 @@ class NFAAlerts:
             print(f"❌ Error checking {key} recovery: {exc}")
             self.had_error = True
             return False
-        if not self._delivery_due(device, key, "OK", delivered):
+        if self._end_waits(device, key) or not self._delivery_due(device, key, "OK", delivered):
             return True
         if key == "reachability" and delivered == "WARNING":
             title = "Device Connected"
@@ -2522,8 +2540,11 @@ class NFAAlerts:
             return self._check_access_recovery(
                 "_fabric", "availability", "Fabric Availability Recovered",
                 f"{available}/{len(devices)} inventory devices are reachable again.")
+        news, told_now = self._access_news("_fabric", "availability")
+        if not news:
+            return self.set_alert_state("_fabric", "availability", current_state)
         if not self.should_send_alert(
-                "_fabric", "availability", current_state):
+                "_fabric", "availability", current_state, news=True):
             return True
 
         unavailable = [
@@ -2539,7 +2560,7 @@ class NFAAlerts:
             message += f" … and {len(unavailable) - 25} more"
         return self.send_stateful_notification(
             "Fabric Availability Outage", message, "CRITICAL",
-            "_fabric", "availability", current_state,
+            "_fabric", "availability", current_state, after=told_now,
         )
 
     _DEVICE_ALERTS = (
@@ -3012,12 +3033,15 @@ class NFAAlerts:
         for device in devices:
             status = stats["statuses"].get(device)
             if status == "unreachable":
-                if self.should_send_alert(device, "reachability", "CRITICAL"):
+                news, told_now = self._access_news(device, "reachability")
+                if not news:
+                    self.set_alert_state(device, "reachability", "CRITICAL")
+                elif self.should_send_alert(device, "reachability", "CRITICAL", news=True):
                     self.send_stateful_notification(
                         "Device Unreachable",
                         "The device did not answer the last asset collection "
                         "(ping or SSH failed).",
-                        "CRITICAL", device, "reachability", "CRITICAL",
+                        "CRITICAL", device, "reachability", "CRITICAL", after=told_now,
                     )
             elif status == "unknown" and device in self._initial_connection_failures:
                 if self.should_send_alert(device, "reachability", "WARNING"):

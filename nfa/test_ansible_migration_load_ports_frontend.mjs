@@ -91,7 +91,7 @@ test('a device whose host_vars cannot be read is reported and the other devices 
     assert.deepEqual(overlay, [true, false]);
     assert.equal(alerts.length, 1);
     assert.equal(alerts[0][0], 'Partial Load');
-    assert.match(alerts[0][1], /^Failed to load: leaf-b \(unreadable host_vars: .+\), leaf-c$/);
+    assert.match(alerts[0][1], /^Failed to load: leaf-b \(unreadable host_vars: .+\), leaf-c \(x\)$/);
     assert.deepEqual(state.rows, ['leaf-a/bond_fw01', 'leaf-a/swp1', 'leaf-a/swp7', 'leaf-a/swp8']);
     const rows = shown();
     assert.deepEqual(rows.map(r => r.device + '/' + r.port), ['leaf-a/bond_fw01', 'leaf-a/swp1']);

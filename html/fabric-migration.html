@@ -885,7 +885,7 @@
             const inherited = [];  // get-device: the groups of the device disagree
             const portless = [];   // no interfaces and no bonds in host_vars
             for (const [h, data] of results) {
-                if (!data.success) { failed.push(h); continue; }
+                if (!data.success) { failed.push(data.error ? `${h} (${data.error})` : h); continue; }
                 const hostRows = [];
                 let hostExcluded = 0;
                 try {

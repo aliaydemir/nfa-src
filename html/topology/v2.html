@@ -1132,7 +1132,7 @@
                         if (finding.href) item.appendChild(el('a', { href: finding.href, target: '_self' }, finding.text));
                         else item.appendChild(el('span', null, finding.text));
                         // "Analysed 5 min ago" below is the time of the newest report
-                        const at = S.details.generated[finding.domain];
+                        const at = S.details?.generated[finding.domain];
                         if (at && S.details.analysed - at > 900) item.appendChild(el('small', null, ' report of ' + D.ago(now() - at)));
                         list.appendChild(item);
                     });

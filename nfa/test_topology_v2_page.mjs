@@ -730,6 +730,15 @@ test('the address opens the device, link or path it names, in whatever case', as
     assert.equal(page.document.body.dataset.problems, 'on');
 });
 
+test('the address opens a device whose cable is wrong', async () => {
+    // Its finding is known from the map, before any analysis was read: "Refresh failed" for a minute, above a good map
+    const data = fabric();
+    linkOf(data, 'leaf-02', 'spine-01').is_missing = 'yes';
+    const page = await open({ data, address: '?device=leaf-02' });
+    assert.deepEqual([page.title(), page.notice()], ['leaf-02', []]);
+    assert.match(page.panel(), /Findings/);
+});
+
 test('an address that names nobody says so and stays as it is', async () => {
     const page = await open({ address: '?device=leaf-99' });
     assert.deepEqual(page.notice(), ['leaf-99 is not on this map']);

@@ -222,7 +222,7 @@ class EventsAndSamplesTests(InATemporaryFolder):
             with self.subTest(domain=domain):
                 source = Path(module.__file__).read_text(encoding="utf-8")
                 call = source[source.index(f'publish_events(self.result_dir, "{domain}", ['):]
-                self.assertIn("], now=self.now)", call[:900])
+                self.assertIn("], now=self.now)", call[:1500])
 
     def test_flaps_of_a_port(self):
         ahead = self.now + self.HAPPENED

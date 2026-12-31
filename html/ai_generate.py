@@ -732,6 +732,12 @@ def _design_role(role):
     return verbatim.lower()
 
 
+# r01-tor1, core01, fw1, AMS01_TOR_01: \b sees no word where a number or an underscore touches it.
+# Only at the end of the host name, where no other word says what it is (core01-dns).
+_NUMBERED_SWITCH_RE = re.compile(r"(?<![a-z])(tor|core|fw)[-_ ]?\d+[a-z]?$", re.IGNORECASE)
+_NUMBERED_SWITCH_ROLES = {"tor": "leaf", "core": "core", "fw": "firewall"}
+
+
 def _map_switch_role(role, hostname):
     """Map an IPAM role/hostname onto the NFA role vocabulary, or None.
 
@@ -748,9 +754,10 @@ def _map_switch_role(role, hostname):
     for canon, pattern in _SWITCH_ROLE_RULES:
         if pattern.search(host_text):
             return canon
-    if _NONSWITCH_RE.search(role_text) or _NONSWITCH_RE.search(host_text):
+    if role_text or _NONSWITCH_RE.search(host_text):
         return None
-    return None
+    numbered = _NUMBERED_SWITCH_RE.search(host_text.split(".", 1)[0])
+    return _NUMBERED_SWITCH_ROLES[numbered.group(1).lower()] if numbered else None
 
 
 def _host_key(name):

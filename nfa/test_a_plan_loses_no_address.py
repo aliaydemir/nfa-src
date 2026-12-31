@@ -119,6 +119,17 @@ class AddressPlanTests(unittest.TestCase):
         plan = parse(Sheet("Switches", [["Hostname", "Loopback0", "ASN"], ["leaf-01", "198.51.100.1", "65001-65010"], ["leaf-02", "198.51.100.2", "TBD"]]))
         self.assertEqual(plan["warnings"], ["sheet 'Switches': 1 AS number(s) not read (e.g. '65001-65010')"])
 
+    def test_a_switch_whose_number_touches_the_word(self):
+        # 12 of 36 switches came into devices.yaml of a plan without roles
+        names = {"r01-tor1": "leaf", "AMS01_TOR_01": "leaf", "core01": "core", "fw1": "firewall", "dc1-core2.example": "core", "leaf01": "leaf", "tor14b": "leaf"}
+        plan = parse(Sheet("Switches", [["Hostname", "Mgmt IP", "Loopback0"]] + [[name, f"192.0.2.{number}", f"198.51.100.{number}"]
+                                                                               for number, name in enumerate(names, 1)]))
+        self.assertEqual({record["hostname"]: ai_generate._map_switch_role(record.get("role"), record["hostname"]) for record in plan["fabric"]}, names)
+        self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["roles"]["devices"], len(names))
+        for name in ("hardcore01", "mentor1", "editor2", "factory1", "storage01", "gpu-node-01", "dgx01", "core01-dns", "tor1-console"):
+            self.assertIsNone(ai_generate._map_switch_role("", name), name)
+        self.assertIsNone(ai_generate._map_switch_role("Storage", "core01"))        # its role is written
+
     def test_a_role_that_is_not_known_yet(self):
         plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"]] + [[f"leaf-{number:02d}", role, f"192.0.2.{number}"]
                                                                            for number, role in enumerate(("TBD", "N/A", "-", "none", "#N/A", "Leaf"), 1)]))

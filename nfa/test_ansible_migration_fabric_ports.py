@@ -333,7 +333,7 @@ class ReadmeTests(unittest.TestCase):
         readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text()
         start = readme.index('\n### Fabric Migration\n')
         text = ' '.join(readme[start:readme.index('\n### ', start + 1)].split())
-        self.assertIn('L3 interfaces, fabric uplinks, bond members, breakout parents and management interfaces '
+        self.assertIn('L3 interfaces, ports with sub-interfaces, fabric uplinks, bond members, breakout parents and management interfaces '
                       'are excluded from profile migration.', text)
         self.assertIn('BGP unnumbered neighbor', text)
         self.assertIn('`mlag.peerlink_members`', text)

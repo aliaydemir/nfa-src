@@ -4250,10 +4250,11 @@ browser: master and Slack enable/disable, webhook URL + channel, alert mode,
 minimum repeat interval and per-type toggles for individual alerts, key
 thresholds, and a **Send test alert** button. Changes are validated and
 written atomically while preserving existing comments and unrelated YAML
-keys. In the default summary mode the summary covers every type, whatever the toggles say.
-The critical alerts in `alert_strategy.always_immediate` (a lost BGP neighbor, CPU or ASIC
-temperature, a failed fan, a reboot, a restarted service) still go out at once, one by one:
-for these the Hardware, Network and System toggles and the minimum repeat interval count.
+keys. In the default summary mode the summary covers every type, whatever the toggles say; what
+only `immediate` mode tells is named under [alert types](#alert-types). The critical alerts in
+`alert_strategy.always_immediate` (a lost BGP neighbor, CPU or ASIC temperature, a failed fan, a
+reboot, a restarted service) still go out at once, one by one: for these the Hardware, Network
+and System toggles and the minimum repeat interval count.
 Keep the interval below three hours: critical log lines are in the report for that long, and with
 a longer one a line can come and go while a message has to wait.
 Summary times are configured directly in `notifications.yaml`.
@@ -4291,6 +4292,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage
 - **fabric availability**: total-fabric outage and recovery from current Assets reachability
 - **recovery**: automatic notifications when issues resolve
+- **only in `immediate` mode**: a configuration that changed, and a BGP session that receives far more updates than usual (an update storm). In the other modes the pages and the Timeline have them, and no message
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)

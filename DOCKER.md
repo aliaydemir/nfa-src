@@ -554,8 +554,9 @@ behind.
 
 ```bash
 sudo docker rm -f nfa
-sudo docker image ls nfa                # the image has two names
-sudo docker rmi nfa:latest nfa:0.1.85   # the version listed above
+sudo docker image ls nfa      # the image has two names: latest and its version
+version=0.1.85                # the version listed there
+sudo docker rmi nfa:latest "nfa:$version"
 ```
 
 Anything created on the switch by hand still has to be undone separately, such

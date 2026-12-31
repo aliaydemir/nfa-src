@@ -75,9 +75,11 @@ test('the tabs of a switch wait for each other, and for a command of somebody el
         },
     });
     vm.runInContext(turns(read('html/device.html')), context);
-    const ask = async body => (await (await context.askSwitch({ body })).json()).output;
+    const tries = [];
+    const ask = async body => (await (await context.askSwitch({ body }, count => tries.push(body + count))).json()).output;
     assert.deepEqual(await Promise.all([ask('ports'), ask('bgp')]), ['ports', 'bgp']);
     assert.deepEqual(asked, ['ports', 'ports', 'ports', 'bgp']);
+    assert.deepEqual(tries, ['ports0', 'ports1', 'ports2', 'bgp0']);       // the 45 seconds of nvt begin with its turn
     // One that fails does not hold up the next
     const [lost, next] = await Promise.allSettled([ask('lost'), ask('logs')]);
     assert.deepEqual([lost.reason.message, next.value], ['Failed to fetch', 'logs']);

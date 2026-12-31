@@ -82,12 +82,15 @@ test('a tab that was left open reads the findings and the state of the scan agai
     for (const [text, from, to, call] of [[page, "        document.addEventListener('visibilitychange'", '        // The findings of the maps', 'loadFindings'],
         [search, '            const again = ', '            setInterval(again', 'checkScanStatus']]) {
         let seen = null, asked = 0;
-        const context = vm.createContext({ document: { hidden: true, addEventListener: (_name, run) => { seen = run; } }, getDeviceRequestContext: () => ({ device: 'leaf-01' }), [call]: () => { asked += 1; } });
+        const written = [];
+        const context = vm.createContext({ document: { hidden: true, addEventListener: (_name, run) => { seen = run; } }, getDeviceRequestContext: () => ({ device: 'leaf-01' }), [call]: () => { asked += 1; },
+            shownSubtitle: ['leaf-01', '2026-12-30T22:00:00Z'], updateContentSubtitle: (...line) => written.push(line.join(' ')) });
         vm.runInContext(text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from))), context);
         seen();
         assert.equal(asked, 0);
         context.document.hidden = false;
         seen();
         assert.equal(asked, 1, call);
+        assert.deepEqual(written, call === 'loadFindings' ? ['leaf-01 2026-12-30T22:00:00Z'] : []);      // "Snapshot updated 1h ago", after twelve hours
     }
 });

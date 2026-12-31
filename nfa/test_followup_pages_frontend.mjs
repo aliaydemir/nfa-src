@@ -121,13 +121,13 @@ test('Commands waits for a switch that still answers another command, and goes t
 });
 
 test('the Command Runner of Details shows what came before a deadline, and the end of a long failure', async () => {
-    const source = fragment(read('html/device.html'), '        async function runCommand(cmd) {', '        function runVrfCommand(');
+    const source = askSwitch() + fragment(read('html/device.html'), '        async function runCommand(cmd) {', '        function runVrfCommand(');
     const run = async (answers, status = 200) => {
         const element = stubElements(), went = [], shown = [];
         element('commandOutput').scrollIntoView = () => {};
         const context = vm.createContext({ console, Date, setTimeout: done => setImmediate(done), commandRequestId: 0, getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }),
             isCurrentDeviceRequest: () => true, NFAAuth: { redirectToLogin: () => went.push('login') }, document: { getElementById: element, querySelectorAll: () => [] },
-            fetch: async () => { shown.push(element('cmdResult').textContent); return { status, json: async () => (answers.length > 1 ? answers.shift() : answers[0]) }; } });
+            fetch: async () => { shown.push(element('cmdResult').textContent); return { ok: status === 200, status, json: async () => (answers.length > 1 ? answers.shift() : answers[0]) }; } });
         vm.runInContext(source, context);
         await context.runCommand('sudo dmesg');
         return { text: element('cmdResult').textContent, went, shown };
@@ -142,14 +142,18 @@ test('the Command Runner of Details shows what came before a deadline, and the e
     assert.deepEqual((await run([{ success: false }], 401)).went, ['login']);
 });
 
+// What a page of Details asks a switch goes through this
+const askSwitch = () => fragment(read('html/device.html'), '        let switchTurn = ', '        function setElementMessage(');
+
 // "No bundle found", four seconds after "started", and the bundle of the incident had been deleted before
 test('cl-support keeps the old bundle until the new one is there, and says why none was made', async () => {
-    const source = fragment(read('html/device.html'), '        let clsupportFilePath = null;', '        async function checkClSupportStatus(');
+    const source = askSwitch() + fragment(read('html/device.html'), '        let clsupportFilePath = null;', '        async function checkClSupportStatus(');
     const OLD = '/var/support/cl_support_leaf-1_20261230_101500.txz', NEW = '/var/support/cl_support_leaf-1_20261231_060000.txz';
-    const generate = async ({ after, log, busy }) => {
-        const element = stubElements(), sent = [];
-        let tick = null, started = false;
-        const context = vm.createContext({ console, encodeURIComponent, setTimeout: () => 0, clsupportRequestId: 0, clsupportOperationId: 0, showNotification() {}, showConfirmModal() {},
+    const generate = async ({ after, log, busy, reload }) => {
+        const element = stubElements(), sent = [], kept = new Map();
+        let tick = null, started = false, clock = 0;
+        const globals = () => ({ console, encodeURIComponent, setTimeout: done => setImmediate(done), Date: { now: () => (clock += 9000) }, clsupportRequestId: 0,
+            sessionStorage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key) }, clsupportOperationId: 0, showNotification() {}, showConfirmModal() {},
             setInterval: run => { tick = run; return 1; }, clearInterval() { tick = null; }, getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }),
             isCurrentDeviceRequest: () => true, window: { addEventListener() {} }, document: { getElementById: element },
             fetch: async (url, options) => {
@@ -159,15 +163,20 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
                 const answer = command.startsWith('ls ') ? (busy ? { success: false, error_code: 'device_busy', error: 'busy' }
                     : { success: true, output: (started ? after : [OLD]).join('\r\n') + '\r\n' })
                     : command.startsWith('pgrep') ? { success: false, exit_code: 1, output: '' } : command.startsWith('cat') ? { success: true, output: log } : { success: true };
-                return { status: 200, json: async () => answer };
+                return { ok: true, status: 200, json: async () => answer };
             } });
+        const context = vm.createContext(globals());
         vm.runInContext(source, context);
         await context.executeGenerateClSupport({ device: 'leaf-1', generation: 1 });
-        if (tick) await tick();
+        if (reload) {
+            const again = vm.createContext(globals());
+            vm.runInContext(source, again);
+            await again.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
+        } else if (tick) await tick();
         return { sent, status: element('clsupportStatus').textContent, path: element('clsupportFilePath').textContent, shown: element('clsupportResult').style.display };
     };
     const well = await generate({ after: [NEW, OLD] });
-    assert.deepEqual([well.status, well.path, well.shown], ['Bundle ready', NEW, 'block']);
+    assert.deepEqual([well.status, well.path, well.shown], ['Bundle ready, made 2026-12-31 06:00 by the clock of the switch', NEW, 'block']);
     assert.deepEqual(well.sent.filter(command => /rm/.test(command)), [`sudo rm -f "${OLD}"`]);
     assert.ok(well.sent.indexOf('start-clsupport') < well.sent.findIndex(command => /rm/.test(command)));
 
@@ -178,6 +187,12 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
     const nothing = await generate({ after: [], log: '' });
     assert.deepEqual([nothing.status, nothing.shown], ['No new bundle was made. The switch does not say why.', 'none']);
 
+    // F5 in the minutes it takes: "Bundle ready" in green, with the old one; and the old ones stayed on the switch
+    const lost = await generate({ after: [OLD], log: 'tar: No space left on device\n', reload: true });
+    assert.equal(lost.status, 'No new bundle was made. The switch says: tar: No space left on device. Below is the one from before.');
+    const found = await generate({ after: [NEW, OLD], reload: true });
+    assert.deepEqual([found.path, found.sent.filter(command => /rm/.test(command))], [NEW, [`sudo rm -f "${OLD}"`]]);
+
     const busy = await generate({ after: [NEW], busy: true });
     assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);
 });
@@ -185,12 +200,12 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
 // Another switch in the list, or the Back button: the capture was stopped and deleted, and nobody asked
 test('Details asks before it gives up a running capture', async () => {
     const page = read('html/device.html'), asked = [], went = [], pushed = [];
-    let popped = null;
-    const context = vm.createContext({ URL, activeCaptureContext: { device: 'leaf-1' }, deviceName: 'leaf-1', getDeviceNameFromLocation: () => 'leaf-2', showNoDeviceSelection: () => went.push('list'),
+    let popped = null, there = 'leaf-2';
+    const context = vm.createContext({ URL, activeCaptureContext: { device: 'leaf-1' }, deviceName: 'leaf-1', getDeviceNameFromLocation: () => there, showNoDeviceSelection: () => went.push('list'),
         showConfirmModal: (title, message, callback, button) => asked.push({ title, message, callback, button }),
         window: { location: { href: 'http://nfa.test/device.html?device=leaf-2' }, history: { pushState: (_state, _title, url) => pushed.push(url) },
             addEventListener: (name, run) => { if (name === 'popstate') popped = run; } } });
-    vm.runInContext(fragment(page, '        function selectDevice(name', '            // Re-clicking the already-selected device') + '            went.push(nextDevice);\n        }\n', Object.assign(context, { went }));
+    vm.runInContext(fragment(page, '        function askToLeaveCapture(', '            // Re-clicking the already-selected device') + '            went.push(nextDevice);\n        }\n', Object.assign(context, { went }));
     context.selectDevice('leaf-2');
     assert.deepEqual([asked.length, asked[0].button, went.length], [1, 'Leave', 0]);
     assert.match(asked[0].message, /running on leaf-1\. When you leave the switch it is stopped, and its file is deleted/);
@@ -199,9 +214,15 @@ test('Details asks before it gives up a running capture', async () => {
     vm.runInContext(fragment(page, "        window.addEventListener('popstate'", '        // Tab switching with lazy loading'), context);
     popped();
     assert.deepEqual([asked.length, went, pushed], [2, ['leaf-2'], ['/device.html?device=leaf-1']]);    // the address stays that of the switch that is shown
+    there = '';     // the first switch since the menu: Back did nothing, and asked nothing
+    popped();
+    assert.deepEqual([asked.length, went], [3, ['leaf-2']]);
+    asked[2].callback();
+    assert.deepEqual([went, pushed.at(-1)], [['leaf-2', 'list'], '/device.html']);
+    there = 'leaf-2';
     context.activeCaptureContext = null;
     popped();
-    assert.deepEqual(went, ['leaf-2', 'leaf-2']);
+    assert.deepEqual(went, ['leaf-2', 'list', 'leaf-2']);
     assert.match(page, /if \(clsupportPollingInterval \|\| activeCaptureContext\) \{\n\s+e\.preventDefault\(\)/);
 });
 
@@ -219,6 +240,27 @@ test('a suggested change is copied and the Console opens, a check goes to Comman
     for (const button of buttons) await button.onclick();
     assert.deepEqual(copied, ['nv set interface swp5 link state up', 'nv config apply']);
     assert.deepEqual(opened, [['console', 'leaf-1'], ['console', 'leaf-1'], ['commands', ...fixes[2]], ['commands', ...fixes[3]]]);
+    const label = command => context.renderFixes([{ device: 'leaf-1', command }]).children[0].children[2].textContent;
+    assert.deepEqual(['nv config show -o commands', 'nv config diff', 'sudo systemctl status frr', 'ip link show swp1'].map(label), Array(4).fill('Run in Commands ›'));
+    assert.deepEqual(['nv unset interface swp5', 'nv action clear', 'sudo systemctl restart frr', 'sudo ifreload -a', 'sudo ip link set swp1 up'].map(label), Array(5).fill('Copy, open Console ›'));
+});
+
+test('a suggestion for a group does not end in an empty Console', () => {
+    const said = [], opened = [], hint = { textContent: '' };
+    const context = vm.createContext({ allTargets: ['leaf-1', 'Leaf-2'], groupOrder: ['leafs', 'spines'], collapsed: {}, HOST_TARGET: '__host__', openTarget: target => opened.push(target),
+        renderList: () => opened.push('list'), showToast: text => said.push(text), document: { getElementById: () => hint } });
+    vm.runInContext(fragment(read('html/console.html'), '    function openAsked(', '    async function loadDevices('), context);
+    const PASTE = 'The command is on the clipboard: review it, then paste it.';
+    context.openAsked('leaf-2', true);
+    assert.deepEqual([opened, said], [['Leaf-2'], [PASTE]]);
+    context.openAsked('Leafs', true);
+    assert.deepEqual([opened, context.collapsed.leafs, said.at(-1)], [['Leaf-2', 'list'], false, `leafs is a group: open its switches one by one on the left. ${PASTE}`]);
+    assert.equal(hint.textContent, said.at(-1));
+    context.openAsked('leaf-9', false);
+    assert.equal(said.at(-1), 'leaf-9 is not in the list. Select a target on the left to open a session.');
+    context.openAsked('leaf-1', false);
+    context.openAsked(null, false);
+    assert.deepEqual([opened, said.length], [['Leaf-2', 'list', 'leaf-1'], 3]);
 });
 
 test('a live capture that never began does not end in green, and a double click on Start does not hit Stop', async () => {
@@ -249,13 +291,13 @@ test('a live capture that never began does not end in green, and a double click 
 test('Delete All PCAP leaves the file of a capture that is running', async () => {
     const source = fragment(read('html/device.html'), '        async function executeDeleteAllPcap(', '        // Store the generated cl-support file path');
     const MINE = '/tmp/capture_leaf-1_20261231-060000_aa.pcap', THEIRS = '/tmp/capture_leaf-1_20261231-061000_bb.pcap';
-    const remove = async running => {
+    const remove = async (running, listed = { success: true, output: `${MINE}\r\n${THEIRS}\r\n` }) => {
         const element = stubElements(), sent = [];
         const context = vm.createContext({ captureFileOperationId: 0, capturePcapPath: null, capturePcapSourceDevice: null, showNotification() {}, document: { getElementById: element },
             getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }), isCurrentDeviceRequest: () => true,
             runOnDevice: async (_device, command) => {
                 sent.push(command);
-                return command.startsWith('pgrep') ? running : command.startsWith('find') ? { success: true, output: `${MINE}\r\n${THEIRS}\r\n` } : { success: true };
+                return command.startsWith('pgrep') ? running : command.startsWith('find') ? listed : { success: true };
             } });
         vm.runInContext(source, context);
         await context.executeDeleteAllPcap();
@@ -266,6 +308,8 @@ test('Delete All PCAP leaves the file of a capture that is running', async () =>
     assert.deepEqual(await remove({ success: true, output: busy }), ['All PCAP files deleted but 1: a capture is running on this switch',
         ['find /tmp -name "capture_*.pcap"', `sudo rm -f "${MINE}"`]]);
     assert.deepEqual(await remove({ success: false, error: 'ssh: no route to host', exit_code: 255 }), ['Error: ssh: no route to host', []]);
+    // "All PCAP files deleted but 1", and all of them were still there: the switch had been busy when it was asked for the list
+    assert.deepEqual(await remove({ success: true, output: busy }, { success: false, error_code: 'device_busy', error: 'busy' }), ['Error: busy', ['find /tmp -name "capture_*.pcap"']]);
 });
 
 const migration = read('html/fabric-migration.html');

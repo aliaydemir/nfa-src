@@ -129,6 +129,9 @@ test('each tab of Ask-AI keeps its own conversation, and a new one goes on with 
     const first = storage(), second = storage();
     load(first).setItem('chat', 'about leaf-01');
     assert.deepEqual([load(second).getItem('chat'), load(second).getItem('chat')], ['about leaf-01', 'about leaf-01']);     // opened, and loaded again
+    const third = storage();
+    load(third);        // left before it had read anything: empty for good, and the next question took the place of the conversation
+    assert.equal(load(third).getItem('chat'), 'about leaf-01');
     load(second).setItem('chat', 'about spine-02');
     assert.deepEqual([load(first).getItem('chat'), load(second).getItem('chat'), load(storage()).getItem('chat')], ['about leaf-01', 'about spine-02', 'about spine-02']);
     load(second).removeItem('chat');

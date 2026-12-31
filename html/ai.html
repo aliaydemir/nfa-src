@@ -568,18 +568,19 @@ function sanitizeStoredChatMessage(msg) {
 let tabWasHere = false;
 try {
     tabWasHere = sessionStorage.getItem('nfa_ai_tab') === '1';
-    sessionStorage.setItem('nfa_ai_tab', '1');
 } catch (e) {}
 const chatStore = {
     getItem(key) {
         if (tabWasHere) return sessionStorage.getItem(key);
         const last = localStorage.getItem(key);
         if (last !== null) sessionStorage.setItem(key, last);
+        sessionStorage.setItem('nfa_ai_tab', '1');      // not before: a reload in between found nothing
         return last;
     },
     setItem(key, value) {
         localStorage.setItem(key, value);
         sessionStorage.setItem(key, value);
+        sessionStorage.setItem('nfa_ai_tab', '1');
     },
     removeItem(key) {
         localStorage.removeItem(key);
@@ -1509,7 +1510,7 @@ function renderFixes(fixes) {
         const b = document.createElement('button');
         b.className = 'fix-btn';
         // Commands takes no command that changes a switch; the Console does
-        const changes = /^\s*(?:sudo\s+)?nv\s+(?!show\b)/.test(String(f.command ?? ''));
+        const changes = /^\s*(?:sudo\s+)?(?:nv\s+(?!show\b|config\s+(?:show|diff|find|history)\b)|systemctl\s+(?:re)?(?:start|stop|load)|ip\s+link\s+set\b|if(?:up|down|reload)\b)/.test(String(f.command ?? ''));
         b.title = changes ? 'Copies the command and opens the Console of the switch (review, then paste)' : 'Open in Commands (prefilled — review, then run)';
         const device = document.createElement('span');
         device.className = 'fix-dev';
@@ -1529,7 +1530,7 @@ function renderFixes(fixes) {
             } catch (e) {       // no clipboard without HTTPS
                 fallbackCopyText(text);
             }
-            openInConsole(String(f.device ?? ''));
+            openInConsole(String(f.device ?? ''), true);
         } : () => openInCommands(f.device, f.command);
         box.appendChild(b);
     });
@@ -1570,8 +1571,8 @@ function renderConsoleBtns(consoles) {
     return box;
 }
 
-function openInConsole(device) {
-    window.location.href = `console.html?target=${encodeURIComponent(device)}`;
+function openInConsole(device, copied = false) {
+    window.location.href = `console.html?target=${encodeURIComponent(device)}${copied ? '&copied' : ''}`;
 }
 
 // Follow-up question chips (from the AI's [NEXT: question] suggestions)

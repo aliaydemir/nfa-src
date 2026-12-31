@@ -192,15 +192,9 @@
         restoreTabs();   // reopen + reattach sessions that were open before navigating away
         // deep-link: ?target=<hostname> (e.g. from Ask-AI "Open Console") auto-opens that target
         try {
-            const tgt = new URLSearchParams(window.location.search).get('target');
-            if (tgt) {
-                history.replaceState(null, '', window.location.pathname);
-                if (tgt === HOST_TARGET) openTarget(HOST_TARGET, 'NFA host');
-                else {
-                    const host = allTargets.find(h => h.toLowerCase() === tgt.toLowerCase());
-                    if (host) openTarget(host, host);
-                }
-            }
+            const query = new URLSearchParams(window.location.search);
+            if (query.get('target')) history.replaceState(null, '', window.location.pathname);
+            openAsked(query.get('target'), query.has('copied'));
         } catch (e) {}
         window.addEventListener('resize', () => { const s = sessions[activeId]; if (s) snug(s); });
         // Re-measure terminals once the webfont is fully active (in case any opened early).
@@ -219,6 +213,23 @@
             if ((e.ctrlKey || e.metaKey) && e.key === 'f' && activeId) { e.preventDefault(); openSearch(); }
         });
     });
+
+    // *copied*: Ask-AI has put a command on the clipboard
+    function openAsked(target, copied) {
+        if (!target) return;
+        const same = name => name.toLowerCase() === target.toLowerCase();
+        const host = allTargets.find(same), group = groupOrder.find(same), paste = copied ? ' The command is on the clipboard: review it, then paste it.' : '';
+        let say = paste.trim();
+        if (target === HOST_TARGET) openTarget(HOST_TARGET, 'NFA host');
+        else if (host) openTarget(host, host);
+        else {
+            // A session is with one switch
+            say = (group ? `${group} is a group: open its switches one by one on the left.` : `${target} is not in the list. Select a target on the left to open a session.`) + paste;
+            if (group) { collapsed[group] = false; renderList(); }
+            document.getElementById('emptyHint').textContent = say;
+        }
+        if (say) showToast(say, 'info');
+    }
 
     async function loadDevices() {
         inventoryLoadedSuccessfully = false;

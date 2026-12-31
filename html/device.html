@@ -1517,12 +1517,13 @@
         // A switch takes one command at a time, for 30 seconds at the most, and every tab of this
         // page has some: one after the other, and again while somebody else's is running
         let switchTurn = { generation: null, last: null };
-        function askSwitch(options) {
+        function askSwitch(options, onTry = () => {}) {
             const context = getDeviceRequestContext();
             const before = switchTurn.generation === context.generation ? switchTurn.last : null;
             const turn = (async () => {
                 await before;
-                for (const end = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
+                for (let tries = 0, end = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
+                    onTry(tries++);
                     const response = await fetch('/fabric-api.sh?action=run-device-command', options);
                     if (!response.ok) return response;
                     const data = await response.json();
@@ -1689,7 +1690,9 @@
             return { text: `Snapshot updated ${ageText}`, title: date.toLocaleString('sv-SE') };
         }
 
+        let shownSubtitle = [];
         function updateContentSubtitle(device, timestamp = null, state = 'ready', sources = null) {
+            shownSubtitle = [device, timestamp, state, sources];
             const subtitle = document.getElementById('contentSubtitle');
             if (!subtitle) return;
             if (!device) {
@@ -1898,15 +1901,18 @@
             }
         }
         
+        function askToLeaveCapture(leave) {
+            showConfirmModal('A capture is running',
+                `A packet capture is running on ${deviceName}. When you leave the switch it is stopped, and its file is deleted.`, leave, 'Leave');
+        }
+
         function selectDevice(name, { updateHistory = true, leaveCapture = false } = {}) {
             const nextDevice = String(name || '');
             if (!nextDevice) return;
             const previousDevice = deviceName;
 
             if (activeCaptureContext && !leaveCapture && nextDevice !== deviceName) {
-                showConfirmModal('A capture is running',
-                    `A packet capture is running on ${deviceName}. When you leave the switch it is stopped, and its file is deleted.`,
-                    () => selectDevice(nextDevice, { updateHistory, leaveCapture: true }), 'Leave');
+                askToLeaveCapture(() => selectDevice(nextDevice, { updateHistory, leaveCapture: true }));
                 return;
             }
 
@@ -2196,7 +2202,7 @@
             if (nvtAbortController) nvtAbortController.abort();
             const controller = new AbortController();
             nvtAbortController = controller;
-            const timeoutId = setTimeout(() => controller.abort(), 45000);
+            let timeoutId = null;
             const output = document.getElementById('nvtOutput');
             const refreshButton = document.getElementById('btnRefreshNvt');
             const refreshAllButton = document.getElementById('btnRefreshAll');
@@ -2216,6 +2222,9 @@
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: 'nvt'}),
                     signal: controller.signal
+                }, () => {      // from its turn on, not from the click
+                    clearTimeout(timeoutId);
+                    timeoutId = setTimeout(() => controller.abort(), 45000);
                 });
                 if (!response.ok) throw new Error(`Request failed (${response.status})`);
                 const data = await response.json();
@@ -2480,6 +2489,11 @@
                 url.searchParams.set('device', deviceName);
                 window.history.pushState({device: deviceName}, '', `${url.pathname}${url.search}${url.hash}`);
                 if (historyDevice) selectDevice(historyDevice);
+                else askToLeaveCapture(() => {
+                    url.searchParams.delete('device');
+                    window.history.pushState({device: null}, '', `${url.pathname}${url.search}${url.hash}`);
+                    showNoDeviceSelection();
+                });
                 return;
             }
             if (historyDevice) selectDevice(historyDevice, { updateHistory: false });
@@ -2516,7 +2530,9 @@
         // In a tab that was left open they are hours old, and still say "3 min ago"
         document.addEventListener('visibilitychange', () => {
             const requestContext = getDeviceRequestContext();
-            if (!document.hidden && requestContext.device) void loadFindings(requestContext);
+            if (document.hidden || !requestContext.device) return;
+            updateContentSubtitle(...shownSubtitle);        // its age, counted again
+            void loadFindings(requestContext);
         });
 
         // The findings of the maps (topology/v2-details.js), from the reports of the last scan
@@ -3919,6 +3935,7 @@
                     data = await runOnDevice(requestContext.device, 'sudo rm -f /tmp/capture_*.pcap');
                 } else {
                     const listed = await runOnDevice(requestContext.device, 'find /tmp -name "capture_*.pcap"');
+                    if (listed.error_code || listed.exit_code === 255) throw new Error(listed.error);
                     for (const file of new Set(files(listed.output))) {
                         if (data.success && !inUse.has(file)) data = await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
                     }
@@ -3993,7 +4010,7 @@
         // Load cl-support status when tab is opened
         // One command on a switch; the answer of the server, whatever it is
         async function runOnDevice(device, command) {
-            const response = await fetch('/fabric-api.sh?action=run-device-command', {
+            const response = await askSwitch({
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({device, command})
@@ -4014,12 +4031,7 @@
             
             try {
                 // Check if cl-support is running
-                const psResponse = await fetch('/fabric-api.sh?action=run-device-command', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({device: requestContext.device, command: 'pgrep -f cl-support'})
-                });
-                const psData = await psResponse.json();
+                const psData = await runOnDevice(requestContext.device, 'pgrep -f cl-support');
                 if (!isCurrentClSupportRequest(requestContext, requestId)) return false;
                 const psState = classifyClSupportPgrep(psData);
 
@@ -4057,12 +4069,7 @@
                 }
 
                 // Check for existing bundle
-                const lsResponse = await fetch('/fabric-api.sh?action=run-device-command', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({device: requestContext.device, command: 'ls -t /var/support/cl_support*.txz 2>/dev/null'})
-                });
-                const lsData = await lsResponse.json();
+                const lsData = await runOnDevice(requestContext.device, 'ls -t /var/support/cl_support*.txz 2>/dev/null');
                 if (!isCurrentClSupportRequest(requestContext, requestId)) return false;
 
                 // Defensively de-CR each line and take the newest non-empty path.
@@ -4073,10 +4080,12 @@
                 const lsTransient = lsData.error_code === 'device_busy' || lsData.exit_code === 255;
 
                 // Older bundles go when the new one is there. Without a new one the switch has said why
+                try { clsupportBefore ||= JSON.parse(sessionStorage.getItem('nfa_clsupport_before')); } catch (e) {}
                 const before = !lsTransient && clsupportBefore?.device === requestContext.device ? clsupportBefore.files : null;
                 let failure = '';
                 if (before) {
                     clsupportBefore = null;
+                    try { sessionStorage.removeItem('nfa_clsupport_before'); } catch (e) {}
                     if (bundleLines.length && !before.includes(bundleLines[0])) {
                         for (const file of before) {
                             if (/^\/var\/support\/cl_support[A-Za-z0-9_.:-]+\.txz$/.test(file)) await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
@@ -4099,7 +4108,10 @@
                     btnEl.disabled = false;
                     btnEl.style.opacity = '1';
                     document.getElementById('clsupportDownloadBtn').disabled = false;
-                    statusEl.textContent = failure ? failure + '. Below is the one from before.' : 'Bundle ready';
+                    // Its name has the time: it can be one of last week
+                    const made = /_(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)\d\d\.txz$/.exec(clsupportFilePath);
+                    statusEl.textContent = failure ? failure + '. Below is the one from before.' : 'Bundle ready'
+                        + (made ? `, made ${made[1]}-${made[2]}-${made[3]} ${made[4]}:${made[5]} by the clock of the switch` : '');
                     statusEl.style.color = failure ? '#f44336' : '#76b900';
                 } else if (lsTransient) {
                     // Transient failure while listing - keep the door open for retry.
@@ -4282,6 +4294,7 @@
                     throw new Error(startData.error || 'Failed to start cl-support');
                 }
                 clsupportBefore = { device: requestContext.device, files: String(there.output || '').split('\n').map(line => line.trim()).filter(Boolean) };
+                try { sessionStorage.setItem('nfa_clsupport_before', JSON.stringify(clsupportBefore)); } catch (e) {}     // a reload is no other page
                 
                 // Show progress
                 progressEl.style.display = 'block';
@@ -4818,23 +4831,17 @@
             commandButtons.forEach(btn => { btn.disabled = true; });
 
             try {
-                let data;
-                // A switch takes one command at a time, for 30 seconds at the most. This page asks some itself
-                for (const last = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
-                    const response = await fetch('/fabric-api.sh?action=run-device-command', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({device: requestContext.device, command: cmd})
-                    });
-                    if (response.status === 401) {
-                        NFAAuth.redirectToLogin();
-                        return false;
-                    }
-                    data = await response.json();
-                    if (!isCurrentCommand()) return false;
-                    if (data.error_code !== 'device_busy' || Date.now() > last) break;
-                    cmdResult.textContent = 'Running... the switch still answers another command';
+                const response = await askSwitch({
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({device: requestContext.device, command: cmd})
+                }, tries => { if (tries && isCurrentCommand()) cmdResult.textContent = 'Running... the switch still answers another command'; });
+                if (response.status === 401) {
+                    NFAAuth.redirectToLogin();
+                    return false;
                 }
+                const data = await response.json();
+                if (!isCurrentCommand()) return false;
 
                 if (data.success) {
                     cmdResult.textContent = data.output || '(no output)';

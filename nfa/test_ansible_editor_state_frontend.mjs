@@ -154,9 +154,17 @@ test('Delete removes an existing empty file from disk', async () => {
     openTab(page, 'group_vars/empty.yaml', { content: '', originalContent: '', revision: 'r0', isNew: false, modified: false });
     await page.run();
 
-    assert.deepEqual(plain(calls), [['delete', { file: 'group_vars/empty.yaml' }]]);
+    assert.deepEqual(plain(calls), [['delete', { file: 'group_vars/empty.yaml', expected_revision: 'r0' }]]);
     assert.deepEqual(page.shown.at(-1), ['success', 'File deleted successfully']);
     assert.deepEqual(Object.keys(page.state.files), []);
+});
+
+test('Delete of a file that somebody changed meanwhile says how to go on, and keeps the tab', async () => {
+    const page = editor('deleteCurrentFile', { apiCall: async () => ({ success: false, conflict: true, error: 'File was modified on disk' }) });
+    openTab(page, 'group_vars/leaf.yaml', { content: 'a: 1', originalContent: 'a: 1', revision: 'r0', isNew: false, modified: false });
+    await page.run();
+    assert.deepEqual(page.shown.at(-1), ['error', 'Not deleted: leaf.yaml was changed on disk since it was opened. Double-click the tab to reload it, then delete it again.']);
+    assert.deepEqual(Object.keys(page.state.files), ['group_vars/leaf.yaml']);
 });
 
 test('Delete of a tab that was never saved only closes the tab', async () => {

@@ -4304,7 +4304,8 @@
 
             showLoading(true, 'Deleting file...');
             try {
-                const result = await apiCall('delete', { file: state.currentFile });
+                // Refused when somebody changed the file since it was opened here
+                const result = await apiCall('delete', { file: state.currentFile, ...(file && file.revision ? { expected_revision: file.revision } : {}) });
                 if (result.success) {
                     // Remove from state
                     delete state.files[state.currentFile];
@@ -4323,6 +4324,8 @@
                     document.getElementById('yaml-validation').style.display = 'none';
                     
                     showOutput('File deleted successfully', 'success');
+                } else if (result.conflict) {
+                    showOutput('Not deleted: ' + state.currentFile.split('/').pop() + ' was changed on disk since it was opened. Double-click the tab to reload it, then delete it again.', 'error');
                 } else {
                     showOutput(result.error || 'Failed to delete file', 'error');
                 }

@@ -155,6 +155,8 @@ class NewProjectTests(unittest.TestCase):
                     refused = self.act(action, **request)
                     self.assertIs(refused["success"], False)
                     self.assertIn(f"This project has its variables in group_vars/{name}, which Ansible does not read any more once there is a folder", refused["error"])
+                    self.assertTrue(refused["error"].endswith(" belong. " + ("Make that folder on the server and move the file into it first" if name == "all" else
+                                    f"Rename the file to all/{name} in Fabric Editor first") + ". Nothing was saved"), refused["error"])
                     self.assertEqual([path.name for path in (self.inventory / "group_vars").iterdir()], [name])
             everything.unlink()
 

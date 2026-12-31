@@ -429,6 +429,9 @@ elif not isinstance(content, str):
     content = str(content)
 encoded = content.encode("utf-8")
 try:
+    if create_only:
+        # The new name can stand in a folder that is not there yet
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
     with open(os.environ["TMP_TARGET"], "wb") as f:
         f.write(encoded)
 except Exception:

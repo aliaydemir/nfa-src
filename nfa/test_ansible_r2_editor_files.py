@@ -128,6 +128,18 @@ class FileNameTests(EditorFilesCase):
         self.assertFalse(spaced.exists())
 
 
+    def test_a_new_name_can_stand_in_a_folder_that_is_not_there_yet(self):
+        # A message says "Rename the file to all/all.yml": the same write, then the deletion
+        body = {"content": "mtu: 9216\n", "create_only": True, "page_api": 2}
+        self.assertTrue(self.write("leaf1/main.yml", body)["success"])
+        self.assertEqual((self.host_vars / "leaf1/main.yml").read_text(), "mtu: 9216\n")
+        # Not below a file, and not by a save
+        for name, sent in (("leaf1.yaml/main.yml", body), ("leaf9/main.yml", {"content": "x: 1\n", "expected_revision": ""})):
+            self.assertEqual(self.write(name, sent), {"success": False, "error": "Failed to write file"})
+        self.assertEqual(self.names(), ["leaf1", "leaf1.yaml"])
+        self.assertEqual(self.leaf.read_text(), "mtu: 9216\n")
+
+
 class SearchTests(EditorFilesCase):
     def setUp(self):
         super().setUp()

@@ -136,7 +136,7 @@ test('Delete acts on the selected file and leaves the open tab and its unsaved e
     await p.context.deleteCurrentFile();
     assert.deepEqual(confirmations.at(-1),
         ['Delete File', 'Delete <strong>leaf-b.yaml</strong> from disk?<br><br>This cannot be undone.']);
-    assert.deepEqual(plain(p.calls.filter(call => call.length === 2).at(-1)), ['delete', { file: LEAF }]);
+    assert.deepEqual(plain(p.calls.filter(call => call.length === 2).at(-1)), ['delete', { file: LEAF, expected_revision: 'r0' }]);
 });
 
 test('a declined or refused Delete keeps the file selected', async () => {

@@ -1968,8 +1968,12 @@ def _begin_problem(_file, _key):
     _groups = _ros.path.dirname(_dir)
     if not _ros.path.isdir(_dir):
         for _p in _ansible_entity_files(_groups, "all"):
+            # Fabric Editor makes the folder with the new name, but not where a file is called like it
+            _name = _ros.path.basename(_p)
             return ("This project has its variables in group_vars/{}, which Ansible does not read any more once there is a folder "
-                    "group_vars/all, where the {} belong. Make that folder on the server and move the file into it first").format(_ros.path.basename(_p), _key)
+                    "group_vars/all, where the {} belong. {} first").format(
+                _name, _key, "Make that folder on the server and move the file into it" if _name == "all" else
+                "Rename the file to all/{} in Fabric Editor".format(_name))
     for _p, _value in _defined_elsewhere(_file, _key):
         _rel = _ros.path.relpath(_p, _groups)
         if _value is None:

@@ -227,6 +227,15 @@ class PredictedSeverityTests(unittest.TestCase):
                 self.assertEqual(signal.severity, "WARNING", signal.risk_score)
                 self.assertEqual(signal.top_reasons, [f"link carrier instability ({flaps[0]} flaps/1h, {flaps[1]}/24h)"])
 
+    def test_a_warning_has_two_to_three_days(self):
+        """A link with thirty flaps in a day stood as a warning with "24h" below the card "Warning Risk (48-72h)"."""
+        for flaps, switch_link in (((0, 5), True), ((0, 20), True), ((0, 30), True), ((5, 5), True), ((0, 99), False), ((5, 5), False)):
+            with self.subTest(flaps=flaps, switch_link=switch_link):
+                signal = self.signal(flaps, switch_link=switch_link)
+                self.assertEqual(signal.severity, "WARNING", signal.risk_score)
+                self.assertGreaterEqual(signal.horizon_hours, 48)
+        self.assertEqual(self.signal((6, 6), switch_link=True).horizon_hours, 24)
+
     def test_a_switch_link_that_flapped_twenty_times_is_a_warning(self):
         signal = self.signal((0, 20), switch_link=True)
         self.assertEqual(signal.severity, "WARNING", signal.risk_score)

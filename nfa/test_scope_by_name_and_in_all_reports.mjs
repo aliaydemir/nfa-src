@@ -280,6 +280,9 @@ test('Fabric-Check shows a link when one end is in the scope, and no count it ca
     assert.equal(one.cards['FEC MISMATCHES'], 'N/A');
     const vlan = await report('without-vlan', { name: 'leaf1' }, all), other = await report('without-vlan', { name: 'spine1' }, all);
     assert.deepEqual([vlan, other].map(page => [page.cards['PORTS WITHOUT THEIR VLAN'], page.rows('fct').length]), [['1', 1], ['0', 0]]);
+    // "of 82 bridge ports that are up" is said of the whole fabric
+    const notes = page => page.document.querySelectorAll('.summary-card .metric-sub').filter(note => !page.hidden(note)).map(note => note.textContent.trim());
+    assert.deepEqual([notes(await report('without-vlan', null, all)).filter(text => /^of \d/.test(text)).length, notes(vlan).filter(text => /^of \d/.test(text)).length], [1, 0]);
     assert.equal(one.rows('fct').length, 1);
     assert.equal(one.rows('mtut').length, 0);
     assert.equal(one.exported('mtut'), 0);

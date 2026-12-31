@@ -1249,7 +1249,8 @@ class PredictiveRiskModel:
                 horizon = 24
             elif final_score >= 40.0:
                 severity = "WARNING"
-                horizon = min(t1.horizon_hours, 48) if final_score >= 55.0 else t1.horizon_hours
+                # The page and the manual give a warning 48 to 72 hours
+                horizon = 48 if final_score >= 55.0 else max(48, t1.horizon_hours)
             else:
                 severity = "INFO"
                 horizon = 72

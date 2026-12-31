@@ -632,6 +632,10 @@
             'config ≠ running mtu': found('config-mtu-mismatch'),
             'ports without their vlan': found('vlan-missing')
         });
+        // "of 82 bridge ports that are up" is the count of the whole fabric
+        document.querySelectorAll('.summary-card .metric-sub').forEach(function (note) {
+            if (/^of \d/.test(note.textContent)) note.classList.add(GLOBAL_CLASS);
+        });
         document.getElementById('mtut')?.closest('.dashboard-section')?.classList.add(GLOBAL_CLASS);
     }
 

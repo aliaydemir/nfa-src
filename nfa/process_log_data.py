@@ -1130,7 +1130,9 @@ class LogAnalyzer:
         let deviceSearchActive = false;
         let selectedDevice = '';
         let messageSearchActive = false;
+        let messageText = '';       // what is searched for, in small letters
         let messageSearchDebounceTimer = null;
+        const lineMatches = entry => String(entry.message || '').toLowerCase().includes(messageText);
 
         function resetMessageSearch() {
             // Also drop any pending debounced text-filter run: it would fire
@@ -1139,6 +1141,7 @@ class LogAnalyzer:
             const input = document.getElementById('messageSearch');
             if (input) input.value = '';
             messageSearchActive = false;
+            messageText = '';
         }
         
         document.addEventListener('DOMContentLoaded', function() {
@@ -1404,7 +1407,7 @@ class LogAnalyzer:
         }
 
         function filterByMessage(rawText) {
-            const text = (rawText || '').trim().toLowerCase();
+            const text = messageText = (rawText || '').trim().toLowerCase();
             const table = document.querySelector('.log-table');
             const rows = table.querySelectorAll('tbody tr');
             const filterInfo = document.getElementById('filter-info');
@@ -1447,7 +1450,7 @@ class LogAnalyzer:
                 let matched = false;
                 for (const severity in severities) {
                     const entries = severities[severity] || [];
-                    if (entries.some(entry => String(entry.message || '').toLowerCase().indexOf(text) > -1)) {
+                    if (entries.some(lineMatches)) {
                         matched = true;
                         break;
                     }
@@ -1531,8 +1534,19 @@ class LogAnalyzer:
                     }
                     fragment.appendChild(entry);
                 });
+                const others = document.createElement('div');
+                others.className = 'log-repeats';
+                fragment.appendChild(others);
                 contentDiv.replaceChildren(fragment);
             }
+
+            // With a text search only the lines that have it
+            const without = logs.filter((log, index) => {
+                const other = !lineMatches(log);
+                contentDiv.children[index].style.display = other ? 'none' : '';
+                return other;
+            }).length;
+            contentDiv.children[logs.length].textContent = without ? `${without} more without "${messageText}"` : '';
             
             detailsRow.style.display = 'table-row';
         }
@@ -1748,6 +1762,7 @@ class LogAnalyzer:
                 csvContent += `# Warning Messages: ${document.getElementById('warning-logs').textContent}\\n`;
                 csvContent += `# Error Messages: ${document.getElementById('error-logs').textContent}\\n`;
                 csvContent += `# Info Messages: ${document.getElementById('info-logs').textContent}\\n`;
+                if (messageText) csvContent += `# Only the lines with: ${messageText}\\n`;
                 csvContent += `#\\n`;
                 csvContent += headers.map(csvEscape).join(',') + '\\n';
 
@@ -1793,7 +1808,7 @@ class LogAnalyzer:
                 visibleDevices.forEach(device => {
                     ['critical', 'error', 'warning', 'info'].forEach(severity => {
                         const entries = logData[device.key]?.[severity] || [];
-                        entries.forEach(entry => {
+                        entries.filter(lineMatches).forEach(entry => {
                             csvContent += [
                                 device.label,
                                 entry.severity || severity,

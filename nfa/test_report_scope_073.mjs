@@ -123,10 +123,37 @@ test('a log search with its only hit outside scope reports zero matches', () => 
     ctx.deviceSearchActive = false;
     ctx.logData = {[other]:{critical:[{message:'kernel error'}]}};
     const source = read('nfa/process_log_data.py');
-    vm.runInContext(between(source, 'function filterByMessage(', 'function toggleLogDetails('), ctx);
+    vm.runInContext(between(source, "let messageText = ''", 'function resetMessageSearch(') + between(source, 'function filterByMessage(', 'function toggleLogDetails('), ctx);
     ctx.filterByMessage('kernel');
     assert.equal(visible().length, 0);
     assert.match(get('filter-text').textContent, /^Showing 0 /);
+});
+
+test('a text search in the logs opens the lines that have it, not only their switches', () => {
+    // "password is required": three warnings of the switch opened, and none of them had it
+    const {ctx, add, get, table} = frame();
+    add({deviceKey: selected}, [selected]);
+    ctx.document.querySelector = () => table;
+    const lines = ['port swp1 is down', 'sudo: a password is required', 'link flap on swp3'].map(message => ({message, severity: 'warning'}));
+    Object.assign(ctx, {deviceSearchActive: false, logData: {[selected]: {warning: lines}}, AGE_LABELS: {unknown: 'age unknown'}});
+    const node = tag => ({tag, style: {}, children: [], textContent: '', appendChild(child) { this.children.push(child); }, hasChildNodes() { return this.children.length > 0; },
+        replaceChildren(fragment) { this.children = fragment.children; }});
+    ctx.document.createElement = node;
+    ctx.document.createDocumentFragment = node;
+    const details = get(`details-${selected}-warning`), content = Object.assign(get(`content-${selected}-warning`), node());
+    const source = read('nfa/process_log_data.py');
+    vm.runInContext(between(source, "let messageText = ''", 'function resetMessageSearch(') + between(source, 'function filterByMessage(', '// Generic table sorting functionality'), ctx);
+    const shown = () => content.children.filter(child => child.children.length && child.style.display !== 'none').length;
+    const open = text => {
+        details.style.display = 'none';
+        ctx.filterByMessage(text);
+        ctx.toggleLogDetails(selected, 'warning');
+        return [shown(), content.children.at(-1).textContent];
+    };
+    assert.deepEqual(open('Password is'), [1, '2 more without "password is"']);
+    assert.deepEqual(open('swp'), [2, '1 more without "swp"']);
+    assert.deepEqual(open(''), [3, '']);
+    assert.match(source, /entries\.filter\(lineMatches\)\.forEach\(entry => \{\n\s+csvContent \+=/);
 });
 
 test('SSH Setup keeps the failed retry target visible alongside successful in-scope results', () => {

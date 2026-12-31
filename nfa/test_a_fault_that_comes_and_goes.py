@@ -569,18 +569,33 @@ class ComesAndGoesTests(Site):
         self.scan(0)
         self.assertEqual(self.scan(10, **bad("leaf-05 swp3", known=False))[0][2], [line.format(1)])         # a report of the version before
         self.assertEqual(self.scan(50, **bad("leaf-05 swp3")), [])                                          # its name is no news
-        self.assertEqual(self.scan(90, **bad("leaf-05 swp3", "leaf-07 swp1s0"))[0][2], [line.format(2) + " (leaf-05 swp3, leaf-07 swp1s0)"])
-        self.assertEqual(self.scan(130, **bad("leaf-07 swp1s0", "leaf-08 swp9"))[0][2], [line.format(2) + " (leaf-07 swp1s0, leaf-08 swp9)"])
+        self.assertEqual(self.scan(90, **bad("leaf-05 swp3", "leaf-07 swp1s0"))[0][2], [line.format(2) + " (leaf-07 swp1s0, leaf-05 swp3)"])        # the new one first
+        self.assertEqual(self.scan(130, **bad("leaf-07 swp1s0", "leaf-08 swp9"))[0][2], [line.format(2) + " (leaf-08 swp9, leaf-07 swp1s0)"])
         self.assertEqual(self.scan(170, **bad("leaf-07 swp1s0", "leaf-08 swp9")), [])
         half = bad("leaf-07 swp1s0", "leaf-08 swp9")
         half["reports"]["ber"]["critical_names"].pop()              # the page of one run and the summary of another
         self.assertEqual(self.scan(210, **half)[0][2], [line.format(2)])
         self.assertEqual([len(self.scan(minute)) for minute in (250, 290)], [1, 0])                         # over, and told by its number only
 
+    def test_the_new_one_of_many_stands_first(self):
+        """Five ports were critical for weeks, a sixth joined them: a red summary at once, with the three first names of the alphabet and "(+3 more)"."""
+        five = LEAVES[:5]
+        for what, line, of in (
+                ("ber", "BER: 6 ports with critical errors (leaf-08 swp9, ", lambda names: {"stats": {"ber": {"critical": len(names)}}, "reports": {"ber": {"critical_names": [f"{leaf} swp9" for leaf in names]}}}),
+                ("hardware", "🔥 Hardware: 6 devices with critical issues (leaf-08, ", lambda names: {"stats": {"hardware": {"critical": len(names)}}, "reports": {"hardware": {"critical_devices": names}}}),
+                ("assets", "Assets: 6 devices unreachable (leaf-08, ", lambda names: {"unreachable": names}),
+                ("duplicate", "Duplicate IP: 6 active conflicts (leaf-08, ", lambda names: {"stats": {"duplicate": {"active": len(names), "active_ips": names}}})):
+            with self.subTest(what):
+                self.scan(0)
+                self.scan(10, **of(five))
+                self.assertIn("[CRITICAL] " + line, "\n".join(self.scan(50, **of([*five, "leaf-08"]))[0][2]))
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
     def test_duplicate_addresses_that_come_and_go(self):
         """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""
         twice = lambda *hosts: {"duplicate": {"active": len(hosts), "active_ips": [f"10.1.0.{host} in VLAN 102" for host in hosts], "active_ip_signature": f"{sum(hosts):064}"}} if hosts else {}
-        for mode, line in (("summary", "[CRITICAL] Duplicate IP: 2 active conflicts (10.1.0.5 in VLAN 102, 10.1.0.7 in VLAN 102)"), ("duplicate", "10.1.0.5 in VLAN 102")):
+        for mode, line in (("summary", "[CRITICAL] Duplicate IP: 2 active conflicts (10.1.0.7 in VLAN 102, 10.1.0.5 in VLAN 102)"), ("duplicate", "10.1.0.5 in VLAN 102")):
             with self.subTest(mode):
                 self.sent.clear()
                 for scan in range(1, 145):
@@ -593,7 +608,7 @@ class ComesAndGoesTests(Site):
                 self.assertEqual([severity for _minute, severity, _text in self.sent], ["INFO" if mode == "summary" else "RECOVERED"])
                 self.scan(1600, mode=mode, stats=twice(5))
                 self.assertEqual(len(self.scan(1640, mode=mode, stats=twice(5, 9))), 1)
-                self.assertRegex(str(self.sent[-1][2]), r"\(10\.1\.0\.5 in VLAN 102, 10\.1\.0\.9 in VLAN 102\)" if mode == "summary" else r"conflicts: 2 \(10\.1\.0\.9 in VLAN 102, 10\.1\.0\.5 ")
+                self.assertRegex(str(self.sent[-1][2]), r"conflicts:? (2 )?\(10\.1\.0\.9 in VLAN 102, 10\.1\.0\.5 ")
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
@@ -704,7 +719,7 @@ class SummarySaysWhatIsNewTests(Site):
         two = {**nvued, "leaf-05": {"nvued": services.STOPPED, "frr": services.STOPPED}}
         self.assertEqual(self.scan(180, stats={"hardware": {"warnings": 1, "critical": 1}}, stopped=two)[0][2],
                          ["[CRITICAL] frr is not running on leaf-05", "[CRITICAL] 🔥 Hardware: 1 devices with critical issues",
-                          "[WARNING] nvued is not running on leaf-04, leaf-05", "[WARNING] Hardware: 1 devices with warnings"])
+                          "[WARNING] nvued is not running on leaf-05, leaf-04", "[WARNING] Hardware: 1 devices with warnings"])
 
 
 if __name__ == "__main__":

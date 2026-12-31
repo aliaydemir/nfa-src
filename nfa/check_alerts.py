@@ -3443,14 +3443,19 @@ class NFAAlerts:
         
         critical_issues = []
         warning_issues = []
-        
+        said = self._summary_said()
+
+        def new_first(names, item):
+            """What nobody was told of first: a line names three, and the sixth was "(+3 more)"."""
+            return sorted(names, key=lambda name: item.format(name) in said)
+
         # Generate an aggregate open-issues summary. Warning-only reports must
         # not be sent as green/healthy.
         # The switches by name, when the page and this list are of one report
         broken = (self._load_domain_summary("hardware-summary.json") or {}).get("critical_devices") or []
         broken = broken if len(broken) == hardware_stats.get('critical', 0) else []
         if hardware_stats.get('critical', 0) > 0:
-            critical_issues.append(f"🔥 Hardware: {hardware_stats['critical']} devices with critical issues" + (f" ({self._names_text(broken)})" if broken else ""))
+            critical_issues.append(f"🔥 Hardware: {hardware_stats['critical']} devices with critical issues" + (f" ({self._names_text(new_first(broken, 'critical hardware on {}'))})" if broken else ""))
         if hardware_stats.get('warnings', 0) > 0:
             warning_issues.append(
                 f"Hardware: {hardware_stats['warnings']} devices with warnings"
@@ -3462,11 +3467,11 @@ class NFAAlerts:
         
         stopped = self._stopped_services(devices)
         for (severity, what), names in stopped.items():
-            (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(names)}")
+            (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(new_first(names, what + ' on {}'))}")
 
         # Each critical line and each port that flaps by its name, what nobody was told of first:
         # as numbers a second one was told at nine in the morning
-        said, passing = self._summary_said(), {}
+        passing = {}
 
         def named(texts, often=None, when=None):
             passing.update(dict.fromkeys(texts, 2))
@@ -3571,7 +3576,8 @@ class NFAAlerts:
         if bgp_stats.get('unknown', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['unknown']} device collections unknown")
         
-        bad = {domain: self._critical_ports(domain, stats) for domain, stats in (("ber", ber_stats), ("optical", optical_stats))}
+        bad = {domain: new_first(self._critical_ports(domain, stats), self.COUNTED[count] + "{}")
+               for domain, stats, count in (("ber", ber_stats, "critical BER"), ("optical", optical_stats, "critical optics"))}
         if optical_stats and optical_stats.get('critical', 0) > 0:
             critical_issues.append(f"Optical: {optical_stats['critical']} ports with critical issues" + (f" ({self._names_text(bad['optical'])})" if bad["optical"] else ""))
         if optical_stats and optical_stats.get('warnings', 0) > 0:
@@ -3626,7 +3632,7 @@ class NFAAlerts:
             if status == "unreachable"
         )
         if asset_stats.get('unreachable', 0) > 0:
-            named = ", ".join(unreachable_names[:5])
+            named = ", ".join(new_first(unreachable_names, "{} unreachable")[:5])
             if len(unreachable_names) > 5:
                 named += f" and {len(unreachable_names) - 5} more"
             critical_issues.append(
@@ -3658,7 +3664,7 @@ class NFAAlerts:
 
         if not duplicate_skipped:
             if duplicate_stats['active'] > 0:
-                names = duplicate_stats.get("active_ips")
+                names = new_first(duplicate_stats.get("active_ips") or (), "duplicate address {}")
                 critical_issues.append(
                     f"Duplicate IP: {duplicate_stats['active']} active conflicts" + (f" ({self._names_text(names)})" if names else "")
                 )

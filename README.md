@@ -3306,6 +3306,10 @@ already stays as it is. Look once at the devices that have VRFs or VLANs from
 `group_vars`: the first one that a page gave to such a device put a list of its own into
 `host_vars`, which hides that of the group.
 
+Look once at BGP profiles whose peer group got another name in **VRF Report**: until now
+the group was written anew from what the form shows. Its password, `multihop_ttl`,
+`bfd` profile and policies, and the settings of its peers, were gone without a word.
+
 **Provision**: Inventory saves beside a `dhcpd.conf` that somebody changed by hand,
 as long as its subnets and ranges can be read. A row without a MAC has a **DHCP** box:
 cleared, a switch with a fixed address is monitored from that save on. **ZTP →

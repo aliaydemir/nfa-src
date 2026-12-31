@@ -462,8 +462,7 @@ access via web UI: `http://<server>/search.html`
 access via web UI: `http://<server>/device.html`
 
 Above the tabs stand the **findings** of the switch: what the reports of the last scan
-say about it, each with a link to its report. The topology maps show them as well,
-without those of Fabric Check, Duplicates and PFC/ECN.
+say about it, each with a link to its report. The topology maps show them as well.
 
 ### tabs
 | Tab | Description |
@@ -3473,8 +3472,8 @@ above a port without information (`NO INFO`), as on the page.
 - **A comment behind a value** of `/etc/nfa.conf` is no part of it any more. With
   `PUBLIC_EXPORTS=false # ticket 4711` the exports stood open, with `CABLE_CHECK=false # ...`
   Cable Check, and Setup showed both as on; optics were collected with
-  `SKIP_OPTICAL=true # ...`. Of these two switches every value but an empty one that does not
-  say on is off.
+  `SKIP_OPTICAL=true # ...`. Of these two switches only `true`, `1`, `yes`, `y`, `on` and an
+  empty value are on.
 - **`send-cmd`** refuses `nv config apply; nv show system` and `/sbin/reboot` as it does
   `nv config apply` and `reboot`.
 - **The start page** counts a port that its switch has shut and that is not in the plan as an
@@ -3483,20 +3482,23 @@ above a port without information (`NO INFO`), as on the page.
   were OK, and counted as stable; the export still has them as `ok`, and their number as
   `unread_ports`. A card there, on EVPN-MH and on MLAG says how many there are. **Show All**
   takes back the filter of a column as well. A loss of routes that is over is no red card any
-  more and says since when. Packets that are discarded after a reboot count. The file of
-  Hardware has the reason, and a file saved after midnight the day of its time.
+  more and says since when. Packets that are discarded after a reboot count. A file saved from a
+  report page begins with one line more and has the day of its time, also after midnight;
+  Hardware has a last column **Reported** with the reason, Config Drift no **Diff**. The exports
+  are as before.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and
   not the first twenty by name, go up to now, and show a day with a twelfth of the points: a
   large fabric cost the server half a gigabyte of memory for each chart. Enabled with a new
   collector address, a switch no longer sends to the old one as well. An address that was given
-  up before this update is not known: disable such a switch once, then enable it. **Remove
-  Stack** closes the page only when the stack is gone. The collector forgets a switch that is
-  silent for 90 seconds, and not after five minutes: a pause was drawn as an outage and a burst.
-  The update gives it the new settings unless you changed `otel-config.yaml`; beside a container
-  they are taken over [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the
-  next scan can begin.
+  up before this update is not known: write it behind the present one
+  (`TELEMETRY_COLLECTOR_IP=NEW,OLD:4317` in `/etc/nfa.conf`), then enable the switches again.
+  **Remove Stack** closes the page only when the stack is gone. The collector forgets a switch
+  that is silent for 90 seconds, and not after five minutes: a pause was drawn as an outage and
+  a burst. The update gives it the new settings unless you changed `otel-config.yaml`; beside a
+  container they are taken over [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says
+  when the next scan can begin.
 - **The container**: `TZ` works. Both Compose files passed it on, and the image had no time zone
   data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new image; NFA
   put into an old container from inside stays in UTC and says so in its log. An editor that
@@ -3672,7 +3674,8 @@ the end with the reason `ssh` gave. A ping that is not answered does not decide.
 
 **Command safety:** `send-cmd` refuses high-impact commands such as `mlxlink`,
 `onie-install`, reboot/shutdown/poweroff, ZTP, and NVUE configuration
-apply/replace/save operations by default, wherever in the line they stand. Put
+apply/replace/save operations by default, also behind `;`, `|`, a path or `bash -c`,
+but not in the quotes of another command (`su -c "reboot"`). Put
 `NFA_ALLOW_DANGEROUS_COMMANDS=true` in front of `send-cmd` only for an explicit maintenance window.
 
 A scoped `monitor.sh --only <scope>` run collects and regenerates only the
@@ -4258,9 +4261,9 @@ thresholds, and a **Send test alert** button. Changes are validated and
 written atomically while preserving existing comments and unrelated YAML
 keys. In the default summary mode the summary covers every type, whatever the toggles say; what
 only `immediate` mode tells is named under [alert types](#alert-types). The critical alerts in
-`alert_strategy.always_immediate` (a lost BGP neighbor, CPU or ASIC temperature, a failed fan, a
-reboot, a restarted service) still go out at once, one by one: for these the Hardware, Network
-and System toggles and the minimum repeat interval count.
+`alert_strategy.always_immediate` (a lost BGP neighbor, a BGP session that flaps, CPU or ASIC
+temperature, a failed fan, a reboot, a restarted service) still go out at once, one by one: for
+these the Hardware, Network and System toggles and the minimum repeat interval count.
 Keep the interval below three hours: critical log lines are in the report for that long, and with
 a longer one a line can come and go while a message has to wait.
 Summary times are configured directly in `notifications.yaml`.
@@ -4599,7 +4602,7 @@ schedule go on by themselves. The old address stays where it was given to others
 |---|---|
 | **Provision → DHCP Server** | the ZTP Provision URL of each pool |
 | **Provision → ZTP → Quick Settings** | the image server |
-| **Telemetry** | enable it again with the new collector address, all at once or some at a time: a switch sends to the old one until then. An address that was given up before NFA 0.1.87 is not known: disable such a switch first |
+| **Telemetry** | enable it again with the new collector address, all at once or some at a time: a switch sends to the old one until then. An address that was given up before NFA 0.1.87 is not known: write it behind the new one first (`NEW,OLD:4317`) |
 | **Setup → Notifications** | the Server URL, which the buttons of a message lead to |
 
 Exit status `75` means another compatible collector currently owns the shared

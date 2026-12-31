@@ -80,6 +80,21 @@ class RenameTests(unittest.TestCase):
                         False, f"Nothing was saved. {request['original_name']} stands in a file that NFA cannot write: {said} in Fabric Editor first."))
                     self.assertEqual(self.files(), before)
 
+    def test_a_file_that_is_no_yaml(self):
+        """A quotation mark was missing at its end. The profile of its port could be deleted, and Generate left out the port when the file was right again."""
+        for action, kind, name in (("delete_bgp_profile", "BGP profile", "TENANT"), ("delete_port_profile", "Port profile", "SERVER")):
+            with self.subTest(action):
+                self.project(leaf1="", leaf2=HOST + 'snmp_location: "hall 1\n', leaf3='snmp_location: "hall 3\n')
+                before = self.files()
+                line = len(HOST.splitlines()) + 2
+                self.assertEqual(run_action(BODIES[action], {"profile_name": name}, self.root), {"success": False, "error": (
+                    f"{kind} {name} was not deleted. It stands in a file that is no valid YAML, and may be in use there: "
+                    f"host_vars/leaf2.yaml (line {line}). Correct it in Fabric Editor first.")})
+                self.assertEqual(self.files(), before)
+                # The profile does not stand in leaf3, which is broken as well
+                self.project(leaf2="")
+                self.assertTrue(run_action(BODIES[action], {"profile_name": name}, self.root)["success"])
+
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_a_file_that_the_web_server_may_not_read(self):
         """An administrator wrote it with mode 600. Its port profile could be deleted, and Generate leaves out the port."""

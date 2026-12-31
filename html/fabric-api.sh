@@ -1059,6 +1059,26 @@ def _not_written_note(_inventory_base, _errors, _name):
         _notes.append("NFA may not read {}. Look whether {} stands there.".format(_ref_summary(_closed, 5, ", "), _name))
     return " ".join(_notes)
 
+def _broken_file_problem(_inventory_base, _yaml, _name):
+    # Before _name is deleted because nothing uses it: a file that is no valid
+    # YAML says that of nothing. None when _name stands in no such file.
+    import os as _ros
+    _broken = []
+    for _p in _iter_inventory_var_files(_inventory_base):
+        if not _ros.access(_p, _ros.R_OK):
+            continue
+        with open(_p, "r", errors="replace") as _rf:
+            if str(_name) not in _rf.read():
+                continue
+        try:
+            _read_inventory_yaml(_yaml, _p, _name)
+        except Exception as _e:
+            _mark = getattr(_e, "problem_mark", None)
+            _broken.append(_ros.path.relpath(_p, _inventory_base) + (" (line {})".format(_mark.line + 1) if _mark else ""))
+    return "{} was not deleted. It stands in {} no valid YAML, and may be in use there: {}. Correct {} in Fabric Editor first.".format(
+        _name, "a file that is" if len(_broken) == 1 else "files that are", _ref_summary(sorted(_broken), 5, ", "),
+        "it" if len(_broken) == 1 else "them") if _broken else None
+
 def _scan_port_profile_refs(_inventory_base, _yaml, _profile, _with_file=False):
     # Ports/bonds whose sw_port_profile still points at _profile (dangling
     # refs are silently skipped by swp_ports.j2/bonding_ports.j2, stripping
@@ -6324,6 +6344,10 @@ try:
         }))
         sys.exit(0)
     _refuse_unwritable(f"{ansible_dir}/inventory", [], profile_name)
+    _broken = _broken_file_problem(f"{ansible_dir}/inventory", yaml, profile_name)
+    if _broken:
+        print(json.dumps({'success': False, 'error': 'BGP profile ' + _broken}))
+        sys.exit(0)
 
     # Only the lines of the profile go: the comment lines behind it introduce
     # the profile that follows
@@ -6851,6 +6875,10 @@ if in_use:
     }))
     sys.exit(0)
 _refuse_unwritable(f"{ansible_dir}/inventory", [], profile_name)
+_broken = _broken_file_problem(f"{ansible_dir}/inventory", yaml, profile_name)
+if _broken:
+    print(json.dumps({'success': False, 'error': 'Port profile ' + _broken}))
+    sys.exit(0)
 
 # The comment lines that follow the profile introduce the one after it and
 # stay, and the last profile leaves a plain empty mapping (an emptied block

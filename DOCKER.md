@@ -1631,8 +1631,10 @@ if [[ -n ${NFA_COMPOSE_PROJECT_NAME:-} ]]; then
   compose+=(-p "$NFA_COMPOSE_PROJECT_NAME")
 fi
 
+# Two minutes: a new container first copies the reports of the last scan, which
+# are gigabytes with some hundred switches.
 wait_ready() {
-  for _ in {1..30}; do
+  for _ in {1..120}; do
     # The web service may be listening inside the management VRF; nfa-vrf
     # starts the probe there. LLDPq images before 4.2.5 kept their services
     # outside the VRF.
@@ -2033,8 +2035,10 @@ sudo docker run --rm --entrypoint chown \
   -v "${volume_prefix}-netagent:/home/nfa/netagent" \
   nfa:latest -R nfa:nfa /home/nfa/netagent
 sudo docker start "$container"
+# Two minutes: a new container first copies the reports of the last scan, which
+# are gigabytes with some hundred switches.
 ready=false
-for _ in {1..30}; do
+for _ in {1..120}; do
   if [[ $(sudo docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null) == true ]] && \
      sudo docker exec "$container" sh -c '
        if command -v nfa-vrf >/dev/null 2>&1; then

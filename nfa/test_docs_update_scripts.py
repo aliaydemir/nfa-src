@@ -263,7 +263,8 @@ class ScriptCase(unittest.TestCase):
 
     def run_script(self, source, **env):
         script = self.work / 'script.sh'
-        script.write_text(source)
+        # The guide tries for two minutes; the stand-ins answer at once
+        script.write_text(source.replace('for _ in {1..120}; do', 'for _ in {1..5}; do'))
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(('STUB_', 'NFA_', 'DHCP_', 'PROVISION_'))}
         environment.update(
@@ -829,6 +830,13 @@ class GuideTextTests(ScriptCase):
                 result = subprocess.run([shutil.which('bash'), '-n'], input=block,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_new_container_has_two_minutes_as_with_the_host_updater(self):
+        # It copies the reports of the last scan before its web server starts
+        self.assertEqual(DOCKER_DOC.count('for _ in {1..120}; do'), 2)
+        self.assertNotIn('{1..30}', DOCKER_DOC)
+        updater = (ROOT / 'docker' / 'nfa-docker-update.sh').read_text(encoding='utf-8')
+        self.assertIn("'--timeout', type=int, default=120", updater)
 
     def test_scripts_are_saved_to_a_file_not_pasted(self):
         self.assertIn('run it with `bash ./nfa-update.sh`', self.UPDATING)

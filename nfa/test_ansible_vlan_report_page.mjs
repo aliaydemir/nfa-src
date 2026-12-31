@@ -366,6 +366,10 @@ test('edit: the leak of a VLAN goes with its subnet, on the devices that have it
         assert.deepEqual([p.posts('remove-subnet-leak'), p.posts('add-subnet-leak')], [[old], []]);
         assert.equal(p.alerts.at(-1), 'VLAN updated successfully! The leak of 10.33.0.0/24 was removed. Run Generate, then Deploy, to apply changes.');
     }
+    // The lists have the new subnet already: after "was removed" the leak seemed to be gone
+    p = await saveEditedLeak({ success: true, count: 0, already_present: ['edge-1', 'edge-2'] }, { locked: true, leaked: LEAK, removed, form: { 'edit-vlan-gateway-ip': { value: '10.44.0.1/24' } } });
+    assert.equal(p.alerts.at(-1), 'VLAN updated successfully! The leak of 10.33.0.0/24 was removed. 10.44.0.0/24 is leaked already on 2 device(s). ' +
+        'Run Generate, then Deploy, to apply changes.');
     // Unless a VRF with services for all of them imports from the new one as well: "already leaked" stays true
     const shared = { ...LEAK, target_vrfs: ['blue', 'grey'], target_sources: { blue: ['red', 'green'], grey: ['red'] } };
     const green = { 'edit-vlan-vrf': { innerHTML: '<option value="green">green</option>' } };

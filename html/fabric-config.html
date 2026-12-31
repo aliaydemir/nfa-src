@@ -3902,7 +3902,9 @@
                         try {
                             const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: add.route_map, ...(add.devices && { devices: add.devices }) });
                             if (leakResult.success) {
+                                const there = (leakResult.already_present || []).length;
                                 if (leakResult.count > 0) leakNote('', 'Leaking', `${networkAddr} → ${add.names} (${leakResult.count} device(s))`);
+                                else if (initialLeak && there) leakNote('', 'Leaking', `${networkAddr} → ${add.names} (there already, ${there} device(s))`);
                                 if (leakResult.not_on) leakNote('#ffb74d', '', leakResult.not_on);
                             } else {
                                 leakNote('#ff6b6b', 'Leaking failed', leakResult.error || 'Unknown error');

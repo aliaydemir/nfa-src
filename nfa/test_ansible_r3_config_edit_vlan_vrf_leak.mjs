@@ -259,6 +259,13 @@ test('edit: the leak of a VLAN goes with its subnet, on the devices that have it
     assert.deepEqual(p.posts('remove-subnet-leak'), [{ subnet: '10.50.0.0/24', route_map: 'IMPORT_X' }]);
     assert.deepEqual(p.posts('add-subnet-leak'), [{ subnet: '10.51.0.0/24', route_map: 'IMPORT_X', devices: ['leaf1', 'leaf2'] }]);
 
+    // the lists have it already: after "removed" the leak seemed to be gone
+    const there = await dialog({ leaked: true, replies: { ...had, 'add-subnet-leak': { success: true, count: 0, already_present: ['leaf1', 'leaf2'] } } });
+    await there.change('edit-vlan-gateway-ip', { value: '10.51.0.1/24' });
+    await there.run('saveVlanEdit()');
+    await settle();
+    assert.ok(there.html().includes('<p><strong>Leaking:</strong> 10.51.0.0/24 → infra (there already, 2 device(s))</p>'), there.html());
+
     // through another route-map it is a new leak, for every device with that list
     const q = await dialog({ leaked: true, replies: { ...had, 'get-leaking-targets': SHARED_TARGETS } });
     await q.change('edit-vlan-leak-target-vrf', { value: 'tenant9' });

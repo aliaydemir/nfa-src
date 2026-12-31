@@ -2538,8 +2538,11 @@
                             const leakResult = await postStep(saveBtn, 'add-subnet-leak', { subnet: networkAddr, route_map: oldLeak ? oldLeak.routeMap : leakRouteMap, ...(leakOn && { devices: leakOn }) });
                             if (leakResult.success) {
                                 leakingWarn = '';
+                                const there = (leakResult.already_present || []).length;
                                 if (leakResult.count > 0) {
                                     leakingMsg += ` Leaking configured on ${leakResult.count} device(s).`;
+                                } else if (oldLeak && there) {
+                                    leakingMsg += ` ${networkAddr} is leaked already on ${there} device(s).`;
                                 }
                                 if (leakResult.not_on) leakingMsg += `\nWarning: ${leakResult.not_on}`;
                             } else {

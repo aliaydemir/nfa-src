@@ -217,14 +217,6 @@ class SecondCriticalTests(Site):
             sent.append(self.told(minute, {"leaf-07": [link.format(number // 150 % 16) for number in seen][-16:]} if seen else {}, at={"leaf-07": seen[-16:]}))
         self.assertEqual([line and line.partition(" log entries ")[2][:22] for line in sent], [None, "(leaf-07: 13+ links, a"] + [None] * 13)
 
-    def test_a_neighbor_that_somebody_removes(self):
-        """The wrong line of a change: the provider was gone, no report has a neighbor that is not configured, and so it was "sessions with hosts"."""
-        down, deleted = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated", "bgpd[7]: %ADJCHANGE: neighbor 203.0.113.5(isp-b) in vrf INTERNET Down Neighbor deleted"
-        self.scan(0)
-        with mock.patch.object(check_alerts.NFAAlerts, "_configured_peers", lambda _self, _device: {"192.0.2.1"}):
-            self.told(10, {"leaf-01": [down.format("swp3(server-3)")]})
-            self.assertIn(f"(leaf-02: {deleted}; ", self.told(50, {"leaf-01": [down.format("swp3(server-3)")], "leaf-02": [down.format("swp4(server-4)"), deleted]}))
-
     def test_the_provider_beside_a_spine_that_reboots(self):
         """leaf-01 stands for a spine here: its sessions and one with the provider, all in the same ten minutes, and the provider was in no message."""
         down = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BGP Notification received"

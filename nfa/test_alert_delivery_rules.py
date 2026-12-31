@@ -624,6 +624,9 @@ class NeighborsNobodyConfiguredTests(AlertSite):
         self.assertEqual([everyday(peer) for peer in ("192.0.2.5(isp-a)", "192.0.2.9(Unknown)", "2001:db8::5(isp-b)", f"192.0.2.5({HOST}.example.com)")], [None] * 4)
         self.bgp_history([])          # nothing but the listen range
         self.assertEqual(everyday("10.0.0.2(node-2)"), "sessions with hosts")
+        # The provider that somebody took out of the configuration by mistake was in no message
+        self.bgp_history(neighbors[1:], configured_before={"isp-a(192.0.2.5)": 1})
+        self.assertEqual([everyday("192.0.2.5(isp-a)"), everyday("10.0.0.2(node-2)")], [None, "sessions with hosts"])
         self.bgp_history([], data_status="stale", last_known_stats={"neighbors": neighbors, "data_status": "current"})      # not read in this scan
         self.assertEqual([everyday("10.0.0.2(node-2)"), everyday("192.0.2.5(isp-a)")], ["sessions with hosts", None])
         for unsure in ({"data_status": "stale"}, {"neighbor_inventory_complete": False}):
@@ -869,8 +872,9 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0, errors=0):
+    def scan(self, *lines, warnings=0, errors=0, written=()):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
+            "recent_at": {HOST: list(written)},
             "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings, "error": errors, "info": 3}},
             "recent_messages": {HOST: [*lines, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
@@ -889,6 +893,13 @@ class LogLineTests(AlertSite):
         same = self.OOM.format(77), self.OOM.format(4242)
         self.assertEqual([self.scan(*same, warnings=2), self.scan(self.DISK.format("swp"), *same), self.scan(self.DISK.format("swp"), *same)], [[], [], [
             "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 4242 (switchd)"]])
+
+    def test_a_line_says_when_it_was_written(self):
+        """It stays for three hours, and a message can wait for Slack: "Down" was read as one of now."""
+        self.scan()
+        at = 1_798_000_000
+        self.assertEqual(self.scan(self.OOM.format(4242), written=[at]),
+                         [f"Critical System Logs: Found 1 critical log entries: {time.strftime('%H:%M', time.localtime(at))} kernel: Out of memory: Killed process 4242 (switchd)"])
 
     def test_why_it_broke_stands_before_what_followed(self):
         """switchd was killed, its bonds went down with it: "Out of memory" stood behind "(+8 more)", in no message of the night."""

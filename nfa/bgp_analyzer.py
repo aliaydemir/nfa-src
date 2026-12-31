@@ -1839,6 +1839,13 @@ class BGPAnalyzer:
             "counter_sample_id": sample_id,
             "inventory_confirmed": confirmed,
             "neighbor_inventory_complete": inventory_complete,
+            # {neighbor: when it was first missing} of those that somebody took out of the configuration, for as long as the
+            # logs name them: bgpd writes "Neighbor deleted" of them, and of each host of a "listen range" that reboots
+            "configured_before": {
+                **{name: at for name, at in ((previous_stats or {}).get("configured_before") or {}).items() if current_time - at < 14400},
+                **{item["neighbor_name"]: int(current_time) for item in (previous_stats or {}).get("neighbors") or ()
+                   if isinstance(item, dict) and item.get("dynamic") is False and identity(
+                       item.get("vrf"), item.get("neighbor_name"), item.get("interface"), item.get("address_family")) not in observed}},
             "unresolved_neighbors": unresolved,
             "retired_down_neighbors": retired,
             "removed_sessions": ([] if critical_neighbors or warning_neighbors or unresolved

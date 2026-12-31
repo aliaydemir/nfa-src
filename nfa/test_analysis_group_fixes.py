@@ -73,6 +73,16 @@ class BgpSummaryParsingTests(unittest.TestCase):
         self.assertEqual([name for name, neighbor in self.neighbors.items() if neighbor.dynamic], ["10.1.1.9"])
         self.assertEqual(self.neighbors["10.1.1.9"].prefixes_received, 7)
 
+    def test_a_neighbor_that_somebody_takes_out_is_remembered(self):
+        """For as long as the log names it: bgpd writes "Neighbor deleted" of a provider, and of each host of a "listen range" that reboots."""
+        less = "\n".join(line for line in SUMMARY.splitlines() if not line.startswith(("swp3", "*10.1.1.9")))
+        begun, before = 1_798_000_000, []
+        for minutes, text in ((0, SUMMARY), (10, less), (20, less), (249, less), (251, less), (260, SUMMARY)):
+            with mock.patch("time.time", return_value=begun + 60 * minutes):
+                self.analyzer.update_bgp_stats("leaf-01", text)
+            before.append(self.analyzer.current_bgp_stats["leaf-01"]["configured_before"])
+        self.assertEqual(before, [{}, *[{"swp3": begun + 600}] * 3, {}, {}])
+
 
 class SmallRouteTableTests(unittest.TestCase):
     def snapshot(self, tmp, bgp_routes, epoch):

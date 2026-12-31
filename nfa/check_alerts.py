@@ -2408,6 +2408,11 @@ class NFAAlerts:
         return {kind: line for kind, line in lines.items()
                 if not {*re.findall(r"%NOTIFICATION: .*\bneighbor ([^\s(]+)\S* [46]/", line)} & down}
 
+    @staticmethod
+    def _clock(at):
+        """The time of a line of the log before it, by the clock of this server; nothing where no report has it."""
+        return time.strftime("%H:%M ", time.localtime(at)) if at else ""
+
     def _configured_peers(self, device):
         """The BGP neighbors that *device* has in its configuration, or None when no report says it. A neighbor of a "listen
         range" is in the list of a switch for as long as its host is there."""
@@ -2418,8 +2423,9 @@ class NFAAlerts:
         if (not isinstance(stats, dict) or not isinstance(stats.get("neighbors"), list)
                 or stats.get("neighbor_inventory_complete") is False):      # a provider can be missing in it
             return None
-        return {part.rstrip(")") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")
-                for part in str(peer.get("neighbor_name")).split("(")}
+        names = [peer.get("neighbor_name") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")]
+        return {part.rstrip(")") for name in [*names, *(stats.get("configured_before") or ())]     # or had until an hour ago
+                for part in str(name).split("(")}
 
     @staticmethod
     def _at_once(down):
@@ -2449,7 +2455,7 @@ class NFAAlerts:
             return "links"
         peer = re.search(r"%ADJCHANGE: neighbor ([^\s(]+)(?:\(([^)]*)\))? .*\bDown\b", line)
         host = (peer[2] or "").partition(".")[0].lower() if peer else ""
-        if not peer or host in switches or "Neighbor deleted" in line:      # somebody took it out, no host does that
+        if not peer or host in switches:
             return None
         if re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[1], re.I):
             return "sessions with hosts" if host else None
@@ -2478,7 +2484,9 @@ class NFAAlerts:
 
         # Each kind of critical line is a fault of its own, that there are
         # warnings is one.
-        lines = self._log_lines(device, *(("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR")))
+        began = {}
+        lines = self._log_lines(device, *(("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR")), began=began)
+        lines = {kind: self._clock(began[device, kind][1]) + line for kind, line in lines.items()}
         items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1} if current_state == "WARNING" else {}
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
@@ -3449,11 +3457,9 @@ class NFAAlerts:
         # as numbers a second one was told at nine in the morning
         said, passing = self._summary_said(), {}
 
-        clock = lambda at: time.strftime("%H:%M ", time.localtime(at)) if at else ""
-
         def named(texts, often=None, when=None):
             passing.update(dict.fromkeys(texts, 2))
-            texts = [clock((when or {}).get(text)) + (text if len(text) <= 120 else text[:119] + "…") for told in (False, True)
+            texts = [self._clock((when or {}).get(text)) + (text if len(text) <= 120 else text[:119] + "…") for told in (False, True)
                      for text in rarest_first([text for name, text in texts.items() if (name in said) == told], device=True, often=often)]
             return f" ({'; '.join(texts[:2])}{f' (+{len(texts) - 2} more)' if len(texts) > 2 else ''})" if texts else ""
 
@@ -3488,7 +3494,7 @@ class NFAAlerts:
                 if not down:
                     continue
                 at, newest = max(down)
-                lines[what] = (min(down)[0], f"{len(down)} {what}, as {clock(at)}{newest}" if len(down) > 1 else newest)
+                lines[what] = (min(down)[0], f"{len(down)} {what}, as {self._clock(at)}{newest}" if len(down) > 1 else newest)
                 often[lines[what][1]] = len(down)
                 when[lines[what][1]] = at if len(down) == 1 else 0      # of many the example has it
             # The cause is on one switch, and what followed from it on its neighbors: the oldest first

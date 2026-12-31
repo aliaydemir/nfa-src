@@ -525,6 +525,22 @@ def add_shut_ports(links, directory, resolver):
                 link[side + "PortShut"] = reason
 
 
+def add_neighbors_seen(links, advertised_ports, resolver):
+    """Give each port whose planned cable is missing the neighbor that it reports in its place.
+
+    The minimal map leaves out a device that NFA does not know, and said of such
+    a port only that it is up.
+    """
+    for link in links:
+        for side, other in (("src", "tgt"), ("tgt", "src")) if link["is_missing"] == "yes" else ():
+            planned = resolver.key(link[other + "Device"])
+            seen = sorted(" ".join(filter(None, peer)) for peer in
+                          (advertised_ports.get(link[side + "Device"]) or {}).get(port_key(link[side + "IfName"])) or ()
+                          if peer[0] and resolver.key(peer[0]) != planned)
+            if seen and link[side + "PortStatus"] != "DOWN":
+                link[side + "PortSees"] = ", ".join(seen)
+
+
 def iter_lldp_neighbors(
     content: str,
     *,

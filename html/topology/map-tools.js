@@ -99,7 +99,7 @@
         const end = (device, info) => {
             const at = place(device);
             return { device, port: text(info && info.port), status: known(info && info.status).toUpperCase(), shut: text(info && info.shut),
-                     rack: text(at.rack), unit: text(at.unit), reached: !nodes.get(device).unreachable };
+                     sees: text(info && info.sees), rack: text(at.rack), unit: text(at.unit), reached: !nodes.get(device).unreachable };
         };
         // What else is known of a port: where the plan sends a cable that is
         // in the wrong place, and what stands where the planned one should.
@@ -114,6 +114,10 @@
             [row.a, row.b].forEach((side) => {
                 if (row.state !== 'unexpected' && !side.reached) out.push(side.device + ' was not read in this scan');
                 if (row.state === 'missing' && side.reached && side.status === 'DOWN') out.push(endText(side) + downText(side.shut));
+                // A device that is not on this map
+                if (row.state === 'missing' && side.sees && !out.some((line) => line.startsWith(endText(side) + ' is cabled to '))) {
+                    out.push(endText(side) + ' is cabled to ' + side.sees);
+                }
             });
             return out.join('; ');
         };

@@ -23,6 +23,7 @@ from datetime import datetime
 try:
     import topology_changes
     from topology_edges import (
+        add_neighbors_seen,
         add_shut_ports,
         collection_resolver,
         parse_endpoint_hosts,
@@ -40,6 +41,7 @@ try:
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa import topology_changes
     from nfa.topology_edges import (
+        add_neighbors_seen,
         add_shut_ports,
         collection_resolver,
         parse_endpoint_hosts,
@@ -631,6 +633,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
 
     topology_data["links"] = unique_links_filtered
     add_shut_ports(unique_links_filtered, directory, resolver)
+    add_neighbors_seen(unique_links_filtered, advertised_ports, resolver)
 
     final_nodes_set = {resolver.key(name) for name in device_info}
     final_nodes_set.update(resolver.key(name) for name in explicit_hosts)

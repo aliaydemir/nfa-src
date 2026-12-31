@@ -119,8 +119,8 @@
             edge.cables.push({
                 state, unusable: down || l.conflict === true,
                 ends: {
-                    [l.srcDevice]: { port: l.srcIfName, status: l.srcPortStatus, speed: l.srcPortSpeed, shut: l.srcPortShut },
-                    [l.tgtDevice]: { port: l.tgtIfName, status: l.tgtPortStatus, speed: l.tgtPortSpeed, shut: l.tgtPortShut },
+                    [l.srcDevice]: { port: l.srcIfName, status: l.srcPortStatus, speed: l.srcPortSpeed, shut: l.srcPortShut, sees: l.srcPortSees },
+                    [l.tgtDevice]: { port: l.tgtIfName, status: l.tgtPortStatus, speed: l.tgtPortSpeed, shut: l.tgtPortShut, sees: l.tgtPortSees },
                 },
             });
             if (STATE_RANK[state] > STATE_RANK[edge.state]) edge.state = state;

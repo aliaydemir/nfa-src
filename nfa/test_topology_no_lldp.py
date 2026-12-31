@@ -120,6 +120,29 @@ class TestNoLLDPTopology(unittest.TestCase):
                     self.assertEqual([link["is_missing"] for link in links if
                                       "offdesign" in (link["srcDevice"], link["tgtDevice"])], ["fail"])
 
+    def test_a_port_that_is_cabled_to_a_stranger(self):
+        """"border-02 swp10 Missing, UP" and no word more, while LLDP Results named the router on that port."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lldp-results").mkdir()
+            for name, text in (("border-a", neighbor("core-rtr-9", "xe-0/0/1")), ("border-b", neighbor("fw-b", "port7")), ("border-c", "")):
+                (root / f"lldp-results/{name}_lldp_result.ini").write_text(capture("UP", text))
+            (root / "topology.dot").write_text('graph {"border-a":"swp1" -- "fw-a":"port1"; "border-b":"swp1" -- "fw-b":"port1"; "border-c":"swp1" -- "fw-c":"port1";}\n')
+            (root / "devices.yaml").write_text("devices: {192.0.2.1: border-a, 192.0.2.2: border-b, 192.0.2.3: border-c}\nendpoint_hosts: [fw-a, fw-b, fw-c]\n")
+            (root / "assets.ini").write_text("# inventory\n" + "".join(f"border-{one} 192.0.2.{number} - - switch v1\n" for number, one in enumerate("abc", 1)))
+            for script in GENERATORS:
+                with self.subTest(generator=script):
+                    result = subprocess.run([sys.executable, str(SOURCE / script), str(root / "lldp-results"), str(root / "topology.js")],
+                                            cwd=root, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    links = json.loads((root / "topology.js").read_text().split(" = ", 1)[1].rstrip(";"))["links"]
+                    seen = {}
+                    for link in links:
+                        if link["is_missing"] in ("yes", "no_lldp"):
+                            seen[min(link["srcDevice"], link["tgtDevice"])] = link.get("srcPortSees") or link.get("tgtPortSees")
+                    # Another port of the planned device is on the map as a cable of its own
+                    self.assertEqual(seen, {"border-a": "core-rtr-9 xe-0/0/1", "border-b": None, "border-c": None})
+
 
 if __name__ == "__main__":
     unittest.main()

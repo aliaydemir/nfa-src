@@ -23,6 +23,16 @@ test('the list of wiring problems says it for the end that is shut', () => {
     assert.equal(T.downText(''), ' is down');
 });
 
+test('a missing cable says what its port is cabled to, also when that device is not on the map', () => {
+    const node = name => ({ name, icon: 'switch', layerSortPreference: 1, managed: true, matched: true });
+    const missing = { srcDevice: 'border-02', srcIfName: 'swp10', srcPortStatus: 'UP', srcPortSees: 'core-rtr-9 xe-0/0/1',
+        tgtDevice: 'fw-01', tgtIfName: 'port1', tgtPortStatus: 'N/A', is_missing: 'yes' };
+    const nodes = ['border-02', 'fw-01', 'core-rtr-9'].map(node), note = links => T.problems(L.buildModel({ nodes, links })).find(row => row.state === 'missing').note;
+    assert.equal(note([missing]), 'border-02 swp10 is cabled to core-rtr-9 xe-0/0/1');
+    // The full map has the device, and a cable to it: once is enough
+    assert.equal(note([missing, { ...missing, srcPortSees: undefined, tgtDevice: 'core-rtr-9', tgtIfName: 'xe-0/0/1', is_missing: 'fail' }]), 'border-02 swp10 is cabled to core-rtr-9 xe-0/0/1');
+});
+
 test('each map prints it at the end of a cable', () => {
     assert.match(read('html/topology/v2.html'), /T\.shutText\(end\.shut\)/);
     assert.match(read('html/topology/v3.html'), /M\.shutText\(end\?\.shut\)/);

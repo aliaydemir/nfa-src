@@ -3487,6 +3487,7 @@ class BERAnalyzer:
                 let exportedRows = 0;
                 let csvContent = `# Link Error / BER Analysis Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
+                csvContent += `# ${document.querySelector('.last-updated').textContent.trim()}\\n`;
                 csvContent += `# Total Ports: ${document.getElementById('total-ports').textContent}\\n`;
                 csvContent += `# Excellent: ${document.getElementById('excellent-ports').textContent}\\n`;
                 csvContent += `# Good: ${document.getElementById('good-ports').textContent}\\n`;

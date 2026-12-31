@@ -1155,5 +1155,19 @@ class MonitorExportContractTests(unittest.TestCase):
         self.assertEqual(self._run_manifest_validation(partial), "INVALID")
 
 
+
+class DownloadedReportTests(unittest.TestCase):
+    def test_a_file_says_when_its_data_is_from(self):
+        """"Generated" is the moment of the click. The logs of this morning, saved at noon, said noon."""
+        found = []
+        for path in [*(ROOT / "nfa").glob("*.py"), *(ROOT / "html").glob("*.html")]:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for number, line in enumerate(lines):
+                if "# Generated: " in line and "now.toLocaleString" in line and not path.name.startswith("test_"):
+                    found.append(path.name)
+                    self.assertIn("last-updated", lines[number + 1], path.name)
+        self.assertEqual(len(found), 7, found)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2149,6 +2149,7 @@ class LinkFlapAnalyzer:
                 let csvContent = '';
                 csvContent += `# Link Flap Analysis Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
+                csvContent += `# ${document.querySelector('.last-updated').textContent.trim()}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Ports and Bonds: ${document.getElementById('total-ports').textContent}\\n`;
                 csvContent += `# Stable Ports: ${document.getElementById('stable-ports').textContent}\\n`;

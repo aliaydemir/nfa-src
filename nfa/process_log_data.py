@@ -1742,6 +1742,7 @@ class LogAnalyzer:
                 // Add summary stats as comments
                 csvContent += `# Log Analysis Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
+                csvContent += `# ${document.querySelector('.last-updated').textContent.trim()}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Critical Issues: ${document.getElementById('critical-logs').textContent}\\n`;
                 csvContent += `# Warning Messages: ${document.getElementById('warning-logs').textContent}\\n`;

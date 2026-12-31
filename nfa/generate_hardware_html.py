@@ -2592,6 +2592,7 @@ def generate_hardware_html(collection_unavailable=False):
                 let csvContent = '';
                 csvContent += `# Hardware Health Summary Report\\n`;
                 csvContent += `# Generated: ${now.toLocaleString('sv-SE')}\\n`;
+                csvContent += `# ${document.querySelector('.last-updated').textContent.trim()}\\n`;
                 csvContent += `# Total Devices: ${document.getElementById('total-devices').textContent}\\n`;
                 csvContent += `# Excellent: ${document.getElementById('excellent-devices').textContent}\\n`;
                 csvContent += `# Good: ${document.getElementById('good-devices').textContent}\\n`;

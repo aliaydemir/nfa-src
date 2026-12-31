@@ -912,6 +912,7 @@
         const meta = [
             '# Transceiver Inventory Report',
             '# Generated: ' + now.toLocaleString('sv-SE'),
+            '# ' + document.getElementById('last-updated').textContent.trim(),
             '# Total Modules: ' + (summary.total_modules != null ? summary.total_modules : allModules.length),
             '# Total Ports: ' + (summary.total_ports != null ? summary.total_ports : allModules.length),
             '# Unique Models: ' + (summary.unique_models || 0),

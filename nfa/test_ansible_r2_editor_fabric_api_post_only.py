@@ -122,6 +122,14 @@ class FabricApiPostOnlyTests(unittest.TestCase):
         self.assertEqual(self.docker_calls(), ["compose down -v"])
         self.assertEqual(self.config_log.read_text(), '{"TELEMETRY_ENABLED": "false"}\n')
 
+    def test_a_stack_that_is_still_there_keeps_the_page(self):
+        """The page was closed ("Telemetry Not Configured"), and with it the way to disable the switches."""
+        for name in ("docker", "docker-compose"):
+            (self.root / "bin" / name).write_text("#!/bin/sh\necho 'permission denied' >&2\nexit 1\n", encoding="utf-8")
+        _headers, body = self.call("POST", "action=remove-telemetry-stack")
+        self.assertEqual(body, {"success": False, "error": "permission denied\n"})
+        self.assertFalse(self.config_log.exists())
+
     def test_read_only_actions_stay_reachable_with_get(self):
         headers, body = self.call("GET", "action=get-telemetry-config")
         self.assertNotIn("Status: 405", headers)

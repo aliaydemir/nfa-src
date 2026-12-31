@@ -4415,6 +4415,8 @@ def build_transceiver_context(hosts=None, max_chars=9000):
     mods = [m for m in inv['modules'] if (not hosts or m.get('device') in hosts)]
     if not mods:
         return ''
+    # On a large fabric only the first ones have room: those whose firmware is not right
+    mods.sort(key=lambda m: m.get('fw_status', 'ok') == 'ok')
     lines = ["TRANSCEIVER INVENTORY (device/port: vendor part sn fw [fw_status]):"]
     for m in mods[:250]:
         lines.append(f"  {m.get('device','?')}/{m.get('port','?')}: {m.get('vendor','')} "
@@ -4447,11 +4449,16 @@ def build_transceiver_context(hosts=None, max_chars=9000):
                 status = m.get('fw_status', 'ok')
                 status_counts[status] = status_counts.get(status, 0) + 1
             total_modules, total_ports = len(physical), len(rows)
-        # The lines above are one per port; a module in a breakout cage is
+        # The other lines are one per port; a module in a breakout cage is
         # listed once per sub-port.
-        lines.append(f"  SUMMARY: {total_modules} modules on {total_ports} ports, "
+        lines.insert(1, f"  SUMMARY: {total_modules} modules on {total_ports} ports, "
                      f"{s.get('unique_models')} models, "
                      f"mixed-fw={s.get('mixed_fw_models')}, status={status_counts}")
+    head = 2 if s else 1
+    while len(lines) > head and sum(map(len, lines)) + len(lines) + 100 > max_chars:
+        lines.pop()
+    if len(lines) - head < len(mods):
+        lines.append(f"  ({len(mods) - len(lines) + head} more of {len(mods)} rows have no room here; a question that names a device gets those of it)")
     return '\n'.join(lines)[:max_chars]
 
 

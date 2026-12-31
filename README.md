@@ -3459,6 +3459,11 @@ above a port without information (`NO INFO`), as on the page.
 - **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
   logs of a switch; Commands and the Command Runner are open to administrators only.
 - **Predictive**: a warning has 48 hours at least, as its card says.
+- **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
+  request that was refused, because a colleague saved something, read "Telemetry Disabled". The
+  card, the chart and the table count the same drops, the charts take the highest switches and
+  not the first twenty by name, and go up to now. **Remove Stack** closes the page only when
+  the stack is gone. **Transceivers** says when the next scan can begin.
 - **The container**: `TZ` works. Both Compose files passed it on, and the image had no time
   zone data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new
   image; NFA put into an old container from inside stays in UTC and says so in its log. An
@@ -4405,7 +4410,10 @@ attempt. When that error contains `Stale revision`, the line ends in
 
 ### dashboard features
 - **real-time metrics**: interface throughput, errors, drops
-- **chart visualization**: time-series graphs with device filtering
+- **chart visualization**: time-series graphs with device filtering, the 20 highest switches of a large
+  fabric; a switch that has stopped sending leaves a gap
+- **drops**: inbound and outbound discards and the drop events of a port together, as the alert
+  `HighPacketDrops` counts them
 - **top interfaces**: top 20 interface utilization ranking across fabric
 - **AI ethernet stats**: TX wait, buffer utilization, pause frames, adaptive routing activity, ECN marked packets
 - **auto-refresh**: updates every 10 seconds
@@ -4492,7 +4500,7 @@ when disabling via web UI:
   export to another collector that you may have configured there
 - other telemetry settings, such as histograms, are preserved
 - docker stack continues running; **Remove Stack** beside it, or the CLI, deletes it with all
-  metrics
+  metrics. Disable the switches first: without a stack the page is closed, and they go on sending
 - metrics history is preserved
 
 when disabling via CLI (`--disable-telemetry`):

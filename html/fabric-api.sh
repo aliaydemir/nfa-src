@@ -14179,7 +14179,7 @@ try:
     with urllib.request.urlopen(req, timeout=30) as resp:
         result = json.loads(resp.read().decode())
         if result.get('status') == 'success':
-            print(json.dumps({'success': True, 'data': result.get('data', {})}))
+            print(json.dumps({'success': True, 'data': result.get('data', {}), 'end': end_time}))
         else:
             print(json.dumps({'success': False, 'error': result.get('error', 'Query failed')}))
 except urllib.error.HTTPError as e:
@@ -14691,9 +14691,11 @@ else:
 
 # Mark telemetry disabled with the same lock/atomic writer as every other web
 # config update.  A legacy direct-file mount is rejected without touching it.
+# Not while the stack is still there: the page would be closed, and with it the way to disable the switches
 config_warning = ''
 try:
-    update_config({'TELEMETRY_ENABLED': 'false'}, quote_values=True)
+    if removed:
+        update_config({'TELEMETRY_ENABLED': 'false'}, quote_values=True)
 except Exception as exc:
     config_warning = f'Telemetry stack state changed, but config was not changed: {exc}'
 

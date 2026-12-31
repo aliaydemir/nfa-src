@@ -478,6 +478,7 @@
             align-items: center;
             gap: 8px;
         }
+        .chart-card h4[data-shown]::after { content: attr(data-shown); color: #888; font-weight: 400; font-size: 12px; }
         .chart-card h4 svg {
             width: 16px;
             height: 16px;
@@ -1380,7 +1381,7 @@
             <p style="color: #888; margin-bottom: 15px; line-height: 1.6;">
                 This stops and removes the collector containers (OTEL Collector, Prometheus,
                 Alertmanager) and <strong style="color:#f44336;">deletes all stored metrics</strong>.
-                Switches are not affected by this — disable telemetry on devices separately if needed.
+                The switches go on sending: disable telemetry on them first, this page cannot do it without the stack.
             </p>
             <div class="command-preview" style="margin-bottom: 20px;">
                 <div class="cmd">docker compose down -v</div>
@@ -1734,6 +1735,10 @@
             });
         }
         
+        // The numbers stay when Prometheus is gone: of when they are
+        let dashboardAt = null;
+        const ofWhen = () => dashboardAt ? `, the numbers are of ${dashboardAt.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' })}` : '';
+
         async function checkPrometheusConnection() {
             const statusEl = document.getElementById('prometheusStatus');
             
@@ -1767,11 +1772,11 @@
                     updateDashboard();
                 } else {
                     statusEl.className = 'connection-status disconnected';
-                    statusEl.innerHTML = '<span class="dot"></span><span>Prometheus: Disconnected</span>';
+                    statusEl.innerHTML = `<span class="dot"></span><span>Prometheus: Disconnected${ofWhen()}</span>`;
                 }
             } catch (error) {
                 statusEl.className = 'connection-status disconnected';
-                statusEl.innerHTML = '<span class="dot"></span><span>Prometheus: Error</span>';
+                statusEl.innerHTML = `<span class="dot"></span><span>Prometheus: Error${ofWhen()}</span>`;
             }
         }
         
@@ -1833,6 +1838,7 @@
                         // Advanced charts (only update if visible)
                         updateAdvancedCharts(device, timeRange)
                     ]);
+                    dashboardAt = new Date();
                 } catch (error) {
                     console.error('Dashboard update error:', error);
                 }
@@ -1861,19 +1867,39 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ query, range: timeRange, step })
                 });
-                return await response.json();
+                const answer = await response.json();
+                if (answer.success && answer.data?.result) answer.data.result.end = answer.end;
+                return answer;
             } catch (error) {
                 console.error('Prometheus range query error:', error);
                 return { success: false, error: error.message };
             }
         }
         
+        // The times of a chart, to the second: every step from the first measurement to the question. A switch that has stopped
+        // sending leaves a gap; without it the chart ended earlier, and read as one that goes up to now
+        function timeAxis(series, end) {
+            const times = new Set(series.flatMap(result => result.values.map(v => Math.round(v[0]))));
+            for (let at = Math.min(...times); at <= end; at += 30) times.add(at);
+            return [...times].sort((a, b) => a - b);
+        }
+        const onAxis = (axis, values) => {
+            const byTime = new Map(values.map(v => [Math.round(v[0]), parseFloat(v[1]) || 0]));
+            return axis.map(at => byTime.has(at) ? byTime.get(at) : null);
+        };
+        const MISSED = 4;       // steps that a line passes over: a sample or two that did not arrive
+
         let statsRequestId = 0;
         // Received bytes per second. Cumulus 5.15 and 5.16 do not send if_in_octets
         // (NVIDIA 4909312), only the same count under its other name; without it the
         // sums of both directions had no value at all.
         const receivedRate = (filter, window) => `(rate(cumulus_nvswitch_interface_if_in_octets${filter}[${window}])`
             + ` or rate(cumulus_nvswitch_interface_ether_stats_octets${filter}[${window}]))`;
+
+        // Dropped packets as the alert HighPacketDrops counts them; the card, the chart and the table each had counters of their own.
+        // Each has a label of its own, so that a release without one of them still has a sum
+        const droppedRate = (filter, window) => '(' + ['if_in_discards', 'if_out_discards', 'ether_stats_drop_events'].map(counter =>
+            `label_replace(rate(cumulus_nvswitch_interface_${counter}${filter}[${window}]), "counter", "${counter}", "", "")`).join(' or ') + ')';
 
         async function updateStats(device, timeRange) {
             const requestId = ++statsRequestId;
@@ -1885,7 +1911,7 @@
                 ['statInterfaces', `count(cumulus_nvswitch_interface_if_out_octets${f})`, null, ''],
                 ['statThroughput', `sum(${receivedRate(f, '5m')} + rate(cumulus_nvswitch_interface_if_out_octets${f}[5m])) * 8 / 1000000000`, 2, 'Gbps'],
                 ['statErrors', `sum(rate(cumulus_nvswitch_interface_if_in_errors${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${f}[5m]))`, 1, '/s'],
-                ['statDrops', `sum(rate(cumulus_nvswitch_interface_if_in_discards${f}[5m]) + rate(cumulus_nvswitch_interface_if_out_discards${f}[5m]))`, 1, '/s']
+                ['statDrops', `sum(${droppedRate(f, '5m')})`, 1, '/s']
             ];
             await Promise.all(cards.map(async ([id, query, digits, unit]) => {
                 let result;
@@ -1914,15 +1940,12 @@
             
             const result = await queryPrometheusRange(query, timeRange, '30s');
             if (result.success && result.data?.result && result.data.result.length > 0) {
-                const timestamps = result.data.result[0].values.map(v => {
-                    const date = new Date(v[0] * 1000);
-                    return date.toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
-                });
-                
-                totalThroughputChart.data.labels = timestamps;
+                const axis = timeAxis(result.data.result, result.data.result.end);
+                totalThroughputChart.data.labels = axis.map(at => new Date(at * 1000).toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' }));
                 totalThroughputChart.data.datasets = [{
                     label: 'Total Throughput',
-                    data: result.data.result[0].values.map(v => parseFloat(v[1]) || 0),
+                    data: onAxis(axis, result.data.result[0].values),
+                    spanGaps: MISSED,
                     borderColor: '#76b900',
                     backgroundColor: '#76b90020',
                     fill: true,
@@ -1930,6 +1953,8 @@
                     pointRadius: 0
                 }];
                 totalThroughputChart.update('none');
+            } else if (result.success) {
+                updateChart(totalThroughputChart, []);      // not the line of the switch that was chosen before
             }
         }
         
@@ -1945,7 +1970,7 @@
         
         async function updateDropsChart(device, timeRange) {
             const deviceFilter = device !== 'all' ? `{net_host_name="${device}"}` : '';
-            const query = `sum by (net_host_name) (rate(cumulus_nvswitch_interface_ether_stats_drop_events${deviceFilter}[2m]))`;
+            const query = `sum by (net_host_name) (${droppedRate(deviceFilter, '2m')})`;
             
             const result = await queryPrometheusRange(query, timeRange, '30s');
             if (result.success && result.data?.result) {
@@ -2131,13 +2156,15 @@
                 return;
             }
             
-            const shown = results.slice(0, 20);
+            // The first twenty by name left out the switch with a thousand errors a second
+            const highest = result => Math.max(...result.values.map(v => parseFloat(v[1]) || 0));
+            const shown = results.length > 20 ? [...results].sort((a, b) => highest(b) - highest(a)).slice(0, 20) : results;
+            const title = chart.canvas.closest('.chart-card')?.querySelector('h4');
+            if (title) title.dataset.shown = results.length > 20 ? ` (the 20 highest of ${results.length})` : '';
 
             // Align series by timestamp: union of all timestamps so unequal-length
             // series land on the right X position instead of pairing by index
-            const tsSet = new Set();
-            shown.forEach(result => result.values.forEach(v => tsSet.add(v[0])));
-            const tsAxis = [...tsSet].sort((a, b) => a - b);
+            const tsAxis = timeAxis(shown, results.end);
 
             const timestamps = tsAxis.map(ts => {
                 const date = new Date(ts * 1000);
@@ -2145,17 +2172,16 @@
             });
 
             const datasets = shown.map((result, idx) => {
-                const byTs = new Map(result.values.map(v => [v[0], parseFloat(v[1]) || 0]));
                 return {
                     label: result.metric.net_host_name || result.metric.interface || `Series ${idx + 1}`,
-                    data: tsAxis.map(ts => byTs.has(ts) ? byTs.get(ts) : null),
+                    data: onAxis(tsAxis, result.values),
                     borderColor: chartColors[idx % chartColors.length],
                     backgroundColor: chartColors[idx % chartColors.length] + '20',
                     fill: false,
                     tension: 0.3,
                     pointRadius: 0,
                     borderWidth: 2,
-                    spanGaps: true
+                    spanGaps: MISSED
                 };
             });
             
@@ -2212,7 +2238,7 @@
                 queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_out_octets${scopeFilter}[5m]))`),
                 queryPrometheus(`sum by (interface, net_host_name) (${receivedRate(scopeFilter, '5m')})`),
                 queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_if_in_errors${scopeFilter}[5m]) + rate(cumulus_nvswitch_interface_if_out_errors${scopeFilter}[5m]))`),
-                queryPrometheus(`sum by (interface, net_host_name) (rate(cumulus_nvswitch_interface_ether_stats_drop_events${scopeFilter}[5m]))`)
+                queryPrometheus(`sum by (interface, net_host_name) (${droppedRate(scopeFilter, '5m')})`)
             ]);
 
             // Merge the series on device|interface
@@ -2291,6 +2317,8 @@
         }
         
         function toggleChartCheckbox(chartId) {
+            // The box and its name switch by themselves; the click comes here as well and switched it back
+            if (event.target.closest('input, label')) return;
             const checkbox = document.getElementById('toggle-' + chartId);
             checkbox.checked = !checkbox.checked;
             saveChartPreferences();
@@ -2396,6 +2424,7 @@
                     ipSelect.appendChild(option);
                 }
                 
+                if (data.collector_port) document.getElementById('collectorPort').value = data.collector_port;
                 // Set VRF if saved
                 if (data.collector_vrf) {
                     document.getElementById('telemetryVRF').value = data.collector_vrf;
@@ -2453,7 +2482,7 @@
                 // Update status for all devices
                 for (const [group, devices] of Object.entries(devicesByGroup)) {
                     for (const device of devices) {
-                        device.status = enabledDevicesSet.has(device.hostname) ? 'enabled' : 'disabled';
+                        device.status = !statusData.success ? 'unknown' : enabledDevicesSet.has(device.hostname) ? 'enabled' : 'disabled';
                     }
                 }
                 
@@ -2473,7 +2502,7 @@
             for (const [group, devices] of Object.entries(devicesByGroup)) {
                 const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
                 const enabledCount = devices.filter(d => d.status === 'enabled').length;
-                const statusText = `${enabledCount}/${devices.length} enabled`;
+                const statusText = devices.some(d => d.status === 'unknown') ? 'state unknown' : `${enabledCount}/${devices.length} enabled`;
                 
                 html += `
                     <div class="telemetry-group" id="${mode}Group_${groupId}">
@@ -2489,11 +2518,11 @@
                 
                 for (const device of devices) {
                     const statusClass = device.status;
-                    const statusText = device.status === 'enabled' ? 'Enabled' : 'Disabled';
+                    const statusText = { enabled: 'Enabled', disabled: 'Disabled' }[device.status] || 'Unknown';
                     
                     // For enable mode: pre-select disabled devices
                     // For disable mode: pre-select enabled devices
-                    const preSelect = mode === 'enable' ? device.status !== 'enabled' : device.status === 'enabled';
+                    const preSelect = device.status === (mode === 'enable' ? 'disabled' : 'enabled');
                     
                     html += `
                         <label class="telemetry-device-item">
@@ -2571,7 +2600,8 @@
         }
         
         function toggleAllDisableDevices(checked) {
-            document.querySelectorAll('input[name="disableDevice"]').forEach(cb => cb.checked = checked);
+            // The enabled ones, as it says: an export that somebody else configured would go as well
+            document.querySelectorAll('input[name="disableDevice"]').forEach(cb => cb.checked = checked && enabledDevicesSet.has(cb.value));
             // Update all group checkboxes
             for (const group of Object.keys(devicesByGroup)) {
                 const groupId = group.replace(/[^a-zA-Z0-9]/g, c => '_' + c.charCodeAt(0).toString(16) + '_');
@@ -2782,6 +2812,9 @@
                 if (result.complete) {
                     // Final summary from backend
                     summary = result;
+                } else if (result.success === false && !result.device) {
+                    // Of the whole request: somebody else saves, or an Ansible job runs. No switch was asked
+                    throw new Error(result.error || 'The request was refused');
                 } else if (result.device) {
                     // Individual device result
                     if (result.success) {
@@ -2951,18 +2984,19 @@
             // Summary
             addLogEntry('', 'info');
             const skippedCount = unsupportedDevices.length;
+            errorCount += checkErrorDevices.length;
             let summaryMsg = `Completed: ${successCount} enabled, ${errorCount} failed`;
             if (skippedCount > 0) {
                 summaryMsg += `, ${skippedCount} skipped (unsupported)`;
             }
             addLogEntry(summaryMsg, errorCount === 0 ? 'success' : 'info');
-            document.getElementById('progressTitle').textContent = 'Telemetry Configuration Complete';
+            document.getElementById('progressTitle').textContent = successCount ? `Telemetry Enabled on ${successCount} of ${selectedDevices.length}` : 'Nothing Was Enabled';
             document.getElementById('progressSpinner').style.display = 'none';
             
             if (errorCount === 0 && successCount > 0) {
                 showNotification(`Telemetry enabled on ${successCount} devices`, 'success');
             } else if (successCount > 0) {
-                showNotification(`Telemetry enabled on ${successCount}/${supportedDevices.length} devices`, 'error');
+                showNotification(`Telemetry enabled on ${successCount}/${selectedDevices.length} devices`, 'error');
             } else {
                 showNotification('Failed to enable telemetry', 'error');
             }
@@ -2993,12 +3027,13 @@
             
             let supportedDevices = [];
             let unsupportedDevices = [];
+            let checkErrorDevices = [];
 
             try {
                 const capData = await streamCapabilityCheck(selectedDevices);
                 supportedDevices = capData.supported || [];
                 unsupportedDevices = capData.unsupported || [];
-                const checkErrorDevices = capData.errors || [];
+                checkErrorDevices = capData.errors || [];
                 let capSummary = `${supportedDevices.length} supported, ${unsupportedDevices.length} unsupported`;
                 if (checkErrorDevices.length > 0) {
                     capSummary += `, ${checkErrorDevices.length} check failed`;
@@ -3019,8 +3054,7 @@
             const skippedCount = unsupportedDevices.length;
             
             if (supportedDevices.length === 0) {
-                addLogEntry('No devices have telemetry export configured', 'info');
-                // Still stop the stack
+                addLogEntry('Nothing was sent to any switch', 'info');
             } else {
                 // Step 2: Disable on supported devices
                 addLogEntry('', 'info');
@@ -3040,22 +3074,26 @@
                     errorCount = counts.failed;
                 } catch (error) {
                     addLogEntry(`Error: ${error.message}`, 'error');
+                    errorCount = supportedDevices.length;
                 }
             }
             
             addLogEntry('', 'info');
+            errorCount += checkErrorDevices.length;
             let summaryMsg = `Completed: ${successCount} disabled, ${errorCount} failed`;
             if (skippedCount > 0) {
                 summaryMsg += `, ${skippedCount} skipped (unsupported)`;
             }
             addLogEntry(summaryMsg, errorCount === 0 ? 'success' : 'info');
-            document.getElementById('progressTitle').textContent = 'Telemetry Disabled';
+            document.getElementById('progressTitle').textContent = successCount ? `Telemetry Disabled on ${successCount} of ${selectedDevices.length}` : 'Nothing Was Disabled';
             document.getElementById('progressSpinner').style.display = 'none';
             
             if (errorCount === 0 && successCount > 0) {
                 showNotification(`Telemetry disabled on ${successCount} devices`, 'success');
             } else if (successCount > 0) {
                 showNotification(`Telemetry disabled on ${successCount} devices (${errorCount} failed)`, 'error');
+            } else {
+                showNotification('Telemetry was not disabled on any device', 'error');
             }
         }
     </script>

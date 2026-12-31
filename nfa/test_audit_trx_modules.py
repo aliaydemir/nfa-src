@@ -425,6 +425,20 @@ class ModuleTotalConsumerTests(InventoryCase):
         self.assertIn("SUMMARY: 6 modules on 8 ports, 1 models", context)
         self.assertIn("status={'ok': 6}", context)
 
+    def test_ask_ai_is_told_what_has_no_room(self):
+        """Of 41,000 modules it saw those of two switches, cut in the middle of a line, and no summary."""
+        rows = [{"device": f"leaf{leaf}", "port": f"swp{port}", "vendor": "ACME", "part_number": PART, "serial": f"SN-EX-{leaf:03}{port:03}", "fw_version": "4.0.1",
+                 "fw_status": "outdated" if (leaf, port) == (199, 30) else "ok"} for leaf in range(200) for port in range(1, 33)]
+        (self.root / "transceiver_inventory.json").write_text(json.dumps({"modules": rows, "summary": {
+            "total_modules": 6400, "total_ports": 6400, "unique_models": 1, "mixed_fw_models": [], "status_counts": {"ok": 6399, "outdated": 1}}}))
+        context = _ai_transceiver_context(self.root.parent)
+        lines = context.splitlines()
+        self.assertLessEqual(len(context), 9000)
+        self.assertIn("SUMMARY: 6400 modules on 6400 ports", lines[1])
+        self.assertIn("leaf199/swp30: ACME", lines[2])          # the one that is not right
+        self.assertRegex(lines[-1], rf"^  \({6400 - (len(lines) - 3)} more of 6400 rows have no room here; .*\)$")
+        self.assertTrue(all(line.endswith("]") for line in lines[2:-1]))
+
 
 def _ai_transceiver_context(nfa_dir):
     """Run build_transceiver_context() of the Ask-AI CGI on ``nfa_dir``."""

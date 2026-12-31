@@ -28,6 +28,14 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
     exit 1
 fi
 
+# The collector keeps a time between two scans. It refuses by itself, in a log: here "started" was said
+[ ! -x /usr/local/bin/nfa-config ] || eval "$(/usr/local/bin/nfa-config 2>/dev/null)" || true
+now=$(date +%s); last=$(cat "${NFA_DIR:-}/.collect-transceiver-fw-last-run" 2>/dev/null); every=${TRANSCEIVER_FW_MIN_INTERVAL:-1800}
+if [[ "$last" =~ ^[1-9][0-9]*$ && "$every" =~ ^[1-9][0-9]*$ ]] && (( last <= now && now - last < every )); then
+    echo "{\"status\": \"error\", \"message\": \"the last scan began $(( (now - last) / 60 )) min ago, the next one can begin in $(( (last + every - now + 59) / 60 )) min\"}"
+    exit 0
+fi
+
 # Create trigger file for nfa-trigger -> collect-transceiver-fw.sh
 # The token lives under /var/lib/nfa instead of sticky /tmp so an
 # unprivileged local user cannot pre-create the fixed filename and pin the

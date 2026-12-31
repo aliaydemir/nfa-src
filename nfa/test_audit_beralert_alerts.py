@@ -25,6 +25,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -76,6 +77,11 @@ HEALTHY_REPORTS = {
                     unplugged=0, unknown=0),
     "ber": dict(excellent=4, good=0, warnings=0, critical=0, unknown=0, idle=0),
 }
+
+
+def without_ports(message):
+    """The text about the optics, without the names of the ports behind it."""
+    return re.sub(r" condition: [^;]*", " condition", message.replace("Processed Optical analysis ", ""))
 
 
 def proc_net_dev(ports):
@@ -246,6 +252,11 @@ class PortsWithBitErrorsTests(SymbolErrorsAloneTests):
         self.assertEqual(self.told(40, swp1="warning", swp7="warning"), [("BER Warning", text.format("warning") + "swp7 warning, swp1 warning")])
         self.assertEqual(self.told(40, swp1="critical", swp7="warning"), [("BER Critical", text.format("critical") + "swp1 critical, swp7 warning")])
         self.assertEqual(self.told(40, swp1="critical", swp7="warning"), [])
+        # Within the half hour after a message the next one waits, and is not forgotten
+        self.assertEqual([self.told(10, swp1="critical", swp7="warning", swp9="warning") for _ in range(3)], [
+            [("BER Critical", text.format("critical") + "swp9 warning, swp1 critical, swp7 warning")], [], []])
+        self.assertEqual([self.told(10, swp1="critical", swp7="warning", swp9="warning", swp3="warning") for _ in range(2)], [
+            [("BER Critical", text.format("critical") + "swp3 warning, swp1 critical, swp7 warning, swp9 warning")], []])
 
     def test_one_that_comes_and_goes_is_told_once(self):
         for grade, title in (("warning", "BER Warning"), ("critical", "BER Critical")):
@@ -615,7 +626,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
                 alerts.get_device_optical_status(HOST),
                 alerts.get_alert_state(HOST, "optical_health"),
                 [(severity, title,
-                  message.replace("Processed Optical analysis ", ""))
+                  without_ports(message))
                  for severity, title, message in alerts.delivered],
             ))
         return observed
@@ -668,7 +679,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
         self.assertEqual(alerts.get_device_optical_status(HOST), "critical")
         self.assertEqual(alerts.delivered, [(
             "CRITICAL", "Optical Critical",
-            "Processed Optical analysis reports a critical condition",
+            "Processed Optical analysis reports a critical condition: swp1 critical, swp2 warning",
         )])
         # The state names the worst other condition next to the critical
         # port and records the degraded and the otherwise impaired ports.

@@ -1760,8 +1760,11 @@ class NFAAlerts:
         optical grade, when the caller knows it. ``idle_ports`` is the
         number of ungraded idle ports behind a BER grade, ``symbol_ports``
         that of the ports which have a few symbol errors, ``faults`` the
-        {port: grade} of those that have more, now and at the last look: they
-        are named, and one that comes and goes is told once (_news).
+        {port: grade} of those that have more, now and at the last look.
+
+        The ports with a warning or critical grade are named, and what comes
+        and goes is told once (_news): each of them, and that some link is
+        down, some module unplugged or unreadable.
         """
         normalized = str(status or "unknown").lower()
         if normalized == "not_applicable":
@@ -1771,6 +1774,7 @@ class NFAAlerts:
             if retired and self._read_marker_time(device, alert_type, "retired") != retired:
                 # Never combine a new module's fault with a retired incident,
                 # even if this checker skipped all empty inventories.
+                self._alert_marker_file(device, alert_type, "known").unlink(missing_ok=True)
                 if not self.record_state_without_delivery(device, alert_type, "OK"):
                     return False
                 marker = self._alert_marker_file(device, alert_type, "retired")
@@ -1778,6 +1782,7 @@ class NFAAlerts:
                     return False
         if alert_type == "optical_health" and normalized == "retired":
             # The last optic was replaced. No healthy reading was observed.
+            self._alert_marker_file(device, alert_type, "known").unlink(missing_ok=True)
             return self.record_state_without_delivery(device, alert_type, "OK")
         ports = ports or {}
         # The persistent conditions; the gap takes "also " or "still " when
@@ -1876,6 +1881,24 @@ class NFAAlerts:
             # that transition, including for pre-upgrade bare states.
             pending = getattr(self, "_optical_pending", {}).get(device, set())
             unresolved.update(pending - degraded)
+        rank = int(self._state_severity_rank(previous_state))
+        items, told = ({port: 2 if grade == "critical" else 1 for port, grade in graded.items()} for graded in faults or ({}, {}))
+        if ports:
+            beside = self._optical_base_condition(ports.values())
+            items = {**{port: 2 if ports[port] == "critical" else 1 for port in degraded}, **({beside: 1} if beside else {})}
+            # Before 0.1.87 a state told of its ports, or of none by name
+            told = {name: min(grade, rank) for name, grade in items.items() if name == beside or was_degraded is None or name in was_degraded}
+        news, told_now = set(), None
+        if ports or faults:
+            if not rank or self._alert_marker_file(device, alert_type, "known").is_file():
+                told = None
+            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved)
+            if severity == "CRITICAL":
+                news &= degraded | set((faults or ({},))[0])       # what else is wrong there can wait
+            named = sorted(items.keys() - set(conditions), key=lambda port: (port not in news, -items[port], port))
+            if named:
+                message = message.replace(" condition", " condition: " + self._names_text(
+                    [f"{port} {'critical' if items[port] == 2 else 'warning'}" for port in named], 8), 1)
         if recovery and alert_type == "optical_health" and unresolved:
             faults = getattr(self, "_optical_pending_faults", {}).get(device, pending)
             if (pending and was_degraded and not unresolved & faults
@@ -1924,7 +1947,7 @@ class NFAAlerts:
             # A healthy period separates incidents even when the new
             # degradation is on different ports. Let should_send_alert
             # handle that transition and any pending delivery retries.
-            if (state != previous_state and not self._alert_marker_file(
+            if (state != previous_state and not news and not self._alert_marker_file(
                     device, alert_type, "rearmed").is_file()):
                 return self.record_state_without_delivery(
                     device, alert_type, state
@@ -1951,16 +1974,9 @@ class NFAAlerts:
         if recovery and not self.config.get('frequency', {}).get(
                 'send_recovery', True):
             return self.record_state_without_delivery(device, alert_type, state)
-        news, told_now = set(), None
-        if faults is not None:
-            items, before = ({port: 2 if grade == "critical" else 1 for port, grade in graded.items()} for graded in faults)
-            items = {} if recovery else items
-            news, told_now = self._news(device, alert_type, items, before if self._state_severity_rank(previous_state) else None)
-            if items:
-                message += ": " + self._names_text([f"{port} {'critical' if items[port] == 2 else 'warning'}" for port in sorted(
-                    items, key=lambda port: (port not in news, -items[port], port))], 8)
-                if not news and self._nothing_new(device, alert_type, state, previous_state):
-                    return True
+        if told_now and state != "OK" and not news and (
+                self._end_waits(device, alert_type) if recovery else items and self._nothing_new(device, alert_type, state, previous_state)):
+            return True
         if not self.should_send_alert(device, alert_type, state, news=bool(news)):
             return True
         return self.send_stateful_notification(

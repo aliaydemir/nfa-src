@@ -31,7 +31,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from test_audit_beralert_alerts import HOST, AlertSiteTestCase  # noqa: E402
+from test_audit_beralert_alerts import HOST, AlertSiteTestCase, without_ports  # noqa: E402
 
 
 LINK_DOWN = ("WARNING", "Optical Warning", "reports a monitored optical link is down")
@@ -65,7 +65,7 @@ class OpticalStateTestCase(AlertSiteTestCase):
         alerts = self.immediate(**(_options or {}))
         return (
             alerts.get_alert_state(HOST, "optical_health").partition(":")[0],
-            [(severity, title, message.replace("Processed Optical analysis ", ""))
+            [(severity, title, without_ports(message))
              for severity, title, message in alerts.delivered],
         )
 
@@ -479,6 +479,43 @@ class UnpluggedAndUnreadableTests(OpticalStateTestCase):
                          rank("CRITICAL"))
 
 
+class ComesAndGoesTests(OpticalStateTestCase):
+    """A module at its limit sent a warning and its end by turns, up to 72 a day, and never which one it was."""
+
+    def told(self, **ports):
+        for path in (self.root / "alert-states").glob("*"):      # ten minutes later
+            if path.suffix in (".timestamp", ".attempt", ".rearmed"):
+                path.write_text(str(float(path.read_text()) - 600))
+            elif path.suffix == ".known":
+                last, said, rows = json.loads(path.read_text())
+                path.write_text(json.dumps([last - 600, said, [[*key, at - 600, back and back - 600] for *key, at, back in rows]]))
+        self.publish(**ports)
+        return [message.replace("Processed Optical analysis ", "") for _severity, _title, message in self.immediate(min_interval=30).delivered]
+
+    def test_a_module_at_its_limit_is_told_once(self):
+        for beside, also, end in (({}, "", "is healthy"), ({"swp10": "down"}, "; a monitored optical link is also down",
+                                                          "no longer reports a {} condition; a monitored optical link is still down")):
+            for grade in ("warning", "critical"):
+                with self.subTest(grade, beside=beside):
+                    self.told(swp6="excellent", **beside)
+                    sent = [text for turn in range(72) for text in self.told(swp6="excellent" if turn % 2 else grade, **beside)]
+                    self.assertEqual(sent, [f"reports a {grade} condition: swp6 {grade}" + (also if grade == "warning" else "")])
+                    self.assertEqual([text for _ in range(8) for text in self.told(swp6="excellent", **beside)], [end.format(grade)])
+                    for path in (self.root / "alert-states").iterdir():
+                        path.unlink()
+
+    def test_a_link_that_goes_dark_now_and_then_is_told_once(self):
+        self.told(swp6="excellent")
+        self.assertEqual([text for turn in range(72) for text in self.told(swp6="excellent" if turn % 2 else "down")],
+                         ["reports a monitored optical link is down"])
+
+    def test_a_second_module_is_another_fault(self):
+        self.told(swp6="critical", swp7="good")
+        told = [self.told(swp6="critical", swp7=grade) for grade in ("good", "good", "good", "warning", "critical", "critical", "critical", "critical")]
+        self.assertEqual(told, [[], [], [], ["reports a critical condition: swp7 warning, swp6 critical"], [], [],       # one message in half an hour
+                                ["reports a critical condition: swp7 critical, swp6 critical"], []])
+
+
 class StateFormatTests(OpticalStateTestCase):
     def test_throttled_recovery_rearms_a_different_port(self):
         options = {"min_interval": 30}
@@ -494,6 +531,7 @@ class StateFormatTests(OpticalStateTestCase):
         # be announced again only because the record gained its ports.
         for bare, health in (("WARNINGS", "warning"), ("CRITICAL", "critical")):
             with self.subTest(bare=bare):
+                (self.root / "alert-states" / f"{HOST}_optical_health.known").unlink(missing_ok=True)
                 self.checker().set_alert_state(HOST, "optical_health", bare)
                 state, deliveries = self.run_once(swp1=health, swp2="excellent")
                 self.assertEqual((state, deliveries), (bare, []))

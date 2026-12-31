@@ -69,6 +69,10 @@ test('result CSV follows P2P display without changing source mappings or MACs', 
     assert.equal(exported.switch,'OOB-A'); assert.equal(exported.port,'BMC1'); assert.equal(exported.hostname,'HOST-A');
     assert.deepEqual(exported.active_macs,sample.active_macs); assert.equal(sample.switch,'oob-01');
     assert.deepEqual(results.exportRows([sample],aliases,false),[sample]);
+    // The file of a wrong cable named no place to look for it
+    const wrong = {...sample,status:'WRONG_PORT',observed_locations:[{switch:'server-01',port:'swp1'},'oob-07 / swp3']};
+    assert.equal(results.exportRows([wrong],aliases,true)[0].seen_at,'HOST-A / BMC1, oob-07 / swp3');
+    assert.equal(results.exportRows([{...wrong,status:'MATCH'}],aliases,true)[0].seen_at,undefined);
 });
 
 test('grouped device search accepts canonical names and aliases with stable selection values', () => {

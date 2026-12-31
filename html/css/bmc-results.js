@@ -20,8 +20,14 @@
         return enabled ? aliases?.[namespace]?.get(canonical.toLowerCase()) || canonical : canonical;
     }
     const valuesFor = (row, aliases, enabled = true) => [aliasLabel(row.switch,aliases,'devices',enabled),aliasLabel(row.port,aliases,'interfaces',enabled),text(row.expected_mac),(row.active_macs || []).join('; ') || '—',aliasLabel(row.hostname,aliases,'devices',enabled),statusOf(row)];
+    // Where the MAC of a wrong cable is: what somebody looks for with the file in the hand
+    function seenAt(row, aliases, enabled) {
+        return statusOf(row) !== 'WRONG PORT' ? '' : (row.observed_locations || []).map(item => typeof item === 'string' ? item
+            : aliasLabel(item.switch,aliases,'devices',enabled) + ' / ' + aliasLabel(item.port,aliases,'interfaces',enabled)).join(', ');
+    }
     function exportRows(rows, aliases, enabled) {
-        return rows.map(row => ({...row, switch:aliasLabel(row.switch,aliases,'devices',enabled),port:aliasLabel(row.port,aliases,'interfaces',enabled),hostname:aliasLabel(row.hostname,aliases,'devices',enabled)}));
+        return rows.map(row => ({...row, switch:aliasLabel(row.switch,aliases,'devices',enabled),port:aliasLabel(row.port,aliases,'interfaces',enabled),hostname:aliasLabel(row.hostname,aliases,'devices',enabled),
+            ...(seenAt(row) ? {seen_at:seenAt(row,aliases,enabled)} : {})}));
     }
     // Select2 groups need recursive matching; both real names and aliases are
     // searchable while each option retains its canonical inventory identity.
@@ -113,7 +119,7 @@
         function diagnostic(row) {
             const warningNames = { MULTIPLE_MACS:'Multiple MACs learned on this port', AMBIGUOUS:'Expected MAC appears on multiple mapped ports' };
             const lines = [row.detail, ...(row.warnings || []).map(warning => warningNames[warning] || warning)];
-            if (row.observed_locations?.length && statusOf(row) === 'WRONG PORT') lines.push('Seen at: ' + row.observed_locations.map(item => typeof item === 'string' ? item : text(item.switch) + ' / ' + text(item.port)).join(', '));
+            if (seenAt(row)) lines.push('Seen at: ' + seenAt(row));
             if (statusOf(row) === 'NOT SEEN') lines.push('An idle BMC can age out of the MAC table. This does not confirm the BMC is offline.');
             lines.push('Link: ' + (row.link_state || 'unknown'), 'Checked: ' + timestamp(row.observed_at), 'Last seen: ' + timestamp(row.last_seen));
             return lines.filter(Boolean).join('\n');
@@ -294,7 +300,7 @@
             if (!loaded) return;
             flushRows();
             if (get('bmc-export').disabled) return;
-            download('bmc-results.csv',toCSV(exportRows(displayedRows(table),aliases,p2pNamesOn),['switch','port','expected_mac','active_macs','hostname','status']));
+            download('bmc-results.csv',toCSV(exportRows(displayedRows(table),aliases,p2pNamesOn),['switch','port','expected_mac','active_macs','hostname','status','seen_at']));
         });
         doc.addEventListener('bmc-mappings-saved',loadResults);
         get('bmc-run').addEventListener('click',async () => {

@@ -1532,7 +1532,8 @@ observation time and last-seen time.
 
 Mappings live in `bmc.yaml`, independently of observations. Native updates,
 the persistent Docker config directory, and Setup backup/restore preserve
-them. Exporting result CSV respects the current filters and Analysis Scope;
+them. Exporting result CSV respects the current filters and Analysis Scope, and
+its column `seen_at` says where the MAC of a `WRONG PORT` was seen;
 exporting mapping CSV includes the editor's current rows.
 Previously configured VLAN, BMC IP and enabled values remain supported and
 are preserved when editing existing mappings. Legacy CSV files are accepted,

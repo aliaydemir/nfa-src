@@ -591,6 +591,19 @@ test('Config Scan also keeps the marks of a scan that finished after the page wa
     assert.ok(held.output().includes('[warning] Earlier pending mark kept on: tor2, tor1'));
 });
 
+test('Config Scan notes which files it has compared, and calls none synchronized that is old', async () => {
+    const page = loadPage({});
+    page.context.setDevices(['leaf1', 'leaf2', 'leaf3']);
+    page.context.checkGenerateState = async () => ({ stale_devices: ['leaf2', 'leaf3'], generated: { leaf1: 'aa', leaf2: 'bb' } });
+    page.context.runAnsibleJob = async () => ({ success: true, output: diffLog({ inSync: 2, changed: ['leaf1'] }) });
+    await page.context.scanFabric();
+    // Its window is called "Diff Results", and a Deploy after it did not say that somebody had generated again
+    assert.equal(vm.runInContext('JSON.stringify(diffedFiles)', page.context), '{"leaf1":"aa","leaf2":"bb"}');
+    const said = page.output().join('\n');
+    assert.match(said, /Synchronized: 0 device\(s\)/);
+    assert.match(said, /Generated files older than the variables or templates: 2 device\(s\)\. Run Generate first\./);
+});
+
 test('a scan older than the marks this tab holds does not bring a mark back', async () => {
     const page = loadPage({ serverCache: { timestamp: NOW - 6 * HOUR, pendingDevices: ['tor1'] } });
     page.context.setDevices(['leaf1', 'tor1']);

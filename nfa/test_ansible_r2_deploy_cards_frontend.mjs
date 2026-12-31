@@ -183,7 +183,7 @@ test('the page carries the two notes under the captions of the cards', () => {
 const REFUSAL = 'Runtime configuration is missing or unreadable; run install.sh to repair this installation.';
 
 // loadDevices with the list renderer and the cards; list-devices and the git scan are answered by the stub.
-function listPage(listDevicesReply, scanMarks, gitReply) {
+function listPage(listDevicesReply, scanMarks, gitReply, old = []) {
     const elements = {};
     for (const id of ['device-list', 'total-devices', 'pending-changes', 'synced-devices', 'unlisted-marks-note']) {
         elements[id] = { textContent: '-', innerHTML: 'Loading devices...', style: {} };
@@ -195,7 +195,7 @@ function listPage(listDevicesReply, scanMarks, gitReply) {
         fetch: async url => (url.includes('action=list-devices') && typeof listDevicesReply === 'function' ? listDevicesReply()
             : { ok: true, status: 200, json: async () => (url.includes('action=list-devices') ? listDevicesReply : gitReply) }),
         updateCounts() {}, updateLastUpdated() {}, showGitScanError() {}, getSelectedDevices: () => [],
-        refreshGroupVarsBanner: async () => new Set(), escapeHtml,
+        refreshGroupVarsBanner: async () => new Set(), escapeHtml, checkGenerateState: async () => ({ stale_devices: old }),
     });
     vm.runInContext(`let devices = {}, totalDeviceCount = 0, deviceListError = '';
         let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;
@@ -276,6 +276,14 @@ test('a request for the device list that gets no answer, or an empty one, says s
     const silent = listPage(() => { throw null; }, [], git);
     await silent.context.loadDevices();
     assert.equal(silent.elements['device-list'].innerHTML, PANEL('unknown error'));
+});
+
+test('after the nightly scan nothing is synchronized whose generated file is old', async () => {
+    // group_vars was changed in the evening: "synchronized 5" in the morning, and Validate called all five files old
+    const good = { success: true, devices: { leaf: [{ hostname: 'leaf01' }, { hostname: 'leaf02' }, { hostname: 'leaf03' }] } };
+    const { context, elements } = listPage(good, ['leaf01'], { success: true, modified_devices: [] }, ['leaf01', 'leaf02']);
+    await context.loadDevices();
+    assert.deepEqual([elements['pending-changes'].textContent, elements['synced-devices'].textContent], [1, 1]);
 });
 
 test('a loaded list keeps Total, Pending and Synchronized, also after an earlier refusal', async () => {

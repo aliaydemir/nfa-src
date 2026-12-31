@@ -71,9 +71,10 @@ test('a port that carries sub-interfaces is no free port', async () => {
 });
 
 test('a device whose ports come from a file of its group is named', async () => {
-    const {load, alerts} = page({'leaf-01': leaf(), 'leaf-02': leaf({config: {bgp: {}}}), 'leaf-03': leaf({config: null})});
-    assert.deepEqual(await load('leaf-01', 'leaf-02', 'leaf-03'), ['leaf-01/swp1']);
-    assert.deepEqual(alerts, [['group_vars Warning', 'No ports in host_vars, so none of these devices is listed: leaf-02, leaf-03. ' +
+    // leaf-04 has one bond in its own file: it was listed with that alone, and nothing said that its ports are missing
+    const {load, alerts} = page({'leaf-01': leaf(), 'leaf-02': leaf({config: {bgp: {}}}), 'leaf-03': leaf({config: null}), 'leaf-04': leaf({config: {bonds: {}}})});
+    assert.deepEqual(await load('leaf-01', 'leaf-02', 'leaf-03', 'leaf-04'), ['leaf-01/swp1']);
+    assert.deepEqual(alerts, [['group_vars Warning', 'No ports in host_vars, so the ports of these devices are not listed: leaf-02, leaf-03, leaf-04. ' +
         'Ports that a device has from group_vars are changed in that file, in Fabric Editor.']]);
 });
 

@@ -15,10 +15,11 @@ function fragment(start, end) {
 }
 
 // Terminal lines of one runDiff() after its "=== DIFF: ... ===" header, as [text, class]
-async function diff(reply, old = []) {
+async function diff(reply, old = [], diffedFiles = {}) {
     const lines = [], overlay = [];
     const context = vm.createContext({
         planDevices: () => ['leaf1'], devicesWithOldFiles: async () => old, jobResult: async reply => reply, clearTerm() {}, showLoading: on => overlay.push(!!on),
+        generatedNow: { leaf1: 'aa' }, diffedFiles,
         termAppend: (id, text, cls) => lines.push([text, cls || '']),
         termAppendAnsible: (id, text) => { for (const line of text.split('\n')) lines.push([line, '']); },
         ansibleApiCall: async (action, hosts) => {
@@ -57,6 +58,14 @@ test('a failure without a reason still says that the Diff failed', async () => {
 test('a successful Diff shows the playbook output only', async () => {
     assert.deepEqual(await diff({success: true, output: 'PLAY [x] ***\nok: [leaf1]'}),
         [['PLAY [x] ***', ''], ['ok: [leaf1]', '']]);
+});
+
+test('a Diff that has worked notes which file it has shown', async () => {
+    for (const [reply, noted] of [[{ success: true, output: 'x' }, { leaf1: 'aa' }], [{ success: false, output: 'x' }, {}]]) {
+        const files = {};
+        await diff(reply, [], files);
+        assert.deepEqual({ ...files }, noted);
+    }
 });
 
 test('a Diff of files that do not have this plan yet says so', async () => {

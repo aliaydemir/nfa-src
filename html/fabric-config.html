@@ -2729,10 +2729,12 @@
                 ` Run <strong>Generate</strong> first.</div>`;
         }
 
+        const generatedNow = {}, diffedFiles = {};      // host -> which generated file is there, and which one the last Diff has compared
         async function readOldFileNote(host) {
             try {
                 const response = await fetch(`/edit-config?action=validate&state=only&devices=${encodeURIComponent(host)}`);
                 const data = await response.json();
+                generatedNow[host] = ((data.generate_state || {}).generated || {})[host];
                 return oldFileNote(host, data.generate_state || (data.needs_generate ? { missing_devices: [host] } : null));
             } catch (e) {
                 return '';      // advice only: the run itself says what is wrong
@@ -3050,11 +3052,12 @@
             setStatus('Comparing...');
             
             try {
-                const note = await readOldFileNote(host);
+                const note = await readOldFileNote(host), compared = generatedNow[host];
                 const result = await ansibleApiCall('diff', { host });
                 const output = result.output || result.error || '';
                 
                 if (result.success) {
+                    diffedFiles[host] = compared;
                     showDiffResult(output, host, note);
                 } else {
                     showOutputModal('Diff Failed', output, 'error');
@@ -3245,9 +3248,11 @@
             showLoading(true, `Checking the generated file of ${host}...`);
             const note = await readOldFileNote(host);
             showLoading(false);
+            const again = diffedFiles[host] && generatedNow[host] && diffedFiles[host] !== generatedNow[host]
+                ? '<div style="color: #ff9800; margin-bottom: 12px;">Generated again since your Diff, with other content. Run <strong>Diff</strong> to see what is sent.</div>' : '';
             showConfirm(
                 note ? 'Deploy an Old File?' : 'Confirm Deploy',
-                `${note}Are you sure you want to deploy configuration to <strong>${escapeHtml(host)}</strong>?<br><br>This will apply changes to the live network device.`,
+                `${note}${again}Are you sure you want to deploy configuration to <strong>${escapeHtml(host)}</strong>?<br><br>This will apply changes to the live network device.`,
                 () => executeDeployment(host)
             );
         }

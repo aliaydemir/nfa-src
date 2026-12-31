@@ -193,6 +193,18 @@ test('Deploy asks about an old file, and about one that is not there', async () 
     }
 });
 
+test('Deploy says that somebody has generated again since the Diff', async () => {
+    let now = 'aa';
+    const p = loadPage(action => action === 'validate' ? { ...state([]), generate_state: { stale_devices: [], missing_devices: [], generated: { [HOST]: now } } }
+        : { success: true, output: diffLog({ noChanges: 1 }) });
+    const asked = async () => { await p.run('runDeploy()'); return p.run("document.getElementById('confirm-modal-message').innerHTML"); };
+    assert.doesNotMatch(await asked(), /Generated again/);      // no Diff yet
+    await p.run('runDiff()');
+    assert.doesNotMatch(await asked(), /Generated again/);
+    now = 'bb';
+    assert.match(await asked(), /Generated again since your Diff, with other content\. Run <strong>Diff<\/strong> to see what is sent\./);
+});
+
 test('Diff: a failed run is Diff Failed with its output', async () => {
     const modal = await diff({ success: false, output: 'fatal: [leaf-a1]: FAILED!', error: 'Diff failed with exit code 2' });
     assert.equal(modal.title, 'Diff Failed');

@@ -149,13 +149,13 @@ const askSwitch = () => fragment(read('html/device.html'), '        let switchTu
 test('cl-support keeps the old bundle until the new one is there, and says why none was made', async () => {
     const source = askSwitch() + fragment(read('html/device.html'), '        let clsupportFilePath = null;', '        async function checkClSupportStatus(');
     const OLD = '/var/support/cl_support_leaf-1_20261230_101500.txz', NEW = '/var/support/cl_support_leaf-1_20261231_060000.txz';
-    const generate = async ({ after, log, busy, reload, then }) => {
-        const element = stubElements(), sent = [], kept = new Map();
+    const generate = async ({ after, log, busy, reload, then, leaves }) => {
+        const element = stubElements(), sent = [], kept = new Map(), notes = [];
         let tick = null, started = false, clock = 0;
         const globals = () => ({ console, encodeURIComponent, setTimeout: done => setImmediate(done), Date: { now: () => (clock += 9000) }, clsupportRequestId: 0,
-            sessionStorage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key) }, clsupportOperationId: 0, showNotification() {}, showConfirmModal() {},
+            sessionStorage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value), removeItem: key => kept.delete(key) }, clsupportOperationId: 0, showNotification: text => notes.push(text), showConfirmModal() {},
             setInterval: run => { tick = run; return 1; }, clearInterval() { tick = null; }, getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }),
-            isCurrentDeviceRequest: () => true, window: { addEventListener() {} }, document: { getElementById: element },
+            isCurrentDeviceRequest: () => !(leaves && sent.length), window: { addEventListener() {} }, document: { getElementById: element },
             fetch: async (url, options) => {
                 const command = JSON.parse(options.body).command || new URL(url, 'http://nfa.test').searchParams.get('action');
                 sent.push(command);
@@ -181,7 +181,7 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
             vm.runInContext(source, again);
             await again.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
         } else if (tick) await tick();
-        return { sent, status: element('clsupportStatus').textContent, path: element('clsupportFilePath').textContent, shown: element('clsupportResult').style.display };
+        return { sent, notes, status: element('clsupportStatus').textContent, path: element('clsupportFilePath').textContent, shown: element('clsupportResult').style.display };
     };
     const well = await generate({ after: [NEW, OLD] });
     assert.deepEqual([well.status, well.path, well.shown], ['Bundle ready, made 2026-12-31 06:00 by the clock of the switch', NEW, 'block']);
@@ -208,6 +208,12 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
         assert.deepEqual([made.status, made.sent.filter(command => /rm/.test(command))], [well.status, [`sudo rm -f "${OLD}"`]], then);
     }
     assert.equal(await generate({ after: [OLD], log: '', then: 'early' }), 'Generating... (2-5 minutes)');
+
+    // Three switches for one case, and on to the next one at once: two of three were never started, and nobody said so
+    const left = await generate({ after: [NEW, OLD], leaves: true });
+    assert.deepEqual([left.sent.includes('start-clsupport'), left.notes], [true, []]);
+    const missed = await generate({ after: [NEW], busy: true, leaves: true });
+    assert.deepEqual([missed.sent.includes('start-clsupport'), missed.notes], [false, ['cl-support of leaf-1 was not started: busy']]);
 
     const busy = await generate({ after: [NEW], busy: true });
     assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);

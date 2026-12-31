@@ -399,7 +399,11 @@ class RunnerStaysReadOnlyTests(unittest.TestCase):
         reads = {"nv config diff": True, "nv config history": False, 'sudo vtysh -c "show bgp vrf RED summary"': True, 'sudo vtysh -c "clear bgp vrf RED swp1"': False,
                  "sudo ip neigh flush dev vlan10": False, "ip neigh show": True, "sudo ethtool -s swp1 speed 100000": False, "sudo ethtool swp1": True, "sudo reboot": False,
                  "sudo systemctl status frr": False, "sudo systemctl restart frr": False, "sudo journalctl -u frr": True, "sudo journalctl -u frr -n 50": True,
-                 "sudo journalctl -n --vacuum-size=1K": False, "nv set interface swp1 link state up": False}
+                 "sudo journalctl -n --vacuum-size=1K": False, "nv set interface swp1 link state up": False,
+                 # A filter behind a pipe, and the files of /var/log: "open the switches of the group one by one"
+                 "nv show interface | grep down": True, "sudo journalctl -u frr | tail -50": True, "sudo tail -n 100 /var/log/syslog": True, "sudo cat /var/log/switchd.log | grep -i 'err|warn'": True,
+                 "nv show interface | tee /tmp/x": False, "nv show interface | grep down > /tmp/x": False, "sudo cat /var/log/../../etc/shadow": False, "sudo tail -f /var/log/syslog": False,
+                 "nv set interface swp1 link state up | grep x": False}
         ns = load_symbols("_suggested_fixes")
         ns["_validate_ai_readonly_command"] = validate_ai_readonly_command
         found = ns["_suggested_fixes"]("Try these.\n" + "".join(f"[FIX: leaf-01 {command}]\n" for command in reads))

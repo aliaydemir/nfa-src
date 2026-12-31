@@ -131,6 +131,16 @@ test('rollback reports a device whose host_vars could not be edited once', async
     assert.deepEqual(Array.from(context.planDevices()), ['leaf1']);
 });
 
+test('each rollback says where it leads, however often it is taken back', async () => {
+    // Applied, rolled back, and the migration wanted after all: the third question said "brings the migration BACK", and took it off
+    const done = id => ({ success: true, plan_id: id, total_applied: 1, total_skipped: 0, results: { leaf1: { applied: 1, skipped: [] } } });
+    const { context, confirms, posts } = page(['2', '3', '4'].map(done), { appliedPlan: { ...applied('swp1'), name: 'r'.repeat(60) } });
+    for (let i = 0; i < 3; i++) await context.rollbackPlan();
+    assert.deepEqual(confirms.map(text => /brings the migration BACK/.test(text)), [false, true, false]);
+    const name = 'r'.repeat(55);        // the server keeps 64 characters: without "-rollback" the plan passed for a migration
+    assert.deepEqual(posts.map(post => post.plan_name), [name + '-rollback', name + '-again', (name + '-again').slice(0, 55) + '-rollback']);
+});
+
 test('a complete rollback keeps its message', async () => {
     const {context, alerts, steps} = page([
         {success: true, plan_id: 'plan-2', total_applied: 2, total_skipped: 0, results: {leaf1: {applied: 2, skipped: []}}},

@@ -85,6 +85,19 @@ test('the deploy confirmation says how many selected devices the search hides', 
         '\n\nWARNING: 1 of these 12 device(s) are not shown by the current search "h01":\nh02' + tail);
 });
 
+test('"Modified" ticks every row of a device', () => {
+    // It stands in [leafs] and in [dc1], and was deployed with one of its two rows unticked
+    const rows = [['leafs', 'a'], ['dc1', 'a'], ['dc1', 'b']].map(([group, value]) => ({ value, dataset: { group }, checked: true }));
+    const groups = { 'group-leafs': { checked: true }, 'group-dc1': { checked: true } };
+    const context = vm.createContext({ modifiedDevices: new Set(['a']), updateCounts() {}, document: { getElementById: id => groups[id],
+        querySelectorAll: selector => (selector.startsWith('input[id^=') ? Object.values(groups) : rows.filter(row => ['value', 'data-group'].every((name, i) =>
+            !selector.includes(`[${name}=`) || selector.includes(`[${name}="${i ? row.dataset.group : row.value}"]`)))) } });
+    vm.runInContext(fragment('        function selectModified()', '        function toggleGroup(') + fragment('        function updateGroupCheckbox(', '        function selectAll(') +
+        fragment('        function syncDeviceCheckboxes(', '        function getSelectedDevices()'), context);
+    context.selectModified();
+    assert.deepEqual([rows.map(row => row.checked), Object.values(groups).map(group => group.checked)], [[true, true, false], [true, false]]);
+});
+
 test('a deploy says that somebody has generated again since the Diff of this page', async () => {
     // A saw his port in the Diff; B generated for her own; A sent both and nobody said it
     const generated = Object.fromEntries(hosts.map(host => [host, 'aa']));

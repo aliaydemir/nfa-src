@@ -1173,6 +1173,12 @@
                 renderDeviceList();
                 updateSummaryCards();
                 if (!hadCache) updateLastUpdated();
+                // A device that was compared with a file that is old by now is not known to be in step
+                if (checkedDevices?.size) {
+                    const state = await checkGenerateState([...checkedDevices].join(','));
+                    for (const host of state?.stale_devices || []) checkedDevices.delete(host);
+                    updateSummaryCards();
+                }
 
                 // Run git status to detect uncommitted changes in Ansible source
                 // This is fast (seconds) so no caching needed - always fresh data
@@ -1585,15 +1591,7 @@
             document.querySelectorAll('input[id^="group-"]').forEach(cb => cb.checked = false);
             
             // Then check only modified devices
-            modifiedDevices.forEach(hostname => {
-                const cb = document.querySelector(`input[name="device"][value="${hostname}"]`);
-                if (cb) {
-                    cb.checked = true;
-                    // Update group checkbox
-                    const groupId = cb.dataset.group;
-                    if (groupId) updateGroupCheckbox(groupId);
-                }
-            });
+            modifiedDevices.forEach(hostname => syncDeviceCheckboxes(hostname, true));
             
             updateCounts();
         }
@@ -2481,7 +2479,8 @@
             }
         }
         
-        const diffedFiles = {};     // device -> the generated file that the last Diff of this page compared
+        const diffedFiles = {};     // device -> the generated file that the last Diff or Config Scan of this tab compared
+        try { Object.assign(diffedFiles, JSON.parse(sessionStorage.getItem('fabricDeploy_diffed'))); } catch (e) {}
 
         async function runDiff() {
             const selected = getSelectedDevices();
@@ -2503,6 +2502,7 @@
 
                 if (result.success) {
                     Object.assign(diffedFiles, (state && state.generated) || {});
+                    try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     const output = result.output || '';
 
                     // Check for changes and for devices the run could not check
@@ -2574,6 +2574,8 @@
 
                 if (result.success) {
                     const output = result.output || '';
+                    Object.assign(diffedFiles, (state && state.generated) || {});
+                    try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     const diff = validatedDiff(output, Array.from(allDevices));
                     if (diff?.invalid) { showLoading(false); return; }
                     const outcome = diff?.outcome;
@@ -2625,12 +2627,14 @@
                     
                     // Show summary
                     const pendingCount = changedDevices.length;
-                    const syncedCount = Math.max(0, allDevices.size - pendingCount - outcome.uncheckedCount);
+                    const syncedCount = checkedDevices ? [...checkedDevices].filter(host => !pendingDevices.has(host)).length
+                        : Math.max(0, allDevices.size - pendingCount - outcome.uncheckedCount);
                     
                     appendOutput(`\n=== SCAN COMPLETE ===`, 'info');
                     if (pendingCount > 0) {
                         appendOutput(`Pending Changes: ${pendingCount} device(s)`, 'warning');
                         appendOutput(`Synchronized: ${syncedCount} device(s)`, 'success');
+                        if (note) appendOutput(`Generated files older than the variables or templates: ${state.stale_devices.length} device(s). Run Generate first.`, 'warning');
                         appendOutput(`\nDevices with pending changes:`, 'warning');
                         for (const d of changedDevices) {
                             appendOutput(`  • ${d}`, 'warning');

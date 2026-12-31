@@ -4281,12 +4281,14 @@
             resultEl.style.display = 'none';
             
             try {
+                // Whoever goes on to the next switch meanwhile wants this one all the same
                 const there = await runOnDevice(requestContext.device, 'ls -t /var/support/cl_support*.txz 2>/dev/null');
-                if (!isCurrentClSupportOperation(requestContext, operationId)) return false;
                 if (there.error_code || there.timed_out || there.exit_code === 255) throw new Error(there.error);
                 
-                clsupportFilePath = null;
-                clsupportSourceDevice = null;
+                if (isCurrentClSupportOperation(requestContext, operationId)) {
+                    clsupportFilePath = null;
+                    clsupportSourceDevice = null;
+                }
                 
                 // Run cl-support in background via dedicated action
                 const startResp = await fetch('/fabric-api.sh?action=start-clsupport', {
@@ -4295,12 +4297,11 @@
                     body: JSON.stringify({device: requestContext.device})
                 });
                 const startData = await startResp.json();
-                if (!isCurrentClSupportOperation(requestContext, operationId)) return false;
-                
                 if (!startData.success) {
                     throw new Error(startData.error || 'Failed to start cl-support');
                 }
                 keepClsupportBefore(requestContext.device, String(there.output || '').split('\n').map(line => line.trim()).filter(Boolean));
+                if (!isCurrentClSupportOperation(requestContext, operationId)) return false;
                 
                 // Show progress
                 progressEl.style.display = 'block';
@@ -4313,7 +4314,10 @@
                 startClSupportPolling(requestContext);
                 return true;
             } catch (e) {
-                if (!isCurrentClSupportOperation(requestContext, operationId)) return false;
+                if (!isCurrentClSupportOperation(requestContext, operationId)) {
+                    showNotification(`cl-support of ${requestContext.device} was not started: ${e.message}`, 'error');
+                    return false;
+                }
                 statusEl.textContent = 'Error: ' + e.message;
                 statusEl.style.color = '#f44336';
                 btnEl.disabled = false;

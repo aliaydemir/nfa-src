@@ -70,6 +70,11 @@ test('the time above the rows stays that of the scan they are of', async () => {
     assert.deepEqual(await said(), ['19:23', '55 devices • 3m ago']);
     open = 'arp';
     assert.deepEqual([await said(), await said('arp')], [old, ['19:23', '55 devices • 3m ago']]);
+    // The box above the tables: a host that was asked for at two o'clock stood under the time of the scan of half past
+    [open, rows] = ['mac', ['globalSearch']];
+    assert.deepEqual(await said('global'), ['19:23', '55 devices • 3m ago']);
+    scan = { ...scan, timestamp: '2026-12-31T19:53:00Z', age_minutes: 3 };
+    assert.deepEqual(await said(), ['19:23', '55 devices • 33m ago • a newer scan is there, load again']);
     assert.match(source, /function beginRequest\(scope\) \{\n +void checkScanStatus\(scope\);/);
     assert.match(source, /void checkScanStatus\(\); {5}\/\/ each table has its own time/);
 });

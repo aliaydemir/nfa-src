@@ -13,7 +13,7 @@ test('bounce and selected plan are submitted once and stay fixed through confirm
         appliedPlan: {id: 'plan-1', changes: {leaf1: {applied: [{name: 'swp1'}]}}},
         $: () => checkbox, planDevices: () => ['leaf1'],
         confirmAsync: () => new Promise(resolve => {confirm = resolve;}),
-        devicesWithOldFiles: async () => [],
+        devicesWithOldFiles: async () => [], diffedFiles: {}, generatedNow: {},
         clearTerm() {}, termAppend() {}, showLoading() {},
         ansibleApiCall: async (...args) => { submissions.push(args); return {started: true, job_id: 'job-1'}; },
         localStorage: {setItem: (...args) => saved.push(args)}, DEPLOY_JOB_KEY: 'job',
@@ -30,6 +30,20 @@ test('bounce and selected plan are submitted once and stay fixed through confirm
     assert.deepEqual(JSON.parse(JSON.stringify(submissions[0])), ['deploy', 'leaf1', {bounce_plan: 'plan-1'}]);
     assert.equal(JSON.parse(saved[0][1]).plan.id, 'plan-1');
 });
+test('a deploy says that somebody has generated again since the Diff', async () => {
+    // The Diff had shown swp2; a colleague changed swp1 of the same switch and pressed Generate: both were sent
+    const asked = async (diffedFiles, generatedNow) => {
+        let question;
+        const context = vm.createContext({ appliedPlan: { id: 'p', changes: {} }, $: () => ({ checked: false }), planDevices: () => ['leaf1', 'leaf2'],
+            confirmAsync: async text => { question = text; return false; }, devicesWithOldFiles: async () => [], diffedFiles, generatedNow });
+        vm.runInContext(fragment('    async function runDeploy()', '    // ---------- Step 5:'), context);
+        await context.runDeploy();
+        return question;
+    };
+    assert.match(await asked({ leaf1: 'aa', leaf2: 'bb' }, { leaf1: 'aa', leaf2: 'cc' }), /\n\nWARNING: generated again since your Diff, with other content: leaf2\. Run Diff to see what is sent\.$/);
+    for (const [diffed, now] of [[{}, { leaf1: 'aa' }], [{ leaf1: 'aa' }, { leaf1: 'aa' }], [{ leaf1: 'aa' }, {}]]) assert.doesNotMatch(await asked(diffed, now), /generated again/);
+});
+
 test('deploy posts the bounce plan together with the host list', async () => {
     const calls = [];
     const context = vm.createContext({URLSearchParams, fetch: async (...args) => {

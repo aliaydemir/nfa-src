@@ -6196,8 +6196,12 @@ def _suggested_fixes(response):
     for device, command in re.findall(r'\[FIX:\s*(\S+)\s+(.+?)\]', response):
         command = command.strip()
         # A journal without a limit is read there as well
-        reads = _validate_ai_readonly_command is not None and any(
-            _validate_ai_readonly_command(command + limit)[0] for limit in ('', ' --no-pager -n 100'))
+        # ... and so are the files of /var/log, and a filter behind a pipe
+        first, *filters = re.split(r"\s*\|\s*(?=(?:[^'\"]|'[^']*'|\"[^\"]*\")*$)", command)
+        reads = _validate_ai_readonly_command is not None and all(
+            re.match(r'(?:grep|head|tail|wc|sort|uniq|cut|awk|sed)\b[^;&`<>\\]*$', part) for part in filters) and (
+            re.fullmatch(r'(?:sudo )?(?:cat|tail(?: -n ?\d+| -\d+)?) /var/log/[A-Za-z0-9_.@:+-]+(?:/[A-Za-z0-9_@:+-][A-Za-z0-9_.@:+-]*)*', first) is not None
+            or any(_validate_ai_readonly_command(first.replace('ip -br ', 'ip ', 1) + limit)[0] for limit in ('', ' --no-pager -n 100')))
         found.append({'device': device.strip(), 'command': command, 'reads': reads})
     return found
 

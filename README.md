@@ -3270,7 +3270,7 @@ What reports and messages say differently on a network that has not changed:
 - **Fabric check**: a port on which the bridge lacks a VLAN of its configuration is
   critical once two scans in a row see it.
 - **BGP**: another neighbor that is lost while the switch is already critical sends a
-  message of its own, and the summary names the critical ones. An established session
+  message of its own, and the summary names those that are lost. An established session
   that brings no prefixes any more is a warning, with the number it brought before.
 - **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
   port or sensor stands near its limit. What comes and goes is told once, and that it is

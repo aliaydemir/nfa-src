@@ -3232,19 +3232,19 @@ class NFAAlerts:
             self._load_bgp_current_stats()
             lost = sorted(((device, neighbor) for device in devices for neighbor in self._lost_neighbors(device).values()),
                           key=lambda row: (self._newest_first(row[1]), row[0]))
+        names = lambda grade: self._names_text([f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == grade])
         if bgp_stats.get('critical', 0) > 0:
-            names = [f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == 2]
             critical_issues.append(
-                f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({self._names_text(names)})" if names else "")
+                f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({names(2)})" if names(2) else "")
             )
         silent, silences = [], []
         if bgp_stats.get('warnings', 0) > 0:
             silences = sorted(((device, *row) for device in devices for row in self._silent_neighbors(device)),
                               key=lambda row: (-row[-1], row[:5]))
             silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
+            which = "; ".join(filter(None, (names(1), silent and f"no prefixes any more: {self._names_text(silent)}")))
             warning_issues.append(
-                f"BGP: {bgp_stats['warnings']} warning-state neighbors"
-                + (f" (no prefixes any more: {self._names_text(silent)})" if silent else "")
+                f"BGP: {bgp_stats['warnings']} warning-state neighbors" + (f" ({which})" if which else "")
             )
         if bgp_stats.get("unresolved", 0):
             warning_issues.append(

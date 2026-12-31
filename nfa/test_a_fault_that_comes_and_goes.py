@@ -260,6 +260,8 @@ class ComesAndGoesTests(Site):
                     self.scan(10 * scan, stats={"bgp": {"critical": int(minutes >= 5), "warnings": int(0 < minutes < 5) + len(beside), "down": int(minutes > 0) + len(beside)}})
                 self.assertLessEqual(len(self.sent), 6, [(minute, lines) for minute, _severity, lines in self.sent])
                 self.assertIn(["[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost spine-02)"], [lines[:1] for _minute, _severity, lines in self.sent])
+                self.assertEqual(next(lines for _minute, _severity, lines in self.sent if lines),
+                                 ["[WARNING] BGP: 1 warning-state neighbors" + ("" if beside else " (leaf-05 lost spine-02)")])
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 

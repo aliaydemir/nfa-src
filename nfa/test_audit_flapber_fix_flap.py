@@ -164,7 +164,7 @@ class ShortListingTests(FlapSiteTestCase):
         self.flapping()
         self.assertEqual(self.immediate_flap_alert(), ("CRITICAL", [(
             "CRITICAL", "⚡ Critical Link Flapping",
-            "Interfaces with excessive flaps: swp3: 30",
+            "Interfaces with excessive flaps: swp3: 30; with a warning: swp4: 12",
         )]))
 
         self.cycle({A: SHORT_LISTING})

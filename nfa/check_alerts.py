@@ -107,6 +107,12 @@ def parse_load_per_core(hardware_data):
     return raw_load / cores, raw_load, cores
 
 
+def kind_of_line(line):
+    """The same for lines that differ only in their numbers; another port or address is another line. As the Logs page counts."""
+    from process_log_data import LogAnalyzer
+    return LogAnalyzer._repeat_key(line)
+
+
 def read_stable_pipeline_file(path, run_manifest=None):
     """Read a stable file and, when available, bind it to the pipeline window.
 
@@ -748,8 +754,6 @@ class NFAAlerts:
                 return self._delivery_due(device, alert_type, current_state, "OK")
 
         # Only alert on state changes
-        if current_state == last_state and news:
-            return self._delivery_due(device, alert_type, current_state, last_state)
         if current_state == last_state:
             if alert_type == "link_flaps" and current_state != "OK":
                 previous = self._flap_incident_ports(device)
@@ -767,7 +771,7 @@ class NFAAlerts:
                                     self._state_severity_rank(previous.get(peer))
                                     for peer, level in scope.items()):
                     return self._delivery_due(device, alert_type, current_state, "OK")
-            return False
+            return news and self._delivery_due(device, alert_type, current_state, last_state)
 
         # Nothing was ever reported for this device and alert (first run, a
         # new or renamed device, a new alert type): a healthy reading is the
@@ -918,7 +922,11 @@ class NFAAlerts:
             names = f"{', '.join(alert.device for alert in alerts[:3])} ... and {len(alerts) - 3} more"
             text = f"{names}. {alerts[0].message}"
             if len({alert.message for alert in alerts}) > 1:
-                text = f"{names}. For example {alerts[0].device}: {alerts[0].message}"
+                kinds = {}
+                for alert in alerts:
+                    kinds.setdefault(kind_of_line(alert.message), alert)
+                text = f"{names}. For example " + "; ".join(f"{alert.device}: {alert.message}" for alert in [*kinds.values()][:3]) + (
+                    f" (+{len(kinds) - 3} other)" if len(kinds) > 3 else "")
             if alert_type == "bgp_neighbors" and severity == "CRITICAL":
                 title, text = "🔥 BGP down", self._lost_by([alert.device for alert in alerts]) + names
             elif alert_type == "bgp_neighbors" and severity == "RECOVERED":
@@ -1643,7 +1651,7 @@ class NFAAlerts:
                 if current_state == "CRITICAL":
                     self.send_stateful_notification(
                         f"⚡ Critical BGP Update Storm",
-                        f"Sessions with UPDATE floods: {', '.join(critical_storm_sessions)}",
+                        f"Sessions with UPDATE floods: {', '.join(critical_storm_sessions)}" + self._beside(high_storm_sessions, unmeasured),
                         "CRITICAL", device, "bgp_update_storm", current_state, after=told_now
                     )
                 elif current_state == "WARNING":
@@ -1706,7 +1714,8 @@ class NFAAlerts:
             last = self.get_alert_state(device, "link_flaps")
             before = self._flap_incident_ports(device) or set() if self._state_severity_rank(last) else set()
             items = {**dict.fromkeys(affected_ports, 1), **dict.fromkeys(critical_ports, 2)}
-            news, told_now = self._news(device, "link_flaps", items, dict.fromkeys(before, int(self._state_severity_rank(last))) or None, before - flap_counts.keys())
+            told = None if self._alert_marker_file(device, "link_flaps", "known").is_file() else dict.fromkeys(before, int(self._state_severity_rank(last))) or None
+            news, told_now = self._news(device, "link_flaps", items, told, before - flap_counts.keys())
             if not self._accept_flap_observation(
                     device, current_state, critical_ports or affected_ports, flap_counts):
                 # Retained events age out even when the port has not been
@@ -1721,7 +1730,7 @@ class NFAAlerts:
                 if current_state == "CRITICAL":
                     self.send_stateful_notification(
                         f"⚡ Critical Link Flapping",
-                        f"Interfaces with excessive flaps: {', '.join(critical_flap_interfaces)}",
+                        f"Interfaces with excessive flaps: {', '.join(critical_flap_interfaces)}" + self._beside(high_flap_interfaces),
                         "CRITICAL", device, "link_flaps", current_state, after=told_now
                     )
                 elif current_state == "WARNING":
@@ -2340,9 +2349,10 @@ class NFAAlerts:
         lines = {}
         for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or () if counts["critical"] > 0 else ():
             if str(text).startswith("[CRITICAL] "):
+                # Without its time and the name of the switch, and without the clock of the kernel
                 line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[11:])
-                # Another process number is the same line, another port or address is not
-                lines.setdefault(re.sub(r"(?<![\w.:])\d+(?![\w.:])", "#", line), line)
+                line = re.sub(r"^(kernel: )?\[ *\d+\.\d+\] ", lambda clock: clock[1] or "", line)
+                lines[kind_of_line(line)] = line
         items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1} if current_state == "WARNING" else {}
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
@@ -2360,7 +2370,7 @@ class NFAAlerts:
             pass
         elif self.should_send_alert(device, "system_logs", current_state, news=bool(news)):
             if current_state == "CRITICAL":
-                shown = [lines[key] for key in sorted(lines, key=lambda key: key not in news)]
+                shown = [lines[key] for key in sorted([*lines][::-1], key=lambda key: key not in news)]
                 self.send_stateful_notification(
                     "Critical System Logs",
                     f"Found {counts['critical']} critical log entries" + (f": {self._names_text(shown)}" if shown else ""),
@@ -2807,12 +2817,17 @@ class NFAAlerts:
                                      json.dumps(pending, sort_keys=True))
         return (not unresolved if previous else complete), critical
 
+    @staticmethod
+    def _beside(milder, unmeasured=()):
+        """The warnings beside what is critical; a message about unmeasured sessions names them itself."""
+        return f"; with a warning: {', '.join(milder)}" if milder and not unmeasured else ""
+
     def _bgp_incident_news(self, device, key, affected, unmeasured, state, critical_only=False):
         """(nothing of it is a message, whether something is news, what notes that it was told) of
         sessions that flap or flood: a number near its limit comes and goes all day (_news)."""
         items = {**({} if critical_only else dict.fromkeys(affected["warning"], 1)), **dict.fromkeys(affected["critical"] | unmeasured, 2)}
         last = self.get_alert_state(device, key)
-        told = {peer: int(self._state_severity_rank(level)) for peer, level in self._read_bgp_incident(device, key).items()} if self._state_severity_rank(last) else None
+        told = {peer: int(self._state_severity_rank(level)) for peer, level in self._read_bgp_incident(device, key).items()} if self._state_severity_rank(last) and not self._alert_marker_file(device, key, "known").is_file() else None
         news, told_now = self._news(device, key, items, told)
         return bool(items) and not news and self._nothing_new(device, key, state, last), bool(news), told_now
 
@@ -2875,7 +2890,7 @@ class NFAAlerts:
             if current_state == "CRITICAL":
                 self.send_stateful_notification(
                     f"⚡ Critical BGP Session Flapping",
-                    f"Sessions with excessive flaps: {', '.join(critical_flap_sessions)}",
+                    f"Sessions with excessive flaps: {', '.join(critical_flap_sessions)}" + ("" if critical_only else self._beside(high_flap_sessions, unmeasured)),
                     "CRITICAL", device, "bgp_session_flaps", current_state, after=told_now
                 )
             elif current_state == "WARNING":
@@ -5764,7 +5779,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _unread_for_the_first_time(self, created_time, issues):
         """The rows without information whose ports were in order in the LLDP report before this one."""
         path = self._alert_marker_file("_fabric", "lldp_topology", "ports")
-        ports = sorted({"/".join(row[:2]) for row in issues})
+        ports = {"/".join(row[:2]): row for row in issues}
         try:
             last, now, before = json.loads(path.read_text())
         except (OSError, ValueError, TypeError):
@@ -5772,11 +5787,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if last != created_time:
             before = now
             self._atomic_write_state(path, json.dumps([created_time, ports, before]))
-        if before is None:
-            return set()
-        known = {*before}
-        return {row for row in issues if row[2] == "No-Info" and row[1].strip().lower() not in {"", "none", "n/a"}
-                and "/".join(row[:2]) not in known}
+        if not isinstance(before, dict):
+            return set(), {}
+        unread = [row for row in issues if row[2] == "No-Info" and row[1].strip().lower() not in {"", "none", "n/a"}]
+        return {row for row in unread if "/".join(row[:2]) not in before}, {
+            row: tuple(before["/".join(row[:2])]) for row in unread if before.get("/".join(row[:2]), row)[2] != "No-Info"}
 
     def get_lldp_stats_from_ini(self):
         """Get strict Wiring-compatible statistics from lldp_results.ini."""
@@ -5845,10 +5860,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 for r in report.rows if r.status != "Pass"
                 or r.local_port.strip().lower() in {"", "none", "n/a"})
             # A switch that one scan did not read is no news about its cables: two do
-            waiting = self._unread_for_the_first_time(created_time, issues)
-            stats["no_info"] -= len(waiting)
+            waiting, was = self._unread_for_the_first_time(created_time, issues)
+            stats["no_info"] -= len(waiting) + len(was)
             stats["no_info_once"] = len(waiting)
-            issues = [row for row in issues if row not in waiting]
+            for row in was.values():
+                stats["failed" if row[7] == "DOWN" else "warnings"] += 1
+            issues = sorted(was.get(row, row) for row in issues if row not in waiting)
             if issues:
                 stats["issue_signature"] = hashlib.sha256(
                     json.dumps(issues).encode()).hexdigest()

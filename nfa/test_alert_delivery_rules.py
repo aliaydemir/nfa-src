@@ -381,10 +381,12 @@ class BaselineTests(AlertSite):
         (title, text), = self.lldp_scan(10, unread=["leaf-a"], down=["leaf-b/swp1"])[0]
         self.assertEqual((title, text), ("LLDP Topology Failures", "Failed connections: 1; warning connections: 0; "
                                          "connections without current information: 2. Affected ports: leaf-b/swp1"))
-        # Its own switch is not read: still open, and no news; then it is over
-        sent, stats = self.lldp_scan(20, unread=["leaf-b"])
-        self.assertEqual((sent, stats["no_info"], stats["issue_ports"]), ([], 1, "leaf-b/swp1"))
-        self.assertEqual([title for minute in (30, 40, 50) for title, _text in self.lldp_scan(minute)[0]], ["LLDP Topology Recovered"])
+        # Its own switch is not read: still open, and no news; "Failed connections: 0" stood there, and ten minutes later the failure again
+        self.assertEqual([self.lldp_scan(minute, down=["leaf-b/swp1"])[0] for minute in range(20, 70, 10)], [[]] * 5)
+        sent, stats = self.lldp_scan(70, unread=["leaf-b"])
+        self.assertEqual((sent, stats["failed"], stats["no_info"], stats["no_info_once"], stats["issue_ports"]), ([], 1, 0, 1, "leaf-b/swp1"))
+        self.assertEqual(self.lldp_scan(80, down=["leaf-b/swp1"])[0], [])
+        self.assertEqual([title for minute in (90, 100, 110) for title, _text in self.lldp_scan(minute)[0]], ["LLDP Topology Recovered"])
 
     def test_the_first_report_of_all_has_nothing_before_it(self):
         self.start = time.time()
@@ -695,6 +697,23 @@ class FlapBypassTests(AlertSite):
     def bypass(self):
         self.alerts()._check_bgp_session_flaps_alert(HOST, critical_only=True)
 
+    def test_a_session_that_flaps_again_beside_one_that_never_stopped(self):
+        """The settings NFA comes with: swp10 drops two or three times an hour. swp1 was repaired, began again five hours later, and nobody was told."""
+        def scan(**counts):
+            before = len(self.sent)
+            (self.root / "monitor-results" / "bgp_history.json").write_text(json.dumps({
+                "current_bgp_stats": {HOST: {"data_status": "current", "neighbors": [], "flaps_compared": True,
+                                             "compared_sessions": {"flaps": ["default/swp1", "default/swp10"]}}}, "update_storms": {}, "flap_events": {HOST: [
+                    {"ts": time.time() - 60, "vrf": "default", "neighbor": name, "count": count} for name, count in counts.items() if count]}}))
+            self.bypass()
+            if (self.root / "alert-states" / f"{HOST}_bgp_session_flaps.known").is_file():
+                self.pass_time(HOST, "bgp_session_flaps", 10)
+            return [severity for severity, *_ in self.sent[before:]]
+
+        self.assertEqual([scan(swp1=6), scan(swp1=6, swp10=3)], [["CRITICAL"], ["CRITICAL"]])     # the second one at once
+        self.assertEqual(sum((scan(swp10=2 + turn % 2) for turn in range(30)), []), [])
+        self.assertEqual(sum((scan(swp1=6, swp10=2 + turn % 2) for turn in range(12)), []), ["CRITICAL"])
+
     def test_the_summary_bypass_sends_critical_and_its_recovery_only(self):
         self.flaps(1)
         self.bypass()
@@ -774,6 +793,8 @@ class LinkFlapTests(AlertSite):
         checker.get_device_flap_counts = lambda *_args, **_more: {"swp1": 0, "swp2": 0, **flaps}
         checker.get_device_flap_day_warnings, checker.check_processed_network_alerts = lambda _device: {}, lambda _device: True
         before = len(self.sent)
+        send = checker.send_notification
+        checker.send_notification = lambda title, message, *more: setattr(self, "text", message) or send(title, message, *more)
         checker.check_network_alerts(HOST)
         if (self.root / "alert-states" / f"{HOST}_link_flaps.known").is_file():
             self.pass_time(HOST, "link_flaps", 10)
@@ -787,6 +808,27 @@ class LinkFlapTests(AlertSite):
         self.assertEqual([self.scan(swp1=12, swp2=15), self.scan(swp1=12, swp2=15), self.scan(swp1=30), self.scan(swp1=30)], [["WARNING"], [], ["CRITICAL"], []])
         # Its end is told when nothing flapped for an hour
         self.assertEqual([self.scan() for _ in range(8)], [*[[]] * 5, ["RECOVERED"], [], []])
+
+    def test_a_port_that_flaps_again_beside_one_that_never_stopped(self):
+        """swp1 waits for a spare part. swp2 was repaired, flapped again five hours later, and nobody was told, for a day."""
+        for flaps in (12, 30):
+            with self.subTest(flaps):
+                self.scan()
+                self.assertEqual(sum([self.scan(swp1=flaps, swp2=flaps), *(self.scan(swp1=flaps) for _ in range(30))], []), ["WARNING" if flaps == 12 else "CRITICAL"])
+                self.assertEqual(len(sum((self.scan(swp1=flaps, swp2=flaps) for _ in range(12)), [])), 1)
+                self.assertIn("swp2", self.text)
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_second_port_is_told_at_once_and_by_name(self):
+        self.scan()
+        self.assertEqual([self.scan(swp1=30), self.scan(swp1=30, swp2=30), self.scan(swp1=30, swp2=30)], [["CRITICAL"], ["CRITICAL"], []])
+        for path in (self.root / "alert-states").iterdir():
+            path.unlink()
+        # A milder one waits for half an hour, and stands in the message then: it had the first port alone, once more
+        self.scan()
+        self.assertEqual([self.scan(swp1=30), *(self.scan(swp1=30, swp2=12) for _ in range(4))], [["CRITICAL"], [], [], ["CRITICAL"], []])
+        self.assertEqual(self.text, "Interfaces with excessive flaps: swp1: 30; with a warning: swp2: 12")
 
 
 class LogLineTests(AlertSite):
@@ -812,7 +854,21 @@ class LogLineTests(AlertSite):
         # The same with another process number, then another line; within half an hour of a message it waits
         same = self.OOM.format(77), self.OOM.format(4242)
         self.assertEqual([self.scan(*same, warnings=2), self.scan(self.DISK.format("swp"), *same), self.scan(self.DISK.format("swp"), *same)], [[], [], [
-            "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 77 (switchd)"]])
+            "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 4242 (switchd)"]])
+
+    def test_a_line_with_other_numbers_is_the_same_line(self):
+        """The whole line of the kernel has six, and a power supply says how much it gives: 36 messages a day."""
+        killed = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: [{0}.42] Out of memory: Killed process {0} (nvued) total-vm:{0}kB, anon-rss:{0}kB, UID:0"
+        for line, text in ((killed, "kernel: Out of memory: Killed process 7001 (nvued) total-vm:7001kB, anon-rss:7001kB, UID:0"),
+                           ("[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smond[912]: PSU1: power consumption exceeded critical threshold: {}W / 1100W",
+                            "smond[912]: PSU1: power consumption exceeded critical threshold: 7001W / 1100W")):
+            with self.subTest(text):
+                self.scan()     # then one every forty minutes, and the report has those of three hours
+                self.assertEqual([said for last in range(7001, 7100) for said in self.scan(*(line.format(number) for number in range(max(7001, last - 17), last + 1)
+                                                                                            if number % 4 == 1))],
+                                 [f"Critical System Logs: Found 1 critical log entries: {text}"])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
 
     def test_one_that_comes_and_goes_is_told_once(self):
         for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):

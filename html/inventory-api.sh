@@ -1020,6 +1020,7 @@ def action_validate():
 # switches of a pair, a virtual address on each server that can take it over.
 GATEWAY_PORT_RE = re.compile(r'^(?:vlan|svi|irb|br)', re.I)
 PAIR_PORT_RE = re.compile(r'^(?:lo|vtep)', re.I)
+PLACE_NAME_RE = re.compile(r'(?:network|net|subnet|broadcast|bcast)(?: ?(?:address|id))?|reserved|free|spare|unused|available', re.I)
 VIRTUAL_PORT_RE = re.compile(r'vip|virtual|cluster|floating|anycast|vrrp|shared', re.I)
 ROUTER_NAME_RE = re.compile(r'(?:^|[-_.\d])(?:gw|gateway|router|rtr|fw|firewall|nat|vpn|lb)(?:$|[-_.\d])', re.I)
 
@@ -1058,7 +1059,9 @@ def address_issues(data):
     for name, _, _, net, _, _ in rows:
         networks.setdefault(same(name), set()).add(net)
     for name, port, ip, net, gateway, vrf in rows:
-        if not name or ip is None:
+        # A link-local address (fe80::1, 169.254.0.1 of a peer link) is one on its link alone,
+        # and a list of every address of a subnet has rows called network and broadcast.
+        if not name or ip is None or ip.is_link_local or PLACE_NAME_RE.fullmatch(name):
             continue
         what = '%s of %s%s' % (ip, name, ' (%s)' % port if port else '')
         switch = same(name) in listed or ai_generate._map_switch_role('', name) is not None

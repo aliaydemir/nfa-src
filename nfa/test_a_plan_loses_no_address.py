@@ -212,6 +212,12 @@ class InventoryPageTests(inventory.InventoryApiTests):
                    {"hostname": "dns-1", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]},
                    {"hostname": "dns-2", "sheet": "Services", "assignments": [{"role_or_interface": "lo", "ip": "192.0.2.53", "prefixlen_or_mask": "32"}]}])
         self.assertEqual(report["issues"], [])
+        # A list with a row for each address of a subnet, and addresses that are one on their link alone
+        report = self.use(hosts=[{"hostname": name, "sheet": "List", "assignments": [port("", ip)]} for name, ip in (
+            ("network", "198.51.100.0"), ("gpu-1", "198.51.100.1"), ("Reserved", "198.51.100.254"), ("Broadcast address", "198.51.100.255"), ("Network", "192.0.2.0"), ("reserved", "192.0.2.0"))]
+            + [{"hostname": name, "sheet": "Links", "assignments": [port("peerlink.4094", "169.254.0.1"), {"role_or_interface": "bond0", "ip": "fe80::1", "prefixlen_or_mask": "64"}]}
+               for name in ("leaf-01", "leaf-03", "gpu-1")])
+        self.assertEqual(report["issues"], [])
         # Switches whose names say nothing, with the gateway of a VLAN on each
         report = self.use(fabric=[{"hostname": f"x{number}.dc.example", "role": "Leaf", "mgmt_ip": f"192.0.2.{number}", "sheet": "S"} for number in (1, 2, 3)],
                           hosts=[{"hostname": f"x{number}", "sheet": "SVI", "assignments": [port("vlan100", "198.51.100.1")]} for number in (1, 2, 3)])

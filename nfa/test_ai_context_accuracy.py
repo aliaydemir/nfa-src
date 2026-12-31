@@ -136,7 +136,7 @@ class CallLoopTests(unittest.TestCase):
     def test_truncated_twice_is_reported_in_plain_words(self):
         result = self.call(lambda *args: (_ for _ in ()).throw(RuntimeError(TRUNCATED)))
         self.assertFalse(result["ok"])
-        self.assertIn("output-token limit", result["error"])
+        self.assertEqual(result["error"], f"{OPUS}: {TRUNCATED}")       # tried twice, said once
 
     def test_one_request_may_use_the_whole_deadline(self):
         timeouts = []

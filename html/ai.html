@@ -64,6 +64,7 @@
         .msg-assistant ul, .msg-assistant ol { margin: 6px 0 6px 20px; }
         .msg-assistant li { margin: 3px 0; }
         .msg-assistant table { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+        .msg-assistant .md-table { display: block; max-width: 100%; overflow-x: auto; }
         .msg-assistant th, .msg-assistant td { border: 1px solid #3c3c3c; padding: 4px 8px; }
         .msg-assistant th { background: #1a1a1a; color: #888; }
 
@@ -2083,10 +2084,13 @@ async function sendMessage() {
     // Build final message (with logs if attached)
     let finalMessage = message;
     if (attachLogsActive) {
+        let without = 'The logs could not be read: the question went without them.';
         try {
             const logData = await apiCall('get-log-messages', null, { signal: controller.signal });
             if (generation !== requestGeneration || controller.signal.aborted) return;
+            if (logData.success) without = 'There are no log lines to attach: the question went without them.';
             if (logData.success && logData.messages && Object.keys(logData.messages).length > 0) {
+                without = '';
                 const attached = buildAttachedLogContext(message, logData);
                 finalMessage = attached.finalMessage;
                 if (attached.omitted) {
@@ -2099,6 +2103,7 @@ async function sendMessage() {
                 }
             }
         } catch (e) {}
+        if (without && !controller.signal.aborted) showToast(without, 'info');
         // Auto-clear the one-shot flag and fully reset the button (colors,
         // tooltip and aria-pressed) through the shared helper.
         attachLogsActive = false;

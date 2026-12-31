@@ -5994,7 +5994,7 @@ def call_llm_sync(
                 break
     return {'ok': False, 'text': '', 'provider': AI_PROVIDER, 'model': AI_MODEL,
             'fallback_used': False,
-            'error': '; '.join(errors[-3:]) or 'AI provider request failed'}
+            'error': '; '.join(dict.fromkeys(errors[-3:])) or 'AI provider request failed'}
 
 
 # ======================== LIVE DEVICE TOOL (read-only) ========================

@@ -60,6 +60,21 @@ test('a question goes out as soon as there is one, and always with a provider', 
     }
 });
 
+test('logs that cannot be attached are not left out without a word', async () => {
+    const failed = 'The logs could not be read: the question went without them.', none = 'There are no log lines to attach: the question went without them.';
+    for (const [answer, said] of [[{ success: false, error: 'HTTP 502' }, [failed]], [new Error('gone'), [failed]], [{ success: true, messages: {} }, [none]],
+        [{ success: true, messages: { 'leaf-01': ['x'] } }, []]]) {
+        const { page, field, toasts } = chat([true]);
+        const { apiCall } = page, sent = [];
+        Object.assign(page, { attachLogsActive: true, updateAttachLogsButton() {}, buildAttachedLogContext: text => { sent.push(text); return { finalMessage: text, attached: true }; },
+            async apiCall(action) { if (action !== 'get-log-messages') return apiCall(action); if (answer instanceof Error) throw answer; return answer; } });
+        await page.loadConfig();
+        field('chatInput').value = 'Hello';
+        await assert.rejects(page.sendMessage(), /the question goes out/);
+        assert.deepEqual([toasts, sent.length, page.attachLogsActive], [said, said.length ? 0 : 1, false]);
+    }
+});
+
 test('Setup saves Slack without a webhook, and does not call it done', async () => {
     const save = async (slack, webhook, master = true, server = 'https://nfa.example') => {
         const said = [], fields = { 'nf-slack': { checked: slack }, 'nf-webhook': { value: webhook }, 'nf-save': {},

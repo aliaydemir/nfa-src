@@ -232,9 +232,12 @@ def _build_raw_status_map(snapshot: Any) -> dict[tuple[str, str], str]:
         if flap_lat is not None:
             f1 = int(getattr(flap_lat, "flaps_1h", 0) or 0)
             f24 = int(getattr(flap_lat, "flaps_24h", 0) or 0)
-            if f1 >= 5 or f24 >= 20:
+            # What the Link Flap report says. Limits of its own said "critical" of a port that is OK there,
+            # and took the mark of an early warning from it
+            grade = str(getattr(flap_lat, "flap_status", "") or "").strip().lower()
+            if grade == "critical" or not grade and f1 >= 20:
                 statuses.append("critical")
-            elif f1 >= 1 or f24 >= 5:
+            elif grade == "warning" or not grade and (f1 >= 10 or f24 >= 20):
                 statuses.append("warning")
         if mm_lat is not None:
             if getattr(mm_lat, "mtu_mismatch", False) or getattr(mm_lat, "speed_mismatch", False):

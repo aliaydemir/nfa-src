@@ -3728,7 +3728,7 @@ class OpticalAnalyzer:
                 // The panel may have been superseded (or its row sorted away)
                 // while the sidecar loaded.
                 if (token !== opticalDetailToken || !document.body.contains(row)) return;
-                renderDetailPanel(row, (ports || {})[row.dataset.port || ''] || {});
+                renderDetailPanel(row, ports ? ports[row.dataset.port || ''] || {} : {failed: true, health: row.dataset.health});
             });
         }
 
@@ -3748,7 +3748,7 @@ class OpticalAnalyzer:
                             esc(a.action) + '</div>' : '') + '</div>';
                 });
             } else {
-                inner += '<div class="detail-empty">No anomalies recorded for this port.</div>';
+                inner += '<div class="detail-empty">' + (data.failed ? 'The details of this port could not be loaded. Has the session ended? Then click again.' : 'No anomalies recorded for this port.') + '</div>';
             }
 
             inner += '<div class="detail-lanes">';
@@ -4416,7 +4416,7 @@ class OpticalAnalyzer:
             try {
                 // Get current date for filename
                 const now = new Date();
-                const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+                const dateStr = now.toLocaleDateString('sv-SE'); // YYYY-MM-DD, of the same clock as the time
                 const timeStr = now.toTimeString().slice(0, 5).replace(':', '-'); // HH-MM
                 const filename = `Optical_Analysis_Report_${dateStr}_${timeStr}.csv`;
 

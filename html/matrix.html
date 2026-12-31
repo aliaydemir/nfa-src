@@ -219,7 +219,7 @@
             const url = URL.createObjectURL(nfaCSV(csv));
             const link = document.createElement('a');
             link.href = url;
-            link.download = 'NFA-Matrix-'+new Date().toISOString().slice(0,10)+'.csv';
+            link.download = 'NFA-Matrix-'+new Date().toLocaleDateString('sv-SE')+'.csv';
             link.click();
             setTimeout(()=>URL.revokeObjectURL(url),1000);
         };

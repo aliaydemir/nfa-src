@@ -385,6 +385,15 @@ class PredictiveAnalyzerTests(unittest.TestCase):
                 f"family {fam} collapsed onto too few features: {sorted(used)}",
             )
 
+    def test_the_raw_state_of_a_flapping_port_is_that_of_the_report(self):
+        """Six flaps in an hour are OK on Link Flap (limit 10) and were "critical" here, which took the mark of an early warning from the port."""
+        now = 1_763_650_000.0
+        for grade, hour, day, raw in (("ok", 6, 12, "unknown"), ("warning", 12, 12, "warning"), ("critical", 24, 24, "critical"), ("", 6, 6, "unknown"), ("", 12, 12, "warning"), ("", 1, 20, "warning"), ("", 20, 20, "critical")):
+            with self.subTest(grade=grade, hour=hour, day=day):
+                snap = NFASnapshot(timestamp=now)
+                snap.physical["leaf-1:swp1"] = [PhysicalPortSample(timestamp=now, device="leaf-1", port="swp1", flaps_1h=hour, flaps_24h=day, flap_status=grade)]
+                self.assertEqual(predictive_analyzer._build_raw_status_map(snap).get(("physical", "leaf-1:swp1"), "unknown"), raw)
+
     def test_false_positive_and_blindspot_regressions(self):
         """Guard against PAM4 BER FP, normal DCQCN ECN FP, switch-wide PFC storm,
         minor syslog FP, isolated fan/PSU + EVPN-MH detection, resolved 12h-old

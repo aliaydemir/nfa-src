@@ -1481,6 +1481,7 @@ class LinkFlapAnalyzer:
         }
 
         function flapRemediation(status) {
+            if (status === 'unread') return 'The switch did not answer this collection: nothing is known of the port since the last event below.';
             if (status === 'critical') {
                 return 'Critical: inspect physical cabling, optics/DAC seating and hardware health; consider isolating the link.';
             }
@@ -1520,7 +1521,7 @@ class LinkFlapAnalyzer:
             detail.innerHTML = '<td colspan="10"><div class="detail-panel">'
                 + '<div class="detail-title">' + escapeFlapHtml(device)
                 + (iface ? ' &middot; ' + escapeFlapHtml(iface) : '') + '</div>'
-                + '<div class="detail-note">' + escapeFlapHtml(flapRemediation(info.status || row.dataset.flapStatus)) + '</div>'
+                + '<div class="detail-note">' + escapeFlapHtml(flapRemediation(row.dataset.status === 'unread' ? 'unread' : info.status || row.dataset.flapStatus)) + '</div>'
                 + body + '</div></td>';
             row.after(detail);
         }
@@ -2098,7 +2099,7 @@ class LinkFlapAnalyzer:
             try {
                 // Get current date for filename
                 const now = new Date();
-                const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+                const dateStr = now.toLocaleDateString('sv-SE'); // YYYY-MM-DD, of the same clock as the time
                 const timeStr = now.toTimeString().slice(0, 5).replace(':', '-'); // HH-MM
                 const filename = `Link_Flap_Analysis_Report_${dateStr}_${timeStr}.csv`;
                 

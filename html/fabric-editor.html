@@ -4341,7 +4341,7 @@
             // Note: prompt() removed as some browsers block it
             // Using timestamp-based commit message
             const now = new Date();
-            const message = 'Update ' + now.toISOString().slice(0, 16).replace('T', ' ');
+            const message = 'Update ' + now.toLocaleString('sv-SE').slice(0, 16);
             
             showLoading(true, 'Committing and pushing...');
             try {

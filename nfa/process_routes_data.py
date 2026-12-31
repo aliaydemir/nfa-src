@@ -774,7 +774,8 @@ class RoutesAnalyzer:
              "%d/%d" % (counts["devices_reporting"],
                         counts["devices_expected"]),
              "DEVICES REPORTING", "degraded"),
-            ("card-critical" if anomalies_now else "card-excellent",
+            ("card-critical" if counts["route_drops_open"] + counts["vrfs_disappeared_open"]
+             else "card-warning" if anomalies_now else "card-excellent",      # over, and still in the 24 hours
              anomalies_now, "ROUTE ANOMALIES (24H)", "anomaly"),
             ("card-info", counts["total_bgp_routes"], "BGP ROUTES", ""),
         ]
@@ -864,7 +865,7 @@ class RoutesAnalyzer:
                     local_time(int(event["ts"])) if event.get("ts") else "",
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),
-                    html.escape(label),
+                    html.escape(label) + (", over since " + local_time(int(event["over"])) if event.get("over") else ""),
                     int(event.get("prev") or 0),
                     "{:,}".format(int(event.get("prev") or 0)),
                     int(event.get("current") or 0),
@@ -1083,7 +1084,7 @@ __COVERAGE_BANNER__
   <div class="section-header">Route Anomalies (most recent first)</div>
   <div class="section-content">
     <table class="rt-table" id="evt" data-filterable>
-      <thead><tr><th>Detected</th><th>Device</th><th>VRF</th><th>Event</th><th>Previous</th><th>Current</th></tr></thead>
+      <thead><tr><th>Detected</th><th>Device</th><th>VRF</th><th>Event</th><th>Previous</th><th>Then</th></tr></thead>
       <tbody>__EVENT_ROWS__</tbody>
     </table>
   </div>
@@ -1254,7 +1255,7 @@ async function toggleRouteDetails(row){
   }
   var collected = snapshot._collection && snapshot._collection.last_success;
   if(collected){
-    note += '<div class="detail-note">Snapshot: ' + rtEsc(String(collected).replace('T', ' ').slice(0, 19)) + '</div>';
+    note += '<div class="detail-note">Snapshot: ' + rtEsc(isNaN(new Date(collected)) ? collected : new Date(collected).toLocaleString('sv-SE')) + '</div>';
   }
   // Route-count trend from the per-device history shard (48h of samples).
   var trend = '';
@@ -1307,7 +1308,7 @@ function sortTable(tid, col, numeric) {
 ['rtt','evt'].forEach(function(tid){
   var t=document.getElementById(tid); if(!t) return;
   Array.prototype.forEach.call(t.tHead.rows[0].cells, function(th, i){
-    var num = /Routes|BGP|Kernel|Static|Other|Width|ARP|Previous|Current|Detected|\\u0394/i.test(th.innerText) || th.innerText.trim()==='\\u0394';
+    var num = /Routes|BGP|Kernel|Static|Other|Width|ARP|Previous|Then|Detected|\\u0394/i.test(th.innerText) || th.innerText.trim()==='\\u0394';
     th.addEventListener('click', function(){ sortTable(tid, i, num); });
   });
 });

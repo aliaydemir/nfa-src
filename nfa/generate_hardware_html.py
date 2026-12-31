@@ -2553,12 +2553,21 @@ def generate_hardware_html(collection_unavailable=False):
             }
         }
 
+        // What is not well, in the words of the details: the table has the grade alone for a clock, a service or a sensor
+        function hwReported(d) {
+            const power = d.power_status || {}, fans = d.fan_health || {};
+            const bad = part => part.summary && !['EXCELLENT', 'GOOD', undefined, null].includes(part.grade);
+            return [bad(power) && power.summary, bad(fans) && fans.summary, d.sensor_alarms, d.clock !== 'synchronized' && d.clock,
+                d.services !== 'All services run' && d.services, d.service_restarts && 'Service restarts: ' + d.service_restarts,
+                d.rebooted && 'Rebooted: ' + d.rebooted].filter(Boolean).join('; ');
+        }
+
         // CSV Download Function
         function downloadCSV() {
             try {
                 // Get current date for filename
                 const now = new Date();
-                const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+                const dateStr = now.toLocaleDateString('sv-SE'); // YYYY-MM-DD, of the same clock as the time
                 const timeStr = now.toTimeString().slice(0, 5).replace(':', '-'); // HH-MM
                 const filename = `Hardware_Analysis_Report_${dateStr}_${timeStr}.csv`;
                 
@@ -2574,7 +2583,8 @@ def generate_hardware_html(collection_unavailable=False):
                     'Fan Status',
                     'PSU Efficiency (%)',
                     'PSU Power (IN/OUT) / Status',
-                    'Model'
+                    'Model',
+                    'Reported'
                 ];
                 
                 // Get table data (data rows only; detail/empty rows are skipped)
@@ -2621,7 +2631,8 @@ def generate_hardware_html(collection_unavailable=False):
                                 cells[7].querySelector('span') ? cells[7].querySelector('span').textContent.trim() : cells[7].textContent.trim(), // Fan Status
                                 cells[8].textContent.trim(), // PSU Efficiency
                                 cells[9].textContent.trim(), // PSU Power
-                                cells[10].textContent.trim()  // Model
+                                cells[10].textContent.trim(), // Model
+                                hwReported((window.HW_DETAILS || {})[row.dataset.deviceKey] || {}) // why, as in the details of the row
                             ];
                             
                             // Escape commas and quotes in data

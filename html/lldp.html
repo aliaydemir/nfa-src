@@ -2060,7 +2060,7 @@
             try {
                 // Get current date + active filter for filename
                 const now = new Date();
-                const dateStr = now.toISOString().slice(0, 10);
+                const dateStr = now.toLocaleDateString('sv-SE');
                 const timeStr = now.toTimeString().slice(0, 5).replace(':', '-');
                 const filterSuffix = (currentFilter && currentFilter !== 'ALL') ? `_${currentFilter}` : '';
                 const filename = `LLDP_Report${filterSuffix}_${dateStr}_${timeStr}.csv`;

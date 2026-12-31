@@ -1081,7 +1081,7 @@
                 if (completed !== formatFiles.length) return;
                 zip.generateAsync({type: 'blob'}).then(blob => {
                     const now = new Date();
-                    const dateStr = now.toISOString().slice(0, 10);
+                    const dateStr = now.toLocaleDateString('sv-SE');
                     const link = document.createElement('a');
                     link.href = URL.createObjectURL(blob);
                     link.download = `Configs_${format.toUpperCase()}_${dateStr}.zip`;

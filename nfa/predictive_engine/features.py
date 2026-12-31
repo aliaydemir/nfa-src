@@ -1611,6 +1611,7 @@ class NFASnapshotLoader:
                 s.flaps_5m = max(s.flaps_5m, _int(row.get("flaps_5m")) or 0)
                 s.flaps_1h = max(s.flaps_1h, _int(row.get("flaps_1h")) or 0)
                 s.flaps_24h = max(s.flaps_24h, _int(row.get("flaps_24h")) or 0)
+                s.flap_status = str(row.get("status") or "")
                 s.carrier_transitions = max(
                     s.carrier_transitions, _int(row.get("total_transitions")) or 0
                 )

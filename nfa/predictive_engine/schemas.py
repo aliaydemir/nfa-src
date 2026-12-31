@@ -135,6 +135,7 @@ class PhysicalPortSample:
     flaps_1h: int = 0
     flaps_24h: int = 0
     carrier_transitions: int = 0
+    flap_status: str = ""      # the grade of the Link Flap report
     # Fabric-Check (export/fabric-check.json)
     mtu_mismatch: bool = False
     speed_mismatch: bool = False

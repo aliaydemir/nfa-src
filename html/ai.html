@@ -758,7 +758,7 @@ function exportChat() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nfa-ai-chat-${new Date().toISOString().slice(0,10)}.md`;
+    a.download = `nfa-ai-chat-${new Date().toLocaleDateString('sv-SE')}.md`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Chat exported', 'success');

@@ -4462,7 +4462,7 @@ class BGPAnalyzer:
             try {
                 // Get current date for filename
                 const now = new Date();
-                const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
+                const dateStr = now.toLocaleDateString('sv-SE'); // YYYY-MM-DD, of the same clock as the time
                 const timeStr = now.toTimeString().slice(0, 5).replace(':', '-'); // HH-MM
                 const filename = `BGP_Analysis_Report_${dateStr}_${timeStr}.csv`;
                 

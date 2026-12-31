@@ -1984,7 +1984,7 @@
         currentPlan = computePlan();
         if (!$('plan-name').value) {
             const d = new Date();
-            $('plan-name').value = 'migration-' + d.toISOString().slice(0, 10);
+            $('plan-name').value = 'migration-' + d.toLocaleDateString('sv-SE');
         }
         // group by device+old+new
         const groups = new Map();

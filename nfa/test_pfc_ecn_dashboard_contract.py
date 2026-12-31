@@ -91,6 +91,14 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         self.assertEqual(summary["data-discard-ready-ports"], "1")
         self.assertEqual(summary["data-discard-active-ports"], "1")
 
+    def test_what_is_discarded_after_a_reboot_counts(self):
+        """The counters of a switch that has rebooted begin again: 5,000 packets lost since then were in no count when the counter had not been 0 before."""
+        before = {**BASE_COUNTERS, "tx_uc_buffer_discards": 9000, "wred_discards": 9000}
+        record = analyzer.build_port_record("leaf1", "swp1", {**BASE_COUNTERS, "tx_uc_buffer_discards": 5000, "wred_discards": 0}, {"timestamp": 1000, "counters": before}, 1010)
+        self.assertEqual((record["loss_delta"], record["loss_minimum"], record["sample_status"]), (None, 5000, "analyzed"))
+        quiet = analyzer.build_port_record("leaf1", "swp1", {**BASE_COUNTERS, "tx_uc_buffer_discards": 0, "wred_discards": 0}, {"timestamp": 1000, "counters": before}, 1010)
+        self.assertIsNone(quiet["loss_minimum"])
+
     def test_reset_preserves_independent_interval_activity(self):
         current = dict(BASE_COUNTERS)
         current.update({

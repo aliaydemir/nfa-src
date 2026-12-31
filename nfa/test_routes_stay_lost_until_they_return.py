@@ -90,6 +90,25 @@ class LostRoutesTests(unittest.TestCase):
         self.scan(20 + 1440, red=1, blue=4, wide=100)
         self.assertEqual((self.counted, self.open, self.events), (0, (0, 0), 3))
 
+    def test_the_page_says_when_a_loss_is_over(self):
+        """The card stayed red for a day, and nothing said that the routes were back: "Current 0"."""
+        def page(minute, **vrfs):
+            self.scan(minute, **vrfs)
+            with mock.patch.object(routes, "load_managed_devices", return_value=self.switches):
+                analyzer = routes.RoutesAnalyzer(str(self.root), now=self.start + 60 * minute + 5)
+            with contextlib.redirect_stdout(io.StringIO()):
+                analyzer.analyze()
+                analyzer.export_html(str(self.root / "routes-analysis.html"))
+            return (self.root / "routes-analysis.html").read_text()
+        card = lambda text: re.search(r"summary-card (card-\w+)'[^>]*><div class='metric'>\d+</div><div class='metric-label'>ROUTE ANOMALIES", text)[1]
+        page(0, red=9)
+        lost = page(10, red=0)
+        self.assertEqual((card(lost), "BGP routes lost (9 → 0)</td>" in lost), ("card-critical", True))
+        back = page(20, red=9)
+        self.assertEqual(card(back), "card-warning")
+        self.assertRegex(back, r"BGP routes lost \(9 → 0\), over since ")
+        self.assertIn("<th>Previous</th><th>Then</th>", back)
+
     def test_one_route_of_a_hundred_is_not_the_table(self):
         self.scan(0, red=100)
         self.scan(10, red=0)

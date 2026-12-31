@@ -561,8 +561,10 @@ def build_port_record(
         and same_window("tx_uc_buffer_discards", "wred_discards")
         else None
     )
-    # Keep an observed positive lower bound even without an exact total.
-    loss_minimum = max(value or 0 for value in discard_values)
+    # Keep an observed positive lower bound even without an exact total. A counter
+    # that began again, after a reboot, holds what was discarded since.
+    loss_minimum = max([value or 0 for value in discard_values] + [
+        counters.get(name) or 0 for name in ("tx_uc_buffer_discards", "wred_discards") if name in reset_counters])
     ecn_delta = deltas.get("ecn_marked_frames")
     tx_delta = deltas.get("tx_frames")
     ecn_share = (

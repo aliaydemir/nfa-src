@@ -1454,14 +1454,17 @@ def _inventory_host_groups(_inventory_base, _host):
     # ansible_group_priority of the [group:vars] of the inventory, 1 without
     # one (set in a group_vars file it orders nothing). A host is in
     # ungrouped exactly when it is in no group other than all. None when that
-    # cannot be told for sure (_inventory_ini, or groups that are children of
-    # each other): the host then counts as a member of every group.
+    # cannot be told for sure (_inventory_ini, groups that are children of each
+    # other, or a host that is not in it: Ansible can read a second inventory
+    # file): the host then counts as a member of every group.
     _ini = _inventory_ini(_inventory_base)
     if _ini is None:
         return None
     _hosts, _ranges, _parents, _priority = _ini
     _member = set(_hosts.get(str(_host), ()))
     _member.update(_section for _range, _section in _ranges if _inventory_range_matches(_range, str(_host)))
+    if not _member:
+        return None
     # Ansible has a host in ungrouped exactly when it is in no group
     # other than all: one listed under [all] alone is in it, and one
     # listed before the first section is not once a group lists it too
@@ -1529,11 +1532,25 @@ def _inherited_vars(_inventory_base, _host):
 
 def _other_devices(_inventory_base, _known):
     # [(name, variables)] of the devices that have no host_vars/<name>.yaml or
-    # .yml: a folder, a file of another kind, or only the variables of groups
+    # .yml: a folder, a file of another kind, or only the variables of groups.
+    # The inventory says what a device is, and host_vars/archive/ is none. Where
+    # it cannot be read for sure, every name in host_vars counts.
     import os as _ros
+    import sys as _rsys
+    _rsys.path.insert(0, _ros.environ.get("NFA_DIR", ""))
+    try:
+        from fabric_inventory import hostnames as _hostnames
+    except ModuleNotFoundError:
+        from nfa.fabric_inventory import hostnames as _hostnames
     _dir = _ros.path.join(_inventory_base, "host_vars")
     _names = _inventory_host_names(_inventory_base, ()) - set(["localhost"])
-    for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) else ():
+    _ini = _inventory_ini(_inventory_base)
+    for _range, _group in _ini[1] if _ini else ():
+        try:
+            _names.update(_hostnames(_range))
+        except ValueError:
+            continue    # Ansible refuses it as well
+    for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) and not _ini else ():
         if not _entry.startswith(".") and not _entry.endswith("~"):
             _stem, _ext = _ros.path.splitext(_entry)
             _folder = _ros.path.isdir(_ros.path.join(_dir, _entry))

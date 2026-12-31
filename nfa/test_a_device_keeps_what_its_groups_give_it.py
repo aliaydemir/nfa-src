@@ -51,6 +51,7 @@ PORTS = "sw_port_profiles:\n  ACCESS_WEB: {sw_port_mode: access, access_vlan: 10
 _body, _case = functions._heredoc_body, cases._heredoc_body
 CREATE_VRF, CREATE_VRFS, ASSIGN_VRFS = _body("create_vrf() {"), _body("create_vrf_bulk() {"), _body("assign_vrfs() {")
 ASSIGN_VLANS, UNASSIGN_VLAN, UPDATE_VLAN = _body("assign_vlans() {"), _body("unassign_vlan() {"), _body("update_vlan() {")
+DELETE_VLAN = _body("delete_vlan() {")
 INHERITED = _body("get_inherited() {")
 UPDATE_PORT, CREATE_BOND, SAVE_RELAY = cases.UPDATE_INTERFACE_BODY, _case("    create-bond)"), _case('    "save-dhcp-relay")')
 
@@ -173,6 +174,28 @@ class GroupsTest(unittest.TestCase):
         refused = self.ask(UNASSIGN_VLAN, device="dc1-leaf01", vlan="WEB")
         self.assertIn("VLAN 101 would no longer exist on this device but is still used by 1 access port(s): swp1", refused["error"])
         self.assertIs(self.ask(UNASSIGN_VLAN, device="dc1-leaf01", vlan="SPARE")["success"], True)
+
+    def test_the_inventory_says_which_devices_there_are(self):
+        # A device of the range dc1-leaf[01:02] without a file of its own has the port of its group
+        (self.inventory / "host_vars/dc1-leaf02.yaml").unlink()
+        self.assertIn("dc1-leaf02 (via group_vars/dc1/vlans.yaml; ", self.ask(DELETE_VLAN, profile_name="WEB")["error"])
+        # A folder where somebody keeps the files of old switches is no device
+        kept = "vlan_templates: [SPARE]\ninterfaces: {swp1: {sw_port_profile: ACCESS_SPARE}}\n"
+        self.put("host_vars/archive/dc9-leaf01.yaml", kept)
+        self.assertIs(self.ask(DELETE_VLAN, profile_name="SPARE")["success"], True)
+        # Where the inventory cannot be read, it can be one
+        self.put("group_vars/all/vlan_profiles.yaml", VLANS)
+        self.put("host_vars/archive/dc9-leaf01.yaml", kept)
+        (self.inventory / "inventory.ini").unlink()
+        self.assertIn("archive (1 access port(s): swp1)", self.ask(DELETE_VLAN, profile_name="SPARE")["error"])
+
+    def test_a_device_of_a_second_inventory_file_may_be_in_every_group(self):
+        """inventory = inventory/ in ansible.cfg makes Ansible read each file there; NFA reads inventory.ini."""
+        self.put("borders.ini", "[dc1]\nborder01\n")
+        self.put("host_vars/border01.yaml", "vrr_ip: even\n")
+        refused = self.ask(CREATE_BOND, device="border01", bond_name="bond7")
+        self.assertIn("border01 may have its bonds from group_vars/dc1/ports.yaml.", refused["error"])
+        self.assertIn("border01 (via group_vars/dc1/vlans.yaml; ", self.ask(DELETE_VLAN, profile_name="WEB")["error"])
 
     def test_the_page_of_a_device_names_what_a_group_gives_it(self):
         """It said "No VLANs assigned to this device" for a leaf with the VLANs of its group."""

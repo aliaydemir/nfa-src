@@ -48,21 +48,30 @@ test('a prefix is answered with what can be searched, not with "no results"', as
 
 test('the time above the rows stays that of the scan they are of', async () => {
     // A tab that was open over night said "2m ago, Last Updated 07:23" above rows of 06:53
-    const elements = {}, element = id => (elements[id] ||= { innerHTML: '', textContent: '' });
-    let rows = false, scan = { success: true, timestamp: '2026-12-31T06:53:00Z', age_minutes: 2, device_count: 55, current_count: 55 };
-    const page = vm.createContext({ Date, Math, document: { getElementById: element, querySelector: () => (rows ? {} : null) }, escapeHtml: String,
+    let open = 'arp', rows = [], scan = { success: true, timestamp: '2026-12-31T06:53:00Z', age_minutes: 2, device_count: 55, current_count: 55 };
+    const elements = {}, element = id => (elements[id] ||= { innerHTML: '', textContent: '', classList: { contains: () => id === 'tab-' + open } });
+    const page = vm.createContext({ Date, Math, document: { getElementById: element, querySelector: selector => rows.find(tab => selector.includes(`#${tab}Results `)) || null }, escapeHtml: String,
+        tabResultConfigs: { arp: { results: 'arpResults' }, mac: { results: 'macResults' } },
         setLastUpdated: timestamp => { element('last-updated').textContent = timestamp; }, apiFetchJson: async () => scan });
     const source = readFileSync(new URL('../html/search.html', import.meta.url), 'utf8');
-    vm.runInContext(source.slice(source.indexOf('        let shownScan = null;'), source.indexOf('        // ============ FABRIC SCAN')), page);
+    vm.runInContext(source.slice(source.indexOf('        const shownScan = {};'), source.indexOf('        // ============ FABRIC SCAN')), page);
     const said = async loading => { await page.checkScanStatus(loading); return [element('last-updated').textContent.slice(11, 16), element('scanStatus').innerHTML.replace(/<[^>]*>/g, '')]; };
     assert.deepEqual(await said(), ['06:53', '55 devices • 2m ago']);
     scan = { ...scan, timestamp: '2026-12-31T07:23:00Z', age_minutes: 1 };
     assert.deepEqual(await said(), ['07:23', '55 devices • 1m ago']);       // nothing was loaded: there is no old row
-    rows = true;
+    assert.deepEqual(await said('arp'), ['07:23', '55 devices • 1m ago']);  // Load
+    rows = ['arp'];
     scan = { ...scan, timestamp: '2026-12-31T19:23:00Z', age_minutes: 3 };
-    assert.deepEqual(await said(), ['07:23', '55 devices • 12h ago • a newer scan is there, load again']);
-    assert.deepEqual(await said(true), ['19:23', '55 devices • 3m ago']);   // Load
-    assert.match(source, /function beginRequest\(scope\) \{\n +void checkScanStatus\(true\);/);
+    const old = ['07:23', '55 devices • 12h ago • a newer scan is there, load again'];
+    assert.deepEqual(await said(), old);
+    // Each table has its own time: a load of another one, or the box above them, gave ARP the time of the new scan
+    assert.deepEqual([await said('mac'), await said('global')], [old, old]);
+    [open, rows] = ['mac', ['arp', 'mac']];
+    assert.deepEqual(await said(), ['19:23', '55 devices • 3m ago']);
+    open = 'arp';
+    assert.deepEqual([await said(), await said('arp')], [old, ['19:23', '55 devices • 3m ago']]);
+    assert.match(source, /function beginRequest\(scope\) \{\n +void checkScanStatus\(scope\);/);
+    assert.match(source, /void checkScanStatus\(\); {5}\/\/ each table has its own time/);
 });
 
 test('one scan change retries the join, repeated changes never link an old IP to a new port', async () => {

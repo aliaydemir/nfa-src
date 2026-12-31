@@ -881,7 +881,7 @@
         };
 
         function beginRequest(scope) {
-            void checkScanStatus(true);
+            void checkScanStatus(scope);
             requestTokens[scope] += 1;
             return requestTokens[scope];
         }
@@ -1046,6 +1046,7 @@
                 panel.classList.toggle('active', isActive);
                 panel.setAttribute('aria-hidden', String(!isActive));
             });
+            void checkScanStatus();     // each table has its own time
         }
 
         document.querySelector('.tabs').addEventListener('keydown', event => {
@@ -2413,19 +2414,18 @@
         
         // The time above the rows is that of the scan they are of. When a later one is there
         // (the tab was left open, or a scan was started here) it stays theirs until they are loaded again.
-        let shownScan = null;
-        async function checkScanStatus(loading = false) {
+        const shownScan = {};       // by table
+        async function checkScanStatus(loading = '') {
             try {
                 const data = await apiFetchJson('search-api.sh?action=scan-status');
                 const statusSpan = document.getElementById('scanStatus');
                 
                 if (data.success && data.timestamp) {
-                    const behind = !loading && shownScan && document.querySelector('.data-table tbody tr')
-                        ? Math.max(0, Math.round((Date.parse(data.timestamp) - Date.parse(shownScan)) / 60000)) || 0 : 0;
-                    if (!behind) {
-                        shownScan = data.timestamp;
-                        setLastUpdated(shownScan);
-                    }
+                    if (loading) shownScan[loading] = data.timestamp;
+                    const tab = Object.keys(tabResultConfigs).find(name => document.getElementById('tab-' + name).classList.contains('active'));
+                    const ofRows = shownScan[tab] && document.querySelector('#' + tabResultConfigs[tab].results + ' .data-table tbody tr') ? shownScan[tab] : data.timestamp;
+                    const behind = Math.max(0, Math.round((Date.parse(data.timestamp) - Date.parse(ofRows)) / 60000)) || 0;
+                    setLastUpdated(ofRows);
                     const ageMin = Number(data.age_minutes) + behind;
                     let ageText = '';
                     if (!Number.isFinite(ageMin) || ageMin < 0) ageText = 'age unknown';

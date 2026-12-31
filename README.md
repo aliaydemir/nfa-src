@@ -3364,6 +3364,8 @@ above a port without information (`NO INFO`), as on the page.
   (`leaf[01:04]`) can get its VRFs, and the relay dialog offers those of its groups.
 - **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
   a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
+- **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
+  it. For a module without light it said "clean", with high confidence.
 
 ## [06] dependency management
 

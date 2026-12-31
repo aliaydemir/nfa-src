@@ -188,8 +188,16 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
         {
             "section": "transceivers",
             "kind": "warn",
-            "pattern": r"(?im)\b(?:high|low)[- ]alarm\b",
+            # "high-alarm-threshold : 75.0 C" stands beside every module that is read
+            "pattern": r"(?im)^\s*alarm\s*:\s*(?:high|low)\b|\b(?:high|low)[- ]alarm\b(?![- ]threshold)",
             "signal": "transceiver DOM alarm threshold crossed",
+        },
+        {
+            "section": "transceivers",
+            "kind": "absent",
+            # The list of a switch has the names of its modules, no more
+            "pattern": r"(?is)\A(?!.*\balarm).*\S",
+            "signal": "no power levels and no alarms of the modules here; NFA's optical report has them",
         },
         {
             "section": "transceivers",
@@ -428,7 +436,7 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
         confidence = "low"
     else:
         verdict = "CLEAN_OR_REVIEW"
-        confidence = "high" if (ok_sections == len(expected) and clean) else "medium"
+        confidence = "high" if (ok_sections == len(expected) and clean and not limitations) else "medium"
 
     return {
         "tool": tool,

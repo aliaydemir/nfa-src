@@ -9452,7 +9452,9 @@ def _build_analysis_v2(mr_dir, devices, cookie, deadline):
         vname = str(verdict.get('verdict') or 'UNKNOWN')
         conf = str(verdict.get('confidence') or 'low')
         signals = '; '.join(
-            _bounded_prompt_line(s, 160) for s in (verdict.get('signals') or [])[:3]
+            _bounded_prompt_line(s, 160) for s in [
+                *(verdict.get('signals') or [])[:3],
+                *('not seen: ' + str(s) for s in (verdict.get('limitations') or [])[:2])]
         )
         audit_lines.append(
             '  audit(%s %s) for %s: verdict=%s (confidence %s)%s'
@@ -9469,7 +9471,8 @@ def _build_analysis_v2(mr_dir, devices, cookie, deadline):
     if audit_lines:
         blocks.append(
             'CRITICAL VERIFICATION (deterministic audit-pack verdicts; live '
-            'read-only):\n' + '\n'.join(audit_lines))
+            'read-only; CLEAN_OR_REVIEW is no proof that the fault is gone, only '
+            'that no known pattern matched):\n' + '\n'.join(audit_lines))
     result['incident_block'] = '\n\n'.join(blocks)
     return result
 

@@ -155,6 +155,25 @@ class ModulesTests(unittest.TestCase):
         self.assertNotIn("ran nv show platform transceiver", told)
         self.assertIn("ran nv show platform transceiver", self.on("5.11.2", ai_audit_packs.build_compound("optical", "true")))
 
+    def test_the_optical_pack_says_what_it_does_not_see(self):
+        """The list of a switch has no alarms: of a module without light it said "clean", with high confidence."""
+        def verdict(modules, carrier=""):
+            sections = {"transceivers": modules, "interfaces": "swp1  up  up  400G\n", "carrier-log": carrier}
+            return ai_audit_packs.analyze("optical", "".join(f"===SECTION {name}===\n{body}===RC {name} 0===\n" for name, body in sections.items()))
+
+        listed = ("Transceiver  Identifier  Vendor name  Vendor PN  Vendor SN\n-----------  ----------  -----------  ---------  ---------\n"
+                  "swp1         OSFP        EXAMPLE      EX-400     0001\n")
+        for modules in (listed, "No Data\n"):
+            answer = verdict(modules)
+            self.assertEqual((answer["verdict"], answer["confidence"]), ("CLEAN_OR_REVIEW", "medium"))
+            self.assertEqual(answer["limitations"], ["no power levels and no alarms of the modules here; NFA's optical report has them"])
+        # Read in detail, as each release words it: a threshold is no alarm
+        detail = ("swp1:\n  identifier                : OSFP\n  vendor-name               : EXAMPLE\n  temperature:\n    temperature             : 54.0 C\n"
+                  "    high-alarm-threshold    : 75.0 C\n    alarm                   : {}\n")
+        self.assertEqual([verdict(detail.format(alarm))[key] for alarm in ("Off", "high") for key in ("verdict", "confidence", "limitations")],
+                         ["CLEAN_OR_REVIEW", "high", [], "WARNING", "medium", []])
+        self.assertEqual(verdict(listed, "swp1: Link is Down\n")["verdict"], "WARNING")
+
     def test_the_server_puts_it_in_front_of_both_kinds_of_questions(self):
         api = (HTML / "fabric-api.sh").read_text(encoding="utf-8")
         self.assertIn("execution_command = leave_modules_alone(as_root(command), nfa_conf.get('READ_OPTICS_ON_5_11'))", api)

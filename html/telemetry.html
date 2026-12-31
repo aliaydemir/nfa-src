@@ -1898,8 +1898,9 @@
 
         // Dropped packets as the alert HighPacketDrops counts them; the card, the chart and the table each had counters of their own.
         // Each has a label of its own, so that a release without one of them still has a sum
-        const droppedRate = (filter, window) => '(' + ['if_in_discards', 'if_out_discards', 'ether_stats_drop_events'].map(counter =>
-            `label_replace(rate(cumulus_nvswitch_interface_${counter}${filter}[${window}]), "counter", "${counter}", "", "")`).join(' or ') + ')';
+        const DROPS = ['cumulus_nvswitch_interface_if_in_discards', 'cumulus_nvswitch_interface_if_out_discards', 'cumulus_nvswitch_interface_ether_stats_drop_events'];
+        const droppedRate = (filter, window) => '(' + DROPS.map(counter =>
+            `label_replace(rate(${counter}${filter}[${window}]), "counter", "${counter}", "", "")`).join(' or ') + ')';
 
         async function updateStats(device, timeRange) {
             const requestId = ++statsRequestId;

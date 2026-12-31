@@ -3460,10 +3460,16 @@ above a port without information (`NO INFO`), as on the page.
 - **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
   logs of a switch; Commands and the Command Runner are open to administrators only.
 - **Predictive**: a warning has 48 hours at least, as its card says.
-- **`PUBLIC_EXPORTS=false` and `CABLE_CHECK=false`** in `/etc/nfa.conf` count with a comment
-  behind them as well (`false # ticket 4711`), and every value that does not say on is off. The
-  exports, or Cable Check, stood open, and Setup showed them as on. `send-cmd` refuses
-  `nv config apply; nv show system` and `/sbin/reboot` as it does `nv config apply` and `reboot`.
+- **A comment behind a value** of `/etc/nfa.conf` is no part of it any more. With
+  `PUBLIC_EXPORTS=false # ticket 4711` the exports stood open, with `CABLE_CHECK=false # ...`
+  Cable Check, and Setup showed both as on; optics were collected with `SKIP_OPTICAL=true # ...`.
+  Of these two switches every value that does not say on is off.
+- **`send-cmd`** refuses `nv config apply; nv show system` and `/sbin/reboot` as it does
+  `nv config apply` and `reboot`.
+- **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
+  were OK, and counted as stable. A loss of routes that is over is no red card any more and says
+  since when. Packets that are discarded after a reboot count. The file of Hardware has the
+  reason, and a file saved after midnight the day of its time.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and

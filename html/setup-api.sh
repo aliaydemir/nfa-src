@@ -1063,6 +1063,7 @@ def read_conf():
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
                     k, v = line.split('=', 1)
+                    v = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^"'#](?:[^"']*?\S)?)\s+#.*""", r"\1", v)     # a comment behind it
                     conf[re.sub(r'^export\s+', '', k.strip())] = v.strip().strip('"').strip("'")
     except Exception:
         pass

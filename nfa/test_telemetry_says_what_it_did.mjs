@@ -81,7 +81,7 @@ test('dropped packets are the same in the card, the chart and the table', () => 
     const uses = html.match(/droppedRate\([\w]+, '\dm'\)/g);
     assert.deepEqual(uses, ["droppedRate(f, '5m')", "droppedRate(deviceFilter, '2m')", "droppedRate(scopeFilter, '5m')"]);
     const context = vm.createContext({});
-    vm.runInContext(between('        const droppedRate =', '        async function updateStats(') + 'this.droppedRate = droppedRate;', context);
+    vm.runInContext(between('        const DROPS =', '        async function updateStats(') + 'this.droppedRate = droppedRate;', context);
     const query = context.droppedRate('{a="b"}', '5m'), alert = fs.readFileSync(new URL('../telemetry/config/alert_rules.yaml', import.meta.url), 'utf8');
     for (const counter of ['if_in_discards', 'if_out_discards', 'ether_stats_drop_events']) {
         assert.ok(query.includes(`rate(cumulus_nvswitch_interface_${counter}{a="b"}[5m])`), query);

@@ -27,8 +27,11 @@
 
 (function () {
     function setHidden(hidden) {
-        var b = document.getElementById('run-analysis');
-        if (b) b.style.display = hidden ? 'none' : '';
+        // The MLAG view has one of its own
+        ['run-analysis', 'mlag-run-analysis'].forEach(function (id) {
+            var b = document.getElementById(id);
+            if (b) b.style.display = hidden ? 'none' : '';
+        });
     }
 
     // 1) Synchronous fast-path from the cached role -> no network, no flicker.

@@ -377,6 +377,7 @@ def read_nfa_conf_values(*, with_revision=False):
             continue
         # Match bin/nfa-config.decode_value without executing any expansions.
         try:
+            raw = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", raw)     # a comment behind it
             tokens = shlex.split(raw.strip(), comments=False, posix=True)
         except ValueError as exc:
             raise OSError(f'Invalid quoting for {key}') from exc

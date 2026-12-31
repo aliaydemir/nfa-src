@@ -188,9 +188,14 @@ def validate_cron_schedule(schedule: str) -> bool:
     return True
 
 
+def without_comment(value: str) -> str:
+    """The value of a line like "SKIP_OPTICAL=true   # two broken modules", as a shell reads it."""
+    return re.sub(r"""^("(?:[^"\\]|\\.)*"|'[^']*'|[^"'#](?:[^"']*?\S)?)\s+#.*$""", r"\1", value)
+
+
 def decode_value(raw: str) -> str:
     """Decode simple shell quoting while keeping all expansions literal."""
-    value = raw.strip()
+    value = without_comment(raw.strip())
     if not value:
         return ""
 

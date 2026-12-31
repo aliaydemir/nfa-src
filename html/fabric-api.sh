@@ -13328,7 +13328,7 @@ if (
 
 # Read config from nfa.conf (same method as run-device-command)
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -13341,6 +13341,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13497,7 +13498,7 @@ import hashlib
 import stat
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -13510,6 +13511,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13669,7 +13671,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -13682,6 +13684,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -13833,7 +13836,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -13846,6 +13849,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14043,7 +14047,7 @@ import urllib.parse
 import os
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14056,6 +14060,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14113,7 +14118,7 @@ import os
 import time
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14126,6 +14131,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14208,7 +14214,7 @@ import fcntl
 import ipaddress
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14221,6 +14227,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14381,7 +14388,7 @@ import urllib.request
 import urllib.parse
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14394,6 +14401,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14723,7 +14731,7 @@ import json
 import os
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14736,6 +14744,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -14795,7 +14804,7 @@ import secrets
 import shlex
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -14808,6 +14817,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15024,7 +15034,7 @@ import secrets
 import shlex
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     for conf_path in ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]:
         if os.path.exists(conf_path):
@@ -15036,6 +15046,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15239,7 +15250,7 @@ import secrets
 import shlex
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -15252,6 +15263,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -15460,7 +15472,7 @@ import os
 import shlex
 
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -15473,6 +15485,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -16487,7 +16500,7 @@ if (
 
 # Read config from nfa.conf
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -16500,6 +16513,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue
@@ -16794,7 +16808,7 @@ def open_owned_lock(path):
 
 # Read config from nfa.conf (same method as run-device-command)
 def read_nfa_conf():
-    import shlex
+    import re, shlex
     conf = {}
     conf_paths = ['/etc/nfa.conf', os.path.expanduser('~/nfa.conf')]
     for conf_path in conf_paths:
@@ -16807,6 +16821,7 @@ def read_nfa_conf():
                         # Decode the same quoted values nfa-config emits.
                         # shlex performs no shell or variable expansion.
                         try:
+                            val = re.sub(r"""^\s*("[^"]*"|'[^']*'|[^\s"'#][^\s"']*)\s+#.*""", r"\1", val)     # a comment behind it
                             tokens = shlex.split(val.strip(), comments=False, posix=True)
                         except ValueError:
                             continue

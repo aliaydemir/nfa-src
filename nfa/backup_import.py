@@ -2531,7 +2531,7 @@ def export_preferences(lines, pref_keys, validate_cron, warnings):
             continue
         # Match bin/nfa-config. An invalid quote does not supersede an
         # earlier valid assignment. Legacy unquoted cron values are common.
-        raw = raw.strip()
+        raw = re.sub(r"""^("[^"]*"|'[^']*'|[^"'#](?:[^"']*?\S)?)\s+#.*""", r"\1", raw.strip())     # a comment behind it
         try:
             tokens = shlex.split(raw)
         except ValueError:

@@ -402,6 +402,8 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual((row["status"], row["orphan"], row["reason"]), ("partial_data", False, "peer PE not read in this scan"))
         counts = summary_counts([row])
         self.assertEqual({name: count for name, count in counts.items() if count}, {"total": 1, "partial": 1})
+        page = render_report([row], coverage_status="partial", coverage_failures={"leaf-06": "not read"}, generated_at=datetime.now(timezone.utc))
+        self.assertIn('id="total-es-label">Local Ethernet Segments (1 partial data)</div>', page)
         # Every switch was read, or the other one is gone from BGP as well
         for snapshots, unread in ((alone, False), ({"leaf-05": snapshot("leaf-05", df=False, remote=False)}, True)):
             row, = correlate_snapshots(snapshots, unread)

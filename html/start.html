@@ -699,7 +699,7 @@
             <div class="summary-grid">
                 <a class="summary-card card-total" href="/monitor-results/evpn-mh-analysis.html">
                     <div class="card-value" id="evpn-mh-total">--</div>
-                    <div class="card-label">Local Ethernet Segments</div>
+                    <div class="card-label" id="evpn-mh-total-label">Local Ethernet Segments</div>
                 </a>
                 <a class="summary-card card-excellent" href="/monitor-results/evpn-mh-analysis.html">
                     <div class="card-value status-excellent" id="evpn-mh-healthy">--</div>
@@ -2823,6 +2823,7 @@
                 updateDashboardCard('evpn-type5', dashboardMetric(evpnData, evpnData.type5Routes));
 
                 updateDashboardCard('evpn-mh-total', dashboardMetric(evpnMhData, evpnMhData.total));
+                updateDashboardCard('evpn-mh-total-label', 'Local Ethernet Segments' + (evpnMhData.partialEs ? ` (${evpnMhData.partialEs} partial data)` : ''));
                 updateDashboardCard('evpn-mh-healthy', dashboardMetric(evpnMhData, evpnMhData.healthy));
                 updateDashboardCard('evpn-mh-inactive', dashboardMetric(evpnMhData, evpnMhData.inactive));
                 updateDashboardCard('evpn-mh-bypass', dashboardMetric(evpnMhData, evpnMhData.bypass));

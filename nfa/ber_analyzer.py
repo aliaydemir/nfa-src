@@ -2063,11 +2063,13 @@ class BERAnalyzer:
             )
             if coverage_partial:
                 missing = max(0, expected_hosts - current_hosts)
+                names = getattr(self, "coverage_missing", ())
+                names = html.escape(", ".join(names[:20])) + (f" (+{len(names) - 20} more)" if len(names) > 20 else "")
                 coverage_banner = (
                     '<div class="coverage-banner">Partial collection: '
                     f'complete interface counters for {current_hosts} of '
                     f'{expected_hosts} expected devices ({missing} missing, stale '
-                    'or incomplete). Only successfully read ports are shown.</div>'
+                    f'or incomplete{": " if names else ""}{names}). Only successfully read ports are shown.</div>'
                 )
                 unreadable = getattr(self, "unreadable_ports", ())
                 if unreadable:
@@ -3357,9 +3359,16 @@ class BERAnalyzer:
                 // while the shard loaded.
                 if (token !== berDetailToken || !document.body.contains(row)) return;
                 const details = (current || {})[row.dataset.port];
-                if (!details) return;
                 const device = row.cells[0] ? row.cells[0].textContent.trim() : '';
                 const iface = row.cells[1] ? row.cells[1].textContent.trim() : '';
+                if (!details) {
+                    const none = document.createElement('tr');
+                    none.className = 'detail-row';
+                    none.innerHTML = '<td colspan="13"><div class="detail-panel"><div class="detail-title">' + berEsc(device) + ' : ' + berEsc(iface) + '</div><div class="detail-none">'
+                        + (current ? 'No details are recorded for this port.' : 'The details of this port could not be loaded. Has the session ended? Then click again.') + '</div></div></td>';
+                    row.after(none);
+                    return;
+                }
                 const reasons = Array.isArray(details.severity_reasons) ? details.severity_reasons : [];
                 const reasonsHtml = reasons.length
                     ? '<ul class="detail-reasons">' + reasons.map(function(r) { return '<li>' + berEsc(r) + '</li>'; }).join('') + '</ul>'

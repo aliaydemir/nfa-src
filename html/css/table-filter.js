@@ -358,6 +358,13 @@
             return;
         }
         if (openPopup && !openPopup.el.contains(e.target)) closePopup();
+        // It took back the card and left a filtered column: 9 of 790 rows, and no word of it
+        var all = e.target.closest ? e.target.closest('.filter-info button') : null;
+        if (all && /^\s*show all\s*$/i.test(all.textContent)) {
+            document.querySelectorAll('table[data-tf-attached="1"]').forEach(function (table) {
+                if (getState(table).filters.size) window.TableFilter.clearAll(table);
+            });
+        }
     }, true);
 
     document.addEventListener('keydown', function (e) {

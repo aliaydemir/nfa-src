@@ -34,7 +34,7 @@ function harness(cells, headerBottom = 30) {
     const button = { classList:classes(), closest: selector => selector === '.tf-btn' ? button : selector === 'th' ? th : table };
     table.tHead = { rows:[{ cells:[th] }] };
     let popup;
-    const document = { ...listeners(), readyState:'loading',
+    const document = { ...listeners(), readyState:'loading', querySelectorAll:() => [table],
         body:{ appendChild(node) { popup = node; } },
         createElement() {
             const search = { ...listeners(), value:'', focus() {} };
@@ -58,6 +58,7 @@ function harness(cells, headerBottom = 30) {
     const open = () => { document.dispatch('click', { target:button }); return popup; };
     return { rows, table, api:window.TableFilter, open,
         close:() => document.dispatch('keydown', { key:'Escape' }),
+        press:textContent => document.dispatch('click', { target:{ closest:selector => selector === '.filter-info button' ? { textContent } : null } }),
         hidden:() => rows.map(row => window.TableFilter.isHidden(row)) };
 }
 
@@ -81,6 +82,17 @@ test('the filters of some columns can be cleared alone', () => {
     h.api.clearAll(h.table, [3, 4]);
     assert.deepEqual(h.hidden(), [true, false]);
     h.api.clearAll(h.table, [0]);
+    assert.deepEqual(h.hidden(), [false, false]);
+});
+
+test('"Show All" of a page takes back the filter of a column as well', () => {
+    const h = harness([{value:'leaf-1'}, {value:'leaf-2'}]);
+    const list = h.open().querySelector('.tf-list');
+    list.boxes[0].checked = false;
+    list.dispatch('change');
+    h.press('Clear card filter');                       // PFC/ECN says what it takes back
+    assert.deepEqual(h.hidden(), [true, false]);
+    h.press('\n  Show All ');
     assert.deepEqual(h.hidden(), [false, false]);
 });
 

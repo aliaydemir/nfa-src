@@ -65,7 +65,7 @@ class BerPerFileContainmentTests(unittest.TestCase):
         self.assertEqual(summary["coverage_current"], 1)
         report = result_dir / "ber-analysis.html"
         self.assertTrue(report.is_file())
-        self.assertGreater(report.stat().st_size, 0)
+        self.assertIn("1 of 2 expected devices (1 missing, stale or incomplete: leaf2).", report.read_text(encoding="utf-8"))
 
 
 class BerTrendGateTests(unittest.TestCase):

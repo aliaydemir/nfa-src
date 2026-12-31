@@ -243,6 +243,12 @@
         metricElement(document.querySelector(selector), value);
     }
 
+    // The part of a card that stands on no other card
+    function labelled(selector, name, number, what) {
+        var label = document.querySelector(selector);
+        if (label) scopedText(label, name + (number ? ' (' + number + ' ' + what + ')' : ''));
+    }
+
     function restoreMetrics() {
         document.querySelectorAll('[data-lifecycle-original]').forEach(function (element) {
             element.textContent = element.getAttribute('data-lifecycle-original');
@@ -355,7 +361,7 @@
         metric('#table-ports', rows.length);
         metric('#stable-ports', count('ok'));
         metric('#problematic-ports', problematic);
-        scopedText(document.querySelector('#total-ports-card .metric-label'), 'Ports and Bonds' + (unread ? ' (' + unread + ' not read)' : ''));
+        labelled('#total-ports-card .metric-label', 'Ports and Bonds', unread, 'not read');
         // Never 100.0% while a port in scope is not stable, as the page
         // itself and the dashboard cap it.
         var share = read ? Number((100 * (read - problematic) / read).toFixed(1)) : null;
@@ -444,6 +450,7 @@
             return rows.filter(predicate).length;
         }
         metric('#total-es', rows.length);
+        labelled('#total-es-label', 'Local Ethernet Segments', count(function (row) { return row.dataset.status === 'partial_data'; }), 'partial data');
         metric('#table-es', rows.length);
         metric('#healthy-es', count(function (row) { return row.dataset.status === 'healthy'; }));
         metric('#warning-es', count(function (row) { return row.dataset.status === 'warning'; }));

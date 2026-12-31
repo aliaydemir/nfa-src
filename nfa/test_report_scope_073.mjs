@@ -237,6 +237,12 @@ for (const device of [selected, other]) {
         assert.equal(url.includes('device='), device === selected);
         assert.match(url, /status=critical/);
         assert.equal(get('total-es').textContent,'1');
+        const label = ctx.document.querySelector('#total-es-label');
+        assert.equal(label.textContent, 'Local Ethernet Segments');
+        row.dataset.status = 'partial_data';                    // one of its switches was not read: on no other card
+        ctx.updateEvpnMh();
+        assert.equal(label.textContent, 'Local Ethernet Segments (1 partial data)');
+        row.dataset.status = 'critical';
         assert.equal(visible().length, 1);
         assert.equal(row.cells[0].textContent, selected);
         assert.equal(row.cells[1].textContent, 'leaf-06, leaf-07');

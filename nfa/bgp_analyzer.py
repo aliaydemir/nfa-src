@@ -3641,6 +3641,8 @@ class BGPAnalyzer:
                 </thead>
                 <tbody>
                     <tr><td>Critical Down Time</td><td>__BGP_DOWN_THRESHOLD__</td><td>Shorter non-established periods remain warnings</td></tr>
+                    <tr><td>Session Flaps</td><td>__BGP_FLAPS_THRESHOLD__</td><td>Drops of a session in the last hour. One that is up again is a warning in the table</td></tr>
+                    <tr><td>Update Storm</td><td>__BGP_STORM_THRESHOLD__</td><td>Updates a minute above the usual rate of the session</td></tr>
                     <tr><td>High Queue Depth</td><td>__BGP_QUEUE_THRESHOLD__</td><td>Processing delays or congestion</td></tr>
                     <tr><td>No Prefixes Any More</td><td>0 in two scans in a row</td><td>An established session that brought some before; until they return, for a week at most</td></tr>
                     <tr><td>Low Prefix Count</td><td>__BGP_PREFIX_THRESHOLD__</td><td>Disabled by default; policy-specific opt-in</td></tr>
@@ -4639,7 +4641,15 @@ class BGPAnalyzer:
         )
         prefix_threshold = self.thresholds["low_prefix_threshold"]
         ratio_threshold = self.thresholds["message_ratio_threshold"]
+
+        def grades(metric):
+            limits = [f"{self.thresholds[f'{metric}_{grade}']:g}+ {grade}" for grade in ("warning", "critical")
+                      if self.thresholds[f"{metric}_{grade}"] > 0]
+            return ", ".join(limits) or "Disabled"
+
         replacements = {
+            "__BGP_FLAPS_THRESHOLD__": grades("bgp_flaps"),
+            "__BGP_STORM_THRESHOLD__": grades("bgp_update_storm"),
             "__BGP_DOWN_THRESHOLD__": f'{self.thresholds["bgp_down_minutes"]:g}+ minutes',
             "__BGP_QUEUE_THRESHOLD__": f'{self.thresholds["high_queue_threshold"]:g}+ messages',
             "__BGP_PREFIX_THRESHOLD__": (

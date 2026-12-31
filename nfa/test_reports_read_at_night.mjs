@@ -22,6 +22,22 @@ test('the details of an optic that could not be loaded are not "no anomalies"', 
     }
 });
 
+// A click on a critical port of BER did nothing and said nothing when the session had ended
+test('the details of a BER port that could not be loaded are said to be missing', async () => {
+    const page = read('nfa/ber_analyzer.py'), source = between(page, '        let berDetailToken = 0;', '        // Run Analysis Function');
+    for (const [state, said] of [[null, 'could not be loaded. Has the session ended?'], [{}, 'No details are recorded for this port.'], [{ swp1: { severity_reasons: ['9 of 100 frames'] } }, '9 of 100 frames']]) {
+        const shown = [];
+        const row = { nextElementSibling: null, dataset: { deviceKey: 'leaf-1', port: 'swp1', status: 'critical' }, cells: [{ textContent: 'leaf-1' }, { textContent: 'swp1' }], after: detail => { shown.push(detail.innerHTML); } };
+        const text = value => String(value), context = vm.createContext({ removeBerDetailRows() {}, berEsc: text, berFmtInt: text, berFmtBer: text, berFmtShare: () => '', berFmtWindow: text, berDeviceDetails: async () => state,
+            document: { body: { contains: () => true }, createElement: () => ({}) } });
+        vm.runInContext(source, context);
+        context.toggleBerDetails(row);
+        await new Promise(resolve => setTimeout(resolve));
+        assert.equal(shown.length, 1);
+        assert.ok(shown[0].includes(said) && shown[0].includes('leaf-1 : swp1'), shown[0]);
+    }
+});
+
 test('the file of Hardware says why', () => {
     const context = vm.createContext({});
     vm.runInContext(between(read('nfa/generate_hardware_html.py'), '        function hwReported(d) {', '        // CSV Download Function'), context);

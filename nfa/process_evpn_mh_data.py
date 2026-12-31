@@ -960,7 +960,7 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
 </div>
 {coverage_message}
 <div class="summary-grid">
-  <div class="summary-card" onclick="setStatus('')"><div class="metric" id="total-es">{counts['total']}</div><div class="metric-label">Local Ethernet Segments</div></div>
+  <div class="summary-card" onclick="setStatus('')"><div class="metric" id="total-es">{counts['total']}</div><div class="metric-label" id="total-es-label">Local Ethernet Segments{f" ({counts['partial']} partial data)" if counts['partial'] else ""}</div></div>
   <div class="summary-card sev-healthy" onclick="setStatus('healthy')"><div class="metric" id="healthy-es">{counts['healthy']}</div><div class="metric-label">Healthy</div></div>
   <div class="summary-card sev-warning" onclick="setStatus('warning')"><div class="metric{mlag_analysis.found(counts['warning'])}" id="warning-es">{counts['warning']}</div><div class="metric-label">Warning</div></div>
   <div class="summary-card sev-critical" onclick="setStatus('critical')"><div class="metric{mlag_analysis.found(counts['critical'])}" id="critical-es">{counts['critical']}</div><div class="metric-label">Critical</div></div>

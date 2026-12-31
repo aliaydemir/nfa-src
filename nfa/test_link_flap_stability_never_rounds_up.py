@@ -106,8 +106,7 @@ class ScopeTests(unittest.TestCase):
         program = """
 const shown = {};
 const rows = Array.from({length: %d}, (_, index) => ({dataset: {flapStatus: 'ok', status: index < %d ? 'ok' : index < %d ? 'unread' : 'problematic'}}));
-const document = {querySelector: selector => selector};
-const scopedText = metric;
+const labelled = (selector, name, number, what) => metric(selector, name + (number ? ` (${number} ${what})` : ''));
 function scopedRows() { return rows; }
 function uniqueDevices() { return 1; }
 function metric(selector, value) { shown[selector] = value; }

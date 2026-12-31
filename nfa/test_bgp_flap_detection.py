@@ -660,6 +660,13 @@ class BgpFlapDetectionTests(unittest.TestCase):
             analyzer = BGPAnalyzer(self.tmp.name)
         self.assertEqual(5, analyzer.thresholds["bgp_flaps_warning"])
         self.assertEqual(5, analyzer.thresholds["bgp_flaps_critical"])
+        # The Thresholds window of the page did not name the two limits that grade most sessions
+        page = Path(self.tmp.name) / "bgp-analysis.html"
+        analyzer.export_bgp_data_for_web(str(page))
+        self.assertIn("<td>Session Flaps</td><td>5+ warning, 5+ critical</td>", page.read_text(encoding="utf-8"))
+        analyzer.thresholds.update(bgp_update_storm_warning=0, bgp_update_storm_critical=0)
+        analyzer.export_bgp_data_for_web(str(page))
+        self.assertIn("<td>Update Storm</td><td>Disabled</td>", page.read_text(encoding="utf-8"))
         self.assertIsNone(analyzer.flap_severity(4))
         self.assertEqual("critical", analyzer.flap_severity(5))
 

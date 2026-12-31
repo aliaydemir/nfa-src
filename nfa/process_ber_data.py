@@ -518,6 +518,8 @@ def process_ber_data_files(data_dir="monitor-results/ber-data"):
             len(statuses) if snapshot_valid else len(hosts_with_interfaces | category_failed_hosts)
         )
         ber_analyzer.coverage_current_hosts = len(hosts_with_interfaces - category_failed_hosts)
+        ber_analyzer.coverage_missing = sorted(
+            (set(statuses) if snapshot_valid else category_failed_hosts) - (hosts_with_interfaces - category_failed_hosts))
     ber_analyzer.unreadable_ports = sorted(unreadable_ports)
     ber_analyzer.export_ber_data_for_web(
         output_file, summary=summary, anomalies=anomalies

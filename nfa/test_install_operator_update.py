@@ -1,6 +1,7 @@
 """Exercise the native installer's cross-account update checks without sudo."""
 
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -356,6 +357,7 @@ class AdminUpdatePreflightTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(scratch.cleanup)
+        self.addCleanup(os.umask, os.umask(0o022))  # 0002 for the ordinary accounts of Ubuntu
         root = Path(scratch.name).resolve()
         self.checkout = root / "operator-checkout"
         self.service_home = root / "service-home"
@@ -444,3 +446,18 @@ class AdminUpdatePreflightTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release checkout", result.stderr)
         self.assertIn("mode 0664", result.stderr)
+
+    def test_a_clone_that_ubuntu_made_writable_for_the_group_is_told_what_to_do(self):
+        subprocess.run(["chmod", "-R", "g+w", self.checkout], check=True)
+        result = self.preflight()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.checkout} (mode 0775 permits group or other writes)", result.stderr)
+        advice = re.search(r"chmod -R go-w \S+$", result.stderr, re.M)
+        self.assertEqual(advice and advice[0], f"chmod -R go-w {self.checkout}")
+        subprocess.run(advice[0].split(), check=True)
+        self.assertEqual(self.preflight().returncode, 0)
+        # A folder above it that others share is not put right by that
+        self.checkout.parent.chmod(0o777)
+        result = self.preflight()
+        self.assertIn(f"{self.checkout.parent} (mode 0777", result.stderr)
+        self.assertNotIn("chmod", result.stderr)

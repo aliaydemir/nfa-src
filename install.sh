@@ -3878,11 +3878,11 @@ import sys
 source = Path(sys.argv[1])
 trusted_uids = {0, int(sys.argv[2])}
 
-def reject(path, reason=""):
+def reject(path, reason="", advice=""):
     message = f"[!] Admin update requires an operator- or root-controlled release checkout: {path}"
     if reason:
         message += f" ({reason})"
-    raise SystemExit(message)
+    raise SystemExit(message + advice)
 
 def check(path, allow_sticky=False):
     info = path.lstat()
@@ -3891,7 +3891,9 @@ def check(path, allow_sticky=False):
         reject(path, f"owner UID {info.st_uid}, expected one of {sorted(trusted_uids)}")
     if not stat.S_ISLNK(mode) and mode & 0o022:
         if not (allow_sticky and info.st_uid == 0 and mode & stat.S_ISVTX and stat.S_ISDIR(mode)):
-            reject(path, f"mode {stat.S_IMODE(mode):04o} permits group or other writes")
+            # Ubuntu's umask 0002 for ordinary accounts does it to every clone
+            reject(path, f"mode {stat.S_IMODE(mode):04o} permits group or other writes",
+                   "" if allow_sticky else f"\n    If nobody else could change it: chmod -R go-w {source}")
     return mode
 
 try:

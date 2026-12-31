@@ -2978,9 +2978,12 @@ cat VERSION
 sudo -H ./install.sh --admin-update --backup
 ```
 
-The check includes the checkout's parent directories. If it reports a shared
-parent such as `/home`, create a private release directory under a
-root-controlled path and clone the release there as the operator. For example:
+The check includes the checkout's parent directories. An ordinary account of
+Ubuntu makes files that its group may write (`umask` 0002), and such a clone is
+refused: `chmod -R go-w nfa-src` puts it right when nobody else could change it.
+If the check reports a shared parent such as `/home`, create a private release
+directory under a root-controlled path and clone the release there as the
+operator. For example:
 
 ```bash
 (

@@ -15855,6 +15855,7 @@ def approved_read_path(path):
         re.fullmatch(r'/proc/net/bonding/[A-Za-z0-9_.:-]+', path)
         or re.fullmatch(r'/var/log/[A-Za-z0-9_.@:/+-]+', path)
         or re.fullmatch(r'/tmp/(?:live|tail)_[A-Za-z0-9_.:-]+', path)
+        or path == '/tmp/clsupport.log'     # why a cl-support made no bundle
         or re.fullmatch(r'/sys/class/net/[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}/mtu', path)
     )
 

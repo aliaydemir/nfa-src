@@ -207,6 +207,16 @@ class CommandDeadlineTests(unittest.TestCase):
                 answer, _ = self.run_command(command, 1, jump=False, said=said)
                 self.assertEqual((answer["success"], answer["output"]), (success, output))
 
+    def test_the_server_takes_every_command_that_the_page_sends_by_itself(self):
+        """The page wanted to say why no cl-support was made, and the server did not let it read the log."""
+        page = (ROOT / "html/device.html").read_text(encoding="utf-8")
+        commands = {command for command in re.findall(r"(?:command: |runOnDevice\([\w.]+, )'([^']+)'", page)}
+        self.assertLessEqual({"cat /tmp/clsupport.log", "nv show vrf", "ip link show", "nvt"}, commands)
+        for command in sorted(commands):
+            with self.subTest(command):
+                answer, _ = self.run_command(command, 0, jump=False)
+                self.assertEqual((answer["success"], answer.get("error")), (True, None))
+
     def test_one_odd_byte_does_not_cost_the_whole_answer(self):
         """The LLDP text of a neighbor, a log: "'utf-8' codec can't decode byte 0xaa in position 341", and nothing else."""
         answer, _ = self.run_command("sudo lldpctl", 0, jump=False, said="hall 1\\nrack \\252 7\\n")

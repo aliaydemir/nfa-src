@@ -175,6 +175,30 @@ test('a selected canonical row survives alias toggling and tbody replacement', (
     assert.deepEqual(replacement.map(row => h.api.isHidden(row)), [false,true]);
 });
 
+test('what a refresh brings is shown when a few values were taken away', () => {
+    // "Logs" unticked on the Timeline: the first "Optics degraded" of the day was hidden as well
+    const h = harness(['bgp', 'log', 'flap', 'cables', 'routes'].map(value => ({value})));
+    const hidden = (...values) => {
+        h.table.tBodies[0].rows = harness(values.map(value => ({value}))).rows;
+        h.api.refresh(h.table);
+        return values.filter((_value, i) => h.api.isHidden(h.table.tBodies[0].rows[i]));
+    };
+    const untick = value => {
+        const list = h.open().querySelector('.tf-list');
+        list.boxes.find(box => box.value === value).checked = false; list.dispatch('change'); h.close();
+    };
+    untick('log');
+    assert.deepEqual(hidden('optical', 'log', 'bgp'), ['log']);
+    assert.deepEqual(hidden('bgp', 'flap', 'cables'), []);      // no log line at this moment
+    untick('flap');
+    assert.deepEqual(hidden('bgp', 'flap', 'log', 'pfc'), ['flap', 'log']);
+    // One that was chosen stays the only one
+    const popup = h.open(), list = popup.querySelector('.tf-list');
+    popup.querySelector('.tf-clear').dispatch('click');
+    list.boxes.find(box => box.value === 'pfc').checked = true; list.dispatch('change'); h.close();
+    assert.deepEqual(hidden('pfc', 'bgp', 'mlag'), ['bgp', 'mlag']);
+});
+
 test('duplicate alias labels distinguish canonical names and remain independently selectable', () => {
     const h = harness([{value:'switch-a',label:'OOB'}, {value:'switch-b',label:'OOB'}, {value:'switch-b',label:'OOB'}]);
     const popup = h.open(), list = popup.querySelector('.tf-list');

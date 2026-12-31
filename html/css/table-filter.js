@@ -74,6 +74,12 @@
         return rows;
     }
 
+    // Somebody who takes a few ticks away leaves these values out: the others were
+    // not chosen one by one, and a value that comes with a refresh is shown.
+    function passes(set, value) {
+        return set.without ? !set.without.has(value) : set.has(value);
+    }
+
     function applyFilters(table) {
         var st = getState(table);
         var filters = st.filters;
@@ -102,7 +108,7 @@
                 var hide = false;
                 filters.forEach(function (set, col) {
                     if (hide || !set) return;
-                    if (!set.has(cellValue(row, col))) hide = true;
+                    if (!passes(set, cellValue(row, col))) hide = true;
                 });
                 row.classList.toggle('tf-hidden', hide);
                 parentHidden = hide;
@@ -235,7 +241,7 @@
                 for (var i = 0; i < shown.length; i++) {
                     var v = shown[i].value;
                     var label = shown[i].display;
-                    var checked = active === null || active.has(v);
+                    var checked = active === null || passes(active, v);
                     html += '<label class="tf-item"><input type="checkbox" value="' +
                         v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') +
                         '"' + (checked ? ' checked' : '') + '> <span>' +
@@ -256,7 +262,7 @@
             // An explicitly-empty persisted set stays empty (hide-all).
             var next = active === null
                 ? new Set(values)
-                : new Set(values.filter(function (v) { return active.has(v); }));
+                : new Set(values.filter(function (v) { return passes(active, v); }));
             boxes.forEach(function (cb) {
                 if (cb.checked) next.add(cb.value); else next.delete(cb.value);
             });
@@ -265,6 +271,14 @@
                 st.filters.delete(col);
                 active = null;
             } else {
+                // More taken away than kept is a choice, as after Clear or a search
+                var out = values.filter(function (v) { return !next.has(v); });
+                if ((active === null || active.without) && out.length < next.size) {
+                    // Of what was left out before, some may not be in the table at this moment
+                    next.without = new Set(out.concat(Array.from((active && active.without) || []).filter(function (v) {
+                        return values.indexOf(v) < 0;
+                    })));
+                }
                 st.filters.set(col, next);
                 active = next;
             }

@@ -163,8 +163,27 @@ devices:
                 copies = [(argv, kwargs) for argv, kwargs in self.commands if argv[4] == "/usr/bin/bash"]
                 self.assertEqual(len(copies), 1)
                 self.assertEqual(copies[0][1]["input"], "test password\n")
+                self.assertNotIn("trap", copies[0][0][6])
                 self.assertTrue(all("ConnectTimeout" in " ".join(argv) for argv, _ in self.commands), self.commands)
                 self.assertNotIn("test password", " ".join(copies[0][0]))
+
+    def test_the_key_goes_out_from_a_home_that_is_gone_afterwards(self):
+        """ssh-copy-id itself is a stand-in: which HOME and password it gets, and whether its answer comes back."""
+        self.key_auth = False
+        self.call("setup", selected_devices=[self.addresses[0]])
+        command = next(argv for argv, _kwargs in self.commands if argv[4] == "/usr/bin/bash")[4:]
+        (self.directory / "bin").mkdir()
+        for name, text in (("sshpass", 'shift; exec "$@"'), ("ssh-copy-id", 'ls -A "$HOME"; echo "$HOME $SSHPASS ${*: -1}"; exit $ANSWER')):
+            (self.directory / "bin" / name).write_text("#!/bin/bash\n" + text + "\n")
+            (self.directory / "bin" / name).chmod(0o755)
+        for answer in (0, 5):
+            done = subprocess.run(command, input="pass word\n", capture_output=True, text=True, timeout=20, env={
+                **os.environ, "ANSWER": str(answer), "TMPDIR": str(self.directory), "PATH": f"{self.directory / 'bin'}:{os.environ['PATH']}"})
+            listed, said = done.stdout.splitlines()
+            home, *more = said.split()
+            self.assertEqual((done.returncode, listed, more), (answer, ".ssh", ["pass", "word", "cumulus@192.0.2.10"]))
+            self.assertEqual(Path(home).parent, self.directory)
+            self.assertFalse(Path(home).exists())
 
     def test_a_key_that_cannot_be_sent_or_checked_says_why(self):
         # ssh-copy-id writes 200 characters about itself first: the reason

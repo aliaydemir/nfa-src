@@ -881,9 +881,10 @@ def setup_device(device, password, ssh_key_path, nfa_user):
             send = subprocess.run(
                 ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
                  # A wrong password ends ssh-copy-id before it removes the folder it
-                 # makes in ~/.ssh, so that is not the ~/.ssh of the account.
+                 # makes in ~/.ssh, so that is not the ~/.ssh of the account. No trap for
+                 # it: Microsoft Defender takes a shell with one on its command line for a trojan.
                  'IFS= read -r SSHPASS || exit 2; export SSHPASS; d=$(mktemp -d) || exit 2; '
-                 'trap \'rm -rf -- "$d"\' EXIT; mkdir -m 700 "$d/.ssh" && HOME=$d sshpass -e ssh-copy-id "$@"',
+                 'mkdir -m 700 "$d/.ssh" && HOME=$d sshpass -e ssh-copy-id "$@"; rc=$?; rm -rf -- "$d"; exit $rc',
                  '--', '-o', 'StrictHostKeyChecking=no', '-o', 'ConnectTimeout=10',
                  '-o', 'IdentitiesOnly=yes', '-i', ssh_key_path,
                  f'{username}@{ip}'],

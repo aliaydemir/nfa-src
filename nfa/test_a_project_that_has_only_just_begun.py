@@ -117,7 +117,7 @@ class NewProjectTests(unittest.TestCase):
                     shutil.rmtree(self.inventory / "host_vars", ignore_errors=True)
                     if folder:
                         file.parent.mkdir()
-                    for device, known in (("leaf07", False), ("leaf02", True))[action == "assign_vlans":]:      # which takes any name
+                    for device, known in (("leaf07", False), ("leaf02", True)):
                         answer = run_action(body, {**requests[action], **({"devices": [device]} if action == "create_vrf_bulk" else {"device": device})}, self.root)
                         self.assertIs(answer["success"], known, answer)
                         self.assertEqual([path.name for path in (self.inventory / "host_vars").glob("*")], ["leaf02.yaml"] if known else [])

@@ -341,6 +341,9 @@ class AssignVlansTest(VlanInventoryTest):
                                  {"success": False, "error": "devices must be a list of device names"})
 
     def test_new_device_gets_a_yaml_host_file(self):
+        self.assertEqual(self.assign("fresh", ["VLAN_L2"]), {"success": False, "error": "Unknown device: fresh"})
+        self.assertFalse((self.host_vars / "fresh.yaml").exists())
+        (self.group_vars.parent / "inventory.ini").write_text("[leaf]\nfresh\n")
         result = self.assign("fresh", ["VLAN_L2"])
         self.assertTrue(result.get("success"), result)
         self.assertEqual(self.host("fresh"), {"vlan_templates": ["VLAN_L2"]})

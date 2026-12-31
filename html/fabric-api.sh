@@ -7595,6 +7595,8 @@ def _assign(device):
     if os.path.exists(host_vars_file):
         with open(host_vars_file, 'r') as f:
             host_config = yaml.load(f) or {}
+    elif _v_unknown_devices([device]):
+        return {'success': False, 'error': f'Unknown device: {device}'}
     else:
         # Create new file with .yaml extension
         host_vars_file = os.path.join(inventory_base, 'host_vars', device + '.yaml')

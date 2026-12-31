@@ -3776,6 +3776,7 @@ The following optional values tune bounded collection:
 - `LLDP_MAX_PARALLEL=100` — concurrent LLDP SSH workers
 - `ASSETS_MAX_PARALLEL=100` — concurrent asset-discovery SSH workers
 - `GET_CONFIGS_MAX_PARALLEL=100` — concurrent config-backup workers
+- `FABRIC_SCAN_MAX_PARALLEL=100` — concurrent workers of the Fabric Scan (the tables of Search)
 - `NFA_MONITOR_LOCK_WAIT_SECONDS=300` — full-pipeline lock wait injected by
   cron and by **Run NFA**; runs from a shell default to non-blocking (`0`), and the
   wrapper caps explicit waits at 600 seconds
@@ -3846,7 +3847,8 @@ stale artifact remains fail-closed and rolls the analyzer transaction back.
 The separate transceiver firmware scan uses
 `TRANSCEIVER_FW_MIN_INTERVAL=1800`, `TRANSCEIVER_FW_MAX_PARALLEL=10`,
 `TRANSCEIVER_FW_SSH_TIMEOUT=300`, and
-`TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=skip` by default.
+`TRANSCEIVER_FW_UNKNOWN_MODEL_POLICY=skip` by default. `TRANSCEIVER_FW_SKIP_MODELS="2410 SN4600"`
+leaves out models besides those that are always skipped.
 
 Bulk CLI defaults can also be tuned with `SEND_CMD_MAX_PARALLEL=25`,
 `GET_CONFIGS_SSH_TIMEOUT=60`, and `TELEMETRY_MAX_PARALLEL=25`.

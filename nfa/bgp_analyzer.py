@@ -688,12 +688,18 @@ class BGPAnalyzer:
         return issues
     
     def note_the_others(self, stats, switches):
-        """What the scan before saw of neighbors that are no *switches* of the inventory: who brought prefixes."""
+        """What the scan before saw of neighbors that are no *switches* of the inventory: who brought prefixes.
+
+        A switch that it did not read counts with what it had for an hour: one that is dead for
+        a day says nothing about the firewall behind it.
+        """
         self.switches = {str(name).lower().partition(".")[0] for name in switches}
         for device in stats.values():
             if isinstance(device, dict):
-                for row in (device.get("last_known_stats") or device).get("neighbors") or []:
-                    self._note_who_brings(row)
+                known = device.get("last_known_stats") or device
+                if known is device or time.time() - (known.get("captured_ns") or 0) / 1e9 < 3600:
+                    for row in known.get("neighbors") or []:
+                        self._note_who_brings(row)
 
     def _note_who_brings(self, row):
         host = self.peer_host(row)

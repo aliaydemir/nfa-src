@@ -192,8 +192,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   it did before, is a warning once two scans in a row see it. A route filter that takes everything
   looks like that: the session stays up and the way is gone. It ends when prefixes come
   again; after a week that is how it is. A session that never brought any is none. Neither is
-  one with a server or a firewall while another one of the same AS brings prefixes: of the
-  nodes of a cluster those announce a service that run it, of two firewalls the active one
+  one with a neighbor that is not in `devices.yaml`, as a server or a firewall, while another
+  one of the same AS brings prefixes: of the nodes of a cluster those announce a service that
+  run it, of two firewalls the active one
 - **evpn summary**: VNI counts (L2/L3), Type-2/Type-5 route analysis
 - **isolated VNIs**: an L2 VNI for which a switch has no remote VTEP, though other
   switches carry it, is critical when it is still so after five minutes, as a rule in

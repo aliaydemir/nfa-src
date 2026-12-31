@@ -11,11 +11,13 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import bgp_analyzer  # noqa: E402
 import process_bgp_data  # noqa: E402
 import test_a_fault_that_comes_and_goes as faults  # noqa: E402
 import test_alert_delivery_rules as rules  # noqa: E402
@@ -146,6 +148,15 @@ class PrefixTests(rules.AlertSite):
         # Nobody of the cluster is left: the service is gone, or a filter takes all of it
         self.assertEqual([self.scan(nodes(node_1=0)) for _ in range(3)], [{}, {"node-1": 1, "node-3": 1}, {"node-1": 1, "node-3": 1}])
         self.assertEqual(self.scan(nodes(node_1=0, node_2=1)), {})
+
+    def test_the_firewall_of_a_switch_that_is_dead(self):
+        """border-02 waits for its replacement. fw2 behind it "brought some" for days, and nobody heard that fw1 gave nothing any more."""
+        rows = {"neighbors": [{"neighbor_name": "fw2(swp9)", "vrf": "default", "address_family": "IPv4 Unicast", "asn": 65211, "prefixes_received": 12}]}
+        ago = lambda minutes: {"data_status": "stale", "neighbors": [], "last_known_stats": {**rows, "captured_ns": int((time.time() - 60 * minutes) * 1e9)}}
+        for stats, brings in ((rows, True), (ago(10), True), (ago(70), False), ({"last_known_stats": rows}, False)):
+            analyzer = bgp_analyzer.BGPAnalyzer(str(self.root))
+            analyzer.note_the_others({"border-02": stats}, ["border-01", "border-02"])
+            self.assertEqual(bool(analyzer.bringing), brings, stats)
 
     def test_a_spine_counts_though_the_others_bring_theirs(self):
         self.scan({**GOOD, "spine-03": 0})

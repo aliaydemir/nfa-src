@@ -38,7 +38,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=()):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -54,14 +54,17 @@ class TimelineTests(unittest.TestCase):
                     lines.append(" ".join((port, status, *wanted, *seen, state)))
         (self.lldp / "lldp_results.ini").write_text("\n".join(lines) + "\n")
         (self.lldp / "lldp_neighbors.json").write_text(json.dumps({"ports": {leaf: {
-            f"swp{port}": {"oper": "UP", **({"shut_by": shut[leaf, f"swp{port}"]} if (leaf, f"swp{port}") in (shut or {}) else {})}
-            for port in (1, 2, 9)} for leaf in read}}))
+            f"swp{port}": {"oper": "DOWN" if (leaf, f"swp{port}") in down else "UP",
+                           **({"shut_by": shut[leaf, f"swp{port}"]} if (leaf, f"swp{port}") in (shut or {}) else {})}
+            for port in (1, 2, 9)} for leaf in read}, "neighbors": {} if down else {
+                leaf: {port: {"device": other, "port": theirs}} for leaf, port, other, theirs in (("leaf-01", "swp1", "leaf-02", "swp2"), ("leaf-02", "swp2", "leaf-01", "swp1")) if leaf in read}}))
         os.utime(self.lldp / "lldp_neighbors.json", (now, now))
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
               for leaf in read for health, why in [(optics or {}).get(leaf, ("excellent", ""))]]})
         write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0)} for leaf in read]})
         ends = lambda row: sorted([row[f"device_{end}"].casefold(), row[f"port_{end}"]] for end in "ab" if row.get(f"device_{end}"))
-        write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)]})
+        write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)],
+                                                                   "vlans_seen": [[*ends(row)[0], now] for row in once]})
         write(self.results / "export/fabric-check.json", {"rows": list(links)})
         before = self.events()
         problem_events.run(self.results, self.lldp, inventory)
@@ -88,7 +91,7 @@ class TimelineTests(unittest.TestCase):
                 ({"links": [MTU]},
                  [("critical", "leaf-01", "swp1", "link-differs", "swp1 has MTU 1500, leaf-02 swp2 has 9216"),
                   ("critical", "leaf-02", "swp2", "link-differs", "swp2 has MTU 9216, leaf-01 swp1 has 1500")],
-                 [("info", leaf, port, "link-matches", f"{port} is all right again") for leaf, port in (("leaf-01", "swp1"), ("leaf-02", "swp2"))]),
+                 [("info", leaf, port, "link-matches", f"the MTU of {port} is all right again") for leaf, port in (("leaf-01", "swp1"), ("leaf-02", "swp2"))]),
                 ({"links": [VLAN]},
                  [("critical", "leaf-02", "swp1", "vlan-missing", "swp1: VLAN 102 of its configuration is not on the port")],
                  [("info", "leaf-02", "swp1", "vlan-back", "swp1 is all right again")]),
@@ -135,6 +138,23 @@ class TimelineTests(unittest.TestCase):
         speed = {**MTU, "check": "speed-mismatch", "value_a": "25G", "value_b": "100G"}
         self.assertEqual([event[2:] for event in self.scan(links=[MTU, speed])], [
             ("leaf-01", "swp1", "link-differs", "swp1 has speed 25G, leaf-02 swp2 has 100G"), ("leaf-02", "swp2", "link-differs", "swp2 has speed 100G, leaf-01 swp1 has 25G")])
+
+    def test_nobody_repaired_what_cannot_be_compared(self):
+        """A server that is switched off at night: "VLAN back on the port". A spine that died: "all right again"."""
+        self.scan()
+        self.assertEqual(len(self.scan(links=[MTU, VLAN])), 3)
+        ends = [("leaf-01", "swp1"), ("leaf-02", "swp1"), ("leaf-02", "swp2")]
+        self.assertEqual([self.scan(down=ends), self.scan(read=("leaf-01",)), self.scan(down=ends), self.scan(links=[MTU], once=[VLAN]), self.scan(links=[MTU, VLAN])], [[]] * 5)
+        self.assertEqual(sorted(event[4] for event in self.scan()), ["link-matches", "link-matches", "vlan-back"])
+
+    def test_two_differences_of_one_link(self):
+        """Of two that began in one scan the Timeline had one, and with the first repair the link was all right."""
+        speed = {**MTU, "check": "speed-mismatch", "severity": "warning", "value_a": "25G", "value_b": "100G"}
+        self.scan()
+        self.assertEqual([event[1:] for event in self.scan(links=[MTU, speed]) if event[2] == "leaf-01"],
+                         [("critical", "leaf-01", "swp1", "link-differs", "swp1 has MTU 1500, leaf-02 swp2 has 9216; swp1 has speed 25G, leaf-02 swp2 has 100G")])
+        self.assertEqual([event[4:] for event in self.scan(links=[speed]) if event[2] == "leaf-01"], [("link-matches", "the MTU of swp1 is all right again")])
+        self.assertEqual([event[4:] for event in self.scan() if event[2] == "leaf-01"], [("link-matches", "the speed of swp1 is all right again")])
 
     def test_a_port_that_drops_a_packet_now_and_then_discards_all_day(self):
         """It was an event in every scan, half of them critical."""

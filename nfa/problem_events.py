@@ -132,7 +132,13 @@ def _fabric_check(checks, state, tell):
     def read(results, lldp):
         summary = _load(results / "summary/fabric-check-summary.json")
         waits = {(kind, *end) for kind, ends in summary.get("open_checks") or () for end in ends}
-        samples = {device: ({}, set(), set(checks), set()) for device in _load(lldp / "lldp_neighbors.json").get("ports") or {}}
+        waits |= {("vlan-missing", host, port) for host, port, _since in summary.get("vlans_seen") or ()}      # seen once: the next scan says it
+        wiring = _load(lldp / "lldp_neighbors.json"); ports, neighbors = wiring.get("ports") or {}, wiring.get("neighbors") or {}
+        samples = {device: ({}, set(), set(checks), set()) for device in ports}
+        def compared(kind, device, port):
+            # A link that is down, or whose other end was not read, was not repaired
+            other = str(((neighbors.get(device) or {}).get(port) or {}).get("device"))
+            return str((ports[device].get(port) or {}).get("oper")).upper() != "DOWN" and (kind == "vlan-missing" or other in samples)
         for row in _load(results / "export/fabric-check.json").get("rows") or ():
             a, b = ([row.get(f"{name}_{end}") for name in ("device", "port", "value")] for end in "ab")
             for (device, port, value), other in ((a, b), (b, a)):
@@ -142,7 +148,8 @@ def _fabric_check(checks, state, tell):
             for part in open_parts if device in samples else ():
                 found, good, _complete, unread = samples[device]
                 if part not in found:
-                    (unread if (part.split(" ")[0], device.casefold(), part.split(" ")[1]) in waits else good).add(part)
+                    kind, _, port = part.partition(" ")
+                    (good if (kind, device.casefold(), port) not in waits and compared(kind, device, port) else unread).add(part)
         return samples, summary.get("generated_at")
     return read
 
@@ -157,7 +164,7 @@ lost_vlans = _fabric_check(("vlan-missing",), "open-vlan-missing.json", lambda r
 KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"),
          ("cables", cables, ("cable-wrong", "cable-right"), "{port}"),
          ("cables", shut_ports, ("port-shut", "port-open"), "{port}"),
-         ("fabric-check", links, ("link-differs", "link-matches"), "{port}"),
+         ("fabric-check", links, ("link-differs", "link-matches"), "the {what} of {port}"),
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
@@ -169,9 +176,12 @@ TOGETHER = 5
 def _events(device, began, ended, name, at, changed):
     """One event for each part, and one for all of a switch when they are more than five."""
     events, texts = [], {}
+    together = {}
     for part, severity, text in changed:
-        port = part.partition(" ")[2]
-        texts.setdefault(severity, []).append((port, text if severity else f"{name.format(port=port)} {text}"))
+        kind, _, port = part.partition(" ")
+        together.setdefault((bool(severity), port), []).append((severity, text if severity else f"{name.format(port=port, what=LINK.get(kind))} {text}"))
+    for (_begins, port), rows in together.items():
+        texts.setdefault(min(severity for severity, _text in rows), []).append((port, "; ".join(text for _severity, text in rows)))
     for severity, parts in texts.items():
         if len(parts) > TOGETHER:
             parts = [(f"{len(parts)} ports", "; ".join(text for _port, text in parts[:3]) + f" (+{len(parts) - 3} more)")]

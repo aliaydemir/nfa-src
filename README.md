@@ -499,7 +499,8 @@ without those of Fabric Check, Duplicates and PFC/ECN.
 - **cleanup**: automatic old PCAP cleanup, delete all PCAP button
 
 ### diagnostic bundle (cl-support)
-- **background generation**: runs `cl-support -M -T0` in background
+- **background generation**: runs `cl-support -M -T0` in background. Older bundles on the
+  switch are removed when the new one is there; without a new one the page says why
 - **status polling**: real-time progress indicator
 - **download/delete**: manage bundle files directly from UI. A download leaves a copy on
   the server, for logged-in users only, until the first scan an hour later

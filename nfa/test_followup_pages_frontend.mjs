@@ -141,6 +141,46 @@ test('the Command Runner of Details shows what came before a deadline, and the e
     assert.deepEqual((await run([{ success: false }], 401)).went, ['login']);
 });
 
+// "No bundle found", four seconds after "started", and the bundle of the incident had been deleted before
+test('cl-support keeps the old bundle until the new one is there, and says why none was made', async () => {
+    const source = fragment(read('html/device.html'), '        let clsupportFilePath = null;', '        async function checkClSupportStatus(');
+    const OLD = '/var/support/cl_support_leaf-1_20261230_101500.txz', NEW = '/var/support/cl_support_leaf-1_20261231_060000.txz';
+    const generate = async ({ after, log, busy }) => {
+        const element = stubElements(), sent = [];
+        let tick = null, started = false;
+        const context = vm.createContext({ console, encodeURIComponent, setTimeout: () => 0, clsupportRequestId: 0, clsupportOperationId: 0, showNotification() {}, showConfirmModal() {},
+            setInterval: run => { tick = run; return 1; }, clearInterval() { tick = null; }, getDeviceRequestContext: () => ({ device: 'leaf-1', generation: 1 }),
+            isCurrentDeviceRequest: () => true, window: { addEventListener() {} }, document: { getElementById: element },
+            fetch: async (url, options) => {
+                const command = JSON.parse(options.body).command || new URL(url, 'http://nfa.test').searchParams.get('action');
+                sent.push(command);
+                if (command === 'start-clsupport') started = true;
+                const answer = command.startsWith('ls ') ? (busy ? { success: false, error_code: 'device_busy', error: 'busy' }
+                    : { success: true, output: (started ? after : [OLD]).join('\r\n') + '\r\n' })
+                    : command.startsWith('pgrep') ? { success: false, exit_code: 1, output: '' } : command.startsWith('cat') ? { success: true, output: log } : { success: true };
+                return { status: 200, json: async () => answer };
+            } });
+        vm.runInContext(source, context);
+        await context.executeGenerateClSupport({ device: 'leaf-1', generation: 1 });
+        if (tick) await tick();
+        return { sent, status: element('clsupportStatus').textContent, path: element('clsupportFilePath').textContent, shown: element('clsupportResult').style.display };
+    };
+    const well = await generate({ after: [NEW, OLD] });
+    assert.deepEqual([well.status, well.path, well.shown], ['Bundle ready', NEW, 'block']);
+    assert.deepEqual(well.sent.filter(command => /rm/.test(command)), [`sudo rm -f "${OLD}"`]);
+    assert.ok(well.sent.indexOf('start-clsupport') < well.sent.findIndex(command => /rm/.test(command)));
+
+    const failed = await generate({ after: [OLD], log: 'nohup: ignoring input\nsudo: cl-support: command not found\n' });
+    assert.deepEqual([failed.status, failed.path, failed.shown],
+        ['No new bundle was made. The switch says: sudo: cl-support: command not found. Below is the one from before.', OLD, 'block']);
+    assert.deepEqual(failed.sent.filter(command => /rm/.test(command)), []);
+    const nothing = await generate({ after: [], log: '' });
+    assert.deepEqual([nothing.status, nothing.shown], ['No new bundle was made. The switch does not say why.', 'none']);
+
+    const busy = await generate({ after: [NEW], busy: true });
+    assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);
+});
+
 const migration = read('html/fabric-migration.html');
 
 // Runs fragments of the Fabric Migration page and records the limit of every

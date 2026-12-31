@@ -3898,6 +3898,7 @@
         let clsupportSourceDevice = null;
         let clsupportPollingInterval = null;
         let clsupportPollContext = null;
+        let clsupportBefore = null;     // {device, files}: the bundles that were there when this page started a new one
         const CLSUPPORT_MAX_POLL_ERRORS = 20;
 
         // Classify a `pgrep -f cl-support` run-device-command result. A non-zero
@@ -3933,6 +3934,16 @@
         }
         
         // Load cl-support status when tab is opened
+        // One command on a switch; the answer of the server, whatever it is
+        async function runOnDevice(device, command) {
+            const response = await fetch('/fabric-api.sh?action=run-device-command', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({device, command})
+            });
+            return response.json();
+        }
+
         async function loadClSupportStatus(requestContext = getDeviceRequestContext()) {
             if (!requestContext.device) return false;
             const requestId = ++clsupportRequestId;
@@ -4004,6 +4015,23 @@
                     .filter(Boolean);
                 const lsTransient = lsData.error_code === 'device_busy' || lsData.exit_code === 255;
 
+                // Older bundles go when the new one is there. Without a new one the switch has said why
+                const before = !lsTransient && clsupportBefore?.device === requestContext.device ? clsupportBefore.files : null;
+                let failure = '';
+                if (before) {
+                    clsupportBefore = null;
+                    if (bundleLines.length && !before.includes(bundleLines[0])) {
+                        for (const file of before) {
+                            if (/^\/var\/support\/cl_support[A-Za-z0-9_.:-]+\.txz$/.test(file)) await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
+                        }
+                    } else {
+                        const log = await runOnDevice(requestContext.device, 'cat /tmp/clsupport.log');
+                        const said = String(log.output || '').split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('nohup:'));
+                        failure = 'No new bundle was made. ' + (said.length ? `The switch says: ${said.slice(-3).join(' | ').slice(-400)}` : 'The switch does not say why');
+                    }
+                    if (!isCurrentClSupportRequest(requestContext, requestId)) return false;
+                }
+
                 if (bundleLines.length) {
                     // Bundle exists - show it
                     clsupportFilePath = bundleLines[0]; // Get latest
@@ -4014,8 +4042,8 @@
                     btnEl.disabled = false;
                     btnEl.style.opacity = '1';
                     document.getElementById('clsupportDownloadBtn').disabled = false;
-                    statusEl.textContent = 'Bundle ready';
-                    statusEl.style.color = '#76b900';
+                    statusEl.textContent = failure ? failure + '. Below is the one from before.' : 'Bundle ready';
+                    statusEl.style.color = failure ? '#f44336' : '#76b900';
                 } else if (lsTransient) {
                     // Transient failure while listing - keep the door open for retry.
                     progressEl.style.display = 'none';
@@ -4036,8 +4064,8 @@
                     btnEl.disabled = false;
                     btnEl.style.opacity = '1';
                     document.getElementById('clsupportDownloadBtn').disabled = false;
-                    statusEl.textContent = 'No bundle found';
-                    statusEl.style.color = '#888';
+                    statusEl.textContent = failure ? failure + '.' : 'No bundle found';
+                    statusEl.style.color = failure ? '#f44336' : '#888';
                     clsupportFilePath = null;
                     clsupportSourceDevice = null;
                 }
@@ -4151,11 +4179,10 @@
         async function generateClSupport() {
             const requestContext = getDeviceRequestContext();
             if (!requestContext.device) return false;
-            // Generation first deletes existing cl-support bundles on the device;
-            // confirm before that destructive step.
+            // The older bundles go in the end; confirm before that.
             showConfirmModal(
                 'Generate cl-support',
-                `Generating a new cl-support removes any existing cl-support bundles on ${requestContext.device}. Continue?`,
+                `When the new cl-support is there, any older bundles on ${requestContext.device} are removed. Continue?`,
                 () => executeGenerateClSupport(requestContext),
                 'Continue'
             );
@@ -4173,23 +4200,17 @@
             btnEl.disabled = true;
             btnEl.style.opacity = '0.5';
             
-            statusEl.textContent = 'Cleaning old bundles...';
+            statusEl.textContent = 'Starting cl-support...';
             statusEl.style.color = '#ff9800';
             resultEl.style.display = 'none';
             
             try {
-                // First, delete old bundles
-                await fetch('/fabric-api.sh?action=run-device-command', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({device: requestContext.device, command: 'sudo rm -f /var/support/cl_support*.txz'})
-                });
+                const there = await runOnDevice(requestContext.device, 'ls -t /var/support/cl_support*.txz 2>/dev/null');
                 if (!isCurrentClSupportOperation(requestContext, operationId)) return false;
+                if (there.error_code || there.timed_out || there.exit_code === 255) throw new Error(there.error);
                 
                 clsupportFilePath = null;
                 clsupportSourceDevice = null;
-                
-                statusEl.textContent = 'Starting cl-support...';
                 
                 // Run cl-support in background via dedicated action
                 const startResp = await fetch('/fabric-api.sh?action=start-clsupport', {
@@ -4203,6 +4224,7 @@
                 if (!startData.success) {
                     throw new Error(startData.error || 'Failed to start cl-support');
                 }
+                clsupportBefore = { device: requestContext.device, files: String(there.output || '').split('\n').map(line => line.trim()).filter(Boolean) };
                 
                 // Show progress
                 progressEl.style.display = 'block';

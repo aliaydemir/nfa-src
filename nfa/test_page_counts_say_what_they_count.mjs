@@ -35,7 +35,7 @@ test('the question before a new support bundle goes on, it does not say Delete',
     for (const name of ['showConfirmModal', 'generateClSupport']) vm.runInContext(inlineFunction(page, name), context);
     vm.runInContext('generateClSupport()', context);
     assert.equal(element('confirm-modal-button').textContent, 'Continue');
-    assert.match(element('confirm-modal-message').textContent, /removes any existing cl-support bundles on leaf-01/);
+    assert.match(element('confirm-modal-message').textContent, /any older bundles on leaf-01 are removed/);
     context.showConfirmModal('Delete cl-support Bundle', 'Sure?', () => {});
     assert.equal(element('confirm-modal-button').textContent, 'Delete');
 });

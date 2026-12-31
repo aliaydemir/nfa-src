@@ -15672,6 +15672,7 @@ ALLOWED_PATTERNS = [
     r'^cat /var/log/[A-Za-z0-9_.@:/+-]+$',
     r'^cat /tmp/live_[A-Za-z0-9_.:-]+$',
     r'^cat /tmp/tail_[A-Za-z0-9_.:-]+$',
+    r'^cat /tmp/clsupport\.log$',
     r'^sudo cat /var/log/[A-Za-z0-9_.@:/+-]+$',
     r'^tail\b',
     r'^sudo tail\b',

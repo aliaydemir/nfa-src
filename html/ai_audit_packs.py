@@ -373,6 +373,7 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
     limitations: List[str] = []
     confirmed = warned = clean = 0
     ok_sections = 0
+    at_work = False
     for name in expected:
         entry = sections.get(name)
         if entry is None:
@@ -401,6 +402,7 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
                 )
                 continue
         ok_sections += 1
+        at_work = at_work or name == expected[0]
         body = entry["body"]
         for rule in _RULES.get(pack, ()):
             if rule["section"] != name:
@@ -431,7 +433,7 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
     elif warned:
         verdict = "WARNING"
         confidence = "medium" if ok_sections > 1 else "low"
-    elif ok_sections == 0 or not clean and ok_sections < len(expected):
+    elif not at_work or not clean and ok_sections < len(expected):
         # What would have shown that the thing is well has failed: "bgpd is not running"
         verdict = "UNKNOWN"
         confidence = "low"

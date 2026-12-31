@@ -183,6 +183,8 @@ class ModulesTests(unittest.TestCase):
 
         self.assertEqual(verdict("bgp", ("bgp-summary", "bgp-failed", "route-summary")), "UNKNOWN")
         self.assertEqual(verdict("hardware", ("sensors",)), "UNKNOWN")
+        # zebra and the kernel go on answering
+        self.assertEqual(verdict("evpn", ("evpn-summary",), "VNI 10100 L2 vxlan48\n48: vxlan48: <UP> mtu 9216\n"), "UNKNOWN")
         self.assertEqual(verdict("bgp", ()), "CLEAN_OR_REVIEW")
         # The one that shows it is there: another one may fail
         self.assertEqual(verdict("bgp", ("route-summary",), "Total number of neighbors 4\n"), "CLEAN_OR_REVIEW")

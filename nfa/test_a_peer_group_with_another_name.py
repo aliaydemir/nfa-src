@@ -83,6 +83,21 @@ class RenameTests(Base):
         self.assertTrue(self.save({"WAN": "FW"}, ["FW"])["success"])
         self.assertEqual(self.data()["bgp_profiles"]["EXIT"]["peer_groups"], {"FW": before["WAN"], "LAB": before["LAB"]})
 
+    def test_the_group_that_fabric_exit_knows_by_its_name(self):
+        """Its peers left that page without a word when External became Firewalls."""
+        self.write(PROFILES.replace("      FW:  # both", "      External:  # both"))
+        self.shown["External"] = self.shown.pop("FW")
+        self.assertTrue(self.save({"External": "Firewalls"})["success"])
+        self.assertEqual(self.data()["bgp_profiles"]["EXIT"]["peer_groups"]["Firewalls"]["fabric_exit"], True)
+        self.assertIn("            10.0.0.10: {}\n        fabric_exit: true\n      # to the provider\n".replace("            10", "          10"), self.file.read_text())
+        # Back to that name, and a group that says no by itself
+        self.shown["Firewalls"] = self.shown.pop("External")
+        self.assertTrue(self.save({"Firewalls": "External"})["success"])
+        self.write(PROFILES.replace("      FW:  # both of them\n", "      External:\n        fabric_exit: false\n"))
+        self.shown["External"] = self.shown.pop("Firewalls")
+        self.assertTrue(self.save({"External": "Firewalls"})["success"])
+        self.assertIs(self.data()["bgp_profiles"]["EXIT"]["peer_groups"]["Firewalls"]["fabric_exit"], False)
+
     def test_a_change_beside_the_new_name(self):
         self.shown["FW"].update(description="Pair 7", peers={"10.0.0.9": {}, "10.0.0.11": {}})
         self.assertTrue(self.save({"FW": "PAIR"})["success"])

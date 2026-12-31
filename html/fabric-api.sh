@@ -5907,6 +5907,9 @@ try:
             _rename_key(_cur_pgs, g, '\0' + g, _cur_pgs[g])
         for g, _new_name in _renamed.items():
             _rename_key(_cur_pgs, '\0' + g, _new_name, _cur_pgs['\0' + g])
+            # Fabric Exit knows a group by that name, any other by the key
+            if g == 'External' and hasattr(_cur_pgs[_new_name], 'get') and 'fabric_exit' not in _cur_pgs[_new_name]:
+                _yaml_set(_cur_pgs[_new_name], 'fabric_exit', True)
 
     # Merge peer_groups so existing per-peer dict attributes survive. Only the
     # peer groups the modal sends are touched; others are left intact.

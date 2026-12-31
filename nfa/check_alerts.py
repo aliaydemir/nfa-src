@@ -2410,7 +2410,8 @@ class NFAAlerts:
         range" is in the list of a switch for as long as its host is there."""
         self._load_bgp_current_stats()
         stats = (self._bgp_current_stats or {}).get(device)
-        if not isinstance(stats, dict) or stats.get("data_status") != "current" or not isinstance(stats.get("neighbors"), list):
+        if (not isinstance(stats, dict) or stats.get("data_status") != "current" or not isinstance(stats.get("neighbors"), list)
+                or stats.get("neighbor_inventory_complete") is False):      # a provider can be missing in it
             return None
         return {part.rstrip(")") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")
                 for part in str(peer.get("neighbor_name")).split("(")}

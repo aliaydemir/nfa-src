@@ -622,8 +622,9 @@ class NeighborsNobodyConfiguredTests(AlertSite):
         self.bgp_history(neighbors)
         self.assertEqual([everyday(peer) for peer in ("10.0.0.1(node-1)", "10.0.0.2(node-2)", "10.0.0.2(Unknown)", "2001:db8::7(node-7)")], ["sessions with hosts"] * 4)
         self.assertEqual([everyday(peer) for peer in ("192.0.2.5(isp-a)", "192.0.2.9(Unknown)", "2001:db8::5(isp-b)", f"192.0.2.5({HOST}.example.com)")], [None] * 4)
-        self.bgp_history(neighbors, data_status="stale")
-        self.assertIsNone(everyday("10.0.0.2(node-2)"))
+        for unsure in ({"data_status": "stale"}, {"neighbor_inventory_complete": False}):
+            self.bgp_history(neighbors, **unsure)
+            self.assertIsNone(everyday("10.0.0.2(node-2)"))
 
 
 class FlapBypassTests(AlertSite):

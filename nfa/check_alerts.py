@@ -3209,13 +3209,18 @@ class NFAAlerts:
         if log_stats.get('errors', 0) > 0:
             warning_issues.append(f"Logs: {log_stats['errors']} error entries")
         
+        lost = []
+        if bgp_stats.get('critical', 0) or bgp_stats.get('warnings', 0):
+            self._load_bgp_current_stats()
+            lost = sorted(((device, neighbor) for device in devices for neighbor in self._lost_neighbors(device).values()),
+                          key=lambda row: (self._newest_first(row[1]), row[0]))
         if bgp_stats.get('critical', 0) > 0:
+            names = [f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == 2]
             critical_issues.append(
-                f"BGP: {bgp_stats['critical']} critical neighbors"
+                f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({self._names_text(names)})" if names else "")
             )
         silent, silences = [], []
         if bgp_stats.get('warnings', 0) > 0:
-            self._load_bgp_current_stats()
             silences = sorted(((device, *row) for device in devices for row in self._silent_neighbors(device)),
                               key=lambda row: (-row[-1], row[:5]))
             silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
@@ -3421,17 +3426,18 @@ class NFAAlerts:
         # The same with a name for each, for what comes and goes (_summary_due); "number 7"
         # is one that the summary does not show, or names one by one
         words = ["", "hardware warnings", "critical hardware issues", "hardware without telemetry", "", "critical log entries", "log warnings", "log errors", "",
-                 "", "BGP warnings", "critical BGP neighbors", "", "", "", "number failed", "", "", "BER warnings", "critical BER", "", "link flaps", "critical link flaps", "",
+                 "number bgp down", "BGP warnings", "critical BGP neighbors", "", "", "", "number failed", "", "", "BER warnings", "critical BER", "", "link flaps", "critical link flaps", "",
                  *([""] if optical_skipped else ["optical warnings", "critical optics", "optics without light", "unplugged optics", "", ""]), "number lldp failed", "number lldp warnings", "number lldp unknown",
                  *(["", ""] if duplicate_skipped else ["duplicate addresses", "quiesced duplicate addresses"])]
         items = {(words[place:place + 1] or [""])[0] or (f"number {place}" if part.isdecimal() else f"number {part}"): int(part) if part.isdecimal() else 1
                  for place, part in enumerate(re.split("[_:]", summary_signature)) if part != "0"}
 
-        def named(names, *counts):
-            """With names for all of them their number is no news of its own: three of four that come and go."""
-            for count in counts if names else ():
+        def without_a_name(count, left):
+            """Of what has names their number is no news of its own: three of four that come and go."""
+            if left > 0:
+                items[count] = int(left)
+            else:
                 items.pop(count, None)
-            return names
 
         if bgp_stats.get("unresolved", 0):
             items["number unresolved"] = bgp_stats["unresolved"]
@@ -3440,8 +3446,9 @@ class NFAAlerts:
             items["number lldp empty"] = 1
             summary_signature += "_lldp_empty"
         elif lldp_stats.get("issue_signature"):
-            items.update(named({f"LLDP {port}": grade for port, grade in (lldp_stats.get("issue_grades") or {}).items()},
-                               "number lldp failed", "number lldp warnings", "number lldp unknown"))
+            items.update({f"LLDP {port}": grade for port, grade in (lldp_stats.get("issue_grades") or {}).items()})
+            for count in ("failed", "warnings", "unknown") if lldp_stats.get("issue_grades") else ():
+                without_a_name(f"number lldp {count}", 0)
             summary_signature += "_" + lldp_stats["issue_signature"]
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
@@ -3449,19 +3456,30 @@ class NFAAlerts:
         links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in self.LINK_FAULTS}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
-                             ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences))):
+                             ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
+                             ("neighbors", sorted((device, name, where) for device, (name, where, _since) in lost))):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         for what, state in (("MLAG", mlag_state), ("EVPN Multihoming", segment_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
             items.update({f"{what} {name}": grade for name, grade in self._graded(state).items()})
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
         items.update((f"no prefixes {' '.join(row[:4])}", 1) for row in silences)
+        # A neighbor is a warning in its first minutes: with its name that is one fault, and not two counts by turns
+        items.update({f"BGP neighbor {name} of {device}" + (f" ({where})" if where else ""): self._lost_grade((name, where, since)) for device, (name, where, since) in lost})
+        rows = [row for device in devices for row in self._sessions(device)] if lost or silences else []
+        grades = [self._lost_grade((None, None, row.get("down_since"))) for row in rows if self._is_lost(row)]
+        without_a_name("number bgp down", bgp_stats["down"] - len(grades))
+        without_a_name("critical BGP neighbors", bgp_stats.get("critical", 0) > grades.count(2))
+        without_a_name("BGP warnings", bgp_stats.get("warnings", 0) > grades.count(1) + sum(bool(row.get("no_prefixes")) for row in rows))
         items.update((f"{what} on {device}", 2 if severity == "CRITICAL" else 1) for (severity, what), names in stopped.items() for device in names)
-        items.update(named({f"{device} unreachable": 2 for device in unreachable_names}, *["number failed"] * (len(unreachable_names) == asset_stats["failed"])))
+        items.update({f"{device} unreachable": 2 for device in unreachable_names})
+        without_a_name("number failed", asset_stats["failed"] - len(unreachable_names))
         items.update({f"routes of {name}": grade for name, grade in self._lost_routes(route_stats).items()})
         if duplicate_stats:
-            items.update(named({f"duplicate address {name}": 2 for name in duplicate_stats.get("active_ips") or ()},
-                               "duplicate addresses", "number " + duplicate_stats.get("active_ip_signature", "")))
+            items.update({f"duplicate address {name}": 2 for name in duplicate_stats.get("active_ips") or ()})
+            without_a_name("duplicate addresses", duplicate_stats["active"] - len(duplicate_stats.get("active_ips") or ()))
+            if duplicate_stats.get("active_ips"):
+                without_a_name("number " + duplicate_stats.get("active_ip_signature", ""), 0)
         due, told_now, away = self._summary_due(items)
         if away:
             # Without this line the summary would say that they are over
@@ -4613,16 +4631,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self.had_error = True
             return "unknown"
 
-    def _bgp_items(self, device, state, silent=True):
-        """{name: grade} of what is wrong with the sessions, for _news: 2 for one that is down for the grace period."""
+    def _lost_grade(self, neighbor):
+        """2 for a neighbor of _lost_neighbors() that is down for the grace period, 1 before that."""
         try:
             grace = float(self.config["thresholds"]["network"]["bgp_down_minutes"])
         except (KeyError, TypeError, ValueError):
             grace = 5
-        items = {}
-        for (vrf, where), neighbor in self._lost_neighbors(device).items():
-            minutes = self._minutes_down(neighbor)
-            items[f"{vrf}/{where}"] = 1 if minutes is not None and minutes < grace else 2
+        minutes = self._minutes_down(neighbor)
+        return 1 if minutes is not None and minutes < grace else 2
+
+    def _bgp_items(self, device, state, silent=True):
+        """{name: grade} of what is wrong with the sessions, for _news: 2 for one that is down for the grace period."""
+        items = {f"{vrf}/{where}": self._lost_grade(neighbor) for (vrf, where), neighbor in self._lost_neighbors(device).items()}
         if silent:
             items.update({f"{vrf}/{where} {family}": 1 for vrf, where, family, *_ in self._silent_neighbors(device)})
         if state == "CRITICAL" and 2 not in items.values():
@@ -4650,12 +4670,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return self.should_send_alert(device, "bgp_neighbors", state, news=True), lambda sent: told_now(
             sent, {name: grade for name, grade in items.items() if name not in brief})
 
+    @staticmethod
+    def _is_lost(peer):
+        return not (peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2] in ("established", "unknown"))
+
     def _lost_neighbors(self, device):
         """{(VRF, port or address): (peer, where, down since)} of the sessions that are down and not shut."""
         lost = {}
         for peer in self._sessions(device):
-            if not (peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2]
-                    in ("established", "unknown")):
+            if self._is_lost(peer):
                 vrf, where, name, place = self._session_names(peer)
                 # One row per address family
                 lost.setdefault((vrf, where), (name, place, peer.get("down_since")))

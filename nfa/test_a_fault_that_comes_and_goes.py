@@ -232,6 +232,31 @@ class ComesAndGoesTests(Site):
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
+    def test_a_neighbor_that_comes_and_goes(self):
+        """A warning in its first minutes, critical after them, and well again: two or three summaries in every hour."""
+        row = {"neighbor_name": "spine-02(swp2)", "peer_hostname": "spine-02", "interface": "swp2", "address_family": "IPv4 Unicast", "state": "established"}
+        shut = {**row, "neighbor_name": "old-fw(swp9)", "peer_hostname": "old-fw", "interface": "swp9", "state": "idle", "admin_down": True}
+        for beside in ([], [shut]):
+            with self.subTest(beside=len(beside)):
+                self.sent.clear()
+                for scan in range(145):
+                    minutes = 10 * (scan % 6) - 8       # 0 of 6: it is up
+                    lost = {**row, "state": "active", "down_since": self.start + 600 * scan - 60 * minutes} if minutes > 0 else row
+                    (self.root / "monitor-results/bgp_history.json").write_text(json.dumps({"current_bgp_stats": {"leaf-05": {"neighbors": [lost, *beside]}}}))
+                    self.scan(10 * scan, stats={"bgp": {"critical": int(minutes >= 5), "warnings": int(0 < minutes < 5) + len(beside), "down": int(minutes > 0) + len(beside)}})
+                self.assertLessEqual(len(self.sent), 6, [(minute, lines) for minute, _severity, lines in self.sent])
+                self.assertIn(["[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost spine-02)"], [lines[:1] for _minute, _severity, lines in self.sent])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_another_neighbor_is_another_fault(self):
+        """spine-01 is back and spine-02 is lost: one critical neighbor before and after, and no word of it."""
+        for minute, spine in ((0, "spine-01"), (60, "spine-02")):
+            (self.root / "monitor-results/bgp_history.json").write_text(json.dumps({"current_bgp_stats": {"leaf-05": {"neighbors": [
+                {"neighbor_name": f"{spine}(swp1)", "peer_hostname": spine, "interface": "swp1", "state": "active", "down_since": self.start - 3600}]}}}))
+            ((_minute, _severity, lines),) = self.scan(minute, stats={"bgp": {"critical": 1, "down": 1}})
+            self.assertEqual(lines, [f"[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost {spine})"])
+
     def test_duplicate_addresses_that_come_and_go(self):
         """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""
         twice = lambda *hosts: {"duplicate": {"active": len(hosts), "active_ips": [f"10.1.0.{host} in VLAN 102" for host in hosts], "active_ip_signature": f"{sum(hosts):064}"}} if hosts else {}

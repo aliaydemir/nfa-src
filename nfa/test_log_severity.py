@@ -216,6 +216,12 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.analyzer.categorize_log_line("Dec 31 09:19:43 leaf01 kernel: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_the_end_of_a_maintenance_is_no_error(self):
+        for text, severity in (("[KQD45-Z6EQB] FRRCSM: ....... Got start mode cold (converted to cold start), state up", "info"),
+                               ("[KQD45-Z6EQB] FRRCSM: Failed to send load complete, error -1", "error")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Dec 31 23:10:31 leaf01 zebra[8639]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

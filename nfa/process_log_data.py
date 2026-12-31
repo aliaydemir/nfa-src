@@ -119,6 +119,8 @@ class LogAnalyzer:
             r'\busb (?:usb\d+|\d+-[\d.]+)-port\d+: connect-debounce failed',
             # NVUE looks which images are installed (nv show system image), and that partition is in use
             r"\bkernel: .*: can't mount, would change ro state",
+            # zebra files as an error that it heard of the mode in which the switch works on, as at the end of a maintenance
+            r'\bfrrcsm: \.+ got start mode ',
         ]
         
         # Patterns to completely ignore (not even counted as info)

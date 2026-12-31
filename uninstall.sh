@@ -2623,7 +2623,7 @@ if $KEEP_DATA; then
     preserve_keep_dir "$WEB_ROOT/configs" \
         "$KEEP_DATA_STAGE/history/configs" "collected configs" || keep_data_abort
     preserve_keep_dir "$WEB_ROOT/hstr" \
-        "$KEEP_DATA_STAGE/history/hstr" "command history" || keep_data_abort
+        "$KEEP_DATA_STAGE/history/hstr" "archive of LLDP problems" || keep_data_abort
     preserve_keep_dir "$WEB_ROOT/monitor-results" \
         "$KEEP_DATA_STAGE/history/web-monitor-results" "web monitoring history" || keep_data_abort
 

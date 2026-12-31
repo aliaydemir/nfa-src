@@ -675,7 +675,7 @@
                 <!-- Step 10: Maintenance -->
                 <div class="su-panel" data-step-key="maintenance">
                     <h2>10. Maintenance <span class="p-file">disk &amp; cleanup</span></h2>
-                    <p class="p-desc">Disk usage and safe cleanup. Update backups (<code>~/nfa-backup-*</code>) are created by the online/offline update and can pile up over time.</p>
+                    <p class="p-desc">Disk usage and safe cleanup. Update backups (<code>~/nfa-backup-*</code>) are created by an update with <b>Take a full backup</b> ticked and can pile up over time.</p>
                     <div class="sched-card">
                         <div class="key-row"><span class="k">Disk</span><span id="mt-disk" class="mono">&mdash;</span></div>
                         <div class="key-row"><span class="k">Monitoring data (monitor-results)</span><span id="mt-monitor" class="mono">&mdash;</span></div>
@@ -724,7 +724,7 @@
                             <label class="key-lbl">NFA data</label>
                             <label class="danger-choice">
                                 <input type="radio" name="uninstall-data" id="uninstall-keep-data" value="keep" checked>
-                                <span><strong>Keep selected Setup configuration and file-based history (recommended)</strong><small>Preserves five Setup files plus selected results/history. It does not preserve <code>/etc/nfa.conf</code>, <code>assets.ini</code> or telemetry volumes. The preview lists the exact retained paths.</small></span>
+                                <span><strong>Keep selected Setup configuration and file-based history (recommended)</strong><small>Preserves the seven files of Setup plus selected results/history. It does not preserve <code>/etc/nfa.conf</code>, <code>assets.ini</code> or telemetry volumes. The preview lists the exact retained paths.</small></span>
                             </label>
                             <label class="danger-choice">
                                 <input type="radio" name="uninstall-data" id="uninstall-remove-data" value="remove">

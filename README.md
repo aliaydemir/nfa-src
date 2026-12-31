@@ -2054,11 +2054,11 @@ roles are optional tags for grouping. They are used for:
 Recommended roles: `leaf`, `spine`, `core`, `border`, `oob` (or any naming that fits your topology).
 
 A role name may contain ASCII letters, digits, `_`, `.` and `-`, for example
-`@border-leaf` or `@leaf.pod1`. A tag with any other character (a non-ASCII
-letter such as `ç`, a `+`) is not a role: the whole text, tag included, is
-then the hostname. The device pickers of the web pages, the
-Ask-AI inventory, provisioning discovery and the role drop-down read the tag
-exactly as the collectors do, so such a device is listed under its plain
+`@border-leaf` or `@leaf.pod1`. A tag with any other character (a non-ASCII letter such as
+`ç`, a `+`) makes the whole file invalid (`Invalid hostname for device ...`): Setup does not
+save it, and no collection runs until the line is corrected. The device pickers of the web
+pages, the Ask-AI inventory, provisioning discovery and the role drop-down read the tag
+exactly as the collectors do: a device is listed under its plain
 hostname and grouped by its role. The role tag is case-insensitive and is
 shown in lower case (`@Border-Leaf` is the role `border-leaf`), also in the
 Base Config device list and the OS upgrade candidates.
@@ -2151,7 +2151,7 @@ bootstrap workspace; it is different from the operational device table under
   `leaf-01.example.com`) only where one switch of the design has it. The
   inventory is read as INI: a file without a `[group]` gives no role, and
   the preview says so. **Roles: IPAM design** leaves the inventory out
-- choose switch-to-switch, full-fabric, or Ethernet-only topology scope. The
+- choose switch-to-switch, full-fabric, Ethernet-only or InfiniBand-only topology scope. The
   preview says which links the scope leaves out because their tab counts as
   InfiniBand, which ones have a name that `topology.dot` cannot hold (a blank, as
   in `HCA 1`), and which switches of the plan are not in `devices.yaml`
@@ -2230,14 +2230,14 @@ A CSV file may be separated with commas or semicolons and has to be saved as
 UTF-8 (in Excel: **CSV UTF-8**).
 `U-Pos` accepts a single positive unit (`6`) or an ascending range (`6-7`). In
 Excel, format that column as **Text** before entering ranges so that Excel does
-not turn them into dates. Blank or invalid locations and contradictory duplicate hostnames are
-reported instead of guessing a value.
+not turn them into dates. A blank or invalid location, or two places for one hostname, refuses
+the whole file; the message names the first such row.
 
 Uploading stores a recoverable version and opens a **Preview**; it does not
 activate the mapping. Review the matched and unmatched hostnames and any
 conflicts, then click **Use Mapping**. Unmatched names may be kept for devices
 that will be discovered later. Conflicting locations must be corrected before
-activation. Previously uploaded versions remain available in the same card.
+activation. The last ten versions remain available in the same card.
 
 LLDP **Results** and its **Download CSV** use the same hostname-to-location
 mapping and include these columns:
@@ -2283,7 +2283,7 @@ generation workflow.
 
 ## [03b] guided web setup (Setup page)
 
-Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 12-step wizard that walks you through the whole lifecycle, from a fresh install to day-2 maintenance. A numbered rail shows the current step. Every step is also reachable directly with `setup.html?step=<name>`, while Next/Back follows the recommended order.
+Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 12-step wizard that walks you through the whole lifecycle, from a fresh install to day-2 maintenance. A numbered rail shows the current step. Every step is also reachable directly with `setup.html?step=<name>` (`devices`, `keys`, `topology`, `config`, `aliases`, `ansible`, `notifications`, `run`, `backup`, `maintenance`, `update`, `netagent`), while Next/Back follows the recommended order.
 
 | # | Step | What it does |
 |---|------|--------------|
@@ -2397,7 +2397,7 @@ Configure Slack alerting entirely from the web UI — no manual YAML editing:
 - **Key thresholds** (temperature, link-flap count, …) editable inline. The
   optical margin is a link margin in dB (0 to 30), not a power level in dBm;
   a negative value is refused
-- **Test alert** button — sends a sample message to verify the webhook end-to-end
+- **Send test alert** button — sends a sample message to verify the webhook end-to-end
 
 Changes are validated and written atomically; existing comments and unrelated YAML keys are preserved. If the file changes elsewhere while the form is open, Setup keeps the form contents and asks you to reload/review instead of silently overwriting the newer file.
 
@@ -2554,23 +2554,25 @@ the API key with.
 ### Uninstall NFA (Danger Zone)
 
 Uninstall is deliberately **not** a numbered wizard step. It appears in a
-separate Danger Zone after step 11 because a successful uninstall removes the
+separate Danger Zone below the steps because a successful uninstall removes the
 NFA nginx route, Setup API and web files; there is no next page for the
 wizard to open. Losing the Setup connection after the detached uninstall has
 started is therefore expected.
 
 The web flow is available only for a native Linux installation. A Docker
 container cannot remove its own host container, image or volumes, so Docker
-deployments show host-side `docker compose down` / `docker rm` guidance instead
+deployments show a note to remove it on the host instead
 of running the native uninstaller. The native uninstaller stops only the
 processes of its own host: an NFA container on the same host keeps running.
 
-Before the destructive action, Setup shows a side-effect-free dry-run. To
-start the real operation, an admin must type `UNINSTALL` exactly and confirm a
-second time. This uninstall API accepts only the root-owned gateway's fixed
+Before the destructive action, Setup shows a side-effect-free dry-run. To start the real
+operation, an admin must tick the acknowledgements below it and type `UNINSTALL` exactly.
+**Permanently uninstall NFA** then starts it at once, without another question. This
+uninstall API accepts only the root-owned gateway's fixed
 `preview`, `start`, and `status` operations; uninstall options are bounded JSON
 rather than caller-selected executable paths or command-line arguments.
-The default **Keep selected data** option maps to `uninstall.sh --keep-data`.
+The default **Keep selected Setup configuration and file-based history** maps to
+`uninstall.sh --keep-data`.
 It first copies the retained items into
 `$NFA_INSTALL_DIR/uninstall-kept-data/`, then removes their former live/web
 locations. The retained set is exactly:
@@ -2578,7 +2580,7 @@ locations. The retained set is exactly:
 - Setup configuration: `devices.yaml`, `tracking.yaml`, `bmc.yaml`, `notifications.yaml`, `topology.dot`,
   `topology_config.yaml`, and `display-aliases.json`;
 - runtime data: `monitor-results/`, `lldp-results/`, and `alert-states/`;
-- history: collected `configs/`, command-history `hstr/`, and the web
+- history: collected `configs/`, the archive of LLDP problems `hstr/`, and the web
   `monitor-results/` tree.
 
 It does not retain `/etc/nfa.conf`, NFA users/sessions,
@@ -2874,9 +2876,9 @@ schedule is:
 | `0 0 * * *` | Git auto-commit | daily configuration-history commit |
 | `33 3 * * *` | `fabric-scan-cron.sh` | optional Ansible diff check when Ansible is configured |
 
-`NFA_CRON` and `GETCONF_CRON` can override the first two schedules. Docker
-installs run the operational jobs but omit native-host Git and optional
-Ansible maintenance jobs.
+`NFA_CRON` and `GETCONF_CRON` can override the first two schedules. Docker installs run the
+same jobs without the daily Git commit; the nightly Ansible diff is there when the Ansible
+directory has a `playbooks/` folder at the start of the container.
 
 A report is treated as current for 30 minutes after its collection finished.
 When the pipeline runs less often than every 15 minutes the window is two
@@ -2889,7 +2891,7 @@ recognized NFA command paths or backup patterns are removed from
 `/etc/crontab`.
 
 Scheduled full collectors wait up to five minutes for an active cache-only
-Fabric Scan, while manual duplicate invocations remain non-blocking. If an
+Fabric Scan, and so does **Run NFA**, while runs from a shell remain non-blocking. If an
 older full collector publishes during that wait, the queued schedule is
 discarded instead of starting a back-to-back duplicate generation.
 
@@ -2907,9 +2909,9 @@ after report publication.
 The `nfa-trigger` daemon processes token-specific LLDP validation and Assets
 refresh jobs, full or page-scoped monitoring analysis, configuration
 collection requests, and the separate on-demand transceiver firmware scan.
-Failed LLDP, Assets, monitor, and configuration requests remain pending and
-use bounded exponential retry. The request of each analysis page waits on its
-own, so a click on one page does not replace the request of another. While
+A failed LLDP or Assets request remains pending and uses bounded exponential retry; a failed
+analysis or configuration request is given up after three tries. The request of each
+analysis page waits on its own, so a click on one page does not replace the request of another. While
 another collection holds the pipeline lock, the daemon asks again every three
 seconds. Transceiver scans use their own lock and minimum interval.
 
@@ -3003,8 +3005,9 @@ verified.
 An optional, scoped recovery snapshot can be requested with
 `./install.sh --backup` and is created at
 `~/nfa-backup-YYYY-MM-DD_HH-MM-SS/`. A `COMPLETE` marker is written only
-after every requested copy succeeds; any copy failure aborts before the live
-installation is stopped.
+after every requested copy succeeds. Configuration and keys are copied while NFA runs, the
+monitoring data after the web UI was stopped; a copy that fails ends the update and brings
+NFA back as it was.
 
 This directory is not a complete bare-metal image and cannot be uploaded to
 the Setup portable-import form. It excludes `/var/lib/nfa` sessions, private
@@ -3428,7 +3431,7 @@ new generation replaces them.
 ~/nfa/monitor-results/     # analysis reports, current data and bounded histories
 ~/nfa/lldp-results/        # LLDP topology data + observed-neighbor sidecar
 /var/www/html/configs/        # varies  device config backups (get-conf)
-/var/www/html/hstr/          # ~5MB    historical data
+/var/www/html/hstr/          # ~5MB    archive of LLDP problems (30 days)
 ```
 
 PFC/ECN history is stored as per-device JSON shards under
@@ -3476,7 +3479,7 @@ cd ~/nfa && ./send-key.sh -p "pass"   # non-interactive mode
 ## [09] cli tools
 
 Inventory-aware tools default to `devices.yaml`; `pping` can also target one
-IP or an explicit IP range directly.
+IPv4 address or an explicit IPv4 range directly.
 
 Use the account NFA was installed with: it has the key for the switches.
 `nfa` and `get-conf` started by root, as in `sudo nfa`, go on as that account.
@@ -3551,8 +3554,8 @@ the end with the reason `ssh` gave. A ping that is not answered does not decide.
 
 **Command safety:** `send-cmd` refuses high-impact commands such as `mlxlink`,
 `onie-install`, reboot/shutdown, ZTP, and NVUE configuration
-apply/replace/save operations by default. Set
-`NFA_ALLOW_DANGEROUS_COMMANDS=true` only for an explicit maintenance window.
+apply/replace/save operations by default. Put
+`NFA_ALLOW_DANGEROUS_COMMANDS=true` in front of `send-cmd` only for an explicit maintenance window.
 
 A scoped `monitor.sh --only <scope>` run collects and regenerates only the
 selected analysis. It uses the same global monitor lock as a full run, leaves
@@ -3560,7 +3563,8 @@ the full-pipeline manifest unchanged, and requires a current inventory plus a
 recent successful full-run web baseline.
 
 **Skip optical:** `nfa -s`, `monitor.sh -s`, and `SKIP_OPTICAL=true` skip the
-periodic `ethtool -m` DOM collection and optical report refresh. They do not
+periodic `ethtool -m` DOM collection. The Optical page then says that it was skipped, and its
+exports are gone, until the next run with optics. They do not
 control transceiver firmware collection.
 
 **Cumulus Linux 5.11.0 to 5.11.4:** optics, PFC/ECN counters and the firmware of
@@ -3606,8 +3610,8 @@ analyzers (they collect nothing over SSH, so the toggles only skip the
 analysis itself). The run manifest records them under
 `skipped`, the cards of the analysis on the
 [Fabric dashboard](#02p-fabric-dashboard) read `N/A`, the report page
-is replaced by a "skipped" placeholder, and alert summaries state "Skipped by
-configuration". Scoped re-runs (`monitor.sh --only <name>`) refuse a disabled
+is replaced by a "skipped" placeholder, and alert summaries say so of optics
+and duplicates only. Scoped re-runs (`monitor.sh --only <name>`) refuse a disabled
 analyzer with exit code 2. All of these are editable from **Setup → Run
 NFA → Collection options**.
 
@@ -3636,16 +3640,16 @@ more than two hours apart Predictive therefore reports no congestion.
 **Pipeline stage skip toggles:** `SKIP_ASSETS`, `SKIP_LLDP`, `SKIP_MONITOR`,
 `SKIP_FABRIC_SCAN` and `SKIP_ALERTS` (all `false` by default) skip whole
 stages of the scheduled `nfa` pipeline. `SKIP_FABRIC_SCAN` also stops the
-one-minute standalone fabric-scan cron; the Search page's explicit "scan now"
-button still works. `SKIP_ALERTS` silences both the fabric-availability
+one-minute standalone fabric-scan cron; **Run Fabric Scan** on the Search page
+still works. `SKIP_ALERTS` silences both the fabric-availability
 pre-check and the post-run alert checks. **`SKIP_ASSETS`, `SKIP_LLDP` and
 `SKIP_MONITOR` are maintenance switches, not steady-state modes:** while they
 are enabled the run publishes under the incomplete-pipeline contract (or not
 at all), so dashboard pages go stale, aggregate alert summaries refuse to
 send, and autonomous AI reports pause until the stage is re-enabled. The
 toggles are orthogonal — skipping monitor does not imply skipping alerts.
-The web **Run Now** button (`nfa-trigger`) intentionally ignores stage
-skips: an explicit operator action always runs the full pipeline.
+**Run NFA** in Setup is the same pipeline and leaves these stages out as well. **Refresh
+Assets** and **Run LLDP Check** still work; **Run Analysis** needs a recent complete run.
 
 **Collection consistency and timeout behavior:** each switch's selected
 monitoring data is collected through one SSH stream, validated as one complete
@@ -3654,7 +3658,9 @@ replaced.
 
 Failure handling depends on the failure type:
 
-- malformed or truncated bundles are not activated; the previous valid device artifacts remain in place and the run is marked stale
+- malformed or truncated bundles are not activated. In a full run the device counts as `failed`,
+  its older files are removed and the reports come out without it. Only two or more failed
+  devices that are over 10 % of the inventory mark the run stale and keep the last reports
 - typed category-command failures publish explicit partial/unavailable coverage for that category while complete sections from the same device generation remain usable
 - optical DOM port or collection-budget timeouts publish explicit unknown/partial optical coverage instead of silently omitting ports
 - during a full run, an SSH attempt that never emits the remote collection
@@ -3665,9 +3671,9 @@ Failure handling depends on the failure type:
 - PFC/ECN port timeouts are represented in the new report as **Collection failed** or **Data missing**; unavailable counters are never shown as zero
 - analyzer, validation, or web-publication failures roll analyzer state back and preserve the previous published reports
 - a generation-bound `collection_status.json` records every inventory device
-  as `current`, `unavailable`, or `failed`; unavailable devices produce honest
-  partial Hardware/Logs/other coverage without aborting reports for reachable
-  devices, while real `failed` outcomes keep the pipeline fail-closed
+  as `current`, `unavailable`, or `failed`; unavailable devices, and failed ones up to that
+  share, produce honest partial Hardware/Logs/other coverage without aborting reports for
+  reachable devices
 
 The following optional values tune bounded collection:
 
@@ -3675,8 +3681,8 @@ The following optional values tune bounded collection:
 - `LLDP_MAX_PARALLEL=100` — concurrent LLDP SSH workers
 - `ASSETS_MAX_PARALLEL=100` — concurrent asset-discovery SSH workers
 - `GET_CONFIGS_MAX_PARALLEL=100` — concurrent config-backup workers
-- `NFA_MONITOR_LOCK_WAIT_SECONDS=300` — scheduled full-pipeline lock wait
-  injected by cron; direct/manual runs default to non-blocking (`0`), and the
+- `NFA_MONITOR_LOCK_WAIT_SECONDS=300` — full-pipeline lock wait injected by
+  cron and by **Run NFA**; runs from a shell default to non-blocking (`0`), and the
   wrapper caps explicit waits at 600 seconds
 - `MONITOR_COMMAND_TIMEOUT_SECONDS=20` — timeout for otherwise-unbounded remote category commands (`1..120`)
 - `MONITOR_UNREACHABLE_CONNECT_TIMEOUT_SECONDS=10` — environment-only
@@ -3996,10 +4002,11 @@ Anyone who can reach the login page of an NFA can use it. What that opens:
   `/monitor-results/transceiver_inventory.json`,
   `/monitor-results/ber-history/<device>.json`,
   `/monitor-results/.nfa-stale` and `/monitor-results/.nfa-current.json`.
+  With the [exports closed](#close-the-exports), the six files named there as well.
 
 The button opens a session of a kind of its own: it belongs to no account,
 and the server refuses it everywhere else. Every other API, every other
-report and file under the three login-protected directories, the admin
+report and file under the four login-protected directories, the admin
 pages and the Console answer HTTP 403 to it, also when their address is
 typed or asked for with `curl`. A page of NFA that is opened with it leads
 back to `/cable.html`. **Run Analysis** on the three reports stays an admin
@@ -4007,7 +4014,7 @@ action. The session is the same for everybody who asks, lasts between 8
 and 12 hours, and ends in the browser when the browser is closed; **Sign
 in** on the Cable Check page leads to the login page.
 
-Cable Check is on after an installation and after an update. To switch it
+Cable Check is on after an installation, and after the update that brings it. To switch it
 off, clear **Offer Cable Check on the login page** under **Setup → Run
 NFA → Cable Check** and save (or set `CABLE_CHECK=false` in
 `/etc/nfa.conf`): the button is gone from the
@@ -4032,7 +4039,7 @@ The [machine-readable exports](#02j-machine-readable-exports-public-api) stay
 public until they are [closed](#close-the-exports). The Guide (`/guide.html` and
 the three files it reads under `/guide/`) always is: it is this README and the
 Docker guide, which say nothing about the installation. A link to one of the
-three directories that is followed from another site (chat, wiki, web mail)
+four directories that is followed from another site (chat, wiki, web mail)
 arrives without the session cookie (`SameSite=Strict`): the login page appears
 and then leads to `/`. A bookmark or a typed address works. The session check
 for these paths runs through fcgiwrap, as does the look at the switch of the
@@ -4127,10 +4134,12 @@ get state-change alerts and scheduled health summaries via Slack.
 The **Setup → Notifications** step (see [03b]) configures everything from the
 browser: master and Slack enable/disable, webhook URL + channel, alert mode,
 minimum repeat interval and per-type toggles for individual alerts, key
-thresholds, and a **Test alert** button. Changes are validated and
+thresholds, and a **Send test alert** button. Changes are validated and
 written atomically while preserving existing comments and unrelated YAML
-keys. In the default summary strategy, aggregate change/schedule rules apply
-instead of individual-alert type toggles and minimum-repeat intervals.
+keys. In the default summary mode the summary covers every type, whatever the toggles say.
+The critical alerts in `alert_strategy.always_immediate` (a lost BGP neighbor, CPU or ASIC
+temperature, a failed fan, a reboot, a restarted service) still go out at once, one by one:
+for these the Hardware, Network and System toggles and the minimum repeat interval count.
 Summary times are configured directly in `notifications.yaml`.
 
 ### manual (CLI)
@@ -4199,8 +4208,8 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **removed devices**: when a device leaves `devices.yaml`, its open alerts are forgotten without a message. If it is added back with the same fault, the fault is announced again.
 
 Alerts start after both the master notifications switch and Slack are enabled
-and a valid webhook is configured. Check `~/nfa/alert-states/` for alert
-history.
+and a valid webhook is configured. Check `~/nfa/alert-states/` for the last state of each
+alert; messages are not kept.
 
 On upgrade from 0.1.62 or earlier, an open device or fabric outage may
 have a timestamp without a delivery receipt. Older versions also recorded
@@ -4377,6 +4386,7 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 |---------|------|-------------|
 | OTEL Collector | 4317 | OTLP gRPC (switches connect here) |
 | OTEL Collector | 4318 | OTLP HTTP |
+| OTEL Collector | 8889 | Metrics for Prometheus |
 | Prometheus | 9090 | Web UI & API |
 | Alertmanager | 9093 | Alert notifications |
 
@@ -4388,7 +4398,8 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 - **HighCrcOrFcsErrors**: more than one CRC or FCS error/sec for 5 minutes
 - **EgressHoqDiscards**: head-of-queue discards for 5 minutes
 - **DeviceUnreachable**: the OTEL Collector does not answer for 2 minutes
-- **NoSwitchTelemetry**: no metric of a switch for 5 minutes
+- **NoSwitchTelemetry**: no metric from any switch for 5 minutes; one switch that stops
+  raises no alert
 
 Prometheus shows them under **Alerts**. Nothing is sent anywhere until you
 enter a receiver in `config/alertmanager.yaml`. BGP, fans, temperatures and
@@ -4401,7 +4412,8 @@ when disabling via web UI:
   `system telemetry` are removed from the selected switches, together with an
   export to another collector that you may have configured there
 - other telemetry settings, such as histograms, are preserved
-- docker stack continues running (manage via CLI)
+- docker stack continues running; **Remove Stack** beside it, or the CLI, deletes it with all
+  metrics
 - metrics history is preserved
 
 when disabling via CLI (`--disable-telemetry`):
@@ -4495,7 +4507,7 @@ The subnet scanner uses ping and SSH probes to classify devices:
 | Device Type | How Detected |
 |-------------|-------------|
 | **Provisioned** | SSH key authentication works |
-| **Not Provisioned** | SSH connects but the key is rejected |
+| **No Key** | SSH connects but the key is rejected |
 | **Other** | The SSH probe is refused, times out, or otherwise does not complete successfully |
 | **Unreachable** | No reachability evidence is found through ICMP, TCP/22, ARP, or SSH |
 
@@ -4624,7 +4636,7 @@ remain selected across filter changes. Check the count outside the filters
 or use **Clear Selection** before a new batch.
 Administrators can preview and confirm moves in either
 direction between Commissioning and Handed Over. The table records who
-changed the state, when it changed, and an optional note.
+changed the state and when.
 
 Lifecycle changes update `tracking.yaml` only. They do not edit
 `devices.yaml`, remove switches from collection, or narrow the global Fabric
@@ -4641,7 +4653,7 @@ Manage the DHCP server for automated IP assignment to new switches:
 
 - **DHCP Pools**: up to 8 pools, each its own card with name, subnet, netmask, dynamic range, gateway, DNS, domain, ZTP provision URL and lease time
 - **Interface Selection**: dropdown with detected interfaces and their IPs
-- **Static Reservations**: read-only view of the MAC-to-IP reservations currently rendered from `dhcpd.hosts`, with the pool each reservation falls into
+- **Current Bindings**: read-only view of the MAC-to-IP reservations currently rendered from `dhcpd.hosts`, with the pool each reservation falls into
 - **Service Control**: Start / Restart / Stop buttons with live status indicator. A server that was started here also starts with the host, a stopped one does not; after an installation it is off
 
 Pool 1 is the primary, directly attached pool: its subnet must contain an IPv4
@@ -4949,7 +4961,7 @@ $ANSIBLE_DIR/
 ├── playbooks/
 │   ├── diff_switch_configs.yaml                # compare running vs intended config
 │   ├── deploy_switch_configs.yaml              # push config to devices
-│   └── generate_switch_nvue_yaml_configs.yaml  # generate host_vars from templates
+│   └── generate_switch_nvue_yaml_configs.yaml  # write the NVUE files below
 ├── files/
 │   └── generated_config_folder/   # Generate leaves <device>.yaml (NVUE) here, Validate reads it
 ├── backups/     # made by the deploy playbook: <run>/<host>-result.json, see below
@@ -4961,15 +4973,15 @@ $ANSIBLE_DIR/
 
 | Feature | Required Files | Notes |
 |---------|---------------|-------|
-| Fabric Editor (file browser + git) | `$ANSIBLE_DIR` set | Works with any directory structure |
+| Fabric Editor (file browser + git) | `$ANSIBLE_DIR` set | Needs an `inventory/` folder, the rest is free |
 | Fabric Config (edit device configs) | `inventory/host_vars/{device}.yaml` | Standard Ansible layout |
 | VLAN/Port profile management | `group_vars/all/vlan_profiles.yaml`, `sw_port_profiles.yaml` | See YAML key requirements below |
 | BGP profile management + route leaking | `group_vars/all/bgp_profiles.yaml` | See YAML key requirements below |
 | Fabric Migration (bulk assign/migrate profiles) | `inventory/host_vars/`, `sw_port_profiles.yaml`, generate/diff/deploy playbooks | Edits intent first; switch changes occur only in Deploy |
 | Diff (compare running vs intended) | `playbooks/diff_switch_configs.yaml` | Playbook name is hardcoded |
 | Deploy (push config to device) | `playbooks/deploy_switch_configs.yaml` | Playbook name is hardcoded |
-| Generate (create host_vars from templates) | `playbooks/generate_switch_nvue_yaml_configs.yaml` | Playbook name is hardcoded |
-| VLAN/VRF/BGP reports | `group_vars/all/*.yaml` + `host_vars/` | Read-only analysis |
+| Generate (write the NVUE file of each device from its variables) | `playbooks/generate_switch_nvue_yaml_configs.yaml` | Playbook name is hardcoded |
+| VLAN Report, VRF Report | `group_vars/all/*.yaml` + `host_vars/` | Show VLANs, port profiles, VRFs and BGP profiles, and create, edit, assign and delete them |
 
 ### The account that runs the playbooks
 
@@ -5256,7 +5268,7 @@ bonds:
     evpn_mh_id: 4
 evpn_mh:
   sysmac: 44:38:39:BE:EF:AA
-  df_preference: 50000
+  df_preference: 10000           # odd, 40000 is even: counts without vrr_ip
 ```
 
 Key conventions used by NFA:

@@ -511,7 +511,9 @@ below for that workflow. See Docker's
 > `nfa` on every start. `NFA_SSHD=no` turns that service off:
 > nothing listens on TCP/2033, the known password is not set and the account's
 > password is locked. The bridge command deliberately does not publish
-> TCP/2033, but host networking exposes it by definition: on a switch, start
+> TCP/2033, but every other container on the same bridge reaches it, as all do
+> that are started without a `--network`: add `-e NFA_SSHD=no` where the host
+> runs others. Host networking exposes it by definition: on a switch, start
 > the container with `-e NFA_SSHD=no` as shown above, permit only the web
 > port in the control-plane ACL and never add a rule for 2033.
 > Prefer `docker exec` for shell access. The web defaults are `admin/admin` and `operator/operator`; change
@@ -522,9 +524,11 @@ below for that workflow. See Docker's
 > [cable check](README.md#cable-check)). The reports are open to other programs
 > without a login, too, until you clear the box under **Setup → Run NFA → Exports**
 > (see [close the exports](README.md#close-the-exports)). Do not submit login or switch
-> credentials over plaintext HTTP on an untrusted or routed network. Publishing
-> on every interface as shown above reaches as far as the host's own firewall or
-> ACL allows, so restrict the port to trusted management sources, or bind the
+> credentials over plaintext HTTP on an untrusted or routed network. A port
+> published on every interface as shown above is open to everybody who reaches
+> the host: Docker forwards it past `ufw` and the `INPUT` rules of the host. So
+> restrict it to trusted management sources in front of the host or in the
+> chain `DOCKER-USER`, or bind the
 > publish to loopback and use the SSH tunnel, or serve the UI over
 > [HTTPS](#https), or put NFA behind a TLS reverse proxy.
 
@@ -1066,7 +1070,8 @@ network.
 
 To serve DHCP/ONIE on a physical Layer-2 network, use the dedicated Compose
 file on a **Linux Docker Engine** host. The selected IPv4 address must already
-be assigned to the physical interface, and host port 80 must be free:
+be assigned to the physical interface, and host port 80 must be free. Load the
+image first, as in [Quick start](#verify-and-load-the-image):
 
 ```bash
 git clone https://github.com/aliaydemir/nfa-src.git
@@ -2273,7 +2278,8 @@ Replace them with digests where your rules ask for that.
 - Remove the host mapping for 8889; Prometheus reaches it on the internal
 Compose network.
 - Publish only the OTLP receiver actually used, bind it to a specific
-management address, and firewall it to the switch source prefixes.
+management address, and restrict it to the switch source prefixes in the chain
+`DOCKER-USER`: `ufw` does not see a published port.
 - Remove the Alertmanager host mapping unless administrators need it. Bind any
 required UI/API port to loopback or a protected management address.
 - Remove Prometheus's `--web.enable-admin-api` unless explicitly required.
@@ -2288,23 +2294,17 @@ sudo docker compose -f "$HOME/nfa-telemetry/docker-compose.yaml" config
 sudo docker compose -f "$HOME/nfa-telemetry/docker-compose.yaml" up -d
 ```
 
-Open the persistent configuration under NFA's configuration lock:
+Set both keys under NFA's configuration lock, in one go: no editor should hold it
+open, because every sign-in and page asks for it as well.
 
 ```bash
-sudo docker exec -it nfa \
-  /usr/bin/flock -x /etc/nfa.conf.lock \
-  nano /etc/nfa.conf
+sudo docker exec nfa /usr/bin/flock -x /etc/nfa.conf.lock sh -c '
+  sed -i --follow-symlinks "/^TELEMETRY_ENABLED=/d; /^PROMETHEUS_URL=/d" /etc/nfa.conf
+  printf "%s\n" TELEMETRY_ENABLED=true PROMETHEUS_URL=http://127.0.0.1:9090 >> /etc/nfa.conf'
 ```
 
 `/etc/nfa.conf` survives container recreation only when the
 `nfa-system-config` volume from the persistent deployment is attached.
-
-Update each key once; do not create duplicate entries:
-
-```bash
-TELEMETRY_ENABLED=true
-PROMETHEUS_URL=http://127.0.0.1:9090
-```
 
 For a bridge deployment, replace the example URL with the reachable host
 endpoint, and add `TELEMETRY_COLLECTOR_IP=` with the address by which the

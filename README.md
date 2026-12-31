@@ -4723,9 +4723,9 @@ ZTP provision URL means that pool advertises none of DHCP option 239
 they are withheld together with 239; otherwise an ONIE device in a
 non-provisioning subnet would try to install from the NFA server. A newly
 added pool starts with an empty URL, so provisioning is off. Only pool 1 gets a
-default provision URL, and only when a fresh install or the Docker entrypoint
-renders the initial template; a URL that was emptied explicitly is preserved by
-later saves and is never auto-refilled.
+default provision URL, and only when a fresh native install renders the initial
+template (in a new container it is empty); a URL that was emptied explicitly is
+preserved by later saves and is never auto-refilled.
 
 `dhcpd.conf` remains the single source of truth. Pools are written as sibling
 top-level `subnet` blocks, each preceded by a machine-written marker comment

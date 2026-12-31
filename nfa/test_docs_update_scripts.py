@@ -295,6 +295,11 @@ class ScriptCase(unittest.TestCase):
 class ComposeUpdateTests(ScriptCase):
     ROLLBACK_TAG = f'nfa:pre-upgrade-{STAMP}'
 
+    def setUp(self):
+        super().setUp()
+        # The guide downloads into ~ and runs this script in the checkout
+        (self.work / 'nfa-amd64.tar.gz').rename(self.home / 'nfa-amd64.tar.gz')
+
     def test_successful_update_keeps_the_rollback_tag(self):
         # The rule may still be on the switch at this point; a success is not
         # a rollback and the new image removes it.

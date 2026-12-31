@@ -152,8 +152,8 @@ NetAgent is lost when the container is created again, and without the port
 its web UI cannot be reached from outside.
 
 A container of the first example that is to keep what it has is moved to
-volumes with
-[Legacy or direct `docker run` migration](#legacy-or-direct-docker-run-migration).
+volumes by the [Docker host updater](#docker-host-updater), also when it
+already runs the newest image.
 
 ### Download the image
 
@@ -220,8 +220,9 @@ sudo docker exec -it -u nfa nfa bash
 Open `http://<docker-host>:8080` from a workstation on the management network.
 
 The web API uses twelve CGI workers by default. Set `-e NFA_FCGI_WORKERS=20`
-on `docker run`, or add `NFA_FCGI_WORKERS: "20"` to the Compose service's
-`environment`, to change the pool size (1–32). The watchdog restores the pool
+on `docker run`, or add `- NFA_FCGI_WORKERS=20` under `environment:` in
+`docker/docker-compose.yml` (in the provisioning file `NFA_FCGI_WORKERS: "20"`),
+to change the pool size (1–32). The watchdog restores the pool
 if its master or workers exit. This setting is separate from device collection
 parallelism; increasing it allows more requests and can increase memory use.
 The **Commands** page and the Verify step of **Fabric Migration** run three
@@ -266,8 +267,10 @@ sudo docker network connect nfa-v6 nfa
 Any unused `/64` of `fd00::/8` serves as the subnet. The container's traffic
 leaves with the IPv6 address of the host, which needs Docker's `ip6tables`
 support; current Docker Engine releases have it on by default. The attachment
-survives a restart of the container. A container that was created again, as
-an update does, has to be attached again with the `network connect` line.
+survives a restart of the container. A container that was created again has to
+be attached again with the `network connect` line. The
+[Docker host updater](#docker-host-updater) refuses a container on two
+networks: before it, run `sudo docker network disconnect nfa-v6 nfa`.
 
 The host forwards the container's traffic, so IPv6 forwarding is on
 afterwards. Linux accepts router advertisements on an interface that
@@ -536,10 +539,10 @@ password. With host networking only TCP/80 (and the loopback
 `CONSOLE_PTY_PORT`) of the host then has to be free.
 
 The commands above run NFA in **non-persistent monitoring mode** for
-evaluation. Recreating that container loses configuration, SSH keys, and
-results. Use a persistent deployment below before entering real inventory or
-device credentials. DHCP/ONIE provisioning is disabled unless the explicit
-Linux host-network mode is selected.
+evaluation, except those with `-v` lines. Recreating such a container loses
+configuration, SSH keys, and results. Use a persistent deployment below before
+entering real inventory or device credentials. DHCP/ONIE provisioning is
+disabled unless the explicit Linux host-network mode is selected.
 
 ### Removing the evaluation container
 
@@ -551,7 +554,8 @@ behind.
 
 ```bash
 sudo docker rm -f nfa
-sudo docker rmi nfa:latest
+sudo docker image ls nfa                # the image has two names
+sudo docker rmi nfa:latest nfa:0.1.85   # the version listed above
 ```
 
 Anything created on the switch by hand still has to be undone separately, such
@@ -608,10 +612,8 @@ export NFA_CONFIG_DIR=/home/ubuntu/nfa/configs
 
 for file in id_ed25519 id_ed25519.pub devices.yaml topology.dot \
             topology_config.yaml nfa-users.conf nfa.conf; do
-  test -f "$NFA_CONFIG_DIR/$file" || {
-    echo "Missing $NFA_CONFIG_DIR/$file" >&2
-    exit 1
-  }
+  test -f "$NFA_CONFIG_DIR/$file" ||
+    echo "Missing, create it before the start: $NFA_CONFIG_DIR/$file" >&2
 done
 
 chmod 600 "$NFA_CONFIG_DIR/id_ed25519"
@@ -678,9 +680,10 @@ path because `nfa-provision-state` is a real volume
 host-managed files; atomic UI changes to runtime settings/users may be
 refused. Use `nfa-system-config` and `nfa-app-config` from the recommended
 persistent deployment when the web UI should own those files
-- the mounted `nfa.conf` must already contain valid `NFA_DIR`,
-`NFA_USER`, and `WEB_ROOT` assignments; startup fails closed rather than
-replacing an incomplete host-owned file
+- the mounted `nfa.conf` must already contain valid `NFA_DIR`, `NFA_USER`,
+`WEB_ROOT`, `NFA_HOSTNAME`, `AUTO_BASE_CONFIG`, `AUTO_ZTP_DISABLE` and
+`AUTO_SET_HOSTNAME` assignments; startup fails closed rather than
+completing a host-owned file
 - only monitor results, AI state and Provision recovery state survive
 recreation here. Active login sessions, LLDP results, alert deduplication,
 job queues, collected configs/history, uploaded images and generated files
@@ -704,8 +707,9 @@ state, prefer the complete named-volume Compose stack below.
 ## Persistent deployment
 
 A container started without volumes, like the first example in Quick start,
-keeps its settings, SSH keys and results only inside itself: creating it again, as an
-update does, discards them. Setup shows a warning at its top while that is
+keeps its settings, SSH keys and results only inside itself: creating it again
+by hand discards them. The [Docker host updater](#docker-host-updater) moves
+them to volumes. Setup shows a warning at its top while that is
 so, and names what has no volume.
 
 
@@ -753,7 +757,7 @@ topology, notification, login, ZTP, serial-mapping and display-alias settings;
 inventory/playbooks/host and group vars.
 `nfa-netagent` holds NetAgent once Setup installed it (see [NetAgent](#netagent)).
 `nfa-lldp-data` stores the current LLDP validation result and
-`nfa-alert-state` stores notification history/deduplication state, preventing
+`nfa-alert-state` stores the last state of each alert, preventing
 duplicate recovery/outage notifications after a container replacement.
 The LLDP/Assets/Provision job volumes retain queued and resumable work,
 `nfa-upgrade-jobs` retains multi-device upgrade progress,
@@ -793,9 +797,13 @@ sudo env NFA_PORT=127.0.0.1:8080 \
 sudo docker compose -f docker/docker-compose.yml ps
 ```
 
-This creates the same persistent named volumes shown above and keeps Compose
-labels needed by the update and removal workflows. Continue using the same
-checkout directory and optional Compose project name for later operations.
+This creates the volumes shown above under names of its own: Compose puts the
+project name in front, `docker` after the folder of the file, so
+`docker_nfa-data` and so on. What a `docker run` deployment has in `nfa-data`
+is not in them. Compose labels, needed by the update and removal workflows, are
+kept. Continue using the same checkout directory, `NFA_PORT` and optional
+Compose project name for later operations: an `up` without `NFA_PORT` publishes
+port 80 on every interface.
 
 ## First-time setup
 
@@ -803,10 +811,10 @@ Complete these steps over the SSH tunnel above, a source-restricted management
 network, [HTTPS](#https), or a TLS reverse proxy:
 
 1. Login as admin.
-2. Either upload/activate the P2P/IPAM design on **Inventory** and preview the
-  generated `devices.yaml`, or open **Assets → Edit Devices** and enter switch
-   hostnames/management IPs manually (see the
-   [devices.yaml format](README.md#devicesyaml-format)).
+2. Either upload/activate the P2P/IPAM design on **Inventory**, preview the
+   generated `devices.yaml` and click **Apply devices.yaml** below it, or open
+   **Assets → Edit Devices** and enter switch hostnames/management IPs manually
+   (see the [devices.yaml format](README.md#devicesyaml-format)).
 3. Open **Assets → SSH Setup**.
 4. Select the devices and enter their password.
 5. Click **Run Setup** to generate and distribute SSH keys.
@@ -890,7 +898,8 @@ nv config apply -y
 
 NFA needs the internet only for Slack, a cloud AI and the download of an update.
 Give the container the proxy with `-e https_proxy=http://proxy.example.com:3128`.
-Where the Docker client has a proxy in `~/.docker/config.json`, Docker does that
+Where the Docker client has a proxy in `~/.docker/config.json`
+(`/root/.docker/config.json` for `sudo docker`), Docker does that
 by itself for every new container. The container's own address is always asked
 directly. List other addresses that must not go through the proxy, for example a
 Prometheus or Ollama server, in `no_proxy` (`noProxy` in that file).
@@ -953,7 +962,8 @@ Cumulus, 8765 belongs to the NVUE API.
 **Your own certificate.** Mount a directory that holds `tls.crt` (PEM; the
 chain may follow the certificate) and `tls.key` (PEM, no passphrase) at
 `/etc/nfa-tls`, read-only if you like: `-v /path/on/host:/etc/nfa-tls:ro`,
-or `- ./tls:/etc/nfa-tls:ro` in the Compose file. As soon as one of the two
+or `- ./tls:/etc/nfa-tls:ro` in the Compose file (the folder beside that
+file: `docker/tls`). As soon as one of the two
 files is there, only that pair is used: if the other is missing or empty, or
 the key has a passphrase, HTTPS stays off instead of falling back to a
 self-signed certificate. A symbolic link counts as a file that is there. One
@@ -1053,8 +1063,8 @@ be assigned to the physical interface, and host port 80 must be free:
 ```bash
 git clone https://github.com/aliaydemir/nfa-src.git
 cd nfa-src
-DHCP_INTERFACE=eno1 PROVISION_SERVER_IP=192.168.100.200 \
-  docker compose -f docker/docker-compose.provisioning.yml up -d
+sudo env DHCP_INTERFACE=eno1 PROVISION_SERVER_IP=192.168.100.200 \
+  docker compose -f docker/docker-compose.provisioning.yml up -d --no-build
 ```
 
 The Compose files come from the source checkout; they are not contained in the
@@ -1096,8 +1106,9 @@ with an empty URL advertises none of option 239 (`cumulus-provision-url`),
 option 72 (`www-server`) or option 114 (`default-url`); 72 and 114 drive ONIE's
 network-install discovery, so they are withheld together with 239 rather than
 letting an ONIE device in a non-provisioning subnet install from the NFA
-server. Only pool 1 receives a default provision URL, and only when the
-entrypoint renders the initial template.
+server. In a new deployment the URL of pool 1 is empty as well (`ZTP: off`):
+enter `http://<PROVISION_SERVER_IP>/cumulus-ztp.sh` there. Only the
+configuration that `NFA_REPLACE_DHCP_CONFIG=true` writes (see below) has it.
 
 On start, the entrypoint migrates the provisioning server reference in an
 existing `dhcpd.conf` by updating only the option occurrences that are already
@@ -1227,9 +1238,11 @@ adds:
 
 A new container gets both from the start: the
 [three examples](#three-examples) end with the command. A container that
-exists already is created again with the volume and the port: follow
-[Updating](#updating) and add the two options to its `docker run` line, or
-uncomment the port in the Compose file.
+exists already is created again with the volume and the port: put
+`-p 0.0.0.0:8787:8787` into `extra_args` of the
+[migration script](#legacy-or-direct-docker-run-migration), or
+uncomment the port in the Compose file and run `up` again. The
+[Docker host updater](#docker-host-updater) adds the volume, but no port.
 
 What NetAgent prints goes to a file in the container:
 
@@ -1267,11 +1280,12 @@ A container comes to a newer NFA in one of two ways:
 
 ### Docker host updater
 
-Run `nfa-docker-update.sh` on the **Linux host running Docker**. In versions
-that show **Docker Host Update Required** under **Setup → Update NFA**,
-**Copy Commands** copies the block below to the clipboard. Neither button
-runs a script on the host. Users of earlier versions, including **0.1.50**,
-can use the same commands directly from this guide.
+Run `nfa-docker-update.sh` on the **Linux host running Docker**. Where a
+release needs a newer image, **Setup → Update NFA** shows **Docker Host Update
+Required**; its **Copy Commands** copies the block below to the clipboard and
+runs nothing on the host. In every other case, as for a container without
+volumes or one of an earlier version, **0.1.50** included, use the commands
+directly from this guide.
 
 Use this procedure for a running, healthy NFA container created with `docker run`
 on Linux amd64 or arm64, with host networking or the default bridge and
@@ -1457,7 +1471,8 @@ What happens:
    after it: the files it replaced are put back, and the page says so. That
    includes a release whose nginx cannot take its port. Should putting the
    files back fail as well (a full disk, for one), their copy is kept and
-   every later start tries again; the page says that too.
+   every later start tries again. Until one succeeds nothing of NFA starts and
+   no page answers: `sudo docker logs nfa` has the reason.
 
 What to know before using it:
 
@@ -1481,7 +1496,9 @@ What to know before using it:
 - **Starting a release may change data.** As with a new image, the start
   script of the release may migrate what is on the volumes. Taking the
   release out again does not undo that; for a way back that includes the
-  data, use the scripts below, which keep a backup.
+  data, use the [Docker host updater](#docker-host-updater) or the
+  [migration script](#legacy-or-direct-docker-run-migration), which keep a
+  backup. The Compose script below keeps the previous image only.
 - **A container without volumes** keeps its settings inside itself, and
   putting a release in would set them back to those of the image. The step
   refuses. Use the [Docker host updater](#docker-host-updater) or the
@@ -1564,9 +1581,11 @@ sudo docker exec nfa cat /var/www/html/VERSION
 ip -4 rule show | grep '^100:'    # prints nothing
 ```
 
-A container that has to keep its data is updated with one of the two scripts
-below. For a Compose deployment, first make sure the service's `environment:`
-sets `CONSOLE_PTY_PORT`, as shown under
+A `docker run` container that has to keep its data is updated with the
+[Docker host updater](#docker-host-updater), which keeps host networking and
+`CONSOLE_PTY_PORT`; where the switch has no Python 3.8, and for Compose, with
+one of the two scripts below. For a Compose deployment, first make sure the
+service's `environment:` sets `CONSOLE_PTY_PORT`, as shown under
 [Host-network monitoring](#host-network-monitoring-with-host-managed-config-advanced).
 For a `docker run` container, put `--network host` and
 `-e CONSOLE_PTY_PORT=18765` in the migration script's `extra_args` in place
@@ -1592,7 +1611,7 @@ and close the session at the first failing command.
 ```bash
 set -Eeuo pipefail
 compose_file=docker/docker-compose.yml
-image_archive=nfa-amd64.tar.gz       # use nfa-arm64.tar.gz on ARM64
+image_archive=$HOME/nfa-amd64.tar.gz   # use nfa-arm64.tar.gz on ARM64
 stamp=$(date +%Y%m%d-%H%M%S)
 rollback_image="nfa:pre-upgrade-$stamp"
 compose_env=(sudo env "TZ=${TZ:-UTC}")
@@ -1619,9 +1638,9 @@ wait_ready() {
     # outside the VRF.
     if sudo docker exec nfa sh -c '
          if command -v nfa-vrf >/dev/null 2>&1; then
-           exec nfa-vrf curl -fsS http://127.0.0.1/login.html
+           exec nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/login.html"
          fi
-         exec curl -fsS http://127.0.0.1/login.html' >/dev/null 2>&1; then
+         exec curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/login.html"' >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -1699,8 +1718,8 @@ After final acceptance, remove that tag with
 The longer migration below is only for a legacy or direct `docker run`
 container. It captures the complete old `docker inspect` configuration, stops
 the container before copying mutable state, migrates into fresh per-attempt
-named volumes, and keeps the stopped old container under a rollback name until
-readiness passes. Its writable layer and original volumes are retained; only
+named volumes, and keeps the stopped old container under a rollback name, also
+after readiness passed. Its writable layer and original volumes are retained; only
 mounts deliberately reused through `extra_args` remain shared.
 
 > Before starting, let active Assets/LLDP refreshes,
@@ -2019,9 +2038,9 @@ for _ in {1..30}; do
   if [[ $(sudo docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null) == true ]] && \
      sudo docker exec "$container" sh -c '
        if command -v nfa-vrf >/dev/null 2>&1; then
-         exec nfa-vrf curl -fsS http://127.0.0.1/login.html
+         exec nfa-vrf curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/login.html"
        fi
-       exec curl -fsS http://127.0.0.1/login.html' >/dev/null 2>&1; then
+       exec curl -fsS "http://127.0.0.1:${NFA_HTTP_PORT:-80}/login.html"' >/dev/null 2>&1; then
     ready=true
     break
   fi
@@ -2155,7 +2174,7 @@ other builds to finish and rerun the build.
 
 Before an image is released, check it once on a Cumulus switch. The check
 needs the switch's TCP/80 and the console port, so no NFA container may be
-running there. Copy the archive and `docker/test-mgmt-vrf-switch.sh` to the
+running there. Copy the archive and the folder `docker` of the checkout to the
 switch, then:
 
 ```bash
@@ -2228,6 +2247,8 @@ if [[ -e "$telemetry_dir" ]]; then
   exit 1
 fi
 cp -R "$source_dir/telemetry" "$telemetry_dir"
+# The three containers read these files as users of their own.
+chmod 644 "$telemetry_dir"/config/*.yaml
 ```
 
 Harden the copied `docker-compose.yaml` before starting it. The repository
@@ -2276,7 +2297,7 @@ PROMETHEUS_URL=http://127.0.0.1:9090
 For a bridge deployment, replace the example URL with the reachable host
 endpoint, and add `TELEMETRY_COLLECTOR_IP=` with the address by which the
 switches reach the Docker host. **Enable Telemetry** offers that address
-first; without it, the host of the URL.
+first; without it, the host of the URL, if that is an IPv4 address.
 
 Then configure selected switches from **Telemetry → Configuration →
 Enable Telemetry**. A switch that has pending, un-applied NVUE changes is
@@ -2357,12 +2378,12 @@ fi
 
 # Monitoring Compose deployment
 sudo docker compose -f docker/docker-compose.yml \
-  "${project_args[@]}" down -v --remove-orphans
+  "${project_args[@]}" down -v
 
 # OR: provisioning Compose deployment
 sudo env DHCP_INTERFACE=eno1 PROVISION_SERVER_IP=192.168.100.200 \
   docker compose -f docker/docker-compose.provisioning.yml \
-  "${project_args[@]}" down -v --remove-orphans
+  "${project_args[@]}" down -v
 ```
 
 Use only the command matching the deployment. For provisioning, replace the

@@ -1220,8 +1220,11 @@ class ShippedContractTests(unittest.TestCase):
         for name, text in (('DOCKER.md', DOCKER_DOC), ('README.md', README)):
             joined = re.sub(r'\\\n\s*', ' ', text)
             self.assertNotRegex(joined, r'docker exec\s+(-\S+\s+)*\S+\s+curl\b', name)
-        self.assertEqual(DOCKER_DOC.count('exec nfa-vrf curl -fsS http://127.0.0.1/login.html'), 2)
-        self.assertEqual(DOCKER_DOC.count('exec curl -fsS http://127.0.0.1/login.html'), 2)
+        # On another port than 80 stands somebody else's login page, or nothing
+        page = '"http://127.0.0.1:${NFA_HTTP_PORT:-80}/login.html"'
+        self.assertEqual(DOCKER_DOC.count('exec nfa-vrf curl -fsS ' + page), 2)
+        self.assertEqual(DOCKER_DOC.count('exec curl -fsS ' + page), 2)
+        self.assertNotIn('http://127.0.0.1/login.html', DOCKER_DOC)
 
     def test_documented_manual_cleanup_keeps_the_container_and_checks_first(self):
         section = DOCKER_DOC[DOCKER_DOC.index('#### Management VRF'):

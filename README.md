@@ -3310,6 +3310,14 @@ Look once at BGP profiles whose peer group got another name in **VRF Report**: u
 the group was written anew from what the form shows. Its password, `multihop_ttl`,
 `bfd` profile and policies, and the settings of its peers, were gone without a word.
 
+Look once at leaked subnets that one device should not have: until now every save of
+such a VLAN, also of its description alone, wrote the subnet into the prefix-list of
+each device with that list. **Leak To** in VLAN Report says how many are without it.
+
+A device with a folder `host_vars/<device>/` never got the VRFs and VLANs that a page
+gave it: they are in `host_vars/<device>.yaml`, which Ansible does not read beside the
+folder. The pages refuse that now and name the folder.
+
 **Provision**: Inventory saves beside a `dhcpd.conf` that somebody changed by hand,
 as long as its subnets and ranges can be read. A row without a MAC has a **DHCP** box:
 cleared, a switch with a fixed address is monitored from that save on. **ZTP →

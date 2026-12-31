@@ -54,8 +54,9 @@ class AddressPlanTests(unittest.TestCase):
         self.assertEqual(management(plan), {"leaf-01": "192.0.2.11"})
         # Servers do not become switches by a word in their names, and NFA does not sign in to them
         servers = ("mgmt-01", "core-dns-1", "oob-console-01", "edge-proxy-1", "fw-log-01", "access-portal-1", "switch-manager-1", "leaf-collector-01", "tor-server-3",
-                   "ntp-core-1")
-        switches = ("dc1-oob-tor-01", "oob-sw-3", "sspine2.dc.example", "border-01", "R01_LEAF_12", "oob-switch-1", "ams-core-1", "tor-14b", "bw1-sp2", "bl3")
+                   "ntp-core-1", "border-fw-01", "fw2")      # a firewall is no switch that NFA reads
+        switches = ("dc1-oob-tor-01", "oob-sw-3", "sspine2.dc.example", "border-01", "R01_LEAF_12", "oob-switch-1", "ams-core-1", "tor-14b", "bw1-sp2", "bl3",
+                    "leaf01-r11", "leaf-1-1")
         plan = parse(Sheet("Management", [["Hostname", "Mgmt IP", "BMC IP"]] + [[name, f"192.0.2.{number}", f"198.51.100.{number}"]
                                                                                for number, name in enumerate(servers + switches, 1)]))
         self.assertEqual(tuple(management(plan)), switches)
@@ -138,6 +139,18 @@ class AddressPlanTests(unittest.TestCase):
         # A formula that failed is no device either
         plan = parse(Sheet("Servers", [["Hostname", "Interface", "IP Address"], ["#N/A", "bond0", "192.0.2.1"], ["gpu-001", "bond0", "192.0.2.2"]]))
         self.assertEqual([host["hostname"] for host in plan["hosts"]], ["gpu-001"])
+
+    def test_the_role_that_is_written_wins_over_a_word_in_the_name(self):
+        names = ("core-dns-1", "edge-node-01", "tor-server-3", "mgmt-01")
+        plan = parse(Sheet("Devices", [["Hostname", "Role", "Mgmt IP", "Loopback0"], ["leaf-01", "Leaf", "192.0.2.1", "198.51.100.1"], ["x-7", "Compute Leaf", "192.0.2.2", "198.51.100.2"]]
+                           + [[name, role, f"192.0.2.{number}", None] for number, (name, role) in enumerate(zip(names, ("Server", "GPU Node", "Servers", "Host")), 3)]))
+        self.assertEqual(len(plan["fabric"]), 6)
+        self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["roles"]["devices"], 2)
+
+    def test_several_addresses_in_one_cell(self):
+        plan = parse(Sheet("Storage", [["Hostname", "Interface", "IP Address", "Mask"], ["nas-01", "bond0", "192.0.2.3\n192.0.2.4, 192.0.2.5", "24"], ["nas-02", "bond0", "192.0.2.6 or so", "24"]]))
+        self.assertEqual([[a["ip"] + "/" + a["prefixlen_or_mask"] for a in host["assignments"]] for host in plan["hosts"]], [["192.0.2.3/24", "192.0.2.4/24", "192.0.2.5/24"]])
+        self.assertEqual(plan["warnings"], ["sheet 'Storage': 1 invalid IP/prefix value(s) skipped (e.g. '192.0.2.6 or so')"])
 
     def test_a_server_with_an_address_of_its_own_and_one_of_its_bmc(self):
         plan = parse(Sheet("Servers", [["Hostname", "IP Address", "BMC IP"], ["gpu-001", "192.0.2.1", "198.51.100.1"]]))

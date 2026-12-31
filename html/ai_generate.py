@@ -738,6 +738,10 @@ _NUMBERED_SWITCH_RE = re.compile(r"(?<![a-z])(tor|core|fw)[-_ ]?\d+[a-z]?$", re.
 _NUMBERED_SWITCH_ROLES = {"tor": "leaf", "core": "core", "fw": "firewall"}
 
 
+# "Compute" and "Storage" are names of networks as well, and their leaves are switches.
+_HOST_ROLE_RE = re.compile(r"\b(?:dgx|hgx|pdu|psu|bmc|ufm|nic|host|node)s?\b|server", re.IGNORECASE)
+
+
 def _map_switch_role(role, hostname):
     """Map an IPAM role/hostname onto the NFA role vocabulary, or None.
 
@@ -751,6 +755,8 @@ def _map_switch_role(role, hostname):
     for canon, pattern in _SWITCH_ROLE_RULES:
         if role_text and pattern.search(role_text):
             return canon
+    if _HOST_ROLE_RE.search(role_text):
+        return None
     for canon, pattern in _SWITCH_ROLE_RULES:
         if pattern.search(host_text):
             return canon

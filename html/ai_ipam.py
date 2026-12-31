@@ -104,6 +104,12 @@ def _parse_ip(value):
     return str(ip), prefixlen, "ok"
 
 
+def _addresses(value):
+    """The addresses of a cell that holds several (a line or a comma each), else the cell as it is."""
+    parts = re.split(r"[\s,;]+", _clean_value(value))
+    return parts if len(parts) > 1 and all(_parse_ip(part)[2] == "ok" for part in parts) else [value]
+
+
 def _parse_prefix(value):
     """-> (network_cidr, status); status is 'ok'|'blank'|'invalid'."""
     text = _clean_value(value)
@@ -327,13 +333,16 @@ def _assignment_row(values, blocks, hosts, sheet_name, stats):
         if not hostname or _is_placeholder(hostname) or _looks_like_header_repeat(hostname):
             stats.nameless += _parse_ip(_cell(values, block, "ip"))[2] == "ok"
             continue
-        assignment = _assignment_from_block(values, block, stats)
-        if assignment is None:
-            continue
-        record = hosts.setdefault(hostname, {
-            "hostname": hostname, "assignments": [], "sheet": sheet_name,
-        })
-        record["assignments"].append(assignment)
+        for address in _addresses(_cell(values, block, "ip")):
+            row = list(values)
+            row[block["ip"]:block["ip"] + 1] = [address]
+            assignment = _assignment_from_block(row, block, stats)
+            if assignment is None:
+                continue
+            record = hosts.setdefault(hostname, {
+                "hostname": hostname, "assignments": [], "sheet": sheet_name,
+            })
+            record["assignments"].append(assignment)
 
 
 # ---------------------------------------------------------------------------
@@ -779,7 +788,9 @@ def _unread_addresses(rows):
 
 # A name that ends, its number aside, in the word of a switch: dc1-oob-tor-01, sspine2. A server
 # can have such a word further in front: core-dns-1, fw-log-01, leaf-collector-01.
-_SWITCH_NAME_RE = re.compile(r"(?:leaf|spine|(?:^|[-_\d])(?:tor|sw|switch|border|edge|core|agg|fw|firewall|sp|lf|bl))(?:[-_]?\d+)*[-_]?[ab]?$")
+# leaf01-r11 has its rack behind the number. A firewall in the list of the management network is
+# none of the switches NFA reads.
+_SWITCH_NAME_RE = re.compile(r"(?:leaf|spine|(?:^|[-_\d])(?:tor|sw|switch|border|edge|core|agg|sp|lf|bl))(?:(?:[-_]?\d+)*[-_]?[ab]?|(?:[-_]?\d+)+(?:[-_][a-z]{1,2}\d+)+)$")
 _SERVICE_NAME_RE = re.compile(r"(?:^|[-_\d])(?:ntp|dns|dhcp|db|sql|app|web|api|log|syslog|mail|smtp|ldap|nfs|k8s|vm|srv|svc|proxy|backup|monitor)(?:$|[-_\d])")
 
 

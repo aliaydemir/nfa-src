@@ -3859,6 +3859,7 @@
                                 if (removeResult.count > 0) {
                                     leakingMsg += `<p><strong>Leaking removed:</strong> ${editVlanInitialLeak.subnet} (${removeResult.count} device(s))</p>`;
                                 }
+                                if (removeResult.still_in) leakingMsg += `<p style="color: #ffb74d;">${escapeHtml(removeResult.still_in)}</p>`;
                                 editVlanInitialLeak = null;
                             } else {
                                 leakingMsg += `<p style="color: #ff6b6b;"><strong>Leaking removal failed:</strong> ${escapeHtml(removeResult.error || 'Unknown error')}</p>`;

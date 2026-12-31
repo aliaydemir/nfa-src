@@ -224,6 +224,14 @@ test('edit: without a VRF change the leak is saved and kept as before', async ()
 
 });
 
+test('edit: a leak that a device has from its group is not called removed', async () => {
+    const p = await dialog({ leaked: true, replies: { 'remove-subnet-leak': { success: true, count: 0, still_in: '10.50.0.0/24 is still in ... of <leaf2>' } } });
+    await p.change('edit-vlan-leaking-enabled', { checked: false });
+    await p.run('saveVlanEdit()');
+    await settle();
+    assert.ok(!p.html().includes('Leaking removed') && p.html().includes('10.50.0.0/24 is still in ... of &lt;leaf2&gt;'), p.html());
+});
+
 test('edit: a VRF that is changed and changed back keeps the leak of that VRF', async () => {
     const p = await dialog({ leaked: true, replies: { 'add-subnet-leak': { success: true, count: 0 } } });
     await p.change('edit-vlan-vrf', { value: 'storage' });

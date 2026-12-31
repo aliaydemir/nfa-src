@@ -1539,6 +1539,24 @@ def _with_group_relays(_inventory_base, _device, _host):
     _vars.update(_host if hasattr(_host, "keys") else {})
     return _vars
 
+def _leaks_by_list(_inventory_base, _loaded, _list, _subnet):
+    # {device: the file that says so} where the prefix-list _list has the subnet.
+    # The role lays the lists of policies over those of common_policies, by name,
+    # and a device can have either from a group. _loaded is [(file, variables)].
+    import os as _ros
+    _found = {}
+    for _path, _host in _loaded:
+        _device = _ros.path.splitext(_ros.path.basename(_path))[0]
+        for _key in ("policies", "common_policies"):
+            _policies = _host_var(_inventory_base, _device, _host, _key)
+            _lists = _policies.get("prefix_list") if hasattr(_policies, "get") else None
+            if not hasattr(_lists, "get") or _list not in _lists:
+                continue
+            if hasattr(_lists[_list], "values") and any(hasattr(_e, "get") and _e.get("match") == _subnet for _e in _lists[_list].values()):
+                _found[_device] = _ros.path.relpath(_path, _inventory_base) if hasattr(_host, "keys") and _key in _host else _inherited_vars(_inventory_base, _device)[_key][1]
+            break
+    return _found
+
 def _vrf_name_taken(_inventory_base, _device, _host, _vrf):
     # Why a device cannot have a VRF of this name, else None. A bond has a name
     # of its own choice (_v_interface_vrf knows the others).
@@ -9114,6 +9132,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -9285,6 +9304,10 @@ try:
         # count 0 with success means every such prefix-list already holds the subnet
         _message = f"Subnet {subnet} is already in prefix-list {route_map} on {len(_present_hosts)} device(s); nothing to add"
     _without = sorted(set(_importing) - set(_pl_hosts))
+    if _without:
+        # One can have the entry in the prefix-list of its group
+        _from_group = _leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, subnet)
+        _without = [_h for _h in _without if _h not in _from_group]
     _not_on = ''
     if _without:
         _more = f" and {len(_without) - 5} more" if len(_without) > 5 else ''
@@ -9311,6 +9334,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 from ruamel.yaml import YAML
 yaml = YAML()
@@ -9410,8 +9434,15 @@ try:
     else:
         # Idempotent: removing an absent entry is a no-op success
         _message = f"Subnet {subnet} was not present in prefix-list {route_map}; nothing to remove"
+    # Only the files of the devices are written, and a list can come from a group
+    _still = _leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, subnet)
+    _still_in = ''
+    if _still:
+        _still_in = f"{subnet} is still in the prefix-list {route_map} of {_ref_summary(sorted(_still), 5, ', ')}, which comes from {_ref_summary(sorted(set(_still.values())), 3, ', ')}. Remove the entry there, in Fabric Editor."
+        _message += '. ' + _still_in
     print(json.dumps({
         'success': True,
+        'still_in': _still_in,
         'devices_updated': devices_updated,
         'count': len(devices_updated),
         'message': _message

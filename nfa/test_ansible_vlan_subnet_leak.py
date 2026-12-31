@@ -132,6 +132,27 @@ class AddSubnetLeakTest(unittest.TestCase):
         result = run_action(ADD_BODY, LEAK, self.ansible_dir)
         self.assertEqual((result["not_on"], result["message"]), ("", "Subnet 10.33.0.0/24 added to prefix-list BLUE_IMPORT on 1 device(s)"))
 
+    def group_leak(self):
+        """leaf1 has a prefix-list of its own, leaf2 that of its group; both with the subnet."""
+        entry = "  prefix_list:\n    BLUE_IMPORT:\n      10: {match: 10.33.0.0/24, max_prefix_len: 32}\n"
+        vrfs = "vrfs:\n  BLUE: {bgp: {bgp_profile: TENANT_BLUE}}\n"
+        (self.ansible_dir / "inventory" / "inventory.ini").write_text("[leaf]\nleaf1\nleaf2\n")
+        (self.ansible_dir / "inventory" / "group_vars" / "leaf.yaml").write_text("common_policies:\n" + entry)
+        self.leaf1.write_text(vrfs + "policies:\n" + entry)
+        (self.host_vars / "leaf2.yaml").write_text(vrfs)
+
+    def test_a_leak_from_the_list_of_a_group_is_not_called_removed(self):
+        self.group_leak()
+        still_in = "10.33.0.0/24 is still in the prefix-list BLUE_IMPORT of leaf2, which comes from group_vars/leaf.yaml. Remove the entry there, in Fabric Editor."
+        for count, what in ((1, "removed from prefix-list BLUE_IMPORT on 1 device(s). "), (0, "was not present in prefix-list BLUE_IMPORT; nothing to remove. ")):
+            result = run_action(REMOVE_BODY, LEAK, self.ansible_dir)
+            self.assertEqual((result["count"], result["still_in"], result["message"]), (count, still_in, "Subnet 10.33.0.0/24 " + what + still_in))
+
+    def test_a_device_with_the_list_of_its_group_is_leaked(self):
+        self.group_leak()
+        self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir)["not_on"], "")
+        self.assertTrue(run_action(ADD_BODY, dict(LEAK, subnet="10.34.0.0/24"), self.ansible_dir)["not_on"].startswith("Not leaked on leaf2: "))
+
     def test_subnet_leaked_to_another_vrf_is_still_refused(self):
         self.leaf1.write_text(SAME_NAMED_LISTS)
         result = run_action(ADD_BODY, {"subnet": "10.20.0.0/24", "route_map": "BLUE_IMPORT"}, self.ansible_dir)

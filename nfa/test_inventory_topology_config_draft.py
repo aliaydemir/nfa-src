@@ -183,6 +183,13 @@ class FabricLayersTest(unittest.TestCase):
         found = categories(design.draft())
         self.assertEqual(found["^mx-gpu"], {"pattern": "^mx-gpu", "layer": 23, "icon": "server", "group": "be"})
 
+    def test_the_cable_of_a_bmc_does_not_draw_a_server_above_its_leaf(self):
+        design = site()
+        design.mesh(names("login", 3), names("oob-tor", 1))     # the OOB plane is the first one
+        design.mesh(names("login", 3), names("fe-leaf", 1))
+        found = categories(design.draft())
+        self.assertEqual((found["^login"]["group"], found["^login"]["layer"]), ("fe", found["^cpu-node"]["layer"]))
+
     def test_a_leaf_without_servers_in_the_design_is_no_top_row(self):
         design = site()
         design.mesh(design.switches("fe-svc-leaf", "fe_service_leaf", 2), names("fe-spine", 2))

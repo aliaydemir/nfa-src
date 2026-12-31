@@ -1714,7 +1714,8 @@ def ipam_to_topology_config_yaml(ipam, p2p=None, device_aliases=None):
             for item, count in to.items():
                 home = fabrics.index(fabric_of[item])
                 cables[home] = cables.get(home, 0) + count
-            homes.setdefault(min(cables, key=lambda index: (-cables[index], index)), []).append(dev)
+            # One cable of data and one of the BMC: the server belongs to the first.
+            homes.setdefault(min(cables, key=lambda index: (-cables[index], fabrics[index]["oob"], index)), []).append(dev)
     # Where a word sits below two fabrics, the categories bring their names
     # along: further down, they put the more specific pattern first.
     apart = any(len(homes) > 1 for homes in homes_of.values())

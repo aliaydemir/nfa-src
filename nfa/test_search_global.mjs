@@ -42,6 +42,7 @@ test('a prefix is answered with what can be searched, not with "no results"', as
     let asked = 0;
     const text = await search('10.254.1.16/31', { response() { asked++; return {}; } });
     assert.match(text, /A prefix cannot be searched\. Search an address in it, such as 10\.254\.1\.16/);
+    assert.match(await search('2001:DB8::/64', { response() { asked++; return {}; } }), /A prefix cannot be searched\. Search an address in it, such as 2001:DB8::/);
     assert.equal(asked, 0);
 });
 

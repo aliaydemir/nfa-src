@@ -769,7 +769,7 @@
                 </div>
                 <div class="summary-card card-info" onclick="window.location.href='monitor-results/link-flap-analysis.html'">
                     <div class="card-value" id="flap-ports">--</div>
-                    <div class="card-label">Ports and Bonds</div>
+                    <div class="card-label" id="flap-ports-label">Ports and Bonds</div>
                 </div>
                 <div class="summary-card card-excellent" onclick="window.location.href='monitor-results/link-flap-analysis.html'">
                     <div class="card-value status-excellent" id="flap-stable">--</div>
@@ -1508,6 +1508,22 @@
             return { unavailable: true, coveragePartial: true };
         }
 
+        // A port of the plan that its switch has shut is a failed row of LLDP. One that
+        // the plan does not know has no row there, and was on the Timeline only.
+        async function shutPortsOutsideThePlan(planned) {
+            try {
+                const response = await fetch(
+                    noCacheUrl('monitor-results/open-port-shut.json'), { cache: 'no-store' }
+                );
+                if (!response.ok) return [];
+                return Object.entries((await response.json()).hosts).flatMap(([device, ports]) => Object.entries(ports)
+                    .filter(([port, shut]) => shut.now && !planned.has(`${device} ${port.replace(/^port /, '')}`.toLowerCase()))
+                    .map(([, shut]) => `${device} ${shut.text.replace(' was shut by the switch', '')}`));
+            } catch (error) {
+                return [];
+            }
+        }
+
         function validLldpCalendarParts(year, month, day, hour, minute, second) {
             const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
             const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30,
@@ -1569,6 +1585,7 @@
                 noInfo: 0,
                 noInfoByDevice: {},
                 unread: [],
+                planned: new Set(),
                 unavailable: false,
                 coveragePartial: false
             };
@@ -1608,6 +1625,7 @@
                 withRows.add(currentDevice);
                 if (parts[1] !== 'No-Info' || portStatus !== 'N/A') read.add(currentDevice);
                 const localPort = parts[0].trim().toLowerCase();
+                summary.planned.add(`${currentDevice.toLowerCase()} ${localPort}`);
                 if (localPort === 'none' || localPort === 'n/a') summary.failed++;
                 else if (parts[1] === 'Pass') summary.successful++;
                 else if (parts[1] === 'No-Info') {
@@ -1963,6 +1981,7 @@
                 summaryData.totalDevices = number(payload.total_devices);
                 summaryData.totalPorts = number(payload.total_ports);
                 summaryData.stable = number(payload.stable_ports) || 0;
+                summaryData.unread = number(payload.unread_ports) || 0;
                 summaryData.critical = number(payload.critical_ports) || 0;
                 summaryData.warning = number(payload.warning_ports) || 0;
                 summaryData.problematic = summaryData.critical + summaryData.warning;
@@ -2070,8 +2089,10 @@
                 } else if (dataType === 'lldp') {
                     const text = await fetchImmutablePipelineInput('lldp', pipelineState);
                     if (text === null) return unavailableLldpSummary();
-                    return summarizeLldpReport(text) ||
+                    summaryData = summarizeLldpReport(text) ||
                         unavailableLldpSummary();
+                    if (!summaryData.unavailable) summaryData.shutPorts = await shutPortsOutsideThePlan(summaryData.planned);
+                    return summaryData;
                     
                 } else if (dataType === 'evpn') {
                     const jsonSummary = await fetchDashboardSummaryJson(dataType);
@@ -2562,12 +2583,12 @@
             'hardware': 'monitor-results/hardware-analysis.html', 'log': 'monitor-results/log-analysis.html',
             'duplicate': 'monitor-results/duplicate-analysis.html',
             'config-drift': 'monitor-results/config-drift-analysis.html', 'routes': 'monitor-results/routes-analysis.html',
-            'fabric-check': 'monitor-results/fabric-check-analysis.html'
+            'fabric-check': 'monitor-results/fabric-check-analysis.html', 'timeline': 'timeline.html'
         };
         const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP|Isolated VNIs/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
             [/^MLAG/, 'mlag'], [/^Optical/, 'optical'], [/^BER/, 'ber'], [/^PFC/, 'pfc-ecn'], [/^Link Flap/, 'flap'],
             [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts|Loops/, 'duplicate'], [/^Route/, 'routes'],
-            [/Mismatches|MTU|their VLAN/, 'fabric-check']];
+            [/Mismatches|MTU|their VLAN/, 'fabric-check'], [/^Ports Shut/, 'timeline']];
 
         // How many switches a report lacks, null when it does not say or lacks
         // more than whole switches.
@@ -2612,6 +2633,7 @@
                 'LLDP Failed Ports': lldpData.failed || 0,
                 'LLDP Warning Ports': lldpData.warning || 0,
                 'LLDP No Information': lldpNoInfo,
+                'Ports Shut by the Switch': (lldpData.shutPorts || []).length,
                 'BGP Critical': bgpData.critical || 0,
                 'BGP Warning': bgpData.warning || 0,
                 'EVPN-MH Critical': evpnMhData.critical || 0,
@@ -2657,7 +2679,7 @@
             };
             // Hard failures render red; advisory / warning-severity signals render yellow.
             const CRITICAL_SOURCES = new Set([
-                'Assets Failed', 'LLDP Failed Ports', 'BGP Critical',
+                'Assets Failed', 'LLDP Failed Ports', 'Ports Shut by the Switch', 'BGP Critical',
                 'EVPN-MH Critical', 'MLAG Critical',
                 'Optical Critical', 'BER Critical', 'PFC Ports with Discards',
                 'Link Flap Critical',
@@ -2676,6 +2698,7 @@
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
                 'Assets No Information': few(neverSeen),
                 'LLDP No Information': few((lldpData.unread || []).filter(name => !silent.has(name))),
+                'Ports Shut by the Switch': few(lldpData.shutPorts || []),
                 'Route Anomalies': few(routesData.lostRoutes || []),
                 'Ports without their VLAN': few(fabricCheckData.vlanPorts || []),
                 'Possible Loops': few(dupData.loops || []),
@@ -2928,6 +2951,7 @@
 
                 updateDashboardCard('flap-devices', dashboardMetric(flapData, flapData.totalDevices));
                 updateDashboardCard('flap-ports', dashboardMetric(flapData, flapData.totalPorts));
+                updateDashboardCard('flap-ports-label', 'Ports and Bonds' + (flapData.unread ? ` (${flapData.unread} not read)` : ''));
                 updateDashboardCard('flap-stable', dashboardMetric(flapData, flapData.stable));
                 updateDashboardCard('flap-problematic', dashboardMetric(flapData, flapData.problematic));
                 setDashboardProblemSeverity(

@@ -90,31 +90,36 @@ class RunTests(unittest.TestCase):
     def test_the_summary_and_the_line_of_the_run_use_the_same_figure(self):
         source = (SCRIPT_DIR / "process_flap_data.py").read_text(encoding="utf-8")
         self.assertIn("from link_flap_analyzer import LinkFlapAnalyzer, stability_percent", source)
-        self.assertEqual(source.count("stability_ratio = stability_percent(summary['total_ports'], total_problematic)"), 1)
+        self.assertEqual(source.count("stability_ratio = stability_percent(read_ports, total_problematic)"), 1)
         self.assertNotIn("round(stability_ratio, 1)", source)
         page = (SCRIPT_DIR / "link_flap_analyzer.py").read_text(encoding="utf-8")
-        self.assertEqual(page.count("stability_ratio = stability_percent(summary['total_ports'], total_problematic)"), 1)
+        self.assertEqual(page.count("stability_ratio = stability_percent(read_ports, total_problematic)"), 1)
 
 
 class ScopeTests(unittest.TestCase):
     """The count the page makes again under an analysis scope (lifecycle-scope.js)."""
 
-    def shown(self, stable, total):
+    def shown(self, stable, total, unread=0):
         script = (SCRIPT_DIR.parent / "html" / "lifecycle-scope.js").read_text(encoding="utf-8")
         body = script[script.index("    function updateFlap() {"):]
         body = body[:body.index("\n    }\n") + len("\n    }\n")]
         program = """
 const shown = {};
-const rows = Array.from({length: %d}, (_, index) => ({dataset: {flapStatus: index < %d ? 'ok' : 'warning'}}));
+const rows = Array.from({length: %d}, (_, index) => ({dataset: {flapStatus: 'ok', status: index < %d ? 'ok' : index < %d ? 'unread' : 'problematic'}}));
+const document = {querySelector: selector => selector};
+const scopedText = metric;
 function scopedRows() { return rows; }
 function uniqueDevices() { return 1; }
 function metric(selector, value) { shown[selector] = value; }
 %s
 updateFlap();
 process.stdout.write(JSON.stringify(shown));
-""" % (total, stable, body)
+""" % (total, stable, stable + unread, body)
         result = subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True)
-        return json.loads(result.stdout)["#stability-ratio"]
+        shown = json.loads(result.stdout)
+        self.assertEqual([shown[card] for card in ("#total-ports", "#stable-ports", "#problematic-ports", "#total-ports-card .metric-label")],
+                         [total, stable, total - stable - unread, f"Ports and Bonds ({unread} not read)" if unread else "Ports and Bonds"])
+        return shown["#stability-ratio"]
 
     def test_under_a_scope(self):
         self.assertEqual(self.shown(50989, 50992), "99.9%")
@@ -122,6 +127,11 @@ process.stdout.write(JSON.stringify(shown));
         self.assertEqual(self.shown(1, 2), "50.0%")
         self.assertEqual(self.shown(999, 1000), "99.9%")
         self.assertEqual(self.shown(0, 0), "N/A")
+        # The ports of a switch that did not answer were "Stable" here and nowhere else
+        self.assertEqual(self.shown(813, 834, 20), "99.9%")
+        self.assertEqual(self.shown(814, 834, 20), "100.0%")
+        self.assertEqual(self.shown(8, 30, 20), "80.0%")
+        self.assertEqual(self.shown(0, 20, 20), "N/A")
 
     def test_the_script_is_loaded_under_a_new_version(self):
         index = (SCRIPT_DIR.parent / "html" / "index.html").read_text(encoding="utf-8")

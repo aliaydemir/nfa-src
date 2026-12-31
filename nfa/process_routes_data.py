@@ -37,7 +37,7 @@ import time
 from datetime import datetime
 
 import analysis_events
-from analysis_state import latest_event_id, load_state, past_events
+from analysis_state import latest_event_id, load_state, past_events, past_time
 import export_artifacts
 from report_time import local_time
 
@@ -276,6 +276,9 @@ class RoutesAnalyzer:
         self.managed_devices = load_managed_devices(script_dir)
         saved = load_state(self.events_path, "events")
         self.events = past_events(saved["events"], self.now, saved.get("last_update"))
+        for event in self.events:
+            if event.get("over"):
+                event["over"] = past_time(event["over"], self.now, saved.get("last_update"))
         self.new_events = 0
         self.open_losses = set()   # (host, vrf, sample time) of the losses that are not over
         self.given_up = []         # (host, vrf, kind) of those that are not over and too old to count
@@ -503,10 +506,16 @@ class RoutesAnalyzer:
                 })
 
             if fresh:
+                was_gone = carried.get("gone") or {}
                 for event in self.events:
-                    if (event.get("host") == host and event.get("kind") == "route-drop" and "over" not in event
-                            and _is_over(event, measurements.get(event.get("vrf")))):
+                    if event.get("host") != host or "over" in event:
+                        continue
+                    now = measurements.get(event.get("vrf"))
+                    if (_is_over(event, now) if event.get("kind") == "route-drop" else
+                            now and was_gone.get(event.get("vrf"), {}).get("at") == event.get("sample_time")):
                         event["over"] = sample_time
+                        if now:                 # a VRF that is gone as well has no routes back
+                            event["back"] = now["bgp" if event.get("current_bgp") == 0 else "total"]
 
             # A stale scan republishes the same frozen tables; appending
             # identical samples would blind drop detection and fill the
@@ -682,6 +691,17 @@ class RoutesAnalyzer:
                 "detail": self._event_detail(event),
             }
             for event in self.events
+        ] + [
+            {
+                "ts": event["over"],
+                "severity": "info",
+                "device": event.get("host"),
+                "object": event.get("vrf"),
+                "kind": "routes-back" if event.get("kind") == "route-drop" else "vrf-back",
+                "detail": "%s %s → %s" % ("BGP routes" if event.get("current_bgp") == 0 else "routes",
+                                          0 if event.get("current_bgp") == 0 else event.get("current"), event["back"]),
+            }
+            for event in self.events if "back" in event
         ], now=self.now)
 
     def export_rows(self):

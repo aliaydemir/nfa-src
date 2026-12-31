@@ -210,13 +210,17 @@
         });
     }
 
-    function metricElement(element, value) {
-        if (!element) return;
+    function scopedText(element, value) {
         if (!element.hasAttribute('data-lifecycle-original')) {
             element.setAttribute('data-lifecycle-original', element.textContent || '');
         }
-        value = String(value);
         if (element.textContent !== value) element.textContent = value;
+    }
+
+    function metricElement(element, value) {
+        if (!element) return;
+        value = String(value);
+        scopedText(element, value);
         markFound(element);
         var card = element.closest && element.closest('[data-metric-value]');
         if (card) {
@@ -343,16 +347,19 @@
 
     function updateFlap() {
         var rows = scopedRows('#flap-data > tr');
-        var stable = rows.filter(function (row) { return row.dataset.flapStatus === 'ok'; }).length;
+        // data-status: a port of a switch that did not answer is 'unread', neither of the two
+        var count = function (status) { return rows.filter(function (row) { return row.dataset.status === status; }).length; };
+        var problematic = count('problematic'), unread = count('unread'), read = rows.length - unread;
         metric('#total-devices', uniqueDevices(rows));
         metric('#total-ports', rows.length);
         metric('#table-ports', rows.length);
-        metric('#stable-ports', stable);
-        metric('#problematic-ports', rows.length - stable);
+        metric('#stable-ports', count('ok'));
+        metric('#problematic-ports', problematic);
+        scopedText(document.querySelector('#total-ports-card .metric-label'), 'Ports and Bonds' + (unread ? ' (' + unread + ' not read)' : ''));
         // Never 100.0% while a port in scope is not stable, as the page
         // itself and the dashboard cap it.
-        var share = rows.length ? Number((100 * stable / rows.length).toFixed(1)) : null;
-        if (share !== null && stable < rows.length) share = Math.min(share, 99.9);
+        var share = read ? Number((100 * (read - problematic) / read).toFixed(1)) : null;
+        if (share !== null && problematic) share = Math.min(share, 99.9);
         metric('#stability-ratio', share === null ? 'N/A' : share.toFixed(1) + '%');
     }
 

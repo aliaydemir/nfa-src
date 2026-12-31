@@ -239,6 +239,8 @@ def _build_raw_status_map(snapshot: Any) -> dict[tuple[str, str], str]:
                 statuses.append("critical")
             elif grade == "warning" or not grade and (f1 >= 10 or f24 >= 20):
                 statuses.append("warning")
+            elif grade:
+                statuses.append(grade)          # a bond has no other report
         if mm_lat is not None:
             if getattr(mm_lat, "mtu_mismatch", False) or getattr(mm_lat, "speed_mismatch", False):
                 statuses.append("critical")

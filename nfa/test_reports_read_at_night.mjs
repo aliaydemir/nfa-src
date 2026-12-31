@@ -18,6 +18,7 @@ test('the details of an optic that could not be loaded are not "no anomalies"', 
         context.toggleDetails(row);
         await new Promise(resolve => setTimeout(resolve));
         assert.ok(shown.includes(said) && shown.includes(title), shown);
+        assert.equal(shown.includes('were not recorded'), ports !== null);          // nobody knows that of what was not loaded
     }
 });
 

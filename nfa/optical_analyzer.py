@@ -3775,8 +3775,8 @@ class OpticalAnalyzer:
             });
             inner += '</div><div class="detail-empty">Bias assessment: ' +
                 esc(String(biasAssessment.status || 'unknown').toUpperCase()) +
-                '<br>' + esc(biasAssessment.reason ||
-                    'Bias assessment unavailable: module limits and flags were not recorded.') +
+                '<br>' + esc(biasAssessment.reason || (data.failed ? '' :
+                    'Bias assessment unavailable: module limits and flags were not recorded.')) +
                 '</div></div>';
             inner += '</div>';
 

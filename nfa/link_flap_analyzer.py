@@ -891,7 +891,8 @@ class LinkFlapAnalyzer:
         
         # Determine overall health status
         total_problematic = len(summary['critical_ports']) + len(summary['warning_ports'])
-        stability_ratio = stability_percent(summary['total_ports'], total_problematic)
+        read_ports = summary['total_ports'] - len(summary['unread_ports'])
+        stability_ratio = stability_percent(read_ports, total_problematic)
         if summary['critical_ports']:
             problem_card_class = "card-critical"
             problem_metric_class = "flap-critical"
@@ -1129,7 +1130,7 @@ class LinkFlapAnalyzer:
                 </div>
                 <div class="summary-card card-info" id="total-ports-card" data-metric-key="flap_total_ports" data-metric-value="{summary['total_ports']}">
                     <div class="metric" id="total-ports">{summary['total_ports']}</div>
-                    <div class="metric-label">Ports and Bonds</div>
+                    <div class="metric-label">Ports and Bonds{f" ({len(summary['unread_ports'])} not read)" if summary['unread_ports'] else ""}</div>
                 </div>
                 <div class="summary-card card-excellent" id="stable-card" data-metric-key="flap_stable_ports" data-metric-value="{len(summary['ok_ports'])}">
                     <div class="metric flap-excellent" id="stable-ports">{len(summary['ok_ports'])}</div>
@@ -1140,7 +1141,7 @@ class LinkFlapAnalyzer:
                     <div class="metric-label">Problematic</div>
                 </div>
                 <div class="summary-card" id="stability-card" data-metric-key="flap_stability_ratio" data-metric-value="{stability_ratio:.1f}">
-                    <div class="metric" id="stability-ratio">{stability_ratio:.1f}%</div>
+                    <div class="metric" id="stability-ratio">{f"{stability_ratio:.1f}%" if read_ports or not summary['total_ports'] else "N/A"}</div>
                     <div class="metric-label">Stability Ratio</div>
                 </div>
             </div>

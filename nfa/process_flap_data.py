@@ -376,7 +376,8 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     
     # Algorithm status
     total_problematic = len(summary['critical_ports']) + len(summary['warning_ports'])
-    stability_ratio = stability_percent(summary['total_ports'], total_problematic)
+    read_ports = summary['total_ports'] - len(summary['unread_ports'])
+    stability_ratio = stability_percent(read_ports, total_problematic)
 
     # Machine-readable dashboard summary. Additive to the HTML report and
     # carrying the same headline numbers/collection status the report embeds.
@@ -407,7 +408,7 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
         "critical_ports": len(summary["critical_ports"]),
         "warning_ports": len(summary["warning_ports"]),
         "stability_percent": (
-            stability_ratio if summary["total_ports"] > 0 else None
+            stability_ratio if read_ports > 0 else None
         ),
     }
     flap_analyzer._atomic_json_write(

@@ -1236,7 +1236,8 @@ The complete version-1 registry is:
   be read keeps its row, and so does a port that the latest complete carrier
   collection did not list, until a second one confirms that it is gone. VLAN
   sub-interfaces have no row, and `total_ports` and `stability_percent` in
-  `counts` are computed over these rows only
+  `counts` are computed over these rows only, the second without `unread_ports`,
+  the ports of switches that did not answer
 - **Optical:** `device`, `interface`, `health`, `rx_power_dbm`,
   `tx_power_dbm`, `temperature_c`, `link_margin_db`, `voltage_v`,
   `bias_current_ma`, `rx_lanes`, `tx_lanes`, `bias_lanes`, `anomalies`,
@@ -1764,6 +1765,8 @@ from 70% and red below.
 it adds up, and every line leads to its page:
 
 - Assets and LLDP: failed, warning and no-information rows
+- Ports that their switch has shut (BPDU guard, link flap protection) and that are not in the
+  plan. One of the plan is a failed row of LLDP
 - BGP, BER, Link Flap and Hardware: critical and warning
 - EVPN-MH: critical, warning, bypass active, inactive or down
 - MLAG: pairs that are critical or have a warning
@@ -3393,10 +3396,11 @@ above a port without information (`NO INFO`), as on the page.
 ### NFA 0.1.87 upgrade notes
 
 - **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
-  VLAN of its configuration, are events when they begin and when they end. It says when no scan
-  has completed for a while, and since when NFA has recorded events: an empty chart read as a
-  quiet time. A change of a configuration says between which two collections it was made, and
-  three faults of the hardware on three switches are no longer one row.
+  VLAN of its configuration, are events when they begin and when they end. Routes that were lost
+  and a VRF that disappeared have an end as well. It says when no scan has completed for a while,
+  and since when NFA has recorded events: an empty chart read as a quiet time. A change of a
+  configuration says between which two collections it was made, and three faults of the hardware
+  on three switches are no longer one row.
 - **Topology maps**: the panel of a switch asks Fabric Check, Duplicate and PFC/ECN as well; it
   said "ok" for a port without its VLAN. Without the endpoints, v2 counts the cables to them
   too. The row of a missing cable says what its port is cabled to. The CSV of the lists on v1
@@ -3466,6 +3470,8 @@ above a port without information (`NO INFO`), as on the page.
   Of these two switches every value that does not say on is off.
 - **`send-cmd`** refuses `nv config apply; nv show system` and `/sbin/reboot` as it does
   `nv config apply` and `reboot`.
+- **The start page** counts a port that its switch has shut and that is not in the plan as an
+  open issue. It was on the Timeline only.
 - **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
   were OK, and counted as stable. A loss of routes that is over is no red card any more and says
   since when. Packets that are discarded after a reboot count. The file of Hardware has the

@@ -198,6 +198,7 @@ test('the deploy of a fabric is one row too, and the page names its kinds', asyn
     assert.deepEqual(kinds(context.groupedItems(events)), ['56 devices/56 events']);
     assert.equal(context.KIND_LABELS['config-deploy'], 'Config deployed');
     assert.equal(context.KIND_LABELS['config-deploy-failed'], 'Config deploy failed');
+    assert.deepEqual([context.KIND_LABELS['routes-back'], context.KIND_LABELS['vrf-back']], ['Routes back', 'VRF back']);
     assert.match(page, /id="groupToggle" onclick="toggleGrouping\(\)"/);
 });
 

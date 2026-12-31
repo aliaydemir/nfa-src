@@ -109,6 +109,39 @@ class LostRoutesTests(unittest.TestCase):
         self.assertRegex(back, r"BGP routes lost \(9 → 0\), over since ")
         self.assertIn("<th>Previous</th><th>Then</th>", back)
 
+    def test_the_timeline_says_when_a_loss_is_over(self):
+        """It had "BGP routes 9 → 0" at 02:20 and nothing after it: who came at 08:00 looked for a loss that was over."""
+        def timeline():
+            events = json.loads((self.root / "events/routes.json").read_text())["events"]
+            return [((event["ts"] - self.start) // 60, event["severity"], event["object"], event["kind"], event["detail"]) for event in events]
+        self.scan(0, red=9, blue=4, wide=100, old=3)
+        self.scan(10, red=0, wide=40)                                   # blue and old are gone as well
+        lost = timeline()
+        self.assertEqual({row[3] for row in lost}, {"route-drop", "vrf-disappeared"})
+        self.scan(20, status="stale")
+        self.scan(30, red=1, blue=4, wide=60)
+        back = [(30, "info", "blue", "vrf-back", "routes 0 → 5"), (30, "info", "red", "routes-back", "BGP routes 0 → 1")]
+        self.assertEqual(sorted(timeline()), sorted(lost + back))
+        self.scan(30, True, red=1, blue=4, wide=60)                     # "Run Analysis" on the same tables
+        self.assertEqual(sorted(timeline()), sorted(lost + back))
+        self.scan(40, red=1, blue=4, wide=85)
+        back.append((40, "info", "wide", "routes-back", "routes 41 → 86"))
+        self.scan(50, red=1, blue=4, wide=85)
+        self.assertEqual(sorted(timeline()), sorted(lost + back))
+        # A table whose VRF is deleted has no routes back
+        self.scan(60, red=0, blue=4, wide=85)
+        self.scan(70, blue=4, wide=85)
+        self.assertEqual([row[2:4] for row in timeline() if row[0] >= 59], [("red", "route-drop"), ("red", "vrf-disappeared")])
+
+    def test_an_end_from_a_clock_that_was_ahead_is_moved_with_its_beginning(self):
+        now = int(time.time())
+        (self.root / "routes_events.json").write_text(json.dumps({"version": 1, "last_update": now + 7200, "events": [
+            {"ts": now + 5400, "host": "leaf-01", "vrf": "red", "kind": "route-drop", "prev": 9, "current": 0, "over": now + 6600, "back": 9},
+            {"ts": now - 5400, "host": "leaf-01", "vrf": "blue", "kind": "route-drop", "prev": 9, "current": 0, "over": now - 600}]}))
+        with mock.patch.object(routes, "load_managed_devices", return_value=self.switches):
+            events = routes.RoutesAnalyzer(str(self.root), now=now).events
+        self.assertEqual([(event["ts"] - now, event["over"] - now) for event in events], [(-1800, -600), (-5400, -600)])
+
     def test_one_route_of_a_hundred_is_not_the_table(self):
         self.scan(0, red=100)
         self.scan(10, red=0)

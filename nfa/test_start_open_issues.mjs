@@ -85,6 +85,28 @@ test('a switch that answers without its LLDP is one issue, with its name', () =>
     assert.deepEqual(count(reports(['leaf-1'])), { 'Assets Failed': 1 });
 });
 
+// A server port with BPDU guard that no plan names: health 100 %, no issue, and CRITICAL on the Timeline
+test('a port that the switch has shut and that no plan names is an issue', async () => {
+    const text = 'Created on 2026-12-29 10-00-00\n======= Leaf-1 =======\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\nswp1 Fail x y None None DOWN\nswp2 Pass x y x y UP';
+    const shut = (port, why, now = 'critical') => ({ [`port ${port}`]: { severity: 'critical', text: `${port} was shut by the switch: ${why}`, now } });
+    const issue = async (hosts, answer = {}) => {
+        const { context } = shell();
+        Object.assign(context, { noCacheUrl: path => path, dashboardPipelineState: null, console, fetchImmutablePipelineInput: async () => text,
+            fetch: async path => { assert.equal(path, 'monitor-results/open-port-shut.json'); return { ok: true, json: async () => ({ version: 1, kinds: ['port'], hosts }), ...answer }; } });
+        vm.runInContext(cut('        async function shutPortsOutsideThePlan(', '        function validLldpCalendarParts(')
+            + cut('        async function fetchRawDataSummary(', '        // The pages the issues are read on'), context);
+        const row = context.openIssues(reports([], { lldpData: await context.fetchRawDataSummary('lldp', { manifestValid: true }) }))
+            .find(row => row.source === 'Ports Shut by the Switch');
+        return [row.count, row.critical, [...row.names], row.page];
+    };
+    const none = [0, true, [], 'timeline.html'];
+    assert.deepEqual(await issue({ 'Leaf-1': { ...shut('swp1', 'BPDU guard'), ...shut('swp25', 'BPDU guard') }, 'leaf-2': { ...shut('swp2', 'link flap protection'), ...shut('swp3', 'MLAG', null) } }),
+        [2, true, ['Leaf-1 swp25: BPDU guard', 'leaf-2 swp2: link flap protection'], 'timeline.html']);       // swp1 is a failed row of LLDP, swp3 was not seen in this scan
+    assert.deepEqual(await issue({ 'Leaf-1': {} }), none);
+    assert.deepEqual(await issue({}, { ok: false }), none);                                                    // before the first analysis
+    assert.deepEqual(await issue({}, { json: async () => { throw new Error('half a file'); } }), none);
+});
+
 test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
     const data = reports([], { evpnMhData: { mlagCritical: 1, mlagWarning: 2 } });
     assert.deepEqual(count(data), { 'MLAG Critical': 1, 'MLAG Warning': 2 });
@@ -189,7 +211,7 @@ test('every line leads to its page', () => {
     const issues = context.openIssues(reports(['leaf-7'], { unavailableDomainNames: ['optical', 'duplicate'], berData: { critical: 3 } }));
     for (const { source, page: to } of issues) {
         if (/Analyses|Pipeline/.test(source)) assert.equal(to, '', source);
-        else assert.match(to, /^(assets|lldp|monitor-results\/[a-z-]+)\.html(\?view=mlag)?$/, source);
+        else assert.match(to, /^(assets|lldp|timeline|monitor-results\/[a-z-]+)\.html(\?view=mlag)?$/, source);
     }
     assert.equal(issues.find(row => row.source === 'Config vs Running MTU').page, 'monitor-results/fabric-check-analysis.html');
     assert.equal(issues.find(row => row.source === 'Confirmed MAC Conflicts').page, 'monitor-results/duplicate-analysis.html');

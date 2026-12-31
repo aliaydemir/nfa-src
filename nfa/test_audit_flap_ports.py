@@ -468,11 +468,20 @@ class UnreadSwitchTests(FlapSiteTestCase):
         # The one that had flapped is told for as long as it counts
         self.assertEqual([summary[key] for key in ("collection_status", "total_ports", "stable_ports", "unread_ports", "problematic_ports")], ["partial", 4, 2, 1, 1])
         page = (self.results / "link-flap-analysis.html").read_text(encoding="utf-8").replace("\\u003c", "<").replace('\\"', '"').replace("\\/", "/")
+        self.assertIn(">Ports and Bonds (1 not read)</div>", page)
         states = {port: (row, badge) for row, port, badge in re.findall(r'data-status="(\w+)" data-flap-status="\w+" data-port-key="([^"]+)".*?<span class="badge badge-\w+">([A-Z ]+)</span>', page, re.S)}
         self.assertEqual(states, {"auditflap-a:swp1": ("ok", "OK"), "auditflap-a:swp2": ("ok", "OK"), "auditflap-b:swp1": ("unread", "NOT READ"), "auditflap-b:swp2": ("problematic", "WARNING")})
         self.assertEqual({row["status"] for row in self.export_rows().values()}, {"ok", "warning"})      # other programs know these words
+        self.assertEqual(summary["stability_percent"], 66.7)                    # two of the three that are known
         self.cycle({"auditflap-a": ["swp1:2", "swp2:2"], "auditflap-b": ["swp1:4", "swp2:40"]})
         self.assertEqual((self.summary()["stable_ports"], self.summary()["unread_ports"]), (3, 0))
+
+    def test_nothing_is_stable_where_nothing_was_read(self):
+        self.cycle({"auditflap-a": ["swp1:2"], "auditflap-b": ["swp1:4"]})
+        self.cycle({"auditflap-a": None, "auditflap-b": None})
+        summary = self.summary()
+        self.assertEqual([summary[key] for key in ("stable_ports", "unread_ports", "problematic_ports", "stability_percent")], [0, 2, 0, None])
+        self.assertIn('id="stability-ratio">N/A</div>', (self.results / "link-flap-analysis.html").read_text(encoding="utf-8").replace('\\"', '"').replace("\\/", "/").replace("\\u003c", "<"))
 
 
 class SubInterfaceTests(FlapSiteTestCase):

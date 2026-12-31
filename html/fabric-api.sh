@@ -523,6 +523,8 @@ def _v_unknown_devices(_names):
             pass
     if not _known:
         return []
+    # A host can stand there in a range, leaf[01:04]. Needs NFA_REF_SCAN_DEF
+    _known.update(_inventory_host_names(_vos.path.join(_adir, "inventory"), [str(_n) for _n in _names]))
     return [_n for _n in _names if str(_n) not in _known]'
 # Shared VLAN checks for the create-vlan / bulk-create-vlans / assign-vlans
 # heredocs below: what the role refuses later (preflight_asserts.yml,
@@ -1655,6 +1657,17 @@ def _inherited_problem(_inventory_base, _device, _host, _key):
         _device, "has" if _sure else "may have", _key, _file, _key,
         _gone and ", and {} would be gone from the device".format(_ref_summary(_gone, 4, ", ")) or "", _file, _key, _device)
 
+def _host_file_data(_yaml, _file, _device):
+    # What stands in the file of a device, nothing for one of the inventory that
+    # has none yet: the first save begins it. Needs NFA_VALIDATORS_DEF.
+    import os as _ros
+    if _ros.path.exists(_file):
+        with open(_file, "r") as _rf:
+            return _yaml.load(_rf) or {}
+    if _v_unknown_devices([_device]):
+        raise ValueError("Unknown device: {}".format(_device))
+    return {}
+
 def _new_host_mapping(_inventory_base, _device, _host, _key):
     # _key in the file of a device, empty when it has none; an error where that
     # would hide what its groups set, or where Ansible does not read the file.
@@ -1664,6 +1677,8 @@ def _new_host_mapping(_inventory_base, _device, _host, _key):
         raise ValueError(_taken + ". Nothing was changed")
     if _key not in _host:
         _yaml_set(_host, _key, {})
+    import os as _ros
+    _ros.makedirs(_ros.path.join(_inventory_base, "host_vars"), exist_ok=True)
 
 def _group_var_name(_parts):
     import os as _ros
@@ -7539,6 +7554,7 @@ def _assign(device):
         _yaml_set(host_config, 'vlan_templates', _templates)
 
     # Save host_vars
+    os.makedirs(os.path.dirname(host_vars_file), exist_ok=True)
     _tmp_fd, _tmp_path = tempfile.mkstemp(dir=os.path.dirname(host_vars_file), suffix='.tmp')
     _nfa_mode_floor(_tmp_fd, host_vars_file)
     try:
@@ -9750,12 +9766,6 @@ if not os.path.exists(host_file):
     if os.path.exists(alt_file):
         host_file = alt_file
 
-# Require an existing host_vars file (same rule as save-evpn-mh): a typo'd
-# device would otherwise silently get a brand-new orphan host_vars file
-if not os.path.exists(host_file):
-    print(json.dumps({'success': False, 'error': f'Host file not found: {device}.yaml'}))
-    sys.exit(0)
-
 try:
     _conflict = _v_revision_conflict(host_file, params.get('expected_revision'))
     if _conflict:
@@ -9763,10 +9773,8 @@ try:
         sys.exit(0)
 
     # Load host_vars
-    host_data = {}
-    if os.path.exists(host_file):
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device)
+    os.makedirs(host_vars_dir, exist_ok=True)
     
     _relays = host_data.get('dhcp_relay') or []
 
@@ -9943,6 +9951,7 @@ PYTHON
 $NFA_MODE_FLOOR_DEF
 $NFA_ATOMIC_WRITE_DEF
 $NFA_VALIDATORS_DEF
+$NFA_REF_SCAN_DEF
 import json
 import re
 from ruamel.yaml import YAML
@@ -9993,17 +10002,13 @@ try:
         if os.path.exists(alt_file):
             host_file = alt_file
 
-    if not os.path.exists(host_file):
-        print(json.dumps({'success': False, 'error': f'Host file not found: {device}.yaml'}))
-        sys.exit(0)
-
     _conflict = _v_revision_conflict(host_file, params.get('expected_revision'))
     if _conflict:
         print(json.dumps(_conflict))
         sys.exit(0)
 
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device)
+    os.makedirs(os.path.dirname(host_file), exist_ok=True)
 
     # Set evpn_mh: update an existing mapping in place so its other keys
     # and comments stay
@@ -10161,8 +10166,7 @@ if not os.path.exists(host_file):
 
 try:
     # Load host file
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device)
     
     # Initialize bonds if not exists
     _new_host_mapping(os.path.join(ansible_dir, 'inventory'), device, host_data, 'bonds')
@@ -10562,8 +10566,7 @@ try:
         sys.exit(0)
 
     # Load host file
-    with open(host_file, 'r') as f:
-        host_data = yaml.load(f) or {}
+    host_data = _host_file_data(yaml, host_file, device)
 
     def _refuse(_why):
         print(json.dumps({'success': False, 'error': _why + '. Nothing was changed.'}))

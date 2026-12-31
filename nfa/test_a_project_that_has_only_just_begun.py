@@ -96,6 +96,32 @@ class NewProjectTests(unittest.TestCase):
         (self.inventory / "group_vars/leaf.yaml").write_text("bgp_profiles: '{{ profiles_of_hall_3 }}'\n")     # nobody knows here
         self.assertTrue(self.new_vrf()["success"])
 
+    def test_a_device_without_a_file_of_its_own(self):
+        """"[Errno 2] No such file" for its first bond, port, relay; "Unknown device(s)" for a VRF where the inventory has leaf[01:04]."""
+        for name, text in (("vlan_profiles", "vlan_profiles:\n  WEB: {vlans: {101: {description: web, l2vni: 10101}}}\n"),
+                           ("sw_port_profiles", "sw_port_profiles:\n  SERVER: {sw_port_mode: access, access_vlan: 101}\n"), ("bgp_profiles", "bgp_profiles: {OVERLAY: {}}\n")):
+            path = self.inventory / f"group_vars/all/{name}.yaml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        first = {**{name: BODIES[name] for name in ("create_vrf_bulk", "assign_vlans")}, "create-bond": _heredoc_body("    create-bond)"), "update-interface": _heredoc_body("    update-interface)"),
+                 "save-dhcp-relay": _heredoc_body('    "save-dhcp-relay")'), "save-evpn-mh": _heredoc_body('    "save-evpn-mh")')}
+        port = {"interface_type": "l2", "interface_name": "swp1", "profile": "SERVER", "description": "x"}
+        requests = {"create_vrf_bulk": {"vrf_name": "BLUE", "l3vni": 104001, "vxlan_int": "4001", "bgp_profile": "OVERLAY"}, "assign_vlans": {"vlans": ["WEB"]}, "create-bond": {"bond_name": "bond1"},
+                    "update-interface": port, "save-dhcp-relay": {"vrf": "default", "interfaces": ["vlan101"], "servers": ["10.0.0.9"], "upstream": ["swp1"]},
+                    "save-evpn-mh": {"evpn_mh": {"sysmac": "44:38:39:ff:00:01"}}}
+        file = self.inventory / "host_vars/leaf02.yaml"
+        for inventory, folder in (("[leaf]\nleaf02 ansible_host=192.0.2.2\n", True), ("[leaf]\nleaf[01:04]\n", True), ("[leaf]\nleaf[01:04]\n", False)):
+            (self.inventory / "inventory.ini").write_text(inventory)
+            for action, body in first.items():
+                with self.subTest(action, inventory=inventory, folder=folder):
+                    shutil.rmtree(self.inventory / "host_vars", ignore_errors=True)
+                    if folder:
+                        file.parent.mkdir()
+                    for device, known in (("leaf07", False), ("leaf02", True))[action == "assign_vlans":]:      # which takes any name
+                        answer = run_action(body, {**requests[action], **({"devices": [device]} if action == "create_vrf_bulk" else {"device": device})}, self.root)
+                        self.assertIs(answer["success"], known, answer)
+                        self.assertEqual([path.name for path in (self.inventory / "host_vars").glob("*")], ["leaf02.yaml"] if known else [])
+
     def test_the_first_one_of_each_kind(self):
         """"No such file or directory" for the first VLAN and the first port profile."""
         for action, (key, request) in FIRST.items():

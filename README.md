@@ -3358,6 +3358,9 @@ above a port without information (`NO INFO`), as on the page.
   with bit errors, an optical module at its limit and log lines as well. A second port is
   told, that one gets worse, and another critical line; the messages about bit errors and
   optics name the ports, those about logs the lines.
+- **Fabric Config**: the first bond, port, DHCP relay or EVPN multihoming of a device that
+  has no file in `host_vars` yet makes that file. A host that the inventory names in a range
+  (`leaf[01:04]`) can get its VRFs, and the relay dialog offers those of its groups.
 
 ## [06] dependency management
 

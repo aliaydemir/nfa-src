@@ -692,7 +692,8 @@ class CoverageTest(unittest.TestCase):
                 # The variable that carries the definition
                 self.assertIn("\n$NFA_MODE_FLOOR_DEF\n", body, where)
             self.assertGreater(guard, 0, where + " is not guarded")
-            self.assertGreater(body.find("yaml.load("), guard, where + " loads before the guard")
+            loads = [place for place in map(body.find, ("yaml.load(", "_host_file_data(yaml")) if place >= 0]
+            self.assertGreater(min(loads), guard, where + " loads before the guard")
         self.assertGreaterEqual(checked, 31)
 
     def test_the_shared_definition_calls_the_guard(self):

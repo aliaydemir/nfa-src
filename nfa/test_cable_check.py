@@ -20,6 +20,7 @@ session reaches is the contract, and it is checked from the server's side:
 """
 
 import fcntl
+import hashlib
 import http.client
 import importlib.util
 import io
@@ -170,6 +171,14 @@ class UnreadableUsersTests(StateDirectory):
         users.chmod(0)
         self.addCleanup(users.chmod, 0o600)
         self.assertEqual(login(), {"success": False, "error": "The server cannot read its list of users (/etc/nfa-users.conf). No password was checked."})
+
+
+    def test_a_list_that_was_edited_on_windows(self):
+        body = "username=admin&password=right&remember=false"
+        (self.state / "users.conf").write_bytes(b"admin:" + hashlib.sha256(b"right").hexdigest().encode() + b":admin\r\n")
+        answer = self.run_script(self.api, None, body=body, QUERY_STRING="action=login", REQUEST_METHOD="POST", CONTENT_LENGTH=str(len(body)))
+        self.assertEqual(json.loads(answer.split("\n\n", 1)[1])["role"], "admin")
+        self.assertEqual({path.read_text().splitlines()[2] for path in self.sessions.iterdir() if path.is_file() and len(path.read_bytes().splitlines()) == 3}, {"admin"})
 
 
 class CableSessionTests(StateDirectory):

@@ -354,7 +354,8 @@ verify_credentials() {
 # Function to get user role
 get_user_role() {
     local username="$1"
-    get_user_record "$username" | cut -d':' -f3
+    # Of a list that was edited on Windows the role was "admin\r": signed in, and refused on every page of an administrator
+    get_user_record "$username" | cut -d':' -f3 | tr -d '\r'
 }
 
 # Clean expired sessions

@@ -325,7 +325,8 @@ function renderRetentionBanner(){
   var first = begun.length ? Math.min.apply(null, begun) : 0;
   if (!truncated.length && rangeSeconds > 0 && first > Date.now() / 1000 - rangeSeconds) {
     banner.style.display = 'block';
-    banner.textContent = 'NFA has recorded events since ' + fmtTime(first) + '. What happened before that is not here.';
+    // The file of an old version has the time of its oldest event: before that nobody looked, or nothing happened
+    banner.textContent = 'Nothing is recorded before ' + fmtTime(first).slice(0, 16) + '. NFA may not have been watching yet.';
     return;
   }
   // A kind that came with an update: "0" for a week is not that nothing happened

@@ -2396,7 +2396,9 @@
                 if (stateTable.dataset.baseCountText === undefined) {
                     stateTable.dataset.baseCountText = countEl.textContent;
                 }
-                countEl.textContent = shown + ' of ' + total + ' loaded rows match filter';
+                // A list that was cut: what is looked for can stand behind the rows that are here
+                countEl.textContent = wholeList[tab] ? shown + ' of the first ' + total + ' rows match. Enter searches the whole list'
+                    : shown + ' of ' + total + ' loaded rows match filter';
             } else if (stateTable.dataset.baseCountText !== undefined) {
                 countEl.textContent = stateTable.dataset.baseCountText;
                 delete stateTable.dataset.baseCountText;

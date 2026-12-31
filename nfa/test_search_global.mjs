@@ -247,3 +247,21 @@ test('the CSV of a list that was cut has the whole list, or says that it has not
     // A table that is cleared, or replaced by that of another switch, takes its list with it
     assert.match(take('function invalidateTabData(', '\n        }\n'), /wholeList\[tab\] = null;/);
 });
+
+test('a filter on a list that was cut says that it did not look at all of it', () => {
+    // "0 of 500 loaded rows match", and the host was row 1,204 of 1,965
+    const rows = ['leaf-1 10.0.0.1', 'leaf-1 10.0.0.2'].map(textContent => ({ textContent, style: {} })), count = { textContent: '2 displayed of 1965 API entries' }, input = { value: '10.0.9.9' };
+    const table = { dataset: {}, querySelectorAll: () => rows };
+    const ctx = vm.createContext({ tabResultConfigs: { arp: { search: 's', results: 'r', count: 'c' } }, wholeList: { arp: () => [] },
+        document: { getElementById: id => ({ s: input, c: count, r: { querySelectorAll: () => [table] } }[id]) } });
+    vm.runInContext(page.slice(page.indexOf('function applyLiveFilter('), page.indexOf('Object.keys(tabResultConfigs).forEach(tab => {', page.indexOf('function applyLiveFilter('))), ctx);
+    ctx.applyLiveFilter('arp');
+    assert.equal(count.textContent, '0 of the first 2 rows match. Enter searches the whole list');
+    ctx.wholeList.arp = null;
+    input.value = '10.0.0.2';
+    ctx.applyLiveFilter('arp');
+    assert.equal(count.textContent, '1 of 2 loaded rows match filter');
+    input.value = '';
+    ctx.applyLiveFilter('arp');
+    assert.equal(count.textContent, '2 displayed of 1965 API entries');
+});

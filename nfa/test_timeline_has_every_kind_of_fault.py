@@ -116,6 +116,16 @@ class TimelineTests(unittest.TestCase):
     def test_what_was_wrong_before_the_first_scan_began_at_an_unknown_time(self):
         self.assertEqual(self.scan(shut={("leaf-01", "swp1"): "linkflap"}), [])
         self.assertEqual([event[4] for event in self.scan()], ["port-open"])
+        # A VLAN counts at the second look, a port that MLAG holds after five minutes, and a link when both ends were read: weeks
+        # old, all three "began" in the second scan after the update
+        held = {"shut": {("leaf-02", "swp9"): "MLAG"}}
+        for first, then, began, ended in (({"once": [VLAN]}, {"links": [VLAN]}, "vlan-missing", "vlan-back"), (held, held, "port-shut", "port-open"),
+                                          ({"waiting": [MTU]}, {"links": [MTU]}, "link-differs", "link-matches")):
+            with self.subTest(ended):
+                self.setUp()
+                self.assertEqual([self.scan(**first), self.scan(**then), self.scan(**then)], [[]] * 3)
+                self.assertEqual({(event[2], event[4]) for event in self.scan()}, {(leaf, ended) for leaf in ("leaf-02", *("leaf-01",)[:ended == "link-matches"])})
+                self.assertEqual({event[4] for _scan in range(2) for event in self.scan(**then)}, {began})
 
     def test_a_switch_or_a_port_without_a_reading_ends_nothing(self):
         self.scan()

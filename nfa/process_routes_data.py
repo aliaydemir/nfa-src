@@ -506,25 +506,20 @@ class RoutesAnalyzer:
                 })
 
             if fresh:
-                was_gone = carried.get("gone") or {}
                 for event in self.events:
                     if event.get("host") != host or "back" in event or "gone" in event:
                         continue
                     vrf, lost_at = event.get("vrf"), event.get("sample_time") or event.get("ts") or 0
                     now = measurements.get(vrf)
-                    if event.get("kind") == "route-drop":
-                        # The samples say when: no version before 0.1.87 wrote it down, or it wrote the time of its own first scan
-                        samples = [*((record["timestamp"], record["vrfs"].get(vrf)) for record in history), (sample_time, now)]
-                        over = next((sample for sample in samples if sample[0] > lost_at and _is_over(event, sample[1])), None)
-                        if not over:
-                            continue
-                        event["over"], now = over
-                        if over is samples[0]:  # before the oldest sample, nobody knows since when
-                            event["over"] = 0
-                            continue
-                    elif now and was_gone.get(vrf, {}).get("at") == event.get("sample_time"):
-                        event["over"] = sample_time
-                    else:
+                    ended = _is_over if event.get("kind") == "route-drop" else lambda _event, counts: counts is not None
+                    # The samples say when: no version before 0.1.87 wrote it down, or it wrote the time of its own first scan
+                    samples = [*((record["timestamp"], record["vrfs"].get(vrf)) for record in history), (sample_time, now)]
+                    over = next((sample for sample in samples if sample[0] > lost_at and ended(event, sample[1])), None)
+                    if not over:
+                        continue
+                    event["over"], now = over
+                    if over is samples[0]:  # before the oldest sample, nobody knows since when
+                        event["over"] = 0
                         continue
                     if now:
                         event["back"] = now["bgp" if event.get("current_bgp") == 0 else "total"]
@@ -900,7 +895,8 @@ class RoutesAnalyzer:
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),
                     html.escape(label) + (", then the VRF disappeared" if event.get("gone") else
-                                          ", over since " + local_time(int(event["over"])) if event.get("over") else ""),
+                                          ", over since " + local_time(int(event["over"])) if event.get("over") else
+                                          ", over" if "over" in event else ""),
                     int(event.get("prev") or 0),
                     "{:,}".format(int(event.get("prev") or 0)),
                     int(event.get("current") or 0),

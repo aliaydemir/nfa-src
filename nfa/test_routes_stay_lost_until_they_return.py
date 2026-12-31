@@ -157,8 +157,19 @@ class LostRoutesTests(unittest.TestCase):
             self.assertEqual([(minutes(events[key]), events[key].get("back")) for key in (("red", False), ("red", True), ("blue", False))], [(20, 9), (0, None), (None, None)])
             back = [(event["ts"] - self.start) // 60 for event in json.loads((self.root / "events/routes.json").read_text())["events"] if event["kind"] == "routes-back"]
             self.assertEqual(back, [20])
+        # A VRF that was gone and had come back before the update: its row on the report and on the Timeline never ended
+        for minute, green in ((60, 5), (70, None), (80, 5), (90, 5)):
+            self.scan(minute, red=9, blue=0, **({"green": green} if green else {}))
+        state = json.loads(path.read_text())
+        for event in state["events"]:
+            if event["vrf"] == "green":
+                self.assertEqual((event.pop("over") - self.start) // 60, 80)
+                event.pop("back")
+        path.write_text(json.dumps(state))
+        self.scan(100, red=9, blue=0, green=5)
+        self.assertEqual([((event["over"] - self.start) // 60, event["back"]) for event in json.loads(path.read_text())["events"] if event["vrf"] == "green"], [(80, 6)])
         # One that is open for longer than the samples go back ends when it ends
-        for minute in range(50, 50 + 3 * 1440, 240):
+        for minute in range(110, 110 + 3 * 1440, 240):
             self.scan(minute, red=9, blue=0)
         self.scan(5000, red=9, blue=4)
         self.assertEqual([(event["over"] - self.start) // 60 for event in json.loads(path.read_text())["events"] if event["vrf"] == "blue"], [5000])

@@ -87,9 +87,10 @@ test('nobody looked is not that nothing happened', async () => {
     // A kind that came with the update of yesterday: "0" for a week
     const updated = url => (url.includes('/fabric-check.json') ? scans(0, {}, now - 86400) : scans(0, {}, now - 30 * 86400))(url);
     assert.match((await open(updated)).since(), /^Recorded for a shorter time than the others: Fabric Check \(since \d{4}-\d\d-\d\d [\d:]+\)\.$/);
-    // Most of them, as after an update from an old version: those of one minute together
+    // Most of them, as after an update from an old version: those of one minute together. The older kinds were watched
+    // before it, and their files had the time of their oldest event: "Recorded for a shorter time: BGP/EVPN, System, Logs"
     const old = url => (url.includes('/bgp.json') ? scans(0, {}, now - 30 * 86400) : url.includes('/fabric-check.json') ? scans(0, {}, now - 7200) : scans(0, {}, now - 86400))(url);
-    assert.match((await open(old)).since(), /^Recorded for a shorter time than the others: [^()]+, [^()]+ \(since \d{4}-\d\d-\d\d \d\d:\d\d\); Fabric Check \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\.$/);
+    assert.match((await open(old)).since(), /^Recorded for a shorter time than the others: Cables, Optics, PFC\/ECN, MLAG \(since \d{4}-\d\d-\d\d \d\d:\d\d\); Fabric Check \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\.$/);
 });
 
 test('the sentence about the first day does not hide the one about a later kind', async () => {

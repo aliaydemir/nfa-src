@@ -144,16 +144,17 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
 // Client-side aggregation of the per-domain event sidecars each analyzer
 // publishes under monitor-results/events/. The published tree is swapped
 // atomically, so one page load always reads a consistent generation.
+// young: with 0.1.86 or later. Of the others a file of 0.1.84 does not say since when, and got the time of its oldest event
 var EVENT_SOURCES = [
   { domain: 'routes',       label: 'Routes',       badge: 'badge-blue',   card: 'card-routes' },
   { domain: 'config-drift', label: 'Config Drift', badge: 'badge-purple', card: 'card-config-drift' },
   { domain: 'flap',         label: 'Link Flap',    badge: 'badge-orange', card: 'card-flap' },
   { domain: 'ber',          label: 'Link Errors',  badge: 'badge-yellow', card: 'card-ber' },
-  { domain: 'cables',       label: 'Cables',       badge: 'badge-blue',   card: 'card-cables' },
-  { domain: 'fabric-check', label: 'Fabric Check', badge: 'badge-orange', card: 'card-fabric-check' },
-  { domain: 'optical',      label: 'Optics',       badge: 'badge-yellow', card: 'card-optical' },
-  { domain: 'pfc-ecn',      label: 'PFC/ECN',      badge: 'badge-orange', card: 'card-pfc-ecn' },
-  { domain: 'mlag',         label: 'MLAG',         badge: 'badge-purple', card: 'card-mlag' },
+  { domain: 'cables',       label: 'Cables',       badge: 'badge-blue',   card: 'card-cables', young: true },
+  { domain: 'fabric-check', label: 'Fabric Check', badge: 'badge-orange', card: 'card-fabric-check', young: true },
+  { domain: 'optical',      label: 'Optics',       badge: 'badge-yellow', card: 'card-optical', young: true },
+  { domain: 'pfc-ecn',      label: 'PFC/ECN',      badge: 'badge-orange', card: 'card-pfc-ecn', young: true },
+  { domain: 'mlag',         label: 'MLAG',         badge: 'badge-purple', card: 'card-mlag', young: true },
   { domain: 'bgp',          label: 'BGP/EVPN',     badge: 'badge-red',    card: 'card-bgp' },
   { domain: 'system',       label: 'System',       badge: 'badge-gray',   card: 'card-system' },
   { domain: 'log',          label: 'Logs',         badge: 'badge-green',  card: 'card-log' }
@@ -332,7 +333,7 @@ function renderRetentionBanner(){
   }
   // A kind that came with an update: "0" for a week is not that nothing happened
   var late = EVENT_SOURCES.filter(function(source){
-    return rangeSeconds > 0 && domainAvailable[source.domain] && domainSince[source.domain] > Math.max(first + 3600, Date.now() / 1000 - rangeSeconds);
+    return source.young && rangeSeconds > 0 && domainAvailable[source.domain] && domainSince[source.domain] > Math.max(first + 3600, Date.now() / 1000 - rangeSeconds);
   });
   if (!truncated.length && late.length) {
     var times = {};      // those of one minute together: after an update from an old version it is most of them

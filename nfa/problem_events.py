@@ -92,10 +92,12 @@ def shut_ports(results, lldp):
                 return None
         return ("critical", f"{port} was shut by the switch: {row['shut_by']}") if row.get("shut_by") else True
 
-    samples = {}
+    samples, known = {}, open_problems.open_parts(results / "open-port-shut.json")
     for device, ports in (report.get("ports") or {}).items():
-        samples.update(_by_switch(((device, port, row) for port, row in ports.items()), "port",
-                                  lambda port, row, device=device: judge((device, port), row)))
+        sample = _by_switch(((device, port, row) for port, row in ports.items()), "port",
+                            lambda port, row, device=device: judge((device, port), row))
+        # A switch that nobody has looked at before, and a port of it that is held: it may have been for weeks. The next scan is its first
+        samples.update({name: parts for name, parts in sample.items() if name in known or not parts[3]})
     analysis_events._atomic_write(path, json.dumps(held, separators=(",", ":")) + "\n")
     return samples, at
 
@@ -146,7 +148,12 @@ def _fabric_check(checks, state, tell):
             for (device, port, value), other in ((a, b), (b, a)):
                 if row.get("check") in checks and device in samples:
                     samples[device][0][f"{row['check']} {port}"] = (row["severity"], tell(row, port, value, *other))
-        for device, open_parts in open_problems.open_parts(results / state).items():
+        known, names = open_problems.open_parts(results / state), {device.casefold(): device for device in samples}
+        for kind, host, port in waits:
+            # The first look at a switch: a VLAN counts at the second one, and of a link one end was not read. Both can be weeks old
+            if kind in checks and host in names and names[host] not in known:
+                samples[names[host]][0].setdefault(f"{kind} {port}", ("critical", f"{port}: from before the first look"))
+        for device, open_parts in known.items():
             for part in open_parts if device in samples else ():
                 found, good, _complete, unread = samples[device]
                 if part not in found:

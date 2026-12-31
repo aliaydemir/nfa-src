@@ -294,7 +294,9 @@ class PairTest(unittest.TestCase):
         self.assertEqual((row["severity"], row["reasons"]), ("partial_data", ["the peer switch was not read in this scan"]))
         self.assertEqual({name: count for name, count in mlag_analysis.summary_counts([row]).items() if count},
                          {"pairs": 1, "interfaces": 1})
-        self.assertIn('badge-partial_data">PARTIAL DATA<', mlag_analysis.render_view([row], updated=""))
+        view = mlag_analysis.render_view([row], updated="")
+        self.assertIn('badge-partial_data">PARTIAL DATA<', view)
+        self.assertIn('id="mlag-pairs-label">MLAG Pairs (1 partial data)</div>', view)      # on no other card
         (row,) = mlag_analysis.correlate({"border-01": device(clag(alive=False))}, unread=True)
         self.assertEqual(row["severity"], "critical")
 
@@ -516,6 +518,10 @@ setMlagStatus('');
 table.forEach((row, index) => { row._attributes['data-lifecycle-scoped-row'] = '1'; if (index) row._classes.add('nfa-lifecycle-hidden'); });
 recountMlagCards();
 out.scoped = { devices: [...new Set(csvDevices())], cards: counted() };
+out.label = [cards['mlag-pairs-label'].textContent];
+MLAG_ROWS[0].severity = 'partial_data';
+recountMlagCards();
+out.label.push(cards['mlag-pairs-label'].textContent);
 // A column filter of the table hides it as well.
 table[0]._classes.add('tf-hidden');
 out.filtered = { lines: (downloadMlagCSV(), saved.split('\n').length) };
@@ -544,6 +550,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["critical"], {"devices": [], "lines": 1, "cards": [2, 1, 1, 0, 2, 1]})
         self.assertEqual(out["scoped"], {"devices": ["b1", "b2"], "cards": [1, 0, 1, 0, 1, 1]})
         self.assertEqual(out["filtered"], {"lines": 1})
+        self.assertEqual(out["label"], ["MLAG Pairs", "MLAG Pairs (1 partial data)"])
 
 
 class EsBondRateTest(unittest.TestCase):

@@ -543,6 +543,7 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
     ``updated`` is HTML: the time of the report as report_time.py writes it.
     """
     counts = summary_counts(rows)
+    partial = sum(row["severity"] == "partial_data" for row in rows)
     body = "\n".join(_row_html(index, row) for index, row in enumerate(rows))
     if not body:
         body = ('<tr class="empty-row"><td colspan="9">No MLAG pair was found in the current '
@@ -559,7 +560,7 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
 </div>
 {coverage_message}
 <div class="summary-grid">
-  <div class="summary-card" onclick="setMlagStatus('')"><div class="metric" id="mlag-pairs">{counts['pairs']}</div><div class="metric-label">MLAG Pairs</div></div>
+  <div class="summary-card" onclick="setMlagStatus('')"><div class="metric" id="mlag-pairs">{counts['pairs']}</div><div class="metric-label" id="mlag-pairs-label">MLAG Pairs{f" ({partial} partial data)" if partial else ""}</div></div>
   <div class="summary-card sev-healthy" onclick="setMlagStatus('healthy')"><div class="metric" id="mlag-healthy">{counts['healthy']}</div><div class="metric-label">Healthy</div></div>
   <div class="summary-card sev-warning" onclick="setMlagStatus('warning')"><div class="metric{found(counts['warning'])}" id="mlag-warning">{counts['warning']}</div><div class="metric-label">Warning</div></div>
   <div class="summary-card sev-critical" onclick="setMlagStatus('critical')"><div class="metric{found(counts['critical'])}" id="mlag-critical">{counts['critical']}</div><div class="metric-label">Critical</div></div>
@@ -673,6 +674,8 @@ function recountMlagCards(){{
   const interfaces=rows.flatMap(row=>row.interfaces);
   const set=(id,n)=>{{const el=document.getElementById(id);if(el&&el.textContent!==String(n))el.textContent=n;}};
   set('mlag-pairs',rows.length);
+  const partial=rows.filter(row=>row.severity==='partial_data').length;
+  set('mlag-pairs-label','MLAG Pairs'+(partial?` (${{partial}} partial data)`:''));
   set('table-pairs',rows.length);
   ['healthy','warning','critical'].forEach(level=>set('mlag-'+level,rows.filter(row=>row.severity===level).length));
   set('mlag-interfaces',interfaces.length);

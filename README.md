@@ -3474,7 +3474,7 @@ above a port without information (`NO INFO`), as on the page.
 - **The start page** counts a port that its switch has shut and that is not in the plan as an
   open issue. It was on the Timeline only.
 - **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
-  were OK, and counted as stable. Its first card and that of EVPN-MH say how many there are.
+  were OK, and counted as stable. Its first card and those of EVPN-MH and MLAG say how many there are.
   **Show All** takes back the filter of a column as well. A loss of routes that is over is no
   red card any more and says since when. Packets that are discarded after a reboot count. The
   file of Hardware has the reason, and a file saved after midnight the day of its time.

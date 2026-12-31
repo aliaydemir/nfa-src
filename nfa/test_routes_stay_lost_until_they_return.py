@@ -172,11 +172,12 @@ class LostRoutesTests(unittest.TestCase):
         up, story = {"red": 9, "blue": 4}, [(0, {"red": 9, "blue": 4})]
         for scan in range(1, 30):
             story.append((10 * scan, {**up, "red": 0} if scan % 2 else up))
-        # Last seen in the scan of 290; another VRF is another fault
+        # Last seen in the scan of 290; another VRF is another fault. Red comes and goes as far as
+        # anybody knows: its second end waits for an hour as well
         self.assertEqual(self.alerts(*story, *((minute, up) for minute in range(300, 380, 10)), (420, {**up, "red": 0}), (430, up), (440, {**up, "blue": 0}),
                                      (470, up), (480, up)),
                          [(10, "Route Table Anomalies"), (350, "Route Tables Stable"), (420, "Route Table Anomalies"),
-                          (440, "Route Table Anomalies"), (470, "Route Tables Stable")])
+                          (440, "Route Table Anomalies"), (480, "Route Tables Stable")])
 
     def test_the_newest_loss_is_named_first(self):
         up = {vrf: 5 for vrf in ("a", "b", "c", "d", "e")}

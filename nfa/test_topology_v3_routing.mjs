@@ -387,13 +387,18 @@ test('the warnings of a path stand on the page, with the switches and the age', 
     let warnings = [
         { code: 'partial_snapshot', message: 'One or more device snapshots are stale or unavailable.', devices: ['leaf-1', 'leaf-2', 'leaf-3', 'leaf-4', 'leaf-5', 'leaf-7'] },
         { code: 'stale_snapshot', message: 'Fabric data is older than the Tracepath freshness threshold.', age_seconds: 2700 },
-        { code: 'silent_port', message: 'LLDP is silent on leaf-9 swp1.', devices: ['leaf-9'] }];
+        { code: 'silent_port', message: 'LLDP is silent on leaf-9 swp1.', devices: ['leaf-9'] },
+        { code: 'transit_port_unresolved', message: 'A routed transit exit has no active LLDP neighbor.', device: 'spine-1' },
+        { code: 'border_route_rejected', message: 'A border has no usable route for the destination.', omitted_borders: ['border-2'] },
+        { code: 'unknown_egress', message: 'No verified exit in the source VRF.' }];
     const { context, fields } = await start({ detect: () => ['blue'], trace: params => ({ ...inferred(params), warnings }) });
     let shown;
     fields.resultsWarnings.replaceChildren = (...items) => { shown = items.map(item => item.textContent); };
     await context.tracePath();
     assert.deepEqual(shown, ['One or more device snapshots are stale or unavailable (leaf-1, leaf-2, leaf-3, leaf-4, leaf-5 and 1 more).',
-        'Fabric data is older than the Tracepath freshness threshold (45 min old).', 'LLDP is silent on leaf-9 swp1.']);
+        'Fabric data is older than the Tracepath freshness threshold (45 min old).', 'LLDP is silent on leaf-9 swp1.',
+        'A routed transit exit has no active LLDP neighbor (spine-1).', 'A border has no usable route for the destination (border-2).',
+        'No verified exit in the source VRF.']);
     assert.equal(fields.resultsWarnings.hidden, false);
     warnings = [];
     await context.tracePath();

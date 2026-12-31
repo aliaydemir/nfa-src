@@ -1876,6 +1876,20 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual([[(w["code"], w["devices"]) for w in result["warnings"]] for result in (there, back)],
                              [[("destination_attachment_omitted", ["leaf-02"])], [("source_attachment_omitted", ["leaf-02"])]])
 
+    def test_a_switch_that_sends_its_own_host_on_is_named(self):
+        """leaf-03 has the host at a port of its own, and a host route to the other switch of the host all the same."""
+        with Fabric() as f:
+            node, other = f.read("leaf-02"), f.read("leaf-03")
+            other["arp"].append(dict(node["arp"][0]))
+            other["routes"]["red"] += [dict(node["routes"]["red"][0]),
+                                       dict(prefix="10.1.2.10", nexthop="10.0.0.2", interface="vlan4001_l3", protocol="bgp")]
+            f.write("leaf-03", other)
+            f.change("leaf-01", red=dict(ecmp("10.0.0.2", "10.0.0.3"), prefix="10.1.2.0/24"))
+            result = f.trace("10.1.1.10", "10.1.2.10", "red")
+            self.assertEqual(hop_devices(result)[-2], "leaf-02")
+            self.assertEqual([w["message"] for w in result["warnings"]],
+                             ["leaf-01 sends this traffic not only to leaf-02, but also to leaf-03, which sends it on to leaf-02."])
+
     def test_a_leaked_route_keeps_its_own_next_hop(self):
         """Only the /24 is leaked, over leaf-03. The longer route of blue to leaf-02 does not count in red."""
         with Fabric() as f:
@@ -1884,6 +1898,7 @@ class TracepathResolutionTests(unittest.TestCase):
             result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
             self.assertNotEqual(hop_devices(result)[1:2] if "path" in result else [], ["leaf-02"])
             self.assertIn("vtep_mismatch", warning_codes(result))
+            self.assertIn("leaf-01 sends this traffic to leaf-03, not to leaf-02.", [w["message"] for w in result["warnings"]])
 
     def test_a_vxlan_device_does_not_prove_a_leak(self):
         """The scan lists it in the default VRF; routes of every VRF can use it."""

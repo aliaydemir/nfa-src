@@ -3453,7 +3453,9 @@ above a port without information (`NO INFO`), as on the page.
 - **Logs**: a text search opens the lines that have the text, for the first ten switches, and
   the file has these alone. It chose the switches, and showed all of their lines.
 - **Tracepath** writes its warnings under the result, with the switches and the age they are
-  about. They were in a tooltip, and a tablet has none.
+  about. They were in a tooltip, and a tablet has none. A switch that sends the traffic for a
+  host at a port of its own on to another switch is named: "The selected VTEP does not own
+  the endpoint" said it of no switch.
 - **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
   it. For a module without light it said "clean", with high confidence.
   Each tab of the browser keeps its own conversation. A suggested command leads to a page

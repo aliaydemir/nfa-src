@@ -2687,7 +2687,7 @@ try:
         if stale and selected not in stale:
             add_warning('stale_endpoint_conflict',
                         'Current endpoint evidence supersedes a stale attachment on another switch.',
-                        ip=ip, vrf=vrf, device=selected, stale_devices=sorted(stale))
+                        ip=ip, vrf=vrf, device=selected, devices=sorted(stale), stale_devices=sorted(stale))
         attachments[ip, vrf] = attached
         return selected, vrf
     
@@ -3375,17 +3375,26 @@ try:
                     # must own every advertised delivery VTEP.
                     if not matching or end in dest_leaves and vrf == dst_vrf:
                         data_quality['complete'] = False
-                        add_warning('vtep_mismatch', 'The selected VTEP does not own the endpoint.',
+                        onward = set()  # A switch can have a host route for a host at a port of its own.
+                        for owner in owners:
+                            further, _ = find_best_route(dest_ip, all_data[owner].get('routes', {}), vrf)
+                            onward.update(name for vtep in routed_vteps(owner, further or {}, vrf)
+                                          for name in loopback_owners(vtep))
+                        names = ', '.join(owners)
+                        add_warning('vtep_mismatch',
+                                    f"{start} sends this traffic "
+                                    + (f"not only to {end}, but also to {names}" if matching else f"to {names}, not to {end}")
+                                    + (f", which sends it on to {', '.join(sorted(onward))}." if onward else "."),
                                     device=start, destination=end, target=ip, owners=owners)
                     continue
                 underlay, _ = find_best_route(ip, all_data[start].get('routes', {}), 'default')
                 exits = physical_exits(start, underlay) if route_is_usable(underlay) else None
                 if not owners:
                     data_quality['complete'] = False
-                    add_warning('vtep_owner_unknown', 'No scanned switch owns the routed VTEP.',
+                    add_warning('vtep_owner_unknown', f"{start} sends this traffic to VTEP {ip}, which no scanned switch has.",
                                 device=start, target=ip)
                 if not exits:
-                    add_warning('vtep_route_unresolved', 'No active underlay exit reaches the VTEP.',
+                    add_warning('vtep_route_unresolved', f"No active underlay exit of {start} reaches VTEP {ip}.",
                                 device=start, target=ip)
                     continue
                 if owners:

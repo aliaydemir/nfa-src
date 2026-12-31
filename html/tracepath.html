@@ -1113,7 +1113,8 @@
                 }
                 const message = toText(warning.message || warning.code).trim();
                 // Which switches, and how old
-                const names = (Array.isArray(warning.devices) ? warning.devices : []).filter(name => typeof name === 'string' && !message.includes(name));
+                const names = [warning.devices, warning.omitted_borders, warning.next_hop_devices, [warning.device]].find(Array.isArray)
+                    .filter(name => typeof name === 'string' && !message.includes(name));
                 const minutes = Math.round(warning.age_seconds / 60);
                 const more = [names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : ''),
                     minutes > 0 ? `${minutes < 120 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`} old` : ''].filter(Boolean).join('; ');

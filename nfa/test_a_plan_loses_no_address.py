@@ -52,6 +52,13 @@ class AddressPlanTests(unittest.TestCase):
         plan = parse(Sheet("Interfaces", [["Hostname", "Interface", "IP Address"], ["leaf-01", "eth0", "192.0.2.11"], ["leaf-01", "swp1", "203.0.113.1"],
                                           ["gpu-001", "eth0", "192.0.2.14"]]))
         self.assertEqual(management(plan), {"leaf-01": "192.0.2.11"})
+        # Servers do not become switches by a word in their names, and NFA does not sign in to them
+        servers = ("mgmt-01", "core-dns-1", "oob-console-01", "edge-proxy-1", "fw-log-01", "access-portal-1", "switch-manager-1", "leaf-collector-01", "tor-server-3",
+                   "ntp-core-1")
+        switches = ("dc1-oob-tor-01", "oob-sw-3", "sspine2.dc.example", "border-01", "R01_LEAF_12", "oob-switch-1", "ams-core-1", "tor-14b")
+        plan = parse(Sheet("Management", [["Hostname", "Mgmt IP", "BMC IP"]] + [[name, f"192.0.2.{number}", f"198.51.100.{number}"]
+                                                                               for number, name in enumerate(servers + switches, 1)]))
+        self.assertEqual(tuple(management(plan)), switches)
         # What a sheet with roles says is not replaced
         plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"], ["leaf-01", "Leaf", "192.0.2.1"]]),
                      Sheet("OOB", [["Hostname", "OOB IP"], ["leaf-01", "192.0.2.99"]]))

@@ -767,6 +767,20 @@ def _unread_addresses(rows):
     return []
 
 
+# A name that ends, its number aside, in the word of a switch: dc1-oob-tor-01, sspine2. A server
+# can have such a word further in front: core-dns-1, fw-log-01, leaf-collector-01.
+_SWITCH_NAME_RE = re.compile(r"(?:leaf|spine|(?:^|[-_\d])(?:tor|sw|switch|border|edge|core|agg|fw|firewall))(?:[-_]?\d+)*[-_]?[ab]?$")
+_SERVICE_NAME_RE = re.compile(r"(?:^|[-_\d])(?:ntp|dns|dhcp|db|sql|app|web|api|log|syslog|mail|smtp|ldap|nfs|k8s|vm|srv|svc|proxy|backup|monitor)(?:$|[-_\d])")
+
+
+def _named_as_switch(name):
+    """Whether the name alone makes a switch of a device that no table of switches has. NFA signs in to what it takes for one."""
+    import ai_generate
+    short = name.split(".", 1)[0].lower()
+    return bool(_SWITCH_NAME_RE.search(short) and not _SERVICE_NAME_RE.search(short)
+                and not ai_generate._NONSWITCH_RE.search(short) and ai_generate._map_switch_role("", name))
+
+
 def _adopt_management(result):
     """Give a switch the management address that a sheet without a Role, a loopback and an AS number has.
 
@@ -785,7 +799,7 @@ def _adopt_management(result):
             if records:
                 if not any(record.get("mgmt_ip") for record in records):
                     records[0]["mgmt_ip"] = assignment["ip"]
-            elif ai_generate._map_switch_role("", host["hostname"]) and not ai_generate._NONSWITCH_RE.search(host["hostname"]):
+            elif _named_as_switch(host["hostname"]):
                 record = {"hostname": host["hostname"], "sheet": host["sheet"], "mgmt_ip": assignment["ip"]}
                 result["fabric"].append(record)
                 fabric[same(host["hostname"])] = [record]

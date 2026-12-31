@@ -2173,9 +2173,11 @@ bootstrap workspace; it is different from the operational device table under
   `Subnet`, `VLAN`, `VRF`, `Gateway`) and links (`Source` and `Destination` with
   `Interface` and `IP`). An empty column parts two tables beside each other, and
   a merged cell counts for all of its rows. A switch has the management address
-  of whichever sheet names it, also as its interface `eth0`. The card of the
-  upload names what is not read: rows with an address and no name, AS numbers it
-  cannot read, columns with addresses, and rows from the 100,000th on
+  of whichever sheet names it, also as its interface `eth0`; one sheet may use
+  its short name and another the full one or the label in the column `Device`,
+  as long as only one device has them. The card of the upload names what is not
+  read: rows with an address and no name, AS numbers it cannot read, columns
+  with addresses, and rows from the 100,000th on
 - upload a simple Rack / Unit Mapping (`.csv` / `.xlsx` / `.xlsm`) when a
   complete P2P cabling workbook is unavailable
 - retain recoverable versions and explicitly choose which version is the

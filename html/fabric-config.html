@@ -3058,7 +3058,7 @@
                 const output = result.output || result.error || '';
                 
                 if (result.success) {
-                    diffedFiles[host] = compared;
+                    if (!parseDiffOutcome(output, host)?.uncheckedCount) diffedFiles[host] = compared;      // "Not Checked" has shown nothing
                     try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     showDiffResult(output, host, note);
                 } else {

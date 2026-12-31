@@ -19,7 +19,7 @@ async function diff(reply, old = [], diffedFiles = {}) {
     const lines = [], overlay = [];
     const context = vm.createContext({
         planDevices: () => ['leaf1'], devicesWithOldFiles: async () => old, jobResult: async reply => reply, clearTerm() {}, showLoading: on => overlay.push(!!on),
-        generatedNow: { leaf1: 'aa' }, diffedFiles,
+        generatedNow: { leaf1: 'aa' }, diffedFiles, stripAnsi: String,
         termAppend: (id, text, cls) => lines.push([text, cls || '']),
         termAppendAnsible: (id, text) => { for (const line of text.split('\n')) lines.push([line, '']); },
         ansibleApiCall: async (action, hosts) => {

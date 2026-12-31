@@ -32,22 +32,31 @@ for (const name of Object.keys(LOAD)) {
 
 test('a Diff on Fabric Config is known to the next page', async () => {
     const kept = { fabricDeploy_diffed: '{"leaf2":"bb"}' }, context = load('fabric-config.html', kept);
-    let answer = { success: true, output: '' };
-    Object.assign(context, { getTargetHost: () => 'leaf1', showLoading() {}, setStatus() {}, showOutputModal() {}, showDiffResult() {}, ansibleApiCall: async () => answer,
+    let answer = { success: true, output: '' }, outcome = { uncheckedCount: 0 };
+    Object.assign(context, { parseDiffOutcome: () => outcome, getTargetHost: () => 'leaf1', showLoading() {}, setStatus() {}, showOutputModal() {}, showDiffResult() {}, ansibleApiCall: async () => answer,
         readOldFileNote: async () => vm.runInContext("generatedNow.leaf1 = generatedNow.leaf1 ? 'cc' : 'aa'", context) });
     vm.runInContext(cut(read('fabric-config.html'), '        async function runDiff()', '        // Git Reset for selected device'), context);
     await context.runDiff();
     assert.deepEqual(known(load('fabric-deploy.html', kept)), { leaf2: 'bb', leaf1: 'aa' });
-    answer = { success: false, error: 'the switch did not answer' };        // nothing was compared
-    await context.runDiff();
-    assert.deepEqual(known(load('fabric-migration.html', kept)), { leaf2: 'bb', leaf1: 'aa' });
+    // Nothing was compared: a run that failed, and one that ends in "Not Checked"
+    for ([answer, outcome] of [[{ success: false, error: 'the switch did not answer' }, null], [{ success: true, output: '' }, { uncheckedCount: 1 }]]) {
+        await context.runDiff();
+        assert.deepEqual(known(load('fabric-migration.html', kept)), { leaf2: 'bb', leaf1: 'aa' });
+    }
 });
 
 test('a Diff on Fabric Migration is known to the next page', async () => {
     const kept = {}, context = load('fabric-migration.html', kept);
-    Object.assign(context, { planDevices: () => ['leaf1'], jobResult: async reply => reply, clearTerm() {}, showLoading() {}, termAppend() {}, termAppendAnsible() {},
-        devicesWithOldFiles: async () => { vm.runInContext("generatedNow = { leaf1: 'aa' }", context); return []; }, ansibleApiCall: async () => ({ success: true, output: '' }) });
+    let output = '';
+    Object.assign(context, { stripAnsi: text => String(text).replace(/\x1b\[[0-9;]*m/g, ''), planDevices: () => ['leaf1'], jobResult: async reply => reply, clearTerm() {}, showLoading() {}, termAppend() {}, termAppendAnsible() {},
+        devicesWithOldFiles: async () => { vm.runInContext("generatedNow = { leaf1: 'aa' }", context); return []; }, ansibleApiCall: async () => ({ success: true, output }) });
     vm.runInContext(cut(read('fabric-migration.html'), '    async function runDiff()', '    async function pollDeployStatus('), context);
+    // Two forms of "it did not answer"
+    for (output of ['  ⚠ Unreachable: 1 switches\n║ UNREACHABLE SWITCHES: ║\n\x1b[0;32m⚠ leaf1\x1b[0m\n', 'PLAY RECAP ***\nleaf1   : ok=1 changed=0 unreachable=1 failed=0\n']) {
+        await context.runDiff();
+        assert.deepEqual(known(load('fabric-config.html', kept)), {});
+    }
+    output = '  ⚠ Unreachable: 1 switches\n⚠ leaf10\nPLAY RECAP ***\nleaf1   : ok=4 changed=0 unreachable=0 failed=0\n';
     await context.runDiff();
     assert.deepEqual(known(load('fabric-config.html', kept)), { leaf1: 'aa' });
 });

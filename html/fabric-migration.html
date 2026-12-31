@@ -2224,7 +2224,13 @@
             if (result.locked) { termAppend('deploy-term', result.error || 'Another operation is in progress.', 'err'); return; }
             if (result.output) termAppendAnsible('deploy-term', result.output);
             if (!result.success) termAppend('deploy-term', result.error || 'Diff failed.', 'err');
-            else { Object.assign(diffedFiles, compared); try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {} }
+            else {
+                // Not of a device that this run could not compare: the summary of the playbook marks it, or Ansible's recap
+                const missed = new Set(stripAnsi(result.output).split('\n').flatMap(line =>
+                    [/^\s*⚠\s+(\S+)/.exec(line)?.[1], /^\s*(\S+)\s*:.*\b(?:unreachable|failed)=[1-9]/.exec(line)?.[1]]));
+                for (const [device, file] of Object.entries(compared)) if (!missed.has(device)) diffedFiles[device] = file;
+                try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
+            }
             if (old.length) termAppend('deploy-term', `The generated files of ${old.length} device(s) are older than the variables or templates, or not there: ` +
                 `${old.slice(0, 10).join(', ')}${old.length > 10 ? ` and ${old.length - 10} more` : ''}. This plan is not in them. Run Generate first.`, 'err');
         } catch (e) {

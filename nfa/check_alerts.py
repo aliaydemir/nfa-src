@@ -4727,6 +4727,17 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return f"{device} lost {'; '.join(lost[:5])}{more}" + (f". It gets no prefixes any more from {silent}" if silent else "")
         if silent:
             return f"{device} gets no prefixes any more from {silent}. The session is up: look at the route filters on both ends"
+        others = []
+        for peer in self._sessions(device):
+            _vrf, _where, name, place = self._session_names(peer)
+            issues, queued = peer.get("neighbor_issues") or [], max(peer.get("in_queue") or 0, peer.get("out_queue") or 0)
+            what = ("administratively shut down" if peer.get("admin_down") else f"{queued} messages in its queue" if "high_queue" in issues else
+                    f"only {peer.get('prefixes_received')} prefixes" if "low_prefixes" in issues else "")
+            if what:
+                others.append(f"{name} ({place}): {what}" if place else f"{name}: {what}")
+        others = list(dict.fromkeys(others))
+        if others and state != "CRITICAL":
+            return f"Neighbors of {device} with a warning: " + "; ".join(others[:5]) + (f"; and {len(others) - 5} more" if len(others) > 5 else "")
         return "Processed BGP analysis reports that a neighbor " + (
             "exceeded the configured down-duration threshold" if state == "CRITICAL"
             else "is in a warning state (grace-period or queue/policy issue)")

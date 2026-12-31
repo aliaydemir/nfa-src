@@ -679,6 +679,20 @@ class UpdateStormTests(AlertSite):
         self.assertEqual(rates, {"default/swp1": 110.0, "default/swp2": 15.0, "default/swp3": 55.0})
 
 
+class BgpWarningTests(AlertSite):
+    def test_a_warning_names_its_neighbors(self):
+        """"Processed BGP analysis reports that a neighbor is in a warning state", of a switch with 34 of them."""
+        rows = [{"neighbor_name": "old-fw(swp9)", "interface": "swp9", "state": "idle", "admin_down": True, "address_family": family} for family in ("IPv4 Unicast", "L2VPN EVPN")]
+        rows += [{"neighbor_name": "spine-01(swp1)", "interface": "swp1", "state": "established", "neighbor_issues": ["high_queue"], "in_queue": 0, "out_queue": 1200},
+                 {"neighbor_name": "192.0.2.9", "state": "established", "neighbor_issues": ["low_prefixes"], "prefixes_received": 2, "vrf": "red"},
+                 {"neighbor_name": "spine-02(swp2)", "state": "established", "neighbor_issues": [], "prefixes_received": 80}]
+        self.bgp_history(rows)
+        checker = self.alerts()
+        checker._load_bgp_current_stats()
+        self.assertEqual(checker._bgp_neighbors_text(HOST, "WARNING"), f"Neighbors of {HOST} with a warning: old-fw (swp9): administratively shut down; "
+                         "spine-01 (swp1): 1200 messages in its queue; 192.0.2.9 (VRF red): only 2 prefixes")
+
+
 class ReachabilityTests(AlertSite):
     def test_legacy_outage_without_receipt_announces_current_status_once(self):
         for key, device, state, title in (

@@ -9,6 +9,7 @@ of "recovered" messages, and one unreachable switch sent nothing at all.
 
 from collections import defaultdict
 import json
+import os
 import sys
 import tempfile
 import time
@@ -344,6 +345,50 @@ class BaselineTests(AlertSite):
         report.write_text(report.read_text().split("# NFA")[0])
         self.assertFalse(alerts.check_lldp_alerts())  # Truncated, no completion marker.
 
+    def lldp_scan(self, minute, unread=(), down=()):
+        """What the scan says about its cables: [(title, text)], and the statistics that the summary gets."""
+        when, sent, report = self.start + 60 * minute, [], self.root / "monitor-results" / "lldp_results.ini"
+        lines = [time.strftime("Created on %Y-%m-%d %H-%M-%S", time.localtime(when))]
+        for leaf in ("leaf-a", "leaf-b"):
+            lines += [f"===== {leaf} =====", "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status"]
+            lines += [f"{port} " + ("No-Info spine-1 swp1 None None N/A" if leaf in unread else "Fail spine-1 swp1 None None DOWN" if f"{leaf}/{port}" in down
+                                    else "Pass spine-1 swp1 spine-1 swp1 UP") for port in ("swp1", "swp2")]
+        report.write_text("\n".join([*lines, ""]))
+        os.utime(report, (when, when))
+        with mock.patch("time.time", return_value=when + 5):
+            alerts = self.alerts()
+            alerts.send_notification = lambda title, message, *_args: sent.append((title, message)) or True
+            self.assertTrue(alerts.check_lldp_alerts())
+            stats = alerts.get_lldp_stats_from_ini()        # asked once more in the same scan
+        self.assertFalse(alerts.had_error)
+        return sent, stats
+
+    def test_a_switch_that_one_scan_did_not_read_is_no_news_about_its_cables(self):
+        """"LLDP Topology Warning" and "Recovered" half an hour later: 57 messages a day of two switches that do not always answer."""
+        self.start = time.time()
+        for scan in range(9):       # none, one, none, the other ...
+            sent, stats = self.lldp_scan(10 * scan, unread=[[], ["leaf-a"], [], ["leaf-b"]][scan % 4])
+            self.assertEqual((sent, stats["no_info"], stats.get("issue_ports")), ([], 0, None), scan)
+            self.assertEqual(stats["no_info_once"], 2 * (scan % 2))
+        # Two in a row: said once, and that it is over once half an hour has passed
+        said = [self.lldp_scan(minute, unread=["leaf-a"] if minute < 120 else [])[0] for minute in range(90, 170, 10)]
+        self.assertEqual([[title for title, _text in sent] for sent in said], [[], ["LLDP Topology Warning"], [], [], ["LLDP Topology Recovered"], [], [], []])
+        self.assertIn("without current information: 2. Affected ports: leaf-a/swp1, leaf-a/swp2", said[1][0][1])
+
+    def test_a_port_that_is_down_beside_a_switch_that_was_not_read(self):
+        self.start = time.time()
+        self.assertEqual(self.lldp_scan(0)[0], [])
+        (title, text), = self.lldp_scan(10, unread=["leaf-a"], down=["leaf-b/swp1"])[0]
+        self.assertEqual((title, text), ("LLDP Topology Failures", "Failed connections: 1; warning connections: 0; "
+                                         "connections without current information: 2. Affected ports: leaf-b/swp1"))
+        # Its own switch is not read: still open, and no news; then it is over
+        sent, stats = self.lldp_scan(20, unread=["leaf-b"])
+        self.assertEqual((sent, stats["no_info"], stats["issue_ports"]), ([], 1, "leaf-b/swp1"))
+        self.assertEqual([title for minute in (30, 40, 50) for title, _text in self.lldp_scan(minute)[0]], ["LLDP Topology Recovered"])
+
+    def test_the_first_report_of_all_has_nothing_before_it(self):
+        self.start = time.time()
+        self.assertEqual([title for title, _text in self.lldp_scan(0, unread=["leaf-a"])[0]], ["LLDP Topology Warning"])
 
     def test_a_healthy_first_reading_is_a_baseline_not_a_recovery(self):
         alerts = self.alerts()

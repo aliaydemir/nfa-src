@@ -3663,7 +3663,7 @@ class NFAAlerts:
                 "No connections were checked in this collection."
                 if lldp_empty else
                 f"Successful: {lldp_stats['successful']}     Failed: {lldp_stats['failed']}     "
-                f"Warnings: {lldp_stats['warnings']}     🔵 No Info: {lldp_stats['no_info']}"
+                f"Warnings: {lldp_stats['warnings']}     🔵 No Info: {lldp_stats['no_info'] + lldp_stats.get('no_info_once', 0)}"
             )
             if lldp_stats.get("issue_ports"):
                 lldp_section += "\nAffected ports: " + lldp_stats["issue_ports"]
@@ -3877,7 +3877,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         message = (
             f"Failed connections: {failed}; warning connections: {warnings}; "
-            f"connections without current information: {no_info}."
+            f"connections without current information: {no_info + stats.get('no_info_once', 0)}."
         )
         if items:
             # What nobody was told of stands first
@@ -5757,6 +5757,23 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             self.had_error = True
             return {}
 
+    def _unread_for_the_first_time(self, created_time, issues):
+        """The rows without information whose ports were in order in the LLDP report before this one."""
+        path = self._alert_marker_file("_fabric", "lldp_topology", "ports")
+        ports = sorted({"/".join(row[:2]) for row in issues})
+        try:
+            last, now, before = json.loads(path.read_text())
+        except (OSError, ValueError, TypeError):
+            last, now, before = None, None, None
+        if last != created_time:
+            before = now
+            self._atomic_write_state(path, json.dumps([created_time, ports, before]))
+        if before is None:
+            return set()
+        known = {*before}
+        return {row for row in issues if row[2] == "No-Info" and row[1].strip().lower() not in {"", "none", "n/a"}
+                and "/".join(row[:2]) not in known}
+
     def get_lldp_stats_from_ini(self):
         """Get strict Wiring-compatible statistics from lldp_results.ini."""
         try:
@@ -5823,6 +5840,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                  r.expected_port, r.actual_device, r.actual_port, r.port_status)
                 for r in report.rows if r.status != "Pass"
                 or r.local_port.strip().lower() in {"", "none", "n/a"})
+            # A switch that one scan did not read is no news about its cables: two do
+            waiting = self._unread_for_the_first_time(created_time, issues)
+            stats["no_info"] -= len(waiting)
+            stats["no_info_once"] = len(waiting)
+            issues = [row for row in issues if row not in waiting]
             if issues:
                 stats["issue_signature"] = hashlib.sha256(
                     json.dumps(issues).encode()).hexdigest()

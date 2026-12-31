@@ -604,8 +604,8 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
 
     def test_login_protected_directories(self):
         auth = section(README, '\n### login-protected paths:\n', '\n### login attempt limit:\n')
-        self.assertIn('Every path under `/configs/`, `/hstr/` and `/monitor-results/`', auth)
-        for directory in ('configs', 'hstr', 'monitor-results'):
+        self.assertIn('Every path under `/configs/`, `/hstr/`, `/downloads/` and `/monitor-results/`', auth)
+        for directory in ('configs', 'hstr', 'downloads', 'monitor-results'):
             block = section(SITE, f'location ^~ /{directory}/ {{', '\n        }\n')
             self.assertIn('auth_request /nfa-session-gate;', block)
         self.assertIn('error_page 401', SITE)
@@ -613,7 +613,7 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('SameSite=Strict', read('html/auth-api.sh'))
         self.assertIn('(`SameSite=Strict`)', auth)
         exports = section(README, '## [02j]', '### Discover available exports')
-        self.assertIn('Everything under `/configs/`,\n`/hstr/` and `/monitor-results/` '
+        self.assertIn('Everything under `/configs/`,\n`/hstr/`, `/downloads/` and `/monitor-results/` '
                       'needs a login', exports)
 
     def test_login_attempt_limit_values(self):

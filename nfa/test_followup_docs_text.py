@@ -399,7 +399,7 @@ class PathsServedWithoutLoginTests(unittest.TestCase):
         exports = flat(section(README, '## [02j]', '### Discover available exports'))
         self.assertNotIn('Only the endpoints of this section are public', README)
         self.assertIn('The exports of this section are public. Everything under `/configs/`, '
-                      '`/hstr/` and `/monitor-results/` needs a login', exports)
+                      '`/hstr/`, `/downloads/` and `/monitor-results/` needs a login', exports)
         sentence = section(exports, 'Other content is served without a login too:',
                            '`/provision-uploads/`).')
         self.assertEqual(re.findall(r'`(/[^`]*)`', sentence + '`/provision-uploads/`'),

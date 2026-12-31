@@ -291,6 +291,17 @@ class ComesAndGoesTests(Site):
             (0, one), (40, both), (75, one), (85, both), (120, one), (125, both), (135, one), (175, one), (190, one), (200, one), (270, {}))],
             [["WARNING"], ["CRITICAL"], ["WARNING"], ["CRITICAL"], [], [], [], [], ["WARNING"], [], ["RECOVERED"]])
 
+    def test_warnings_by_turns_do_not_keep_it_critical(self):
+        """An MTU mismatch was repaired while two ports with another autoneg came and went: "critical" for days."""
+        link = lambda kind, leaf: [kind, [[leaf, "swp1"], ["spine-01", "swp3"]]]
+        for minute in range(0, 420, 10):
+            broken = 100 <= minute < 160
+            self.scan(minute, {"fabric-check": {"open_checks": [link("autoneg-mismatch", f"leaf-0{1 + minute // 10 % 2}"), *[link("mtu-mismatch", "leaf-03")] * broken],
+                                                "autoneg_mismatches": 1, "mtu_mismatches": int(broken)}}, "fabric")
+        self.assertEqual([minute for minute, severity, _text in self.sent if severity == "CRITICAL"], [100])
+        self.assertEqual([severity for minute, severity, _text in self.sent if minute >= 160], ["WARNING"])
+        self.assertLessEqual(self.sent[-1][0], 190)
+
     def test_a_port_that_loses_more_of_its_vlans(self):
         """It lacked VLAN 102, and a day later its whole trunk: nobody was told."""
         port = lambda lacks: {"fabric-check": {"open_checks": [["vlan-missing", [["leaf-02", "swp21"]]]], "vlans_missing": 1, "vlans_lacking": {"leaf-02 swp21": lacks}}}

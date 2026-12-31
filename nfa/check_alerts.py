@@ -697,14 +697,17 @@ class NFAAlerts:
             if not self.set_alert_state(device, alert_type, state):
                 self.had_error = True
             return True
-        return self._end_waits(device, alert_type)
+        return self._end_waits(device, alert_type, state)
 
-    def _end_waits(self, device, alert_type):
-        """What is known to come and go has to stay away for an hour before its end is told."""
+    def _end_waits(self, device, alert_type, state="OK"):
+        """What is known to come and go has to stay away for an hour before its end is told.
+
+        Only what is worse than *state*: warnings that come and go do not keep alive what was critical.
+        """
         try:
             last, _said, rows = json.loads(self._alert_marker_file(device, alert_type, "known").read_text())
-            return any(seen < last and self._within(seen, self._end_wait_seconds()) and self._within(back, self.FLAPPING_SECONDS)
-                       for _name, _grade, _told, seen, back in rows)
+            return any(grade > self._state_severity_rank(state) and seen < last and self._within(seen, self._end_wait_seconds())
+                       and self._within(back, self.FLAPPING_SECONDS) for _name, grade, _told, seen, back in rows)
         except (OSError, ValueError, TypeError):
             return False
 
@@ -1273,7 +1276,7 @@ class NFAAlerts:
                 # The same, or one that was told is back
                 self.set_alert_state(device, alert_type, state)
                 return
-            if self._end_waits(device, alert_type):
+            if self._end_waits(device, alert_type, state if rank(state) < rank(previous) else 'OK'):
                 return
         if self.should_send_alert(device, alert_type, state, news=bool(news)):
             self.send_stateful_notification(
@@ -4665,7 +4668,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if not news - brief:
             # All that were lost are back, and a warning stays: that takes the place of the outage
             over = (state == "WARNING" and self.get_alert_state(device, "bgp_neighbors") == "CRITICAL"
-                    and not self._lost_neighbors(device) and not self._end_waits(device, "bgp_neighbors"))
+                    and not self._lost_neighbors(device) and not self._end_waits(device, "bgp_neighbors", state))
             return over and self.should_send_alert(device, "bgp_neighbors", state), told_now
         return self.should_send_alert(device, "bgp_neighbors", state, news=True), lambda sent: told_now(
             sent, {name: grade for name, grade in items.items() if name not in brief})

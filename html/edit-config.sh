@@ -185,7 +185,7 @@ if [ "$ACTION" = "validate" ]; then
         HOSTVARS_DIR="$ANSIBLE_DIR/inventory/host_vars" \
         GROUPVARS_DIR="$ANSIBLE_DIR/inventory/group_vars" \
         REQ_DEVICES="$DEVICES" python3 << 'PYEOF'
-import os, json, glob, hashlib, subprocess
+import os, re, json, glob, hashlib, subprocess
 
 config_dir = os.environ.get('CONFIG_DIR', '')
 hostvars_dir = os.environ.get('HOSTVARS_DIR', '')
@@ -225,18 +225,27 @@ def sources(dev):
     return [p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p))
 
 
-changed = None
+changed, committed = None, {}
 def saved_here(paths):
-    # Or did a clone or a pull write them: then they are as git knows them
+    # Or did a clone or a pull write them: then they are as git knows them, and it knows them from before
     global changed
     if changed is None:
-        git = lambda *command: subprocess.run(['git', '-c', 'safe.directory=*', '-C', project, *command], capture_output=True, text=True, errors='surrogateescape')
-        prefix, status = git('rev-parse', '--show-prefix'), git('status', '--porcelain', '-z', '-uall', '--', 'inventory', 'templates', 'roles')
+        parts = '--', 'inventory', 'templates', 'roles'
+        git = lambda *command: subprocess.run(['git', '-c', 'safe.directory=*', '-c', 'core.quotePath=false', '-C', project, *command], capture_output=True, text=True, errors='surrogateescape')
+        prefix, status = git('rev-parse', '--show-prefix'), git('status', '--porcelain', '-z', '-uall', *parts)
         if prefix.returncode or status.returncode:
-            changed = set() if os.path.exists(os.path.join(project, '.git')) else set(paths)
+            changed = set() if os.path.exists(os.path.join(project, '.git')) else False
         else:
-            changed = {os.path.join(project, entry[3 + len(prefix.stdout.strip()):]) for entry in status.stdout.split('\0')}
-    return any(path in changed for path in paths)
+            there = lambda name: os.path.join(project, name[len(prefix.stdout.strip()):])
+            changed = {there(entry[3:]) for entry in status.stdout.split('\0')}
+            # The newest commit of each file, of the commits since the oldest of the generated files
+            for line in git('log', '--max-age=%d' % oldest, '--format=@%ct', '--name-only', *parts).stdout.splitlines():
+                if re.fullmatch(r'@\d+', line):
+                    at = int(line[1:])
+                elif line:
+                    committed.setdefault(there(line), at)
+    # False: there is no git, so whoever wrote a file did it here. Saved and committed here: the commit is younger than the file
+    return changed is False or any(path in changed or committed.get(path, 0) >= int(newest([path])) for path in paths)
 
 
 # The templates and what a role sets itself count as well: a pull brings them beside the variables
@@ -255,6 +264,7 @@ else:
             devices.append(os.path.splitext(os.path.basename(p))[0])
     devices = sorted(set(devices))
 
+oldest = min((newest([gen_path(dev)]) for dev in devices if gen_path(dev)), default=0.0)
 missing = []
 stale = []
 generated = {}      # which file it is: Deploy says when it is another one than Diff has shown

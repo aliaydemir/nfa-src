@@ -146,8 +146,8 @@ class ValidateDeviceListTests(unittest.TestCase):
         saved = project / f"inventory/host_vars/{self.devices[0]}.yaml"
         for repository in (project, self.root):                     # the project, or a folder above it
             with self.subTest(repository=repository.name):
-                git = lambda *command: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-C", str(repository), *command],
-                                                      check=True, capture_output=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                git = lambda *command, at=begun - 50: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-C", str(repository), *command], check=True,
+                                                                     capture_output=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_COMMITTER_DATE": f"{int(at)} +0000"})
                 git("init", "-q")
                 git("add", "-A", str(project))
                 git("commit", "-q", "-m", "all of it")
@@ -156,15 +156,26 @@ class ValidateDeviceListTests(unittest.TestCase):
                 saved.write_text("a: 2\n")
                 os.utime(saved, (begun + 3,) * 2)
                 self.assertEqual(state(), [self.devices[0]])
+                # And commits it at once: git knows the file then, and it was called as old as the generated one
+                git("add", "-A", str(project))
+                git("commit", "-q", "-m", "his change", at=begun + 4)
+                self.assertEqual(state(), [self.devices[0]])
                 saved.write_text("a: 1\n")
+                git("commit", "-q", "-a", "-m", "and back, somewhere else", at=begun + 1)
                 os.utime(saved, (begun + 3,) * 2)                   # a pull has written it
                 self.assertEqual(state(), [])
                 os.utime(saved, (begun + 20,) * 2)
                 self.assertEqual(state(), [self.devices[0]])
                 os.utime(saved, (begun + 0.05,) * 2)
                 shutil.rmtree(repository / ".git")
-        os.utime(saved, (begun + 3,) * 2)
         self.assertEqual(state(), self.devices)                     # no git, so no clone: whatever is newer was saved
+        for path in project.rglob("*"):
+            if path.is_file():
+                os.utime(path, (begun,) * 2)
+        for device in self.devices[:2]:                             # a plan of the Migration: only the first of them was old
+            os.utime(next((project / "inventory/host_vars").glob(f"{device}.*")), (begun + 3,) * 2)
+        self.assertEqual(state(), self.devices[:2])
+        os.utime(saved, (begun + 3,) * 2)
         (project / ".git").write_text("gitdir: nowhere\n")
         self.assertEqual(state(), [])                               # git says nothing: as after a clone
 

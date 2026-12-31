@@ -78,6 +78,11 @@ def _read(path):
         return {}, set()
 
 
+def open_parts(path):
+    """{switch: its open problems} of the last run."""
+    return _read(path)[0]
+
+
 def update(samples, expected_hosts, path=STATE_FILE, calm=1):
     """Take the samples of this run into the file; returns the changes per switch.
 

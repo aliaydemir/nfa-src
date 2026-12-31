@@ -29,6 +29,7 @@ body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e
 .card-log { border-left-color:#9ccc65; }
 .card-ber { border-left-color:#ffd54f; }
 .card-cables { border-left-color:#4dd0e1; }
+.card-fabric-check { border-left-color:#4db6ac; }
 .card-optical { border-left-color:#fff176; }
 .card-pfc-ecn { border-left-color:#ffab91; }
 .card-mlag { border-left-color:#ce93d8; }
@@ -149,6 +150,7 @@ var EVENT_SOURCES = [
   { domain: 'flap',         label: 'Link Flap',    badge: 'badge-orange', card: 'card-flap' },
   { domain: 'ber',          label: 'Link Errors',  badge: 'badge-yellow', card: 'card-ber' },
   { domain: 'cables',       label: 'Cables',       badge: 'badge-blue',   card: 'card-cables' },
+  { domain: 'fabric-check', label: 'Fabric Check', badge: 'badge-orange', card: 'card-fabric-check' },
   { domain: 'optical',      label: 'Optics',       badge: 'badge-yellow', card: 'card-optical' },
   { domain: 'pfc-ecn',      label: 'PFC/ECN',      badge: 'badge-orange', card: 'card-pfc-ecn' },
   { domain: 'mlag',         label: 'MLAG',         badge: 'badge-purple', card: 'card-mlag' },
@@ -172,6 +174,8 @@ var KIND_LABELS = {
   'mlag-broken': 'MLAG pair broken', 'mlag-recovered': 'MLAG pair recovered',
   'cable-wrong': 'Wrong cable', 'cable-right': 'Cable as designed',
   'port-shut': 'Port shut by the switch', 'port-open': 'Port no longer shut',
+  'link-differs': 'Link ends differ', 'link-matches': 'Link ends match',
+  'vlan-missing': 'VLAN missing on the port', 'vlan-back': 'VLAN back on the port',
   'optics-degraded': 'Optics degraded', 'optics-recovered': 'Optics recovered',
   'discards': 'Packets discarded', 'discards-ended': 'Discards ended'
 };

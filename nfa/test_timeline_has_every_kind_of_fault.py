@@ -20,6 +20,10 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import problem_events  # noqa: E402
 
 LEAVES = ("leaf-01", "leaf-02")
+MTU = {"check": "mtu-mismatch", "severity": "critical", "device_a": "leaf-01", "port_a": "swp1", "value_a": "1500",
+       "device_b": "leaf-02", "port_b": "swp2", "value_b": "9216", "detail": "running MTU differs between link ends"}
+VLAN = {"check": "vlan-missing", "severity": "critical", "device_a": "leaf-02", "port_a": "swp1", "value_a": "none",
+        "device_b": None, "port_b": None, "value_b": "102", "detail": "VLAN 102 of its configuration is not on the port"}
 CABLES = {("leaf-01", "swp1"): ("spine-01", "swp1"), ("leaf-01", "swp2"): ("spine-02", "swp1"), ("leaf-02", "swp1"): ("spine-01", "swp2")}
 
 
@@ -34,7 +38,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, inventory=LEAVES):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -56,6 +60,9 @@ class TimelineTests(unittest.TestCase):
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
               for leaf in read for health, why in [(optics or {}).get(leaf, ("excellent", ""))]]})
         write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0)} for leaf in read]})
+        ends = lambda row: sorted([row[f"device_{end}"].casefold(), row[f"port_{end}"]] for end in "ab" if row.get(f"device_{end}"))
+        write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)]})
+        write(self.results / "export/fabric-check.json", {"rows": list(links)})
         before = self.events()
         problem_events.run(self.results, self.lldp, inventory)
         after = self.events()
@@ -78,6 +85,13 @@ class TimelineTests(unittest.TestCase):
                 ({"shut": {("leaf-02", "swp9"): "bpduguard"}},
                  [("critical", "leaf-02", "swp9", "port-shut", "swp9 was shut by the switch: bpduguard")],
                  [("info", "leaf-02", "swp9", "port-open", "swp9 is all right again")]),
+                ({"links": [MTU]},
+                 [("critical", "leaf-01", "swp1", "link-differs", "swp1 has MTU 1500, leaf-02 swp2 has 9216"),
+                  ("critical", "leaf-02", "swp2", "link-differs", "swp2 has MTU 9216, leaf-01 swp1 has 1500")],
+                 [("info", leaf, port, "link-matches", f"{port} is all right again") for leaf, port in (("leaf-01", "swp1"), ("leaf-02", "swp2"))]),
+                ({"links": [VLAN]},
+                 [("critical", "leaf-02", "swp1", "vlan-missing", "swp1: VLAN 102 of its configuration is not on the port")],
+                 [("info", "leaf-02", "swp1", "vlan-back", "swp1 is all right again")]),
                 ({"optics": {"leaf-01": ("warning", "Rx power low")}},
                  [("warning", "leaf-01", "swp1", "optics-degraded", "swp1: Rx power low")],
                  [("info", "leaf-01", "swp1", "optics-recovered", "swp1 is all right again")]),
@@ -108,6 +122,19 @@ class TimelineTests(unittest.TestCase):
         down = {("leaf-02", "swp1"): ("Fail", ("None", "None"), "DOWN")}
         self.assertEqual({event[4] for event in self.scan(cables=down, optics={"leaf-02": ("down", "")}, lost={"leaf-02": None})}, {"mlag-recovered"})
         self.assertEqual({event[4] for _scan in range(3) for event in self.scan()}, {"cable-right", "optics-recovered", "discards-ended"})
+
+    def test_a_link_that_waits_for_a_reading_goes_on(self):
+        """Fabric Check keeps it open, and lists it without its values."""
+        self.scan()
+        self.assertEqual(len(self.scan(links=[MTU])), 2)
+        self.assertEqual([self.scan(waiting=[MTU]) for _scan in range(4)], [[]] * 4)
+        self.assertEqual([event[4] for event in self.scan()], ["link-matches"] * 2)
+        # Another MTU of the same link is no new event, another kind of difference is one
+        self.scan(links=[MTU])
+        self.assertEqual(self.scan(links=[{**MTU, "value_a": "1400"}]), [])
+        speed = {**MTU, "check": "speed-mismatch", "value_a": "25G", "value_b": "100G"}
+        self.assertEqual([event[2:] for event in self.scan(links=[MTU, speed])], [
+            ("leaf-01", "swp1", "link-differs", "swp1 has speed 25G, leaf-02 swp2 has 100G"), ("leaf-02", "swp2", "link-differs", "swp2 has speed 100G, leaf-01 swp1 has 25G")])
 
     def test_a_port_that_drops_a_packet_now_and_then_discards_all_day(self):
         """It was an event in every scan, half of them critical."""
@@ -145,7 +172,7 @@ class TimelineTests(unittest.TestCase):
             (self.results / name).unlink()
         (self.results / "summary/evpn-mh-summary.json").write_text(json.dumps({"generated_at": self.start, "mlag_read": [], "mlag_open": []}))
         problem_events.run(self.results, self.lldp, LEAVES)
-        self.assertEqual({path.name for path in (self.results / "events").iterdir()}, {"cables.json", "mlag.json", "pfc-ecn.json"})
+        self.assertEqual({path.name for path in (self.results / "events").iterdir()}, {"cables.json", "fabric-check.json", "mlag.json", "pfc-ecn.json"})
 
     def test_the_page_knows_every_kind_and_the_scan_runs_it(self):
         page = (SCRIPT_DIR.parent / "html/timeline.html").read_text(encoding="utf-8")

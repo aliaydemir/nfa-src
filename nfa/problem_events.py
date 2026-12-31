@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Faults that a page shows and the Timeline did not: when each began and when it ended.
 
-A broken MLAG pair, a cable in the wrong port, a port that the switch itself has shut,
-optics at their limits and packets that a port discards. Each stood on its own page as it is
+A broken MLAG pair, a cable in the wrong port, a port that the switch itself has shut, the
+ends of a link that differ, a port without a VLAN of its configuration, optics at their
+limits and packets that a port discards. Each stood on its own page as it is
 now; since when, no page could say. This runs when the analyses of a scan are done and
 reads what they have written. What is open is kept by open_problems, one file for each kind.
 """
@@ -126,10 +127,38 @@ def discards(results, _lldp):
     return _by_switch(rows, "discards", judge), at
 
 
+def _fabric_check(checks, state, tell):
+    """Fabric Check keeps a check open until it was read again: what it does not list any more is over."""
+    def read(results, lldp):
+        summary = _load(results / "summary/fabric-check-summary.json")
+        waits = {(kind, *end) for kind, ends in summary.get("open_checks") or () for end in ends}
+        samples = {device: ({}, set(), set(checks), set()) for device in _load(lldp / "lldp_neighbors.json").get("ports") or {}}
+        for row in _load(results / "export/fabric-check.json").get("rows") or ():
+            a, b = ([row.get(f"{name}_{end}") for name in ("device", "port", "value")] for end in "ab")
+            for (device, port, value), other in ((a, b), (b, a)):
+                if row.get("check") in checks and device in samples:
+                    samples[device][0][f"{row['check']} {port}"] = (row["severity"], tell(row, port, value, *other))
+        for device, open_parts in open_problems.open_parts(results / state).items():
+            for part in open_parts if device in samples else ():
+                found, good, _complete, unread = samples[device]
+                if part not in found:
+                    (unread if (part.split(" ")[0], device.casefold(), part.split(" ")[1]) in waits else good).add(part)
+        return samples, summary.get("generated_at")
+    return read
+
+
+LINK = {"mtu-mismatch": "MTU", "speed-mismatch": "speed", "fec-mismatch": "FEC", "autoneg-mismatch": "auto-negotiation"}
+links = _fabric_check(LINK, "open-link-differs.json", lambda row, port, value, device, other, theirs:
+                      f"{port} has {LINK[row['check']]} {value}, {device} {other} has {theirs}")
+lost_vlans = _fabric_check(("vlan-missing",), "open-vlan-missing.json", lambda row, port, *_: f"{port}: {row['detail']}")
+
+
 # domain of the Timeline, who reads it, (kind of event when it begins, when it ends), what is said of a part that is well again
 KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"),
          ("cables", cables, ("cable-wrong", "cable-right"), "{port}"),
          ("cables", shut_ports, ("port-shut", "port-open"), "{port}"),
+         ("fabric-check", links, ("link-differs", "link-matches"), "{port}"),
+         ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
 # A port that drops a packet now and then discards all the time

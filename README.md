@@ -273,8 +273,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   and ended: a switch that does not answer, a fan, a supply, a temperature, a
   service that is not running, a port with errored frames, a broken MLAG pair, a
   VNI that reaches no other switch, a BGP session without its prefixes, a cable that
-  is not where the design has it, a port that the switch itself has shut, optics at
-  their limits, and discards; with an
+  is not where the design has it, a port that the switch itself has shut, a link whose
+  ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
+  configuration, optics at their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
   before the first scan began at an unknown time and is not there. A BGP drop stands at
   the time FRR gives for it, beside its log lines; most other events have the
@@ -3347,6 +3348,11 @@ words for its columns are read, merged cells count for all of their rows, hidden
 sheets are left out, and what is not read is named. The plan in use stays as it is.
 In `/lldp_results/export_json` and `export_csv` a wrong cable (`WARNING`) stands
 above a port without information (`NO INFO`), as on the page.
+
+### NFA 0.1.87 upgrade notes
+
+- **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
+  VLAN of its configuration, are events when they begin and when they end.
 
 ## [06] dependency management
 

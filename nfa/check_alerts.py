@@ -5759,8 +5759,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if issues:
                 stats["issue_signature"] = hashlib.sha256(
                     json.dumps(issues).encode()).hexdigest()
-                # By its port, whatever stands at the other end: 2 for one that is down
-                stats["issue_grades"] = {f"{host}/{port}": 1 if status == "No-Info" or state != "DOWN" and port.strip().lower() not in {"", "none", "n/a"} else 2
+                # By its port, whatever stands at the other end: 2 for one that is down. In the
+                # wrong port is another fault than down, which somebody may know of already
+                down = lambda port, state: state == "DOWN" or port.strip().lower() in {"", "none", "n/a"}
+                stats["issue_grades"] = {f"{host}/{port}" + (" (wrong neighbor)" if status == "Fail" and not down(port, state) else ""):
+                                         2 if status != "No-Info" and down(port, state) else 1
                                          for host, port, status, *_, state in issues}
                 stats["issue_ports"] = ", ".join(
                     f"{host}/{port}" for host, port, *_ in issues[:3])

@@ -317,10 +317,11 @@ class EventIdentityTests(AlertSiteTestCase):
         path, start = self.root / "lldp-results" / "lldp_results.ini", time.time()
         path.parent.mkdir()
 
-        def poll(minute, *down, state="DOWN"):
+        def poll(minute, *down, state="DOWN", wrong=()):
             now = start + 60 * minute
             path.write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n", time.localtime(now)) + "===== leaf-a =====\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
-                            + "".join(f"swp{port} Fail gpu-{port} eth1 None None {state}\n" if port in down else f"swp{port} Pass gpu-{port} eth1 gpu-{port} eth1 UP\n" for port in range(1, 7)))
+                            + "".join(f"swp{port} Fail gpu-{port} eth1 None None {state}\n" if port in down else f"swp{port} Fail gpu-{port} eth1 gpu-9 eth1 UP\n" if port in wrong
+                                      else f"swp{port} Pass gpu-{port} eth1 gpu-{port} eth1 UP\n" for port in range(1, 7)))
             os.utime(path, (now, now))
             with mock.patch("time.time", return_value=now):
                 alerts = self.checker(min_interval=30)
@@ -336,6 +337,10 @@ class EventIdentityTests(AlertSiteTestCase):
                          [["WARNING"], [], ["CRITICAL"]])
         poll(420, 1, 2, 3, 6)
         self.assertIn("Affected ports: leaf-a/swp6, leaf-a/swp1, leaf-a/swp2 (+1 more)", self.told[0][2])
+        # A cable that comes back in the wrong port, beside others that stay down, was told by nobody
+        self.assertEqual([poll(minute, 1, 2, 3, wrong=(6,)) for minute in (480, 520)], [["CRITICAL"], []])
+        self.assertEqual(poll(600, 1, 2, wrong=(3, 6)), ["CRITICAL"])
+        self.assertIn("Affected ports: leaf-a/swp3 (wrong neighbor), leaf-a/swp1, leaf-a/swp2 (+1 more)", self.told[0][2])
 
     def test_corrected_or_withdrawn_route_drop_does_not_repeat_a_delivery(self):
         from test_new_analysis_pages import RoutesAnalyzerTests

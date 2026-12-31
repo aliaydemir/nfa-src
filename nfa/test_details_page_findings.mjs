@@ -49,7 +49,7 @@ test('a report that the last scans did not write again says how old it is', asyn
 test('nothing found, no report, no answer: three different things', async () => {
     const well = open(reply({ reports: { hardware: { generated_at: at, rows: [{ device: 'leaf-01', health: 'GOOD' }] } } }));
     await well.load('leaf-01');
-    assert.deepEqual([well.box.className, well.text()], ['device-findings ok', 'Nothing found. Analysed 4 min ago.']);
+    assert.deepEqual([well.box.className, well.text()], ['device-findings ok', 'No open problem in the reports. Analysed 4 min ago.']);
     const unseen = open(reply({}));
     await unseen.load('leaf-01');
     assert.deepEqual([unseen.box.className, unseen.text()], ['device-findings unknown', 'No report covers this device yet.']);

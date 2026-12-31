@@ -2495,7 +2495,7 @@
                 const age = at => (at ? D.ago(Date.now() / 1000 - at) : '');
                 const count = detail.findings.length;
                 show(detail.level, count ? (count === 1 ? '1 finding' : `${count} findings`) + (index.analysed ? `, analysed ${age(index.analysed)}` : '')
-                    : detail.level === 'unknown' ? 'No report covers this device yet.' : `Nothing found. Analysed ${age(index.analysed)}.`);
+                    : detail.level === 'unknown' ? 'No report covers this device yet.' : `No open problem in the reports. Analysed ${age(index.analysed)}.`);
                 const list = count ? line(box, 'ul', '') : null;
                 detail.findings.forEach(({ level, text, href, domain }) => {
                     const item = line(list, 'li', '', { className: level });

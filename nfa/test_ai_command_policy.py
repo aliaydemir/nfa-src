@@ -153,6 +153,8 @@ class ModulesTests(unittest.TestCase):
         self.assertIn("===SECTION transceivers===\nnot read: ", told)
         self.assertIn("===SECTION interfaces===\nran nv show interface\n", told)
         self.assertNotIn("ran nv show platform transceiver", told)
+        # Its own question was not asked: "CLEAN_OR_REVIEW, medium" of modules that nobody looked at
+        self.assertEqual((ai_audit_packs.analyze("optical", told)["verdict"], ai_audit_packs.analyze("optical", told)["limitations"][0][:30]), ("UNKNOWN", "section transceivers: not read:"[:30]))
         self.assertIn("ran nv show platform transceiver", self.on("5.11.2", ai_audit_packs.build_compound("optical", "true")))
 
     def test_the_optical_pack_says_what_it_does_not_see(self):

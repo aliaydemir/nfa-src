@@ -401,6 +401,9 @@ def analyze(pack: str, sectioned_output: Any) -> Dict[str, Any]:
                     "or wrong device role)" % (name, entry["rc"])
                 )
                 continue
+        if str(entry["body"] or "").startswith("not read: "):      # leave_modules_alone
+            limitations.append("section %s: %s" % (name, entry["body"].splitlines()[0]))
+            continue
         ok_sections += 1
         at_work = at_work or name == expected[0]
         body = entry["body"]

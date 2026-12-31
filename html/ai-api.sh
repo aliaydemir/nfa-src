@@ -9060,7 +9060,8 @@ def _settings_to_try():
     # own endpoint, so reuse saved credentials there only on an exact match.
     reuse_primary_key = same_saved_boundary or (same_saved_provider and provider == 'gemini')
     api_key = submitted_key or (AI_API_KEY if reuse_primary_key else '')
-    if provider != 'ollama' and not api_key:
+    # An endpoint of the site's own need not have one: Ask-AI asks it without
+    if provider not in ('ollama', 'custom') and not api_key:
         error_json("API key required for the selected provider and endpoint")
     # Each cloud provider below sends the key in a request header. http.client
     # refuses a header value with a line break, and what cannot be encoded as
@@ -9123,7 +9124,8 @@ def action_test_connection():
             tokens = (DEFAULT_LLM_MAX_OUTPUT_TOKENS
                       if provider == 'nvidia' and selected_model in _nvidia_context_windows else None)
             url, payload = _openai_compatible_request(provider, selected_model, messages, requested_api_url, tokens)
-            headers['Authorization'] = f'Bearer {api_key}'
+            if api_key:
+                headers['Authorization'] = f'Bearer {api_key}'
 
         request = urllib.request.Request(url, data=payload, headers=headers)
         answer = urllib.request.urlopen(request, timeout=timeout).read()

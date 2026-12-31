@@ -770,6 +770,25 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertEqual(replies[-1].get('reply'), 'OK', replies)
         self.assertEqual(json.loads(send.call_args.args[0].data)['max_tokens'], 1024 + 16000)
 
+    def test_an_endpoint_of_the_sites_own_needs_no_key(self):
+        """Ask-AI worked with it once it was saved. Test Connection wanted a key first, and asked nothing."""
+        ns = load_symbols('_output_cap', 'action_test_connection', '_settings_to_try', '_openai_compatible_url', '_openai_compatible_request', '_openai_compatible_reply')
+        def capture(result):
+            replies.append(result)
+            raise SystemExit
+        for provider, key, right in (('custom', '', True), ('custom', 'typed', True), ('nvidia', '', False), ('openai', '', False)):
+            with self.subTest(provider, key=key):
+                replies = []
+                ns.update(AI_PROVIDER='ollama', AI_MODEL='', AI_API_URL='', AI_API_KEY='', AI_PROXY_URL='', AI_FALLBACK_MODEL='', AI_SEARCH_MODEL='',
+                          redact_secrets=str, result_json=capture, error_json=lambda text: capture({'success': False, 'error': text}),
+                          POST_DATA=json.dumps({'provider': provider, 'model': 'llama', 'api_key': key, 'api_url': 'https://llm.example.invalid/v1'}))
+                answer = b'{"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]}'
+                with mock.patch('urllib.request.urlopen', return_value=BytesIO(answer)) as send, self.assertRaises(SystemExit):
+                    ns['action_test_connection']()
+                self.assertEqual((replies[-1]['success'], send.called), (right, right), replies)
+                if right:
+                    self.assertEqual(send.call_args.args[0].get_header('Authorization'), 'Bearer typed' if key else None)
+
     def listed(self, form, answer, **saved):
         """action=list-models with this form: (what the page gets, the request)."""
         ns = load_symbols('action_list_models', '_settings_to_try', '_openai_compatible_url', '_NO_CHAT_MODEL',

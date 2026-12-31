@@ -3351,7 +3351,7 @@ class BERAnalyzer:
         let berDetailToken = 0;
         function toggleBerDetails(row) {
             const next = row.nextElementSibling;
-            if (next && next.classList.contains('detail-row')) { next.remove(); berDetailToken++; return; }
+            if (next && next.classList.contains('detail-row')) { next.remove(); berDetailToken++; if (!next.dataset.failed) return; }
             removeBerDetailRows();
             const token = ++berDetailToken;
             berDeviceDetails(row.dataset.deviceKey || '').then(function(current) {
@@ -3364,6 +3364,7 @@ class BERAnalyzer:
                 if (!details) {
                     const none = document.createElement('tr');
                     none.className = 'detail-row';
+                    if (!current) none.dataset.failed = '1';       // the next click asks again
                     none.innerHTML = '<td colspan="13"><div class="detail-panel"><div class="detail-title">' + berEsc(device) + ' : ' + berEsc(iface) + '</div><div class="detail-none">'
                         + (current ? 'No details are recorded for this port.' : 'The details of this port could not be loaded. Has the session ended? Then click again.') + '</div></div></td>';
                     row.after(none);

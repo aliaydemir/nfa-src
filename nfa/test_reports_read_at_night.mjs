@@ -11,12 +11,15 @@ test('the details of an optic that could not be loaded are not "no anomalies"', 
     const page = read('nfa/optical_analyzer.py'), at = page.indexOf('        let opticalDetailToken = 0;');
     const source = page.slice(at, page.indexOf('\n        }\n', page.indexOf('function renderDetailPanel(row, data) {')) + 11);
     for (const [ports, said, title] of [[null, 'could not be loaded', 'CRITICAL'], [{ swp1: { health: 'critical', anomalies: [] } }, 'No anomalies recorded', 'CRITICAL'], [{}, 'No anomalies recorded', 'UNKNOWN']]) {
-        let shown;
-        const row = { classList: { contains: () => true, add() {} }, nextElementSibling: null, dataset: { deviceKey: 'leaf-1', port: 'swp1', health: 'critical' }, after: detail => { shown = detail.innerHTML; } };
-        const context = vm.createContext({ removeDetailRows() {}, esc: String, laneText: () => '', opticalDeviceDetails: async () => ports, document: { body: { contains: () => true }, createElement: () => ({}) } });
+        let shown, asked = 0;
+        const row = { classList: { contains: () => true, add() {} }, nextElementSibling: null, dataset: { deviceKey: 'leaf-1', port: 'swp1', health: 'critical' }, after: detail => { asked++; shown = detail.innerHTML; row.nextElementSibling = Object.assign(detail, { remove() {}, classList: { contains: () => true } }); } };
+        const context = vm.createContext({ removeDetailRows() {}, esc: String, laneText: () => '', opticalDeviceDetails: async () => ports, document: { body: { contains: () => true }, createElement: () => ({ dataset: {} }) } });
         vm.runInContext(source, context);
         context.toggleDetails(row);
         await new Promise(resolve => setTimeout(resolve));
+        context.toggleDetails(row);
+        await new Promise(resolve => setTimeout(resolve));
+        assert.equal(asked, ports ? 1 : 2);         // "Then click again": one click asks again, and closes what was loaded
         assert.ok(shown.includes(said) && shown.includes(title), shown);
         assert.equal(shown.includes('were not recorded'), ports !== null);          // nobody knows that of what was not loaded
     }
@@ -27,13 +30,15 @@ test('the details of a BER port that could not be loaded are said to be missing'
     const page = read('nfa/ber_analyzer.py'), source = between(page, '        let berDetailToken = 0;', '        // Run Analysis Function');
     for (const [state, said] of [[null, 'could not be loaded. Has the session ended?'], [{}, 'No details are recorded for this port.'], [{ swp1: { severity_reasons: ['9 of 100 frames'] } }, '9 of 100 frames']]) {
         const shown = [];
-        const row = { nextElementSibling: null, dataset: { deviceKey: 'leaf-1', port: 'swp1', status: 'critical' }, cells: [{ textContent: 'leaf-1' }, { textContent: 'swp1' }], after: detail => { shown.push(detail.innerHTML); } };
+        const row = { nextElementSibling: null, dataset: { deviceKey: 'leaf-1', port: 'swp1', status: 'critical' }, cells: [{ textContent: 'leaf-1' }, { textContent: 'swp1' }], after: detail => { shown.push(detail.innerHTML); row.nextElementSibling = Object.assign(detail, { remove() {}, classList: { contains: () => true } }); } };
         const text = value => String(value), context = vm.createContext({ removeBerDetailRows() {}, berEsc: text, berFmtInt: text, berFmtBer: text, berFmtShare: () => '', berFmtWindow: text, berDeviceDetails: async () => state,
-            document: { body: { contains: () => true }, createElement: () => ({}) } });
+            document: { body: { contains: () => true }, createElement: () => ({ dataset: {} }) } });
         vm.runInContext(source, context);
         context.toggleBerDetails(row);
         await new Promise(resolve => setTimeout(resolve));
-        assert.equal(shown.length, 1);
+        context.toggleBerDetails(row);
+        await new Promise(resolve => setTimeout(resolve));
+        assert.equal(shown.length, state ? 1 : 2);
         assert.ok(shown[0].includes(said) && shown[0].includes('leaf-1 : swp1'), shown[0]);
     }
 });

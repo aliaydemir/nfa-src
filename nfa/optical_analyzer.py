@@ -3721,7 +3721,7 @@ class OpticalAnalyzer:
             const next = row.nextElementSibling;
             const wasOpen = next && next.classList.contains('detail-row');
             removeDetailRows();
-            if (wasOpen) { opticalDetailToken++; return; }
+            if (wasOpen && !next.dataset.failed) { opticalDetailToken++; return; }
 
             const token = ++opticalDetailToken;
             opticalDeviceDetails(row.dataset.deviceKey || '').then(function(ports) {
@@ -3847,6 +3847,7 @@ class OpticalAnalyzer:
 
             const detail = document.createElement('tr');
             detail.className = 'detail-row';
+            if (data.failed) detail.dataset.failed = '1';       // the next click asks again
             detail.innerHTML = '<td colspan="10">' + inner + '</td>';
             row.after(detail);
             row.classList.add('expanded');

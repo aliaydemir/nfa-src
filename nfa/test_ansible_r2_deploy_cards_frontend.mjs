@@ -348,7 +348,7 @@ async function firstDialog(selected, validateAnswer) {
     const requests = [];
     const context = vm.createContext({
         console: { log() {}, warn() {}, error() {} }, encodeURIComponent,
-        getSelectedDevices: () => selected, getHiddenSelectedDevices: () => [],
+        getSelectedDevices: () => selected, getHiddenSelectedDevices: () => [], diffedFiles: {},
         document: { getElementById: () => ({ value: '' }) },
         fetch: async (url, options) => { requests.push([url, options.method, options.body]); return { json: async () => validateAnswer }; },
         confirmAsync: async (message, title) => { dialogs.push({ title, message }); return false; },

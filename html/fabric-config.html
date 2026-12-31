@@ -2725,7 +2725,7 @@
             if (!old && !missing) return '';
             return `<div style="padding: 12px; margin-bottom: 15px; border: 1px solid #ff9800; border-radius: 8px; color: #ff9800;">` +
                 (missing ? `<strong>${escapeHtml(host)}</strong> has no generated file yet.`
-                    : `The generated file of <strong>${escapeHtml(host)}</strong> is older than the variables it is made of: the latest changes are not in it.`) +
+                    : `The generated file of <strong>${escapeHtml(host)}</strong> is older than the variables or templates it is made of: the latest changes are not in it.`) +
                 ` Run <strong>Generate</strong> first.</div>`;
         }
 

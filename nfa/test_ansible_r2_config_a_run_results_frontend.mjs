@@ -164,7 +164,7 @@ test('Diff: the short form of the README shows the number of changes and the log
 
 // ---- A change that Generate has not seen -------------------------------------------
 
-const OLD = 'older than the variables it is made of: the latest changes are not in it. Run Generate first.';
+const OLD = 'older than the variables or templates it is made of: the latest changes are not in it. Run Generate first.';
 const valid = { valid: true, files: [], summary: { total_files: 1, valid_files: 1, invalid_files: 0, total_errors: 0, total_warnings: 0 } };
 const state = names => ({ success: true, valid: true, generate_state: { stale_devices: names, missing_devices: [], needs_generate: names.length > 0 }, result: valid });
 

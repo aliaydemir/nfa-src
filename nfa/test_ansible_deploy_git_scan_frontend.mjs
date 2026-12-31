@@ -122,8 +122,8 @@ test('the page carries the git failure banner and says what Pending means', () =
     assert.match(source, /<div id="git-error-banner" class="group-vars-banner" style="display: none;">[\s\S]*?<span id="git-error-message"><\/span>\s*<\/div>/);
     assert.ok(source.includes('<div class="summary-note">Pending = devices that differed in the last Config Scan, ' +
         'plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, ' +
-        'only show up after a Config Scan.</div>'));
+        'only show up after Generate and a Config Scan.</div>'));
     assert.ok(source.includes('Synchronized counts devices checked in the last Config Scan with no pending changes.'));
-    // The banner that asks for a Config Scan keeps its wording.
-    assert.ok(source.includes('Run <strong>Config Scan</strong> for accurate detection'));
+    // A scan compares the generated files: alone it called every device synchronized
+    assert.ok(source.includes('Run <strong>Generate</strong> for all devices, then <strong>Config Scan</strong>'));
 });

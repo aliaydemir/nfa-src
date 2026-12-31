@@ -341,7 +341,31 @@ test('a fully checked diff keeps its wording and modal', async () => {
     assert.ok(failed.output().includes('[error] Diff failed!'));
 });
 
-test('Diff and Validate name the files that are older than the variables', async () => {
+test('a Config Scan calls no device synchronized whose generated file is old', async () => {
+    // A port profile changed in group_vars, the banner asked for a scan, and it said "All 3 devices are synchronized!"
+    const hosts = ['leaf1', 'leaf2', 'fw1'];
+    for (const stale of [['leaf1'], []]) {
+        const page = loadPage();
+        page.context.setDevices(hosts);
+        Object.assign(page.context, { runAnsibleJob: async () => jobResult(true, diffLog({ inSync: 3 })), fetch: async () => ({ ok: true, text: async () => '',
+            json: async () => ({ success: true, generate_state: { needs_generate: true, stale_devices: stale, missing_devices: ['fw1'] } }) }) });
+        await page.context.scanFabric();
+        const old = stale.length > 0;
+        assert.equal(page.output().includes('[success] All 3 devices are synchronized!'), !old);
+        assert.equal(page.output().includes('[warning] No changes against files that are older than the variables or templates, or not there. Run Generate first.'), old);
+        assert.equal(/1 generated file\(s\) are older than the variables or templates.*: leaf1/.test(page.bodyText()), old, page.bodyText());
+        assert.doesNotMatch(page.bodyText(), /no generated file yet/);      // a firewall never has one
+        assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([...checkedDevices].sort())', page.context)), old ? ['fw1', 'leaf2'] : ['fw1', 'leaf1', 'leaf2']);
+    }
+});
+
+test('the recap line of a switch that failed is not green', () => {
+    const page = loadPage();
+    page.context.appendFormattedOutput([recap('leaf1', { failed: 1 }), recap('leaf2', { unreachable: 1 }), recap('leaf3'), 'fatal: [leaf1]: FAILED! => {}'].join('\n'));
+    assert.deepEqual(page.elements['output-area'].children.map(span => span.className), ['error', 'error', 'success', 'error']);
+});
+
+test('Diff and Validate name the files that are older than the variables or templates', async () => {
     // Both read what Generate has written: a change that is not in it was "All Devices Synchronized".
     const hosts = Array.from({ length: 12 }, (_, n) => 'leaf' + (n + 1));
     const state = { needs_generate: true, stale_devices: hosts.slice(0, 11), missing_devices: ['<b>leaf12'] };
@@ -356,7 +380,7 @@ test('Diff and Validate name the files that are older than the variables', async
             assert.equal(page.elements['validate-modal-title'].textContent, title);
             const old = answer === state;
             assert.equal(page.elements['validate-modal-header'].className, 'validate-modal-header ' + (old ? 'warning' : 'success'));
-            assert.equal(/11 generated file\(s\) are older than the variables they are made of.*: leaf1, leaf2, .*leaf10 and 1 more/.test(page.bodyText()), old, page.bodyText());
+            assert.equal(/11 generated file\(s\) are older than the variables or templates they are made of.*: leaf1, leaf2, .*leaf10 and 1 more/.test(page.bodyText()), old, page.bodyText());
             assert.equal(page.elements['validate-modal-body'].innerHTML.includes('1 device(s) have no generated file yet: &lt;b&gt;leaf12'), old);
             assert.equal(page.bodyText().includes('Synchronized'), !old && run === 'runDiff');
         }

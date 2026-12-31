@@ -56,11 +56,11 @@ test('the page has a place for the hidden-selection note under the search box', 
 });
 
 // Runs runDeploy up to its confirmations; the deploy itself is declined.
-async function deployConfirmations(hidden, generateState) {
+async function deployConfirmations(hidden, generateState, diffed = {}) {
     const confirmations = [];
     let submitted = 0;
     const context = vm.createContext({
-        getSelectedDevices: () => hosts, getHiddenSelectedDevices: () => hidden,
+        getSelectedDevices: () => hosts, getHiddenSelectedDevices: () => hidden, diffedFiles: { ...diffed },
         document: { getElementById: id => (id === 'device-search' ? { value: ' h01 ' } : null) },
         checkGenerateState: async () => generateState,
         confirmAsync: async (message, title) => { confirmations.push({ title, message }); return title !== 'Confirm Deploy'; },
@@ -83,6 +83,36 @@ test('the deploy confirmation says how many selected devices the search hides', 
         hosts.slice(1, 11).join(', ') + ' ... and 1 more' + tail);
     assert.equal((await deployConfirmations(['h02'], null))[0].message, base +
         '\n\nWARNING: 1 of these 12 device(s) are not shown by the current search "h01":\nh02' + tail);
+});
+
+test('a deploy says that somebody has generated again since the Diff of this page', async () => {
+    // A saw his port in the Diff; B generated for her own; A sent both and nobody said it
+    const generated = Object.fromEntries(hosts.map(host => [host, 'aa']));
+    const asked = async diffed => (await deployConfirmations([], { needs_generate: false, generated }, diffed))[0].message;
+    assert.match(await asked({ h01: 'aa', h02: 'bb', h03: 'cc', other: 'dd' }), /\n\nWARNING: generated again since your Diff, with other content: h02, h03\. Run Diff to see what is sent\.\n\nThis will apply/);
+    for (const diffed of [{}, { h01: 'aa' }]) assert.doesNotMatch(await asked(diffed), /generated again/);
+});
+
+test('the box of a group goes for a device in all of its groups', () => {
+    // [spines] unticked, and the spine stayed ticked in [dc1]: it was deployed
+    const boxes = [['spine1', 'spines'], ['spine1', 'dc1'], ['leaf1', 'dc1']].map(([value, group]) => ({ value, dataset: { group }, checked: true }));
+    const groups = { 'group-spines': { checked: false }, 'group-dc1': { checked: true } };
+    let counted = 0;
+    const context = vm.createContext({
+        document: { getElementById: id => groups[id], querySelectorAll: query => boxes.filter(box =>
+            query.includes(`data-group="${box.dataset.group}"`) || query.includes(`value="${box.value}"`)) },
+        updateCounts: () => { counted++; },
+    });
+    vm.runInContext(fragment('        function toggleGroupDevices(groupId)', '        function selectAll(select)')
+        + fragment('        function syncDeviceCheckboxes(hostname, checked)', '        function getSelectedDevices()'), context);
+    context.toggleGroupDevices('spines');
+    assert.deepEqual(boxes.map(box => box.checked), [false, false, true]);
+    assert.equal(groups['group-dc1'].checked, false);
+    groups['group-dc1'].checked = true;
+    context.toggleGroupDevices('dc1');
+    assert.deepEqual(boxes.map(box => box.checked), [true, true, true]);
+    assert.equal(groups['group-spines'].checked, true);
+    assert.equal(counted, 2);
 });
 
 test('the missing/stale advisory states the totals when it truncates the lists', async () => {

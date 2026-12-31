@@ -723,7 +723,7 @@
             <div class="card-label">Synchronized</div>
         </div>
     </div>
-    <div class="summary-note">Pending = devices that differed in the last Config Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after a Config Scan.</div>
+    <div class="summary-note">Pending = devices that differed in the last Config Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after Generate and a Config Scan.</div>
     <div class="summary-note">Synchronized counts devices checked in the last Config Scan with no pending changes. A dash means the scan coverage is unknown.</div>
     <div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>
     <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Config Scan found.</div>
@@ -734,7 +734,7 @@
             <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>
         </svg>
         <span id="group-vars-message">Group variables changed</span>
-        <span style="margin-left: auto; opacity: 0.8;">Run <strong>Config Scan</strong> for accurate detection</span>
+        <span style="margin-left: auto; opacity: 0.8;">Run <strong>Generate</strong> for all devices, then <strong>Config Scan</strong></span>
     </div>
     
     <!-- Git Status Unavailable Banner -->
@@ -1604,9 +1604,10 @@
         }
         
         function toggleGroupDevices(groupId) {
-            const groupCb = document.getElementById('group-' + groupId);
-            const deviceCbs = document.querySelectorAll(`input[name="device"][data-group="${groupId}"]`);
-            deviceCbs.forEach(cb => cb.checked = groupCb.checked);
+            const on = document.getElementById('group-' + groupId).checked;
+            // A device can stand in several groups: its other rows go with it
+            const names = new Set([...document.querySelectorAll(`input[name="device"][data-group="${groupId}"]`)].map(cb => cb.value));
+            names.forEach(hostname => syncDeviceCheckboxes(hostname, on));
             updateCounts();
         }
         
@@ -1729,7 +1730,9 @@
                 const span = document.createElement('span');
                 
                 // Determine color based on content
-                if (line.includes('ok=') && !line.includes('ok=0')) {
+                if (/\b(?:failed|unreachable)=[1-9]|^fatal: /.test(line)) {
+                    span.className = 'error';
+                } else if (line.includes('ok=') && !line.includes('ok=0')) {
                     span.className = 'success';
                 } else if (line.includes('changed=') && !line.includes('changed=0')) {
                     span.className = 'changed';
@@ -2478,6 +2481,8 @@
             }
         }
         
+        const diffedFiles = {};     // device -> the generated file that the last Diff of this page compared
+
         async function runDiff() {
             const selected = getSelectedDevices();
             if (selected.length === 0) {
@@ -2492,10 +2497,12 @@
             appendOutput(`Devices: ${hosts}\n`);
             
             try {
-                const note = oldFilesNote(await checkGenerateState(hosts));
+                const state = await checkGenerateState(hosts);
+                const note = oldFilesNote(state);
                 const result = await runAnsibleJob('diff', hosts);
 
                 if (result.success) {
+                    Object.assign(diffedFiles, (state && state.generated) || {});
                     const output = result.output || '';
 
                     // Check for changes and for devices the run could not check
@@ -2514,7 +2521,7 @@
                     if (changesCount > 0) {
                         appendOutput(`Found changes on ${changesCount} device(s)`, 'warning');
                     } else if (note) {
-                        appendOutput('No changes against files that are older than the variables, or not there. Run Generate first.', 'warning');
+                        appendOutput('No changes against files that are older than the variables or templates, or not there. Run Generate first.', 'warning');
                     } else if (outcome.uncheckedCount === 0) {
                         appendOutput('All devices are synchronized!', 'success');
                     } else {
@@ -2560,6 +2567,9 @@
             appendOutput('Running diff against all devices to detect pending changes...\n');
             
             try {
+                // A device without a generated file, a firewall for one, has no diff result anyway
+                const state = await checkGenerateState(hosts);
+                const note = oldFilesNote(state && { stale_devices: state.stale_devices });
                 const result = await runAnsibleJob('diff', hosts);
 
                 if (result.success) {
@@ -2597,7 +2607,7 @@
                     
                     // Update the scan-derived set with real diff results and re-union
                     checkedDevices = outcome.namesComplete
-                        ? new Set([...allDevices].filter(host => !unchecked.has(host))) : null;
+                        ? new Set([...allDevices].filter(host => !unchecked.has(host) && !(state?.stale_devices || []).includes(host))) : null;
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     
@@ -2625,6 +2635,8 @@
                         for (const d of changedDevices) {
                             appendOutput(`  • ${d}`, 'warning');
                         }
+                    } else if (note) {
+                        appendOutput('No changes against files that are older than the variables or templates, or not there. Run Generate first.', 'warning');
                     } else if (outcome.uncheckedCount === 0) {
                         appendOutput(`All ${allDevices.size} devices are synchronized!`, 'success');
                     } else {
@@ -2644,12 +2656,12 @@
                     // device list so "Devices Checked" reflects the real count
                     const summary = extractDiffSummary(output);
                     if (summary) {
-                        showDiffModal(summary, pendingCount, Array.from(allDevices), outcome);
+                        showDiffModal(summary, pendingCount, Array.from(allDevices), outcome, note);
                     } else {
                         const fallbackMsg = pendingCount > 0
                             ? `${pendingCount} device(s) have configuration changes.\n\nCheck the output panel for details.`
                             : 'All devices are in sync with Ansible configurations.';
-                        showDiffModal(fallbackMsg, pendingCount, Array.from(allDevices), outcome);
+                        showDiffModal(fallbackMsg, pendingCount, Array.from(allDevices), outcome, note);
                     }
                 } else {
                     appendOutput('Scan failed!', 'error');
@@ -2668,7 +2680,7 @@
         function oldFilesNote(state) {
             const names = (list, text) => !Array.isArray(list) || !list.length ? '' :
                 `<div>${list.length} ${text}: ${escapeHtml(list.slice(0, 10).join(', '))}${list.length > 10 ? ` and ${list.length - 10} more` : ''}</div>`;
-            const rows = state ? names(state.stale_devices, 'generated file(s) are older than the variables they are made of, so the latest changes are not in them') +
+            const rows = state ? names(state.stale_devices, 'generated file(s) are older than the variables or templates they are made of, so the latest changes are not in them') +
                 names(state.missing_devices, 'device(s) have no generated file yet') : '';
             return rows && `<div style="padding: 12px; margin-bottom: 15px; border: 1px solid #ff9800; border-radius: 8px; color: #ff9800;">${rows}` +
                 '<div>Run <strong>Generate</strong> first.</div></div>';
@@ -2950,6 +2962,8 @@
                 if (!proceed) return;
             }
 
+            const files = (genState && genState.generated) || {};
+            const again = selected.filter(h => diffedFiles[h] && files[h] && files[h] !== diffedFiles[h]);
             const confirmMsg = `Are you sure you want to deploy to ${selected.length} device(s)?\n\n` +
                 `Devices:\n${selected.slice(0, 10).join('\n')}` +
                 (selected.length > 10 ? `\n... and ${selected.length - 10} more` : '') +
@@ -2958,6 +2972,7 @@
                       hiddenSelected.slice(0, 10).join(', ') +
                       (hiddenSelected.length > 10 ? ` ... and ${hiddenSelected.length - 10} more` : '')
                     : '') +
+                (again.length ? `\n\nWARNING: generated again since your Diff, with other content: ${again.slice(0, 10).join(', ')}. Run Diff to see what is sent.` : '') +
                 `\n\nThis will apply changes to live network devices!`;
 
             const confirmed = await confirmAsync(confirmMsg, 'Confirm Deploy');

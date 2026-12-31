@@ -185,7 +185,7 @@ if [ "$ACTION" = "validate" ]; then
         HOSTVARS_DIR="$ANSIBLE_DIR/inventory/host_vars" \
         GROUPVARS_DIR="$ANSIBLE_DIR/inventory/group_vars" \
         REQ_DEVICES="$DEVICES" python3 << 'PYEOF'
-import os, json, glob
+import os, json, glob, hashlib
 
 config_dir = os.environ.get('CONFIG_DIR', '')
 hostvars_dir = os.environ.get('HOSTVARS_DIR', '')
@@ -225,7 +225,11 @@ def src_mtime(dev):
     return newest([p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p)))
 
 
-global_mt = newest(var_files(groupvars_dir)) if groupvars_dir else 0.0
+# The templates count as well: a pull brings them beside the variables
+project = os.path.dirname(os.path.dirname(hostvars_dir))
+templates = [os.path.join(root, fn) for part in [os.path.join(project, 'templates'), *glob.glob(os.path.join(project, 'roles', '*', 'templates'))]
+             for root, _dirs, files in os.walk(part) for fn in files if not fn.startswith('.')]
+global_mt = max(newest(var_files(groupvars_dir)) if groupvars_dir else 0.0, newest(templates))
 
 if req:
     devices = [d.strip() for d in req.split(',') if d.strip()]
@@ -238,8 +242,14 @@ else:
 
 missing = []
 stale = []
+generated = {}      # which file it is: Deploy says when it is another one than Diff has shown
 for dev in devices:
     gp = gen_path(dev)
+    try:
+        with open(gp or os.devnull, 'rb') as handle:
+            generated[dev] = hashlib.sha256(handle.read()).hexdigest()[:16]
+    except OSError:
+        pass
     if gp is None:
         missing.append(dev)
         continue
@@ -254,6 +264,7 @@ for dev in devices:
 print(json.dumps({
     'missing_devices': sorted(set(missing)),
     'stale_devices': sorted(set(stale)),
+    'generated': generated,
     'needs_generate': bool(missing or stale),
 }))
 PYEOF

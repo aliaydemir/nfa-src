@@ -117,6 +117,30 @@ class ValidateDeviceListTests(unittest.TestCase):
                 self.assertEqual(self.validate("action=validate&state=only")["generate_state"]["needs_generate"], old)
                 (group_vars / name).unlink()
 
+    def test_a_template_that_a_pull_brought_makes_the_files_old(self):
+        """A changed template, and Diff said "All Devices Synchronized": only the variables counted."""
+        for name, old in (("roles/nvue_yaml/templates/bgp.j2", True), ("roles/nvue_yaml/templates/parts/port.j2", True), ("templates/base.j2", True),
+                          ("roles/nvue_yaml/README.md", False), ("roles/nvue_yaml/tasks/main.yml", False), ("roles/nvue_yaml/templates/.bgp.j2.swp", False)):
+            with self.subTest(name):
+                path = self.root / "ansible" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+                os.utime(path, (time.time() + 60,) * 2)
+                state = self.validate("action=validate&state=only")["generate_state"]
+                self.assertEqual((state["needs_generate"], len(state["stale_devices"])), (old, len(self.devices) if old else 0))
+                path.unlink()
+
+    def test_the_state_says_which_file_it_is(self):
+        one, two, three = self.devices[:3]
+        state = lambda: self.validate(f"action=validate&state=only&devices={one},{two},{three}")["generate_state"]["generated"]
+        (self.generated / f"{three}.yaml").unlink()
+        before = state()
+        self.assertEqual((set(before), before[one] == before[two], before[one] == before[three]), ({one, two, three}, True, False))
+        (self.generated / f"{one}.yaml").write_text("- set: {a: 1}\n")
+        after = state()
+        self.assertNotEqual(after.pop(one), before.pop(one))
+        self.assertEqual(after, before)
+
     def test_the_state_alone_starts_no_validation(self):
         (self.root / "nv-validate.py").write_text("raise SystemExit('not asked for')\n")
         (self.generated / f"{self.devices[1]}.yaml").unlink()

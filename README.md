@@ -3406,6 +3406,19 @@ above a port without information (`NO INFO`), as on the page.
   about. They were in a tooltip, and a tablet has none.
 - **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
   it. For a module without light it said "clean", with high confidence.
+  Each tab of the browser keeps its own conversation. A suggested command leads to a page
+  that takes it: Commands for one that reads, the Console for one that changes something.
+- **Search**: the time above a table is that of its rows, and a line says that a newer scan is
+  there. A tab that stayed open showed the new time above the old rows.
+- **cl-support**: the old bundle stays on the switch until the new one is there, and the page
+  says why none was made.
+- **Files that Ansible does not read**: with a folder `host_vars/<device>/` or a second file
+  beside its own, a device gets or loses no bond, port, relay, VLAN or VRF any more in the file
+  that Ansible ignores; the page names the one that it reads. It said "saved", and nothing came
+  to the switch. A profile that a file with broken YAML names is not deleted.
+- **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
+  logs of a switch; Commands and the Command Runner are open to administrators only.
+- **Predictive**: a warning has 48 hours at least, as its card says.
 
 ## [06] dependency management
 

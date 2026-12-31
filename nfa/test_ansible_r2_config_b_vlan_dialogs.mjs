@@ -376,6 +376,7 @@ test('create: the form that was opened for the next VLAN stays open when the ans
         assert.equal(p.posts('create-vlan')[0].vlan_id, 330);
         assert.equal(p.element('vlan-modal').classList.contains('visible'), again);
         if (again) assert.equal(p.element('vlan-id').value, '331');
+        assert.doesNotMatch(p.element('btn-create-vlan').textContent, /Assigning|Creating/);     // it stayed so for good
     }
 });
 

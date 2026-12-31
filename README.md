@@ -3362,11 +3362,11 @@ above a port without information (`NO INFO`), as on the page.
   optics name the ports, those about logs the lines. The cables of a switch that one scan
   does not read are no warning any more; two in a row are. The summary has one line for a
   switch that no report has, not one for each report.
-- **Fabric Config**: the first bond, port, DHCP relay or EVPN multihoming of a device that
-  has no file in `host_vars` yet makes that file. A host that the inventory names in a range
-  (`leaf[01:04]`) can get its VRFs, and the relay dialog offers those of its groups. With a
-  comment behind a header of the inventory (`[leafs]  # hall 2`) NFA did not know the groups
-  of any device, and one that is not UTF-8 closed the page.
+- **Fabric Config**: a device that has its VLANs from a group can get a DHCP relay, and the
+  dialog offers the VRFs of its groups. A host that the inventory names in a range
+  (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
+  (`[leafs]  # hall 2`) NFA did not know the groups of any device, and one that is not
+  UTF-8 closed the page.
 - **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
   a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
 - **Commands** and the Command Runner of Details: a `grep` that finds nothing is no failure any

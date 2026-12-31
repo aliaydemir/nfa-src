@@ -1972,8 +1972,8 @@
                     html += '</tbody></table></div></div>';
             }
             
-            // DHCP Relay Section - show if device has at least 1 VLAN
-            if (config.vlan_templates && config.vlan_templates.length > 0 || currentInherited.dhcp_relay) {
+            // DHCP Relay Section - show if device has at least 1 VLAN, of its own or from a group
+            if (namesOnDevice('vlan_templates').length > 0 || currentInherited.dhcp_relay) {
                 const dhcpRelays = config.dhcp_relay || [];
                 html += `
                     <div class="dashboard-section">
@@ -4344,7 +4344,7 @@
                         let assignedCount = 0;
                         let assignError = '';
                         if (device && createdProfiles.length > 0) {
-                            createBtn.textContent = 'Assigning to device...';
+                            if (form === vlanForms) createBtn.textContent = 'Assigning to device...';
                             try {
                                 const assignResult = await postStep(createBtn, 'assign-vlans', { device: device, vlans: createdProfiles });
                                 if (assignResult.success) assignedCount = 1;
@@ -4452,7 +4452,7 @@
                     let assignedCount = 0;
                     let assignError = '';
                     if (device) {
-                        createBtn.textContent = 'Assigning to device...';
+                        if (form === vlanForms) createBtn.textContent = 'Assigning to device...';
                         try {
                             const assignResult = await postStep(createBtn, 'assign-vlans', { device: device, vlans: [profileName] });
                             if (assignResult.success) assignedCount = 1;

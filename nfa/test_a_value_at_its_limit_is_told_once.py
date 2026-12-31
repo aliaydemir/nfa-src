@@ -257,6 +257,16 @@ class AlertTests(AlertSite):
                     self.assertEqual(self.scan(high, *between, high, bypass=bypass), ["CRITICAL", "CRITICAL"] if bypass else ["CRITICAL", "WARNING", "CRITICAL"])
                     self.scan(*[{}] * 8, bypass=bypass)
 
+    def test_a_warning_that_comes_and_goes_after_the_critical_one(self):
+        """In the default mode only "critical" goes out at once. Its end waited for as long as the CPU got warm now and then."""
+        for name in ("cpu", "asic"):
+            warning, critical = VALUES[name]
+            self.scan(*[{}] * 8, bypass=True)
+            for critical_ones in ([{name: critical}], [{name: critical}, {}] * 6):
+                self.assertEqual(self.scan(*critical_ones, bypass=True), ["CRITICAL"])
+                self.assertEqual(self.scan(*[{name: warning}, {}] * 6, bypass=True), ["RECOVERED"])
+                self.now += 7 * 3600
+
     def test_two_disks_have_a_grade_each(self):
         """/ is critical and is emptied, /var beside it was a warning and is no more than that."""
         def root(used):

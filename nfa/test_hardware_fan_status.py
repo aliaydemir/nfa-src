@@ -262,6 +262,8 @@ class FanPipelineTests(unittest.TestCase):
         """Within an hour it is the same fault, told once: with the settings NFA is shipped with that were 48 messages a day."""
         for story, told in (
                 (((0, 0), (10, 6000), (20, 0), (30, 10320), (40, 0), (50, 10320), (90, 10320), (101, 10320)), ['CRITICAL', 'RECOVERED']),
+                # From then on slow now and then, which does not go out at once: the end does not wait for that
+                (((0, 0), (10, 6000), (20, 0), *((minute, 10320 if minute % 20 else 6000) for minute in range(30, 120, 10))), ['CRITICAL', 'RECOVERED']),
                 # Only slow for an hour, and then it stands still: that is another one
                 (((0, 0), (10, 6000), (80, 6000), (90, 0), (100, 10320)), ['CRITICAL', 'CRITICAL', 'RECOVERED'])):
             with self.subTest(story):

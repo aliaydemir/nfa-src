@@ -1170,7 +1170,8 @@ class NFAAlerts:
                 if missing and self._state_severity_rank(state) < self._state_severity_rank(open_state):
                     continue
             last = self.get_alert_state(device, key)
-            news, told_now = self._value_news(device, key, state, last)
+            # Where only "critical" goes out at once, a warning that comes and goes does not hold back its end
+            news, told_now = self._value_news(device, key, state if bypass is None or state == "CRITICAL" else "OK", last)
             if bypass is not None and not self._critical_bypass_transition(device, key, state):
                 continue
             if state == "OK" and not send_recovery:
@@ -1278,8 +1279,9 @@ class NFAAlerts:
             severity, title = grade, title_prefix + ' ' + grade.title()
         rank = self._state_severity_rank
         grades = {(item['kind'], item['name']): rank(item.get('severity') or grade) for item in evidence['issues']}
+        parts = {} if state == 'OK' else {' '.join(part): int(grades.get(part, rank(grade))) for part in components}
         news, told_now = self._news(
-            device, alert_type, {} if state == 'OK' else {' '.join(part): int(grades.get(part, rank(grade))) for part in components},
+            device, alert_type, {name: level for name, level in parts.items() if level > 1 or not critical_only},
             {' '.join(part): int(rank(previous)) for part in failed}, set() if state == 'OK' else {' '.join(part) for part in components - failing})
         if critical_only and evidence["grade"] == "WARNING":
             # Only a complete recheck can downgrade a previously critical fan.

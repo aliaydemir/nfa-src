@@ -16099,6 +16099,8 @@ def uses_follow_mode(tokens):
             token in ('-w', '-W', '--follow', '--follow-new')
             for token in bare[1:]
         )
+    if bare[0] == 'tail':
+        return any(re.match(r'-[0-9qvz]*[fF]|--follow|--retry', token) for token in bare[1:])
     return False
 
 
@@ -16216,15 +16218,15 @@ def validate_base_paths(tokens):
     return True
 
 
-if not validate_base_paths(pipeline_tokens[0]):
-    print(json.dumps({'success': False, 'error': 'Command may only read approved diagnostic paths'}))
-    exit()
-
 if uses_follow_mode(pipeline_tokens[0]):
     print(json.dumps({
         'success': False,
         'error': 'Follow/streaming flags never exit and would only time out here; use the Live Log Tail feature instead',
     }))
+    exit()
+
+if not validate_base_paths(pipeline_tokens[0]):
+    print(json.dumps({'success': False, 'error': 'Command may only read approved diagnostic paths'}))
     exit()
 
 if not validate_base_argv(pipeline_tokens[0]):
@@ -16242,7 +16244,7 @@ def validate_grep(args):
         '-A', '-B', '-C', '-m', '--after-context', '--before-context',
         '--context', '--max-count', '-e', '--regexp',
     }
-    safe_flags = re.compile(r'-(?:[ivnHhsoqwxEFG]+|[ABCm][0-9]+)$')
+    safe_flags = re.compile(r'-(?:[ivncHhsoqwxEFG]+|[ABCm][0-9]+)$')
     positionals = []
     explicit_pattern = False
     index = 0
@@ -16265,7 +16267,7 @@ def validate_grep(args):
             if not re.fullmatch(
                 r'--(?:color(?:=(?:never|always|auto))?|line-buffered|'
                 r'binary-files=(?:binary|text|without-match)|word-regexp|'
-                r'line-regexp|ignore-case|invert-match|line-number|quiet)', arg
+                r'line-regexp|ignore-case|invert-match|line-number|quiet|count)', arg
             ):
                 return False
         elif arg.startswith('-'):
@@ -16394,7 +16396,7 @@ if len(pipeline_tokens) > 1:
     if not all(validate_filter(tokens) for tokens in pipeline_tokens[1:]):
         print(json.dumps({
             'success': False,
-            'error': 'Pipeline filters must be read-only and cannot read files',
+            'error': 'Behind a pipe only grep, head, tail, wc, sort, uniq, cut, awk and sed are allowed, without files and with their usual options',
         }))
         exit()
 
@@ -16585,10 +16587,10 @@ try:
         exit()
 
     command_ok = result.returncode == 0
-    # A last grep that finds nothing ends with 1, and that is an answer
-    if (result.returncode == 1 and not stdout.strip() and not stderr.strip()
+    # A last grep that finds nothing ends with 1, and that is an answer; with -c it is a 0
+    if (result.returncode == 1 and stdout.strip() in ('', '0') and not stderr.strip()
             and re.search(r'\|\s*[ef]?grep\b[^|]*$', command)):
-        command_ok, stdout = True, '(no line matches)\n'
+        command_ok, stdout = True, stdout if stdout.strip() else '(no line matches)\n'
     response = {
         'success': command_ok,
         'device': device,

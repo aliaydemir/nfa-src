@@ -84,6 +84,14 @@ class CommandFilterTests(unittest.TestCase):
                    in self.verdicts(commands, "").items() if error is not None}
         self.assertEqual(refused, {})
 
+    def test_a_refused_command_hears_the_right_reason(self):
+        """tail -f: "may only read approved diagnostic paths", for /var/log/syslog. grep -c: "cannot read files"."""
+        follow = ["tail -f /var/log/syslog", "sudo tail -n 20 -f /var/log/syslog", "tail -20f /var/log/syslog", "tail -F /var/log/frr/frr.log"]
+        self.assertEqual({command for command, error in self.verdicts(follow, "").items() if "use the Live Log Tail" not in (error or "")}, set())
+        allowed = ["nv show interface | grep -c up", "nv show interface | grep -ci up", "nv show interface | grep --count up", "tail -n 20 /var/log/syslog"]
+        self.assertEqual(set(self.verdicts(allowed, "").values()), {None})
+        self.assertIn("only grep, head, tail", self.verdicts(["nv show interface | tee x"], "")["nv show interface | tee x"])
+
     def test_what_the_shell_would_expand_or_run_stays_refused(self):
         commands = [
             # A dollar sign the device's shell expands.
@@ -200,7 +208,7 @@ class CommandDeadlineTests(unittest.TestCase):
         nothing = "(no line matches)\n"
         for command, said, success, output in (
                 ("sudo journalctl -n 200 | grep 'link down'", "", True, nothing),
-                ("nv show interface | grep -v up | grep -i x", "", True, nothing),
+                ("nv show interface | grep -v up | grep -i x", "", True, nothing), ("nv show interface | grep -c up", "0\\r\\n", True, "0\n"),
                 ("sudo journalctl -n 200 | grep 'link down'", "sudo: a password is required\\n", False, "sudo: a password is required\n"),
                 ("nv show interface swp99", "", False, ""), ("nv show interface | grep up | sort", "", False, "")):
             with self.subTest(command, said=said):

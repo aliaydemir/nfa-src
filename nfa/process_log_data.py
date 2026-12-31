@@ -1440,6 +1440,7 @@ class LogAnalyzer:
             document.querySelectorAll('.summary-card').forEach(card => card.classList.remove('active'));
 
             let matchCount = 0;
+            const found = [];       // the lines of the first ten switches are opened
             rows.forEach(row => {
                 if (row.classList.contains('log-details')) {
                     row.style.display = 'none';
@@ -1447,19 +1448,16 @@ class LogAnalyzer:
                 }
                 const deviceKey = row.dataset.deviceKey;
                 const severities = (deviceKey && logData[deviceKey]) || {};
-                let matched = false;
-                for (const severity in severities) {
-                    const entries = severities[severity] || [];
-                    if (entries.some(lineMatches)) {
-                        matched = true;
-                        break;
-                    }
+                const matching = Object.keys(severities).filter(severity => (severities[severity] || []).some(lineMatches));
+                row.style.display = matching.length ? '' : 'none';
+                if (matching.length && !row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) {
+                    matchCount++;
+                    if (matchCount <= 10) found.push(...matching.map(severity => [deviceKey, severity]));
                 }
-                row.style.display = matched ? '' : 'none';
-                if (matched && !row.classList.contains('nfa-lifecycle-hidden') && !row.classList.contains('tf-hidden')) matchCount++;
             });
+            found.forEach(([deviceKey, severity]) => toggleLogDetails(deviceKey, severity));
 
-            filterText.textContent = `Showing ${matchCount} device(s) with log text matching "${rawText.trim()}"`;
+            filterText.textContent = `Showing ${matchCount} device(s) with log text matching "${rawText.trim()}"${matchCount > 10 ? ', the lines of the first 10' : ''}`;
             filterInfo.style.display = 'block';
         }
 

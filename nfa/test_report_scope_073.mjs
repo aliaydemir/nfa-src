@@ -123,6 +123,7 @@ test('a log search with its only hit outside scope reports zero matches', () => 
     ctx.deviceSearchActive = false;
     ctx.logData = {[other]:{critical:[{message:'kernel error'}]}};
     const source = read('nfa/process_log_data.py');
+    ctx.toggleLogDetails = () => assert.fail('nothing to open');
     vm.runInContext(between(source, "let messageText = ''", 'function resetMessageSearch(') + between(source, 'function filterByMessage(', 'function toggleLogDetails('), ctx);
     ctx.filterByMessage('kernel');
     assert.equal(visible().length, 0);
@@ -135,7 +136,7 @@ test('a text search in the logs opens the lines that have it, not only their swi
     add({deviceKey: selected}, [selected]);
     ctx.document.querySelector = () => table;
     const lines = ['port swp1 is down', 'sudo: a password is required', 'link flap on swp3'].map(message => ({message, severity: 'warning'}));
-    Object.assign(ctx, {deviceSearchActive: false, logData: {[selected]: {warning: lines}}, AGE_LABELS: {unknown: 'age unknown'}});
+    Object.assign(ctx, {deviceSearchActive: false, logData: {[selected]: {warning: lines, error: [{message: 'fan 2 stopped'}]}}, AGE_LABELS: {unknown: 'age unknown'}});
     const node = tag => ({tag, style: {}, children: [], textContent: '', appendChild(child) { this.children.push(child); }, hasChildNodes() { return this.children.length > 0; },
         replaceChildren(fragment) { this.children = fragment.children; }});
     ctx.document.createElement = node;
@@ -144,10 +145,13 @@ test('a text search in the logs opens the lines that have it, not only their swi
     const source = read('nfa/process_log_data.py');
     vm.runInContext(between(source, "let messageText = ''", 'function resetMessageSearch(') + between(source, 'function filterByMessage(', '// Generic table sorting functionality'), ctx);
     const shown = () => content.children.filter(child => child.children.length && child.style.display !== 'none').length;
+    const errors = get(`details-${selected}-error`);
+    Object.assign(get(`content-${selected}-error`), node());
     const open = text => {
-        details.style.display = 'none';
+        details.style.display = errors.style.display = 'none';
         ctx.filterByMessage(text);
-        ctx.toggleLogDetails(selected, 'warning');
+        if (!text) ctx.toggleLogDetails(selected, 'warning');       // with a text they are open without a click
+        assert.deepEqual([details.style.display, errors.style.display], ['table-row', 'none']);
         return [shown(), content.children.at(-1).textContent];
     };
     assert.deepEqual(open('Password is'), [1, '2 more without "password is"']);

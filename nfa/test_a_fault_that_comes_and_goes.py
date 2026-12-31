@@ -194,21 +194,31 @@ class SecondCriticalTests(Site):
         self.scan(0)
         self.assertIn("(leaf-07: 20+ links, as ", self.told(10, *rack(0)[:1], at=rack(0)[1]))
         self.assertEqual([self.told(minute, rack(first)[0], at=rack(first)[1]) for minute, first in ((50, 0), (180, 4), (190, 11), (200, 14), (240, 18))], [None] * 5)
-        # Another rack behind the same leaf, an hour after the first one, is another event
+        # The servers of a rack that reboot again and again, or one after the other for hours: 36 red summaries a day, all with the same words
         self.told(300)
-        more = {"leaf-07": [link.format(port) for port in range(1, 11)]}, [90000 + number for number in range(10)]
-        both = {"leaf-07": more[0]["leaf-07"] + [link.format(port) for port in range(31, 41)]}, more[1] + [93600 + number for number in range(10)]
-        self.assertIn("leaf-07: 10+ links, as ", self.told(400, more[0], at={"leaf-07": more[1]}))
-        self.assertIsNone(self.told(440, more[0], at={"leaf-07": more[1]}))
-        self.assertIn(f"(leaf-07: 10+ links, as {link.format(40)}; ", self.told(480, both[0], at={"leaf-07": both[1]}))
+        sent = []
+        for minute in range(400, 1000, 40):
+            seen = [number for number in range(60 * (minute - 180), 60 * minute, 150) if number >= 24000]       # one every 150 seconds, in the three hours of the report
+            sent.append(self.told(minute, {"leaf-07": [link.format(number // 150 % 16) for number in seen][-16:]} if seen else {}, at={"leaf-07": seen[-16:]}))
+        self.assertEqual([line and line.partition(" log entries ")[2][:22] for line in sent], [None, "(leaf-07: 13+ links, a"] + [None] * 13)
 
     def test_the_provider_beside_a_spine_that_reboots(self):
-        """Sixteen sessions of the spine and one with the provider, all in the same ten minutes: the provider was in no message."""
+        """leaf-01 stands for a spine here: its sessions and one with the provider, all in the same ten minutes, and the provider was in no message."""
         down = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BGP Notification received"
         self.scan(0)
         self.assertIn(f"(leaf-08: {down.format('192.0.2.5(isp-a)')}; ", self.told(10, {
-            **{f"leaf-0{leaf}": [down.format("swp1(spine-01)")] for leaf in range(1, 8)}, "spine-01": [down.format(f"swp{leaf}(leaf-0{leaf})") for leaf in range(1, 8)],
-            "leaf-08": [down.format("192.0.2.5(isp-a)")]}, at={"leaf-08": [500], "spine-01": [100] * 7, **{f"leaf-0{leaf}": [100] for leaf in range(1, 8)}}))
+            **{f"leaf-0{leaf}": [down.format("swp1(leaf-01)")] for leaf in range(2, 8)}, "leaf-01": [down.format(f"swp{leaf}(leaf-0{leaf})") for leaf in range(2, 8)],
+            "leaf-08": [down.format("192.0.2.5(isp-a)")]}, at={"leaf-08": [500], "leaf-01": [100] * 6, **{f"leaf-0{leaf}": [100] for leaf in range(2, 8)}}))
+        # Behind the same leaf as a rack of hosts that are configured by their address
+        self.scan(400)
+        hosts = [down.format(f"10.0.0.{host}(node-{host})") for host in range(1, 11)]
+        with mock.patch.object(check_alerts.NFAAlerts, "_configured_peers", lambda _self, _device: {"192.0.2.5", *(f"10.0.0.{host}" for host in range(1, 11))}):
+            self.assertIn(f"(leaf-08: {down.format('192.0.2.5(isp-a)')}; ", self.told(410, {"leaf-08": [*hosts, down.format("192.0.2.5(isp-a)")]}, at={"leaf-08": [100] * 10 + [500]}))
+        # Two sessions between switches: each has one place, and not the first one both
+        self.scan(800)
+        ends = [("leaf-01", "swp1(leaf-03)"), ("leaf-03", "swp1(leaf-01)"), ("leaf-02", "swp2(leaf-04)"), ("leaf-04", "swp2(leaf-02)")]
+        self.assertIn(f"(leaf-01: {down.format('swp1(leaf-03)')}; leaf-02: {down.format('swp2(leaf-04)')} (+2 more))"[:100], self.told(
+            810, {leaf: [down.format(peer)] for leaf, peer in ends}, at={leaf: [100 + 100 * number] for number, (leaf, _peer) in enumerate(ends)}))
 
     def test_one_session_does_not_take_both_places(self):
         """A session with BFD dropped twice: four lines that were "there once", and in the same scan a disk began to fail, in no message of 28 hours."""

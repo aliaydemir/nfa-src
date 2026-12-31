@@ -127,12 +127,15 @@ def rarest_first(texts, device=False, often=None):
     for text in texts:
         peer = re.search(r"%(?:ADJCHANGE|NOTIFICATION): .*?\bneighbor ([^\s(]+)(?:\((?!unknown\))([^)]*)\))?", text, re.I)
         if peer:
-            ends[text] = {name(text.partition(": ")[0]) if device else "", name(peer[2]) if peer[2] else peer[1]}
+            other = name(peer[2]) if peer[2] else peer[1]
+            ends[text] = name(text.partition(": ")[0]) if device else "", other, re.sub(r"[\d.:]+", "#", other)
         alike.append(text if peer else re.sub(r"[\d.:]+", "#", text.partition(": ")[2] if device else text))
-    # One session that drops is a line on each of its ends, each time with another reason: as many as the busier end has.
-    # Of a spine that reboots all of them are alike, and the session with the provider is none of them
-    count, busy = Counter(alike), Counter(end for both in ends.values() for end in both)
-    count.update({text: max(busy[end] for end in both) for text, both in ends.items()})
+    # A session counts as often as the busier of its ends has some with peers of one kind of name ("leaf-#"): those of a spine that
+    # reboots are alike, and the one with the provider is none of them. It is a line on each end, and again with another reason: the first one
+    # stands for all of them, or one session would take both places of a message
+    count, busy, first = Counter(alike), Counter((end, kind) for here, other, kind in ends.values() for end in (here, other)), {}
+    for text, (here, other, kind) in ends.items():
+        count[text] = max(busy[here, kind], busy[other, kind]) + len(texts) * (first.setdefault(frozenset((here, other)), text) != text)
     return [text for _count, text in sorted((((often or {}).get(text, count[key]), text) for key, text in zip(alike, texts)), key=lambda row: row[0])]
 
 
@@ -2410,7 +2413,9 @@ class NFAAlerts:
         range" is in the list of a switch for as long as its host is there."""
         self._load_bgp_current_stats()
         stats = (self._bgp_current_stats or {}).get(device)
-        if (not isinstance(stats, dict) or stats.get("data_status") != "current" or not isinstance(stats.get("neighbors"), list)
+        if isinstance(stats, dict) and stats.get("data_status") != "current":
+            stats = stats.get("last_known_stats")       # not read in this scan: its configuration is the same
+        if (not isinstance(stats, dict) or not isinstance(stats.get("neighbors"), list)
                 or stats.get("neighbor_inventory_complete") is False):      # a provider can be missing in it
             return None
         return {part.rstrip(")") for peer in stats["neighbors"] if isinstance(peer, dict) and not peer.get("dynamic")
@@ -2422,9 +2427,9 @@ class NFAAlerts:
         and the other lines. Eight lines within half an hour, and of three servers: one that reboots writes a line for each
         of its cables and tenants, and the report has room for twenty."""
         def server(line):
-            peer = re.search(r"neighbor \*?([^\s(]+)", line)
-            if peer:
-                return peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0]
+            peer = re.search(r"neighbor ([^\s(]+)(?:\((?!Unknown\))([^)]+)\))?", line)
+            if peer:        # its port, or its name when it has an address for each tenant
+                return peer[2] or peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0]
             bond = re.match(r"kernel: (?!swp\d)([^\s:]+): ", line)
             return bond[1] if bond else re.search(r"\bswp\w+", line)[0]
         times = []
@@ -2449,7 +2454,7 @@ class NFAAlerts:
         if re.fullmatch(r"(?!peer[-_]?link)[a-z][\w.-]*", peer[1], re.I):
             return "sessions with hosts" if host else None
         known = configured()        # nobody configured it: "bgp listen range"
-        return "sessions with hosts" if known and peer[1] not in known else None
+        return "sessions with hosts" if known is not None and peer[1] not in known else None
 
     def check_log_alerts(self, device):
         """Check for critical system logs"""
@@ -3467,11 +3472,10 @@ class NFAAlerts:
                 for what, down in own.items():
                     together, down = self._at_once(down)
                     for rack in together:
-                        # Its first lines leave the report before the others: the same rack for as long as they are half an hour apart
-                        name, at = f"{self.PASSING['critical log entries']}{what} of {device} at ", rack[0][0]
-                        at = next((known for known in (int(told[len(name):]) for told in said if told.startswith(name)) if abs(known - at) <= 1800), at)
-                        # "+": the collector and the report have room for some of them only
-                        lines[f"{what} of {device} at {at}"] = (rack[0][0], f"{device}: {len(rack)}+ {what}, as {rack[-1][1]}")
+                        # One name for a switch, also when more of them follow in the three hours of the report: servers that
+                        # reboot again and again, or one after the other, were a message every forty minutes. "+": the collector
+                        # and the report have room for some lines only
+                        lines[f"{what} of {device}"] = (rack[0][0], f"{device}: {len(rack)}+ {what}, as {rack[-1][1]}")
                     everyday.setdefault(what, []).extend((at, f"{device}: {line}") for at, line in down)
             for what, down in sorted(everyday.items()):
                 # Also when all are in lines of their own: what is left of them after three hours is no news

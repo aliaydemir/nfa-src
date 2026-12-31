@@ -87,7 +87,7 @@ class ImmediateModeTests(MlagSite):
                 self.assertEqual(self.scan(SPLIT, **pause), told)
             self.assertEqual([self.scan(SPLIT, **pause), self.scan({}, **pause)], [[], []])
         self.assertEqual(self.scan(HEALTHY), [])        # it was back a moment ago: its end is told in an hour
-        (self.root / "alert-states/_fabric_mlag.again").write_text(str(time.time() - 3600))
+        self.age_known("_fabric", "mlag", 61)
         self.assertEqual(self.scan(HEALTHY), [RECOVERED])
 
     def test_a_warning_and_then_worse(self):

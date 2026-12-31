@@ -149,6 +149,17 @@ class ComesAndGoesTests(Site):
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
+    def test_there_for_a_little_more_than_an_hour(self):
+        """Away for ten minutes of every eighty: each end and each begin was told, 36 messages a day."""
+        for mode in ("immediate", "summary"):
+            with self.subTest(mode):
+                self.sent.clear()
+                for scan in range(145):
+                    self.scan(10 * scan, isolated("leaf-03") if scan % 8 else None, mode)
+                self.assertEqual([severity for minute, severity, _text in self.sent if minute], ["CRITICAL", "RECOVERED" if mode == "immediate" else "INFO", "CRITICAL"])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
     def test_two_that_come_and_go_by_turns(self):
         turns = (["leaf-03", "leaf-05"], [], ["leaf-03"], [], ["leaf-05"], [])
         for mode, most in (("immediate", 2), ("summary", 6)):       # 48 and 71
@@ -174,7 +185,7 @@ class ComesAndGoesTests(Site):
         """The message about leaf-05 did not name leaf-03, so that was over for its reader. It came back, and stayed."""
         both, first, second = ["leaf-03", "leaf-05"], ["leaf-03"], ["leaf-05"]
         for story, told in (
-                ([(10, first), (20, []), (40, second), (50, both), (60, second), (70, both), (80, both), (300, both)], [1, 0, 1, 0, 0, 1, 0, 0]),
+                ([(10, first), (20, []), (40, second), (50, both), (60, second), (75, both), (85, both), (300, both)], [1, 0, 1, 0, 0, 1, 0, 0]),
                 # One that came and went before is told when it has stayed for an hour
                 ([(10, first), (20, []), (30, first), (40, []), (50, second), (60, both), (70, second), (80, both), (130, both), (140, both), (150, both)],
                  [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])):

@@ -80,7 +80,7 @@ class ManySwitchesTests(unittest.TestCase):
         return sent
 
     def an_hour_later(self, named=0):
-        for marker in ("timestamp", "attempt", "again"):
+        for marker in ("timestamp", "attempt"):
             for path in (self.root / "alert-states").glob(f"*.{marker}"):
                 path.write_text(str(time.time() - 3600))
         for path in (self.root / "alert-states").glob("*.known") if named else ():
@@ -91,7 +91,7 @@ class ManySwitchesTests(unittest.TestCase):
     def later(self, minutes):
         """All that is kept of the messages is older by so much."""
         for path in (self.root / "alert-states").iterdir():
-            if path.suffix in (".timestamp", ".attempt", ".again", ".rearmed"):
+            if path.suffix in (".timestamp", ".attempt", ".rearmed"):
                 path.write_text(str(float(path.read_text()) - 60 * minutes))
             elif path.suffix == ".known":
                 last, said, rows = json.loads(path.read_text())
@@ -155,7 +155,7 @@ class ManySwitchesTests(unittest.TestCase):
         self.an_hour_later(named=5)
         self.assertEqual(self.scan(leaf(550, 306, None)), [])
         # Another outage begins with its own names
-        self.an_hour_later()
+        self.an_hour_later(named=1)
         self.assertEqual(len(self.scan(leaf(None, None, None))), 1)
         self.assertEqual(lost(self.scan(leaf(None, None, 9))), ["leaf-001 lost spine-3 (swp3), down for 9 minutes"])
         self.an_hour_later()

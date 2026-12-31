@@ -69,7 +69,7 @@ class AlertSite(unittest.TestCase):
     def pass_time(self, device, alert_type, minutes):
         """All that is kept of its messages is older by so much."""
         self.age_known(device, alert_type, minutes)
-        for name in ("again", "rearmed", "timestamp"):
+        for name in ("rearmed", "timestamp"):
             marker = self.root / "alert-states" / f"{device}_{alert_type}.{name}"
             if marker.is_file():
                 marker.write_text(str(float(marker.read_text()) - 60 * minutes))
@@ -758,15 +758,20 @@ class ReachabilityTests(AlertSite):
                 self.pass_time(device, key, 61)
                 poll(False)
                 self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"])
-                # The end of the next one is told at once, and its return once more
-                for down in (True, False, True, False, True, False):
+                # It is known to come and go for some hours: its return is told, and its end waits again
+                for down in (True, False, True, False):
                     self.age_delivery(device, key, 3600)
                     poll(down)
-                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"] * 2 + ["CRITICAL"])
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL"])
                 # After an hour in which it answered it is another one, though the end of the last was not told
                 self.age_known(device, key, 61)
                 poll(True)
-                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED"] * 2 + ["CRITICAL"] * 2)
+                self.assertEqual([row[0] for row in self.sent], ["CRITICAL", "RECOVERED", "CRITICAL", "CRITICAL"])
+                # The next day it is one like any other: its end is told at once
+                self.pass_time(device, key, 24 * 60)
+                poll(True)
+                poll(False)
+                self.assertEqual(self.sent[-1][0], "RECOVERED")
 
     def run_check(self, statuses):
         alerts = self.alerts()

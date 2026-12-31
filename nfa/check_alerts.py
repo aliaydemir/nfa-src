@@ -587,32 +587,15 @@ class NFAAlerts:
             return 1.5 if second else 1
         return 0
 
-    # The state of these says which switch, link or part is concerned: the same
-    # state again is the same fault. Not so with "a port has a bad optic".
-    _NAMED_ALERTS = {"bgp_neighbors", "reachability", "availability", "mlag", "evpn_mh", "evpn_vni", "loop", "fabric_check",
-                     "power_supply", "fan_speed", "sensor_alarm", "upkeep", "services"}
     SAME_FAULT_SECONDS = 3600
-
-    def _is_back(self, device, alert_type):
-        """The fault that was told is there again, and nobody was told that it had gone.
-
-        True within an hour: it is the same one. Its end is told when it has lasted (_end_waits).
-        """
-        rearmed = self._alert_marker_file(device, alert_type, "rearmed")
-        try:
-            gone = float(rearmed.read_text())
-        except (OSError, ValueError):
-            return False        # not gone, or noted by an older version
-        if not self._within(gone, self.SAME_FAULT_SECONDS):
-            return False
-        rearmed.unlink(missing_ok=True)
-        self._write_marker_time(device, alert_type, "again")
-        return True
+    # What came back this lately is known to come and go
+    FLAPPING_SECONDS = 6 * 3600
 
     def _remember(self, now, path, items, told_before=None, unread=()):
         """(what the last message said, {name: grade}; {(name, grade): [told, last seen, back since]}) of the file *path*.
 
-        A grade that was told is known for as long as it is there and for an hour after that.
+        A grade that was told is known for as long as it is there and for an hour after that. What
+        comes back later is news, and for some hours still known to come and go.
         *told_before*: what the state of the alert names. An older version kept nothing else, and
         an MLAG pair that was first seen from one side has another name now. One of *unread* is
         what it was at the last look, there or gone.
@@ -621,8 +604,10 @@ class NFAAlerts:
             last, said, rows = json.loads(path.read_text())
             before = {name: grade for name, grade in (told_before or {}).items() if name not in {row[0] for row in rows}}
             known = {(name, level): [True, last, 0] for name, grade in before.items() for level in range(1, grade + 1)}
-            known.update({(name, grade): [told, seen, back] for name, grade, told, seen, back in rows
-                          if seen >= last or self._within(seen, self.SAME_FAULT_SECONDS)})
+            for name, grade, told, seen, back in rows:
+                recent = seen >= last or self._within(seen, self.SAME_FAULT_SECONDS)
+                if recent or self._within(back, self.FLAPPING_SECONDS):
+                    known[name, grade] = [told and recent, seen, back]
             said = {**said, **before}
         except (OSError, ValueError, TypeError):
             last, said = now, dict(told_before or {})
@@ -635,15 +620,16 @@ class NFAAlerts:
     def _keep(self, now, path, said, known):
         return self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
 
-    def _moving(self, known):
-        """The names that came back within the last hour: they are known to come and go."""
-        return {name for (name, _grade), (_told, _seen, back) in known.items() if self._within(back, self._end_wait_seconds())}
+    def _flapping(self, known):
+        """The names that are known to come and go: they came back lately. None for somebody who wants every message."""
+        return {name for (name, _grade), (_told, _seen, back) in known.items()
+                if self._within(back, self.FLAPPING_SECONDS)} if self._end_wait_seconds() else set()
 
     def _leave_out(self, known, items):
         """What a message leaves out, or gives a lower grade, is over for its reader: its return is news, unless it comes and goes."""
-        moving = self._moving(known)
+        flapping = self._flapping(known)
         for (name, grade), row in known.items():
-            row[0] = row[0] and (items.get(name, 0) >= grade or name in moving)
+            row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping)
 
     def _news(self, device, alert_type, items, told_before=None, unread=()):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
@@ -655,9 +641,6 @@ class NFAAlerts:
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
         said, known = self._remember(now, path, items, told_before, unread)
-        if any(back == now for _told, _seen, back in known.values()):
-            self._write_marker_time(device, alert_type, "again")
-            self._alert_marker_file(device, alert_type, "rearmed").unlink(missing_ok=True)
         news = set()
         for name, grade in items.items():
             told, _seen, back = known.get((name, grade), (False, 0, 0))
@@ -679,8 +662,8 @@ class NFAAlerts:
     def _summary_due(self, items):
         """(whether the summary has something to tell, what notes that it was told, what comes and goes and is not there) of *items*, {name: grade or count}.
 
-        What the last one did not say, and no other of the last hour, is told at once. What is over, or
-        less, waits for an hour when it came back in the last one: what comes and goes is told once.
+        What the last one did not say, and no other of the last hour, is told at once. What comes and
+        goes is told once: that it is over, or less, or there again, has to last for an hour.
         """
         now, path = time.time(), self._alert_marker_file("network_summary", "last_summary", "known")
         said, known = self._remember(now, path, items)
@@ -690,10 +673,12 @@ class NFAAlerts:
         for (name, level), (told, _seen, _back) in known.items():
             if told:
                 height[name] = max(level, height.get(name, 0))
-        moving = self._moving(known)
-        away = moving - items.keys()
+        flapping, recently = self._flapping(known), self.SAME_FAULT_SECONDS
+        less = {name for (name, level), (_told, seen, _back) in known.items() if name in flapping and level > items.get(name, 0) and self._within(seen, recently)}
+        waits = less | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
+        away = less - items.keys()
         due = (any(grade > height.get(name, 0) for name, grade in items.items())
-               or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - moving))
+               or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits))
 
         def told_now():
             self._leave_out(known, items)
@@ -715,8 +700,13 @@ class NFAAlerts:
         return self._end_waits(device, alert_type)
 
     def _end_waits(self, device, alert_type):
-        """What came back has to stay away for an hour before its end is told."""
-        return self._within(self._read_marker_time(device, alert_type, "again"), self._end_wait_seconds())
+        """What is known to come and go has to stay away for an hour before its end is told."""
+        try:
+            last, _said, rows = json.loads(self._alert_marker_file(device, alert_type, "known").read_text())
+            return any(seen < last and self._within(seen, self._end_wait_seconds()) and self._within(back, self.FLAPPING_SECONDS)
+                       for _name, _grade, _told, seen, back in rows)
+        except (OSError, ValueError, TypeError):
+            return False
 
     def _end_wait_seconds(self):
         """None of it for somebody who wants every message."""
@@ -744,9 +734,6 @@ class NFAAlerts:
                 if self._end_waits(device, alert_type):
                     return False
             elif self._state_severity_rank(current_state) and rearmed.is_file():
-                if (not news and current_state == last_state and alert_type in self._NAMED_ALERTS
-                        and self._is_back(device, alert_type)):
-                    return False
                 return self._delivery_due(device, alert_type, current_state, "OK")
 
         # Only alert on state changes

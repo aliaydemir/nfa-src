@@ -110,6 +110,14 @@ class ImmediateModeTests(MlagSite):
         self.assertEqual([self.scan(switches) for switches in (SPLIT, HEALTHY, HEALTHY, SPLIT, HEALTHY, HEALTHY, SPLIT, HEALTHY, HEALTHY)],
                          [[BROKEN], [RECOVERED], [], [BROKEN], [], [], [], [], []])
 
+    def test_a_break_soon_after_the_warning_that_took_its_place(self):
+        """It was known to come and go, and stayed a warning for an hour. The break after that message was told an hour late."""
+        warning = [("WARNING", "MLAG Pair Warning", "border-01 / border-02: backup link of border-02 is inactive. See the MLAG page.")]
+        for switches in (SPLIT, NO_BACKUP, SPLIT, NO_BACKUP, SPLIT, NO_BACKUP):
+            self.scan(switches)
+        self.pass_time("_fabric", "mlag", 61)
+        self.assertEqual([self.scan(switches) for switches in (NO_BACKUP, SPLIT, SPLIT)], [warning, [BROKEN], []])
+
     def test_a_break_that_the_last_message_called_a_warning(self):
         """The message about another pair gave it a lower grade. It broke again, and that was told to nobody."""
         everything = ("border-01", "border-02", "leaf-01", "leaf-02")

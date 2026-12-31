@@ -165,6 +165,12 @@ class ComesAndGoesTests(Site):
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
+    def test_back_soon_after_its_end_was_told(self):
+        """The end is told after an hour, and what was told was known for seventy minutes: nobody heard of it for one hour more."""
+        for minute, there in enumerate([1, 0, 0, 1, 0, 0, 1] + [0] * 12 + [1] * 3):
+            self.scan(5 * minute, isolated("leaf-03") if there else None)
+        self.assertEqual([(minute, severity) for minute, severity, _lines in self.sent], [(0, "CRITICAL"), (90, "INFO"), (95, "CRITICAL")])
+
     def test_two_that_come_and_go_by_turns(self):
         turns = (["leaf-03", "leaf-05"], [], ["leaf-03"], [], ["leaf-05"], [])
         for mode, most in (("immediate", 2), ("summary", 6)):       # 48 and 71

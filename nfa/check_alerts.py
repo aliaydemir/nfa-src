@@ -627,10 +627,13 @@ class NFAAlerts:
                 if self._within(back, self.FLAPPING_SECONDS)} if self._end_wait_seconds() else set()
 
     def _leave_out(self, known, items):
-        """What a message leaves out, or gives a lower grade, is over for its reader: its return is news, unless it comes and goes."""
+        """What a message leaves out, or gives a lower grade, is over for its reader: its return is news.
+
+        Not so for what comes and goes, unless it has stayed away for an hour: then its end is told.
+        """
         flapping = self._flapping(known)
         for (name, grade), row in known.items():
-            row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping)
+            row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping and self._within(row[1], self.SAME_FAULT_SECONDS))
 
     def _news(self, device, alert_type, items, told_before=None, unread=()):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).

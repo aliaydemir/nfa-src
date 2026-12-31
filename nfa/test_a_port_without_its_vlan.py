@@ -77,7 +77,8 @@ class ReadingTests(unittest.TestCase):
 
     def test_a_switch_that_is_well(self):
         self.assertEqual(lldp_validate._parse_bridge_vlans(section()),
-                         {"checked": ["bond1", "bond2", "bond3", "swp20", "swp21", "swp22", "vxlan48"], "missing": {}})
+                         {"ports": ["bond1", "bond2", "bond3", "swp20", "swp21", "swp22", "swp99", "vxlan48"],
+                          "checked": ["bond1", "bond2", "bond3", "swp20", "swp21", "swp22", "vxlan48"], "missing": {}})
 
     def test_what_is_missing(self):
         for port, running, said in (
@@ -98,16 +99,17 @@ class ReadingTests(unittest.TestCase):
     def test_a_port_that_is_down_or_not_there_is_not_looked_at(self):
         self.assertEqual(self.missing(running={"swp21": ""}, states={"swp21": "down"}), {})
         self.assertNotIn("swp99", lldp_validate._parse_bridge_vlans(section())["checked"])
+        self.assertIn("swp21", lldp_validate._parse_bridge_vlans(section(states={"swp21": "down"}))["ports"])       # it is still a port of the bridge
 
     def test_what_somebody_writes_by_hand(self):
         port, bridge = "iface swp20\n    bridge-access 102\n", "iface br_default\n    bridge-ports {}\n    bridge-vlan-aware yes\n    bridge-vids 101-105\n"
         for name, text, answer in (
-                ("a range", port.replace("swp20", "swp[20-21]") + bridge.format("swp20 swp21"), {"checked": [], "missing": {}}),
-                ("a glob", port + bridge.format("glob swp20-21 swp22"), {"checked": [], "missing": {}}),
+                ("a range", port.replace("swp20", "swp[20-21]") + bridge.format("swp20 swp21"), {"ports": ["swp20", "swp21"], "checked": [], "missing": {}}),
+                ("a glob", port + bridge.format("glob swp20-21 swp22"), {"ports": ["glob", "swp20-21", "swp22"], "checked": [], "missing": {}}),
                 ("a template", "%for number in range(20, 22):\niface swp${number}\n    bridge-access 102\n%endfor\n" + bridge.format("swp20 swp21"), None),
                 ("with the other sign", "iface bond1\n    bridge_vids 101 103-105\n    bridge_pvid 101\n" + bridge.format("bond1").replace("bridge-", "bridge_").replace("vlan-aware", "vlan_aware"),
-                 {"checked": ["bond1"], "missing": {}}),
-                ("the older name of bridge-vids", "iface bond1\n    bridge-trunk 101 103-105\n    bridge-pvid 101\n" + bridge.format("bond1"), {"checked": ["bond1"], "missing": {}})):
+                 {"ports": ["bond1"], "checked": ["bond1"], "missing": {}}),
+                ("the older name of bridge-vids", "iface bond1\n    bridge-trunk 101 103-105\n    bridge-pvid 101\n" + bridge.format("bond1"), {"ports": ["bond1"], "checked": ["bond1"], "missing": {}})):
             with self.subTest(name):
                 self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces=text)), answer)
 
@@ -126,7 +128,7 @@ class ReadingTests(unittest.TestCase):
                 self.assertIsNone(lldp_validate._parse_bridge_vlans(section(table=table)))
         self.assertIsNone(lldp_validate._parse_bridge_vlans("===PORT_MTU_START===\n===PORT_MTU_END===\n"))      # an older collector
         # A server without a bridge
-        self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces="iface eth0 inet dhcp\n", table="[]")), {"checked": [], "missing": {}})
+        self.assertEqual(lldp_validate._parse_bridge_vlans(section(interfaces="iface eth0 inet dhcp\n", table="[]")), {"ports": [], "checked": [], "missing": {}})
 
     def test_the_command_that_asks_the_switch(self):
         """The lines of the collector, run on a machine with these files. It reads what ifupdown2 reads."""
@@ -151,7 +153,7 @@ class ReadingTests(unittest.TestCase):
             said = subprocess.run(["bash", "-c", f'printf %s "{lines}"'], capture_output=True, text=True, check=True).stdout
             answer = subprocess.run(["sh", "-c", said], capture_output=True, text=True).stdout
         self.assertNotIn("alias", answer)
-        self.assertEqual(lldp_validate._parse_bridge_vlans(answer), {"checked": ["swp20"], "missing": {"swp20": {"missing": "102", "configured": "102", "running": "1"}}})
+        self.assertEqual(lldp_validate._parse_bridge_vlans(answer), {"ports": ["swp20"], "checked": ["swp20"], "missing": {"swp20": {"missing": "102", "configured": "102", "running": "1"}}})
 
 
 LACKS = {"swp21": {"missing": "102", "configured": "102", "running": ""}}
@@ -274,7 +276,7 @@ class MessageTests(faults.Site):
                  r"^MTU mismatches: 1; .*; ports without a VLAN of their configuration: 2\. .*Open checks: mtu-mismatch leaf-01/swp1 ↔ spine-01/swp3; vlan-missing leaf-02/bond7;"),
                 ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0; ports without a VLAN of their configuration: 0\. "),
                 (one, "VLAN Missing on a Port", "^leaf-02/swp21 VLAN 102"),
-                ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again, and no other finding of Fabric Check is open any more\. See the Fabric-Check analysis page\.$"),
+                ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again, and no other link that is up has a finding of Fabric Check\. See the Fabric-Check analysis page\.$"),
                 (two, "VLAN Missing on a Port", "^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102"),
                 ({"open_checks": [], "vlans_missing": 0, "devices_covered": 1}, "VLAN Back on the Port",
                  r"^leaf-02/bond7, leaf-02/swp21 have the VLANs of their configuration again, and .* Only 1 of 2 devices were collected"),

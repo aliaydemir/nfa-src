@@ -238,9 +238,10 @@ def _configured_vlans(port, bridge):
 def _parse_bridge_vlans(content):
     """The ports of the VLAN-aware bridges that are up, and which of them lack a VLAN of their configuration.
 
-    ``{"checked": [port], "missing": {port: {"missing", "configured", "running"}}}``, or
-    None without a reading of both sides. A host that is configured into a VLAN reaches
-    nobody when the bridge does not have it on that port, and the link is up all the same.
+    ``{"ports": [port], "checked": [port], "missing": {port: {"missing", "configured", "running"}}}``,
+    or None without a reading of both sides; "ports" has those without a link as well. A host that
+    is configured into a VLAN reaches nobody when the bridge does not have it on that port, and
+    the link is up all the same.
     A port is judged by lines of its own only: what a template, a range or a glob of a
     file that somebody writes by hand makes of it does not stand there.
     """
@@ -268,11 +269,12 @@ def _parse_bridge_vlans(content):
             # Of several lines ifupdown2 takes the first
             stanza.setdefault('bridge-vids' if word == 'bridge-trunk' else word, value.strip())
     states = dict(line.split('/operstate:', 1) for line in parts[1].splitlines() if '/operstate:' in line)
-    checked, missing = [], {}
+    ports, checked, missing = [], [], {}
     for bridge in (stanza for found in stanzas.values() for stanza in found):
         if bridge.get('bridge-vlan-aware') != 'yes':
             continue
         for port in bridge.get('bridge-ports', '').split():
+            ports.append(port)
             # A VXLAN device has no carrier to tell of: "unknown"
             if states.get(port) not in ('up', 'unknown') or port not in stanzas:
                 continue
@@ -284,7 +286,7 @@ def _parse_bridge_vlans(content):
             if lacking:
                 missing[port] = {'missing': _vlan_ranges(lacking), 'configured': _vlan_ranges(configured),
                                  'running': _vlan_ranges(running.get(port, ()))}
-    return {'checked': sorted(checked, key=port_key), 'missing': missing}
+    return {'ports': sorted(ports, key=port_key), 'checked': sorted(checked, key=port_key), 'missing': missing}
 
 
 def get_bridge_vlans(lldp_dir):

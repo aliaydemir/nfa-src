@@ -485,7 +485,7 @@
             if (typeof e.data === 'string') { text = e.data; sess.term.write(text); }
             else { const u = new Uint8Array(e.data); text = dec.decode(u, { stream: true }); sess.term.write(u); }
             sess.log += text.replace(/\0/g, '');
-            if (sess.log.length > 4000000) sess.log = sess.log.slice(-3000000);
+            if (sess.log.length > 4000000) sess.log = '----- the beginning of this session is not kept -----\n' + sess.log.slice(-3000000).replace(/^[^\n]*\n/, '');
         };
         ws.onclose = event => {
             if (sess.ws !== ws || sess.closing) return;

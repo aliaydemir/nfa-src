@@ -51,3 +51,14 @@ test('no button of the Fabric Editor needs https to copy', () => {
   assert.doesNotMatch(editor.replace(/^\s*\/\/.*$/gm, ''), /navigator\.clipboard/);
   assert.match(editor, /onclick="copyCode\(this, /);
 });
+
+test('a log that has lost its beginning says so', () => {
+  const step = page.match(/^ +if \(sess\.log\.length > 4000000\).*$/m)[0];
+  const sess = { log: 'nv show system\n'.repeat(300000) };
+  vm.runInNewContext(step, { sess });
+  assert.match(sess.log, /^----- the beginning of this session is not kept -----\nnv show system\n/);
+  assert.ok(sess.log.length < 3000100 && sess.log.endsWith('nv show system\n'));
+  const short = { log: 'uptime\n' };
+  vm.runInNewContext(step, { sess: short });
+  assert.equal(short.log, 'uptime\n');
+});

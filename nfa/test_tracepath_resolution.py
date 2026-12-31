@@ -831,16 +831,16 @@ class TracepathResolutionTests(unittest.TestCase):
             rule = "%d/%s" % (wall.timetuple().tm_yday - 1, wall.strftime("%H:%M:%S"))
             other = "%d/03:00:00" % ((wall.timetuple().tm_yday + 100) % 365)
             return "CET%dCEST%d,%s,%s" % (-noon, -noon - 1, *((rule, other) if begins else (other, rule)))
-        for change, begins, offset in ((-5, True, 0), (-15, True, 1), (-5, False, 1), (-30, False, 0), (5, False, 1)):
-            with self.subTest(change=change, begins=begins), Fabric() as f:
+        for change, begins, offset, age in ((-5, True, 0, 10), (-15, True, 1, 10), (-5, False, 1, 10), (-30, False, 0, 10), (5, False, 1, 10), (-5, False, 1, 35)):
+            with self.subTest(change=change, begins=begins, age=age), Fabric() as f:
                 f.write("summary", dict(f.read("summary"), timestamp=now.isoformat()))
-                written = (now + timedelta(hours=noon + offset, minutes=-10)).strftime("%Y-%m-%d %H-%M-%S")
+                written = (now + timedelta(hours=noon + offset, minutes=-age)).strftime("%Y-%m-%d %H-%M-%S")
                 (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
                     "Created on " + written + "\n" + lldp_text().split("\n", 1)[1])
                 f.env["TZ"] = zone(change, begins)
                 result = f.trace("10.1.1.10", "10.1.2.10", "red")
-                self.assertEqual(warning_codes(result), [])
-                self.assertAlmostEqual(result["data_quality"]["lldp"]["age_seconds"], 600, delta=60)
+                self.assertEqual(warning_codes(result), ["stale_lldp_snapshot"] if age > 30 else [])  # and not one of the future
+                self.assertAlmostEqual(result["data_quality"]["lldp"]["age_seconds"], age * 60, delta=60)
 
     def age_limits(self, **conf):
         block = API[API.index("# Tracepath calls its evidence old"):API.index("# Output JSON header")]

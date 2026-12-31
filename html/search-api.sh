@@ -2003,10 +2003,10 @@ def load_lldp_data(all_data):
             timestamp_format = '%Y-%m-%d %H-%M-%S' if raw_timestamp.count('-') == 4 else '%Y-%m-%d %H-%M'
             try:
                 # Written before the clock was changed for summer time, or in
-                # the hour that comes twice: the reading that is nearer to now.
+                # the hour that comes twice: the later reading that is not ahead of now.
                 wall_time, now = datetime.strptime(raw_timestamp, timestamp_format), datetime.now(timezone.utc)
-                parsed_timestamp = min((wall_time.replace(fold=fold).astimezone() for fold in (0, 1)),
-                                       key=lambda reading: abs(now - reading))
+                first, second = (wall_time.replace(fold=fold).astimezone() for fold in (0, 1))
+                parsed_timestamp = second if (second - now).total_seconds() <= 60 else first
                 quality['timestamp'] = parsed_timestamp.isoformat()
                 quality['age_seconds'] = int((now - parsed_timestamp).total_seconds())
             except ValueError:

@@ -1565,9 +1565,10 @@ def _with_inherited(_inventory_base, _device, _host, *_keys):
     return _vars
 
 def _leaks_by_list(_inventory_base, _loaded, _list, _subnet):
-    # {device: the file that says so} where the prefix-list _list has the subnet.
-    # The role lays the lists of policies over those of common_policies, by name,
-    # and a device can have either from a group. _loaded is [(file, variables)].
+    # {device: the file that says so} where the prefix-list _list has the subnet,
+    # or is there at all for None. The role lays the lists of policies over those
+    # of common_policies, by name, and a device can have either from a group.
+    # _loaded is [(file, variables)].
     import os as _ros
     _found = {}
     for _path, _host in _loaded:
@@ -1577,7 +1578,7 @@ def _leaks_by_list(_inventory_base, _loaded, _list, _subnet):
             _lists = _policies.get("prefix_list") if hasattr(_policies, "get") else None
             if not hasattr(_lists, "get") or _list not in _lists:
                 continue
-            if hasattr(_lists[_list], "values") and any(hasattr(_e, "get") and _e.get("match") == _subnet for _e in _lists[_list].values()):
+            if _subnet is None or hasattr(_lists[_list], "values") and any(hasattr(_e, "get") and _e.get("match") == _subnet for _e in _lists[_list].values()):
                 _found[_device] = _ros.path.relpath(_path, _inventory_base) if hasattr(_host, "keys") and _key in _host else _inherited_vars(_inventory_base, _device)[_key][1]
             break
     return _found
@@ -9017,7 +9018,7 @@ try:
                 elif _lists:
                     unknown_hosts.add(_stem)
             for pl_name, pl_entries in prefix_lists.items():
-                if isinstance(pl_entries, str):
+                if isinstance(pl_entries, str) or isinstance(pl_entries, dict) and any('{{' in str(_e.get('match')) for _e in pl_entries.values() if isinstance(_e, dict)):
                     unknown_hosts.add(_stem)
                 for entry in pl_entries.values() if isinstance(pl_entries, dict) else ():
                     if isinstance(entry, dict) and entry.get('match'):
@@ -9400,6 +9401,11 @@ try:
     # Without a prefix-list named like the route-map there is nowhere to add
     # the subnet; an empty success would read as a leak that does not exist.
     if not _pl_hosts:
+        _group_files = set(_leaks_by_list(f"{ansible_dir}/inventory", _loaded, route_map, None).values()) - set(os.path.relpath(_p, f"{ansible_dir}/inventory") for _p, _data in _loaded)
+        if _group_files:
+            _where = _ref_summary(sorted(_group_files), 3, ', ')
+            print(json.dumps({'success': False, 'error': f"Subnet {subnet} was not leaked. The prefix-list {route_map} comes from {_where}, and NFA writes only the lists in the files of the devices. Add the subnet there, in Fabric Editor.", 'devices_updated': [], 'count': 0}))
+            sys.exit(0)
         print(json.dumps({'success': False, 'error': f"No device has a prefix-list named {route_map}, so subnet {subnet} was not leaked. NFA adds a leaked subnet to the prefix-list that has the same name as the import route-map; edit route-map {route_map} and its prefix-lists by hand in the device policies.", 'devices_updated': [], 'count': 0}))
         sys.exit(0)
 

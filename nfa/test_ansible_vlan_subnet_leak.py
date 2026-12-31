@@ -153,6 +153,14 @@ class AddSubnetLeakTest(unittest.TestCase):
         self.assertEqual(run_action(ADD_BODY, LEAK, self.ansible_dir)["not_on"], "")
         self.assertTrue(run_action(ADD_BODY, dict(LEAK, subnet="10.34.0.0/24"), self.ansible_dir)["not_on"].startswith("Not leaked on leaf2: "))
 
+    def test_every_device_has_the_list_of_its_group(self):
+        self.group_leak()
+        self.leaf1.write_text("vrfs:\n  BLUE: {bgp: {bgp_profile: TENANT_BLUE}}\n")
+        self.assertEqual(run_action(ADD_BODY, dict(LEAK, subnet="10.34.0.0/24"), self.ansible_dir), {
+            "success": False, "devices_updated": [], "count": 0,
+            "error": "Subnet 10.34.0.0/24 was not leaked. The prefix-list BLUE_IMPORT comes from group_vars/leaf.yaml, and NFA writes only "
+                     "the lists in the files of the devices. Add the subnet there, in Fabric Editor."})
+
     def test_subnet_leaked_to_another_vrf_is_still_refused(self):
         self.leaf1.write_text(SAME_NAMED_LISTS)
         result = run_action(ADD_BODY, {"subnet": "10.20.0.0/24", "route_map": "BLUE_IMPORT"}, self.ansible_dir)

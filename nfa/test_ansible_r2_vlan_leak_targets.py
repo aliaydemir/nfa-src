@@ -151,8 +151,10 @@ class LeakTargetsTest(unittest.TestCase):
             for name, text in (("edge-1", first), ("edge-2", second), ("edge-3", "vrfs: {}\npolicies:\n")):
                 (self.host_vars / f"{name}.yaml").write_text(text)
             self.assertEqual(self.leaked()["10.99.100.0/29"]["not_on"], ["edge-2" if first.endswith(entry) else "edge-1"])
-        (self.host_vars / "edge-1.yaml").write_text(host + entry)
-        self.assertNotIn("not_on", self.leaked()["10.99.100.0/29"])
+        # What an expression gives is not known here: the device is not said to lack the subnet
+        for text in (entry, "      10:\n        match: '{{ exit_net }}'\n"):
+            (self.host_vars / "edge-1.yaml").write_text(host + text)
+            self.assertNotIn("not_on", self.leaked()["10.99.100.0/29"])
 
     def test_the_lists_that_a_device_has_from_its_group(self):
         """edge-2 has the entry from group_vars, and the page of edge-2 said that its prefix-list has none."""

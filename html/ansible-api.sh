@@ -1581,7 +1581,7 @@ PYEOF
         untracked_files=$(printf '%s\n' "$untracked_raw" | grep -E "inventory/host_vars/.*\.(yaml|yml)$" || true)
 
         # Combine, extract hostnames (strip either extension), make unique
-        all_hostnames=$(echo -e "${modified_files}\n${staged_files}\n${untracked_files}" | grep -v "^$" | sed 's|.*/||; s/\.yaml$//; s/\.yml$//' | sort -u | grep -v "^$" || true)
+        all_hostnames=$(echo -e "${modified_files}\n${staged_files}\n${untracked_files}" | grep -v "^$" | sed 's|.*inventory/host_vars/||; s|/.*||; s/\.yaml$//; s/\.yml$//' | sort -u | grep -v "^$" || true)
         
         # Build JSON array
         if [ -z "$all_hostnames" ]; then

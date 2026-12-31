@@ -122,6 +122,20 @@ class ModifiedDevicesGitErrorTests(unittest.TestCase):
             self.call("get-modified-devices"),
             {"success": True, "modified_devices": ["leaf1", "leaf2", "leaf4", "new1"], "count": 4})
 
+    def test_a_device_whose_variables_are_a_folder_has_the_name_of_the_folder(self):
+        """host_vars/leaf5/main.yaml was "main", a file without an inventory host, and the switch had no mark."""
+        folder = self.ansible / "inventory/host_vars/leaf5"
+        (folder / "more").mkdir(parents=True)
+        for name in ("main.yaml", "vault.yml", "more/ports.yaml"):
+            (folder / name).write_text("mtu: 9216\n", encoding="utf-8")
+        self.commit_all()
+        (folder / "main.yaml").write_text("mtu: 1500\n", encoding="utf-8")
+        self.host_file("leaf1").write_text("mtu: 1500\n", encoding="utf-8")
+        self.assertEqual(self.call("get-modified-devices")["modified_devices"], ["leaf1", "leaf5"])
+        (folder / "more/ports.yaml").write_text("a: 1\n", encoding="utf-8")
+        self.host_file("leaf1").write_text("mtu: 9216\n", encoding="utf-8")
+        self.assertEqual(self.call("get-modified-devices")["modified_devices"], ["leaf5"])
+
     def test_repository_without_commits_lists_every_host_and_is_not_an_error(self):
         self.git("init", "-q", ".")
         result = self.call("get-modified-devices")

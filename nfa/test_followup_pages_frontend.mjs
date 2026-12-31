@@ -91,6 +91,7 @@ test('Commands page keeps fewer device commands in flight than the default worke
     assert.equal(net.peak('run-device-command'), pool);
     assert.deepEqual(net.calls.map(c => c.body.device).sort(), [...devices].sort());
     assert.match(element('resSummary').innerHTML, /OK: 10\b/);
+    assert.match(element('resSummary').innerHTML, /Started: <span class="s-val">\d{4}-\d\d-\d\d \d\d:\d\d:\d\d<\/span>/);
 });
 
 // A switch takes one command at a time. The page itself, a colleague or a command that was stopped can hold it for half a minute.

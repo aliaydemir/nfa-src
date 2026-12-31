@@ -160,6 +160,7 @@ let groupOrder = [];
 let allHostnames = [];
 const selected = new Set();  // selected hostnames (multi-select)
 let running = false;
+let startedAt = '';
 let cancelled = false;
 let controllers = new Set(); // in-flight AbortControllers, so Stop can abort them
 
@@ -411,6 +412,7 @@ async function runOnTarget(cmd) {
 
     // No confirmation prompt — run directly on the selected targets.
     running = true;
+    startedAt = new Date().toLocaleString('sv-SE');
     cancelled = false;
     controllers = new Set();
     document.getElementById('runBtn').disabled = true;
@@ -542,6 +544,7 @@ function updateSummary(hosts, state, cmd) {
     let ok=0, fail=0, run=0;
     hosts.forEach(h => { const s = state[h].status; if (s==='ok') ok++; else if (s==='fail') fail++; else run++; });
     el.innerHTML = `<span class="s-cmd">$ ${esc(cmd)}</span>
+        <span>Started: <span class="s-val">${startedAt}</span></span>
         <span>Targets: <span class="s-val">${hosts.length}</span></span>
         <span class="s-ok">OK: ${ok}</span>
         <span class="s-fail">Failed: ${fail}</span>

@@ -182,6 +182,14 @@ class RenameTests(unittest.TestCase):
             self.assertTrue(answer["success"], answer)
             self.assertRegex(answer["warning"], rf"^{request['original_name']} still stands in host_vars/leaf1/main\.yaml \(.*Permission denied.*\), which NFA could not write\. Change it there before you deploy\.$")
 
+    def test_of_a_file_with_broken_yaml_the_line_is_said(self):
+        """The error text brought the path on the server and was cut in the middle of a word."""
+        self.project(leaf1=HOST, leaf2=HOST + "snmp_location: \"hall 1\nnote: no end\n")
+        for action, request in ACTIONS.items():
+            answer = run_action(BODIES[action], request, self.root)
+            self.assertEqual((answer["success"], answer.get("warning")), (
+                True, f"{request['original_name']} still stands in host_vars/leaf2.yaml (no valid YAML, line 12), which NFA could not write. Change it there before you deploy."))
+
 
 if __name__ == "__main__":
     unittest.main()

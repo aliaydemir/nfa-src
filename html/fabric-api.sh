@@ -1054,6 +1054,11 @@ def _vlan_template_files(_inventory_base, _yaml, _name):
             _files.append(_p)
     return _files
 
+def _why_not_read(_e):
+    # For _not_written_note. The text of a YAML error is five lines, with the path on this server
+    _mark = getattr(_e, "problem_mark", None)
+    return "no valid YAML, line {}".format(_mark.line + 1) if _mark else " ".join(str(_e).split())[:200]
+
 def _not_written_note(_inventory_base, _errors, _name):
     # For the answer of an action that could not write some of the files, or not
     # look into them
@@ -6235,7 +6240,7 @@ try:
             except OSError:
                 continue    # _not_written_note names it
             except Exception as _we:
-                update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
+                update_errors[os.path.relpath(hv, inventory_base)] = _why_not_read(_we)
                 continue
             if not hasattr(hv_cfg, 'get'):
                 continue
@@ -6801,7 +6806,7 @@ if original_name != profile_name:
         except OSError:
             continue    # _not_written_note names it
         except Exception as _we:
-            update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
+            update_errors[os.path.relpath(hv, inventory_base)] = _why_not_read(_we)
             continue
         if not hasattr(hv_cfg, 'get'):
             continue
@@ -7481,7 +7486,7 @@ for hv in _iter_inventory_var_files(inventory_base, _exclude=(vlan_profiles_file
     except OSError:
         continue    # _not_written_note names it
     except Exception as _we:
-        update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
+        update_errors[os.path.relpath(hv, inventory_base)] = _why_not_read(_we)
         continue
     if not hasattr(hv_cfg, 'get'):
         continue
@@ -8245,7 +8250,7 @@ try:
             except OSError:
                 continue    # _not_written_note names it
             except Exception as _we:
-                update_errors[os.path.relpath(hv, inventory_base)] = ' '.join(str(_we).split())[:200]
+                update_errors[os.path.relpath(hv, inventory_base)] = _why_not_read(_we)
                 continue
             if not hasattr(hv_cfg, 'get'):
                 continue

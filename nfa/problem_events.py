@@ -151,6 +151,9 @@ def _fabric_check(checks, state, tell):
                 found, good, _complete, unread = samples[device]
                 if part not in found:
                     kind, _, port = part.partition(" ")
+                    vlans = (wiring.get("bridge_vlans") or {}).get(device)
+                    if kind == "vlan-missing" and vlans and port not in vlans["checked"] and str((ports[device].get(port) or {}).get("oper")).upper() == "UP":
+                        continue        # its link is up, and it is no port of the bridge any more
                     (good if (kind, device.casefold(), port) not in waits and compared(kind, device, port) else unread).add(part)
         return samples, summary.get("generated_at")
     return read

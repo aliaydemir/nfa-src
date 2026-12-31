@@ -38,7 +38,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=()):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=()):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -57,7 +57,7 @@ class TimelineTests(unittest.TestCase):
             f"swp{port}": {"oper": "DOWN" if (leaf, f"swp{port}") in down else "UP",
                            **({"shut_by": shut[leaf, f"swp{port}"]} if (leaf, f"swp{port}") in (shut or {}) else {})}
             for port in (1, 2, 9)} for leaf in read}, "bridge_vlans": {leaf: {
-                "checked": [port for port in ("swp1", "swp2", "swp9", "bond22") if (leaf, port) not in down], "missing": {}} for leaf in read}, "neighbors": {} if down else {
+                "checked": [port for port in ("swp1", "swp2", "swp9", "bond22") if (leaf, port) not in {*down, *routed}], "missing": {}} for leaf in read}, "neighbors": {} if down else {
                 leaf: {port: {"device": other, "port": theirs}} for leaf, port, other, theirs in (("leaf-01", "swp1", "leaf-02", "swp2"), ("leaf-02", "swp2", "leaf-01", "swp1")) if leaf in read}}))
         os.utime(self.lldp / "lldp_neighbors.json", (now, now))
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
@@ -148,6 +148,15 @@ class TimelineTests(unittest.TestCase):
         ends = [("leaf-01", "swp1"), ("leaf-02", "swp1"), ("leaf-02", "swp2"), ("leaf-02", "bond22")]
         self.assertEqual([self.scan(down=ends), self.scan(read=("leaf-01",)), self.scan(down=ends), self.scan(links=[MTU], once=[VLAN, bond]), self.scan(links=[MTU, VLAN, bond])], [[]] * 5)
         self.assertEqual(sorted(event[4] for event in self.scan()), ["link-matches", "link-matches", "vlan-back", "vlan-back"])
+
+    def test_a_port_that_is_taken_out_of_the_bridge(self):
+        """Its event stayed open, and a week later the same fault for another server was no event any more."""
+        self.scan()
+        self.assertEqual([event[4] for event in self.scan(links=[VLAN])], ["vlan-missing"])
+        gone = [event[4:] for _scan in range(4) for event in self.scan(routed=[("leaf-02", "swp1")])]
+        self.assertEqual([(kind, "is no longer reported" in text) for kind, text in gone], [("vlan-back", True)])
+        self.scan()
+        self.assertEqual([event[4] for event in self.scan(links=[VLAN])], ["vlan-missing"])
 
     def test_two_differences_of_one_link(self):
         """Of two that began in one scan the Timeline had one, and with the first repair the link was all right."""

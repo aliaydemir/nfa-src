@@ -86,6 +86,17 @@ test('nobody looked is not that nothing happened', async () => {
     assert.match((await open(old)).since(), /^Recorded for a shorter time than the others: [^()]+, [^()]+ \(since \d{4}-\d\d-\d\d \d\d:\d\d\); Fabric Check \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\.$/);
 });
 
+test('the sentence about the first day does not hide the one about a later kind', async () => {
+    // Installed three days ago, Fabric Check since the update of this morning: its "0" was explained by nothing
+    const scans = (since, events = []) => ({ ok: true, status: 200, headers: { get: () => new Date(now * 1000).toUTCString() }, json: async () => ({ events, since, completed_at: new Date(now * 1000).toISOString() }) });
+    const minute = at => new Date(at * 1000).toLocaleString('sv-SE').slice(0, 16);
+    const both = url => scans(url.includes('/fabric-check.json') ? now - 7200 : now - 3 * 86400);
+    assert.equal((await open(both)).since(), `Nothing is recorded before ${minute(now - 3 * 86400)}. NFA may not have been watching yet. Recorded for a shorter time than the others: Fabric Check (since ${minute(now - 7200)}).`);
+    // The first scan reads the log lines of the hour before it: an event stood below "nothing is recorded before 14:10"
+    const first = now - 5400, older = url => scans(first, url.includes('/log.json') ? [{ ts: first - 1600, device: 'leaf-01', kind: 'log-error' }] : []);
+    assert.equal((await open(older)).since(), `Nothing is recorded before ${minute(first - 1600)}. NFA may not have been watching yet.`);
+});
+
 test('only an answer that there is none says so', async () => {
     const timeline = await open(refused(404));
     assert.match(timeline.banner(), /No event sidecars found yet/);

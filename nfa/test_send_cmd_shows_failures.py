@@ -59,7 +59,7 @@ class SendCmdTests(unittest.TestCase):
         """README: "refuses high-impact commands". "nv config apply; nv show system" applied, and "/sbin/reboot" was asked of every switch."""
         refused = ("sudo reboot", "sudo reboot; hostname", "/sbin/reboot", "(reboot)", "uptime&&reboot", "sudo bash -c 'reboot'", "sudo /usr/sbin/shutdown -r now", "sudo poweroff", "sudo init 6", "sudo ztp -R", "sudo /usr/sbin/ztp;id",
                    "nv config apply", "nv config apply; nv show system", "nv config apply&& id", "nv  config  save|cat", "/usr/bin/nv config replace /tmp/x", "echo $(nv config save)", "sudo mlxlink -d x", "sudo /usr/bin/mlxlink -d x", "sudo onie-install -a")
-        runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d")
+        runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", 'grep -c "reboot" /var/log/syslog', "sudo grep -c 'nv config apply' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d")
         inventory = self.root / "devices.yaml"
         inventory.write_text("defaults:\n  username: cumulus\ndevices:\n  192.0.2.1: leaf-01 @leaf\n")
         (self.root / "ssh").write_text('#!/bin/bash\necho "${!#}" >> "$CALLS"\n')

@@ -32,15 +32,17 @@ test('bounce and selected plan are submitted once and stay fixed through confirm
 });
 test('a deploy says that somebody has generated again since the Diff', async () => {
     // The Diff had shown swp2; a colleague changed swp1 of the same switch and pressed Generate: both were sent
-    const asked = async (diffedFiles, generatedNow) => {
+    const asked = async (diffedFiles, generatedNow, devices = ['leaf1', 'leaf2']) => {
         let question;
-        const context = vm.createContext({ appliedPlan: { id: 'p', changes: {} }, $: () => ({ checked: false }), planDevices: () => ['leaf1', 'leaf2'],
+        const context = vm.createContext({ appliedPlan: { id: 'p', changes: {} }, $: () => ({ checked: false }), planDevices: () => devices,
             confirmAsync: async text => { question = text; return false; }, devicesWithOldFiles: async () => [], diffedFiles, generatedNow });
         vm.runInContext(fragment('    async function runDeploy()', '    // ---------- Step 5:'), context);
         await context.runDeploy();
         return question;
     };
     assert.match(await asked({ leaf1: 'aa', leaf2: 'bb' }, { leaf1: 'aa', leaf2: 'cc' }), /\n\nWARNING: generated again since your Diff, with other content: leaf2\. Run Diff to see what is sent\.$/);
+    const many = Array.from({ length: 23 }, (_, number) => `leaf${number + 1}`), all = value => Object.fromEntries(many.map(name => [name, value]));
+    assert.match(await asked(all('aa'), all('bb'), many), /other content: leaf1, .*leaf10 and 13 more\. Run Diff/);
     for (const [diffed, now] of [[{}, { leaf1: 'aa' }], [{ leaf1: 'aa' }, { leaf1: 'aa' }], [{ leaf1: 'aa' }, {}]]) assert.doesNotMatch(await asked(diffed, now), /generated again/);
 });
 

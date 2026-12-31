@@ -3474,10 +3474,11 @@ above a port without information (`NO INFO`), as on the page.
 - **The start page** counts a port that its switch has shut and that is not in the plan as an
   open issue. It was on the Timeline only.
 - **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
-  were OK, and counted as stable. Its first card and those of EVPN-MH and MLAG say how many there are.
-  **Show All** takes back the filter of a column as well. A loss of routes that is over is no
-  red card any more and says since when. Packets that are discarded after a reboot count. The
-  file of Hardware has the reason, and a file saved after midnight the day of its time.
+  were OK, and counted as stable. Its first card and those of EVPN-MH and MLAG say how many
+  there are. **Show All** takes back the filter of a column as well. A loss of routes that is
+  over is no red card any more and says since when. Packets that are discarded after a reboot
+  count. The file of Hardware has the reason, and a file saved after midnight the day of its
+  time.
 - **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
   request that was refused, because a colleague saved something, read "Telemetry Disabled". The
   card, the chart and the table count the same drops, the charts take the highest switches and
@@ -5143,7 +5144,8 @@ the configuration of a switch from them, **Diff** compares it with the running o
 generated file is older than the variables or the templates, and **Diff**,
 **Validate** and **Config Scan** say it with their result. A scan calls no device
 synchronized whose file is old. When somebody has generated again since your Diff,
-the question before the Deploy names the devices.
+the question before the Deploy names the devices, also when the Diff was on another
+of these pages in the same browser tab.
 
 A VLAN or a port profile belongs to the fabric: a change of it reaches every device
 that has it. The page names these devices, and each of them needs Generate and Deploy.

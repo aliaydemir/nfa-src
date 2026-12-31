@@ -132,7 +132,7 @@ fi
 if [[ "${NFA_ALLOW_DANGEROUS_COMMANDS:-false}" != "true" ]]; then
     # Where a command stands: "reboot; hostname", "(reboot)", "/sbin/reboot" and bash -c "reboot" as
     # well. The file /var/log/ztp.log and what grep looks for in quotes are none.
-    before=$'(^|[[:space:];|&({`]|bin/|-c[[:space:]]*["\'])' after=$'([[:space:];|&)}`"\'<>]|$)'
+    before=$'(^|[[:space:];|&({`]|bin/|sh[[:space:]]+(-[[:alnum:]]+[[:space:]]+)*-[[:alnum:]]*c[[:space:]]*["\'])' after=$'([[:space:];|&)}`"\'<>]|$)'
     for command in "${commands[@]}"; do
         if [[ "$command" =~ $before(mlxlink|onie-install|reboot|shutdown|poweroff|halt|ztp)$after ]] || \
            [[ "$command" =~ ${before}init[[:space:]]+[06]$after ]] || \

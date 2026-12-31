@@ -2729,7 +2729,8 @@
                 ` Run <strong>Generate</strong> first.</div>`;
         }
 
-        const generatedNow = {}, diffedFiles = {};      // host -> which generated file is there, and which one the last Diff has compared
+        const generatedNow = {}, diffedFiles = {};      // host -> which generated file is there, and which one the last Diff has compared (on any page of this tab)
+        try { Object.assign(diffedFiles, JSON.parse(sessionStorage.getItem('fabricDeploy_diffed'))); } catch (e) {}
         async function readOldFileNote(host) {
             try {
                 const response = await fetch(`/edit-config?action=validate&state=only&devices=${encodeURIComponent(host)}`);
@@ -3058,6 +3059,7 @@
                 
                 if (result.success) {
                     diffedFiles[host] = compared;
+                    try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     showDiffResult(output, host, note);
                 } else {
                     showOutputModal('Diff Failed', output, 'error');

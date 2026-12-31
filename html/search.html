@@ -2425,7 +2425,7 @@
                     const tab = Object.keys(tabResultConfigs).find(name => document.getElementById('tab-' + name).classList.contains('active'));
                     // The oldest rows that are on the page: those of the box, or of the open table
                     const ofRows = [['global', 'globalSearchResults'], [tab, tabResultConfigs[tab].results]]
-                        .filter(([name, at]) => shownScan[name] && document.querySelector('#' + at + ' .data-table tbody tr')).map(([name]) => shownScan[name])
+                        .filter(([name, at]) => shownScan[name] && document.querySelector('#' + at + (name === 'global' ? ' > *' : ' .data-table tbody tr'))).map(([name]) => shownScan[name])
                         .sort((a, b) => Date.parse(a) - Date.parse(b))[0] || data.timestamp;
                     const behind = Math.max(0, Math.round((Date.parse(data.timestamp) - Date.parse(ofRows)) / 60000)) || 0;
                     setLastUpdated(ofRows);

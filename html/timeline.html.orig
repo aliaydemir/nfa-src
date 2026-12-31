@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Event Timeline</title>
+<link rel="icon" type="image/svg+xml" href="/png/nfa-mark.svg">
+<link rel="stylesheet" type="text/css" href="/css/select2.min.css">
+<link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:#1e1e1e; color:#d4d4d4; padding:20px; min-height:100vh; }
+.page-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; padding-bottom:15px; border-bottom:1px solid #404040; }
+.page-title { font-size:24px; font-weight:600; color:#76b900; }
+.last-updated { font-size:13px; color:#888; }
+.dashboard-section { background:#2d2d2d; border-radius:8px; margin-bottom:20px; overflow:hidden; }
+.section-header { padding:12px 16px; background:#333; font-weight:600; font-size:14px; color:#76b900; border-bottom:1px solid #404040; }
+.section-content { padding:16px; overflow-x:auto; }
+.summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+.summary-card { background:#252526; padding:15px; border-radius:6px; border-left:3px solid #76b900; cursor:pointer; transition:all 0.15s; }
+.summary-card:hover { background:#2d2d2d; transform:translateY(-1px); }
+.summary-card.inactive { opacity:0.38; }
+.summary-card.nodata { cursor:default; border-left-color:#555; }
+.summary-card.nodata:hover { background:#252526; transform:none; }
+.card-routes { border-left-color:#4fc3f7; }
+.card-config-drift { border-left-color:#ba68c8; }
+.card-flap { border-left-color:#ff9800; }
+.card-bgp { border-left-color:#f44336; }
+.card-log { border-left-color:#9ccc65; }
+.card-ber { border-left-color:#ffd54f; }
+.card-cables { border-left-color:#4dd0e1; }
+.card-fabric-check { border-left-color:#4db6ac; }
+.card-optical { border-left-color:#fff176; }
+.card-pfc-ecn { border-left-color:#ffab91; }
+.card-mlag { border-left-color:#ce93d8; }
+.metric { font-size:22px; font-weight:bold; color:#d4d4d4; }
+.metric-label { font-size:12px; color:#888; margin-top:4px; }
+table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
+.tl-table th, .tl-table td { border:1px solid #404040; padding:9px 11px; text-align:left; vertical-align:top; }
+.tl-table th { background:#333; color:#76b900; font-weight:600; font-size:12px; cursor:pointer; user-select:none; }
+.tl-table th:hover { background:#3c3c3c; }
+.tl-table tbody tr { background:#252526; }
+.tl-table tbody tr:hover { background:#2d2d2d; }
+.mono { font-family:'Consolas','Courier New',monospace; font-size:12px; }
+.dim { color:#888; font-size:11px; }
+.empty { text-align:center; color:#76b900; padding:18px; }
+.empty.empty-stale { color:#ffb74d; }
+.coverage-banner { margin:0 0 16px; padding:9px 12px; background:#35270f; color:#ffb74d; border:1px solid #6d511d; border-radius:6px; font-size:13px; }
+.badge { display:inline-block; padding:3px 9px; border-radius:4px; font-size:11px; font-weight:600; text-transform:uppercase; }
+.badge-green { background:rgba(118,185,0,0.2); color:#76b900; }
+.badge-red { background:rgba(244,67,54,0.2); color:#ff6b6b; }
+.badge-orange { background:rgba(255,152,0,0.2); color:#ffb74d; }
+.badge-gray { background:rgba(158,158,158,0.2); color:#999; }
+.badge-blue { background:rgba(79,195,247,0.2); color:#4fc3f7; }
+.badge-purple { background:rgba(186,104,200,0.2); color:#ba68c8; }
+.badge-yellow { background:rgba(255,213,79,0.2); color:#ffd54f; }
+.tag-deploy { margin-left:6px; text-transform:none; font-weight:500; }
+.tl-table tr.incident { cursor:pointer; border-left:3px solid #ffb74d; }
+.tl-table tr.incident td:first-child::before { content:'\25B8'; color:#ffb74d; margin-right:6px; }
+.tl-table tr.incident.open td:first-child::before { content:'\25BE'; }
+.tl-table tr.incident-child { background:#202020; }
+.tl-table tr.incident-child td:first-child { padding-left:26px; }
+.group-btn { padding:8px 14px; font-size:13px; background:#2d2d2d; color:#d4d4d4; border:1px solid #404040; border-radius:6px; cursor:pointer; }
+.group-btn.active { background:#76b900; color:#000; font-weight:600; border-color:#76b900; }
+.action-buttons { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.btn { padding:8px 14px; border:none; border-radius:4px; font-size:13px; font-weight:500; cursor:pointer; display:flex; align-items:center; gap:6px; background:#333; color:#d4d4d4; border:1px solid #404040; }
+.btn:hover { background:#3c3c3c; border-color:#76b900; }
+.btn-primary { background:linear-gradient(0deg,#76b900 0%,#5a8c00 100%); color:#fff; border:none; }
+.btn-primary:hover { background:linear-gradient(0deg,#8bd400 0%,#6ba000 100%); }
+.range-group { display:flex; gap:0; border:1px solid #404040; border-radius:6px; overflow:hidden; }
+.range-btn { padding:8px 14px; font-size:13px; background:#2d2d2d; color:#d4d4d4; border:none; cursor:pointer; border-right:1px solid #404040; }
+.range-btn:last-child { border-right:none; }
+.range-btn.active { background:#76b900; color:#000; font-weight:600; }
+.device-search-container { display:flex; align-items:center; gap:8px; }
+.device-search-container .select2-container { min-width:180px; }
+.device-search-container .select2-container--default .select2-selection--single { height:34px; border:1px solid #555; border-radius:4px; background:#3c3c3c; display:flex; align-items:center; }
+.device-search-container .select2-container--default .select2-selection--single .select2-selection__rendered { line-height:34px; color:#d4d4d4; padding-left:10px; font-size:13px; }
+.device-search-container .select2-container--default .select2-selection--single .select2-selection__arrow { height:34px; }
+.select2-dropdown { background:#2d2d2d; border:1px solid #555; }
+.select2-container--default .select2-results__option { color:#d4d4d4; padding:8px 12px; }
+.select2-container--default .select2-results__option--highlighted[aria-selected] { background:#76b900; color:#000; }
+.select2-container--default .select2-search--dropdown .select2-search__field { background:#3c3c3c; border:1px solid #555; color:#d4d4d4; }
+.clear-search-btn { background:#f44336; color:#fff; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px; display:none; }
+.activity-wrap { padding:6px 4px 0; }
+.activity-svg { width:100%; height:74px; display:block; }
+.activity-meta { display:flex; justify-content:space-between; color:#888; font-size:11px; margin-top:4px; }
+</style>
+    <script src="/css/theme.js"></script>
+</head>
+<body>
+<div class="page-header">
+  <div>
+    <div class="page-title">Event Timeline</div>
+    <div class="last-updated" id="lastUpdated">Loading&hellip;</div>
+  </div>
+  <div class="action-buttons">
+    <div class="device-search-container">
+      <select id="deviceSearch" style="width:200px;"><option value="">Search Device...</option></select>
+      <button id="clearSearchBtn" class="clear-search-btn" onclick="clearDeviceSearch()">&#10005;</button>
+    </div>
+    <div class="range-group" id="rangeGroup">
+      <button class="range-btn" data-range="86400">24h</button>
+      <button class="range-btn active" data-range="604800">7d</button>
+      <button class="range-btn" data-range="2592000">30d</button>
+      <button class="range-btn" data-range="0">All</button>
+    </div>
+    <button class="group-btn active" id="groupToggle" onclick="toggleGrouping()" title="One row for what many devices reported in the same collection">Grouped</button>
+    <button class="btn btn-primary" onclick="downloadCSV()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z"/></svg>
+      Download CSV</button>
+  </div>
+</div>
+<div class="coverage-banner" id="freshnessBanner" style="display:none"></div>
+<div class="coverage-banner" id="retentionBanner" style="display:none"></div>
+<div class="dashboard-section">
+  <div class="section-header">Activity <span class="dim" id="activityLabel"></span></div>
+  <div class="section-content">
+    <div class="activity-wrap">
+      <svg class="activity-svg" id="activitySvg" preserveAspectRatio="none"></svg>
+      <div class="activity-meta"><span id="activityFrom"></span><span id="activityTo"></span></div>
+      <div class="activity-meta" style="justify-content:center;"><span>A bar has the color of its worst event: <b style="color:#f44336;">critical</b>, <b style="color:#ff9800;">warning</b> or <b style="color:#76b900;">information</b></span></div>
+    </div>
+  </div>
+</div>
+<div class="dashboard-section">
+  <div class="section-header">Domains (click to toggle)</div>
+  <div class="section-content"><div class="summary-grid" id="domainCards"></div></div>
+</div>
+<div class="dashboard-section">
+  <div class="section-header">Events <span id="orderOf">(most recent first)</span></div>
+  <div class="section-content">
+    <table class="tl-table" id="tlt" data-filterable>
+      <thead><tr><th>Time</th><th>Domain</th><th>Severity</th><th>Device</th><th>Object</th><th>Event</th><th>Detail</th></tr></thead>
+      <tbody><tr><td colspan="7" class="empty">Loading events&hellip;</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<script src="/css/jquery-3.5.1.min.js"></script>
+<script src="/css/select2.min.js"></script>
+<script src="/css/auth.js"></script>
+<script src="/css/analysis-scope.js?v=20261230-1"></script>
+<script>
+// Client-side aggregation of the per-domain event sidecars each analyzer
+// publishes under monitor-results/events/. The published tree is swapped
+// atomically, so one page load always reads a consistent generation.
+var EVENT_SOURCES = [
+  { domain: 'routes',       label: 'Routes',       badge: 'badge-blue',   card: 'card-routes' },
+  { domain: 'config-drift', label: 'Config Drift', badge: 'badge-purple', card: 'card-config-drift' },
+  { domain: 'flap',         label: 'Link Flap',    badge: 'badge-orange', card: 'card-flap' },
+  { domain: 'ber',          label: 'Link Errors',  badge: 'badge-yellow', card: 'card-ber' },
+  { domain: 'cables',       label: 'Cables',       badge: 'badge-blue',   card: 'card-cables' },
+  { domain: 'fabric-check', label: 'Fabric Check', badge: 'badge-orange', card: 'card-fabric-check' },
+  { domain: 'optical',      label: 'Optics',       badge: 'badge-yellow', card: 'card-optical' },
+  { domain: 'pfc-ecn',      label: 'PFC/ECN',      badge: 'badge-orange', card: 'card-pfc-ecn' },
+  { domain: 'mlag',         label: 'MLAG',         badge: 'badge-purple', card: 'card-mlag' },
+  { domain: 'bgp',          label: 'BGP/EVPN',     badge: 'badge-red',    card: 'card-bgp' },
+  { domain: 'system',       label: 'System',       badge: 'badge-gray',   card: 'card-system' },
+  { domain: 'log',          label: 'Logs',         badge: 'badge-green',  card: 'card-log' }
+];
+var KIND_LABELS = {
+  'route-drop': 'Route count drop', 'routes-back': 'Routes back',
+  'vrf-disappeared': 'VRF disappeared', 'vrf-back': 'VRF back',
+  'config-modified': 'Config modified', 'link-flap': 'Link flap',
+  'bgp-neighbors-down': 'BGP neighbors down',
+  'bgp-neighbors-recovered': 'BGP neighbors recovered',
+  'bgp-session-flap': 'BGP session flap', 'bgp-update-storm': 'BGP update storm',
+  'bgp-prefixes-lost': 'BGP prefixes lost', 'bgp-prefixes-back': 'BGP prefixes back',
+  'device-reboot': 'Device reboot', 'service-restart': 'Service restart', 'device-silent': 'Switch silent', 'device-answers': 'Switch answers again',
+  'hardware-problem': 'Hardware problem', 'hardware-recovered': 'Hardware recovered',
+  'link-errors': 'Link errors', 'link-errors-ended': 'Link errors ended',
+  'config-deploy': 'Config deployed', 'config-deploy-failed': 'Config deploy failed',
+  'log-critical': 'Log critical', 'log-error': 'Log error',
+  'vni-isolated': 'VNI isolated', 'vni-recovered': 'VNI recovered',
+  'mlag-broken': 'MLAG pair broken', 'mlag-recovered': 'MLAG pair recovered',
+  'cable-wrong': 'Wrong cable', 'cable-right': 'Cable as designed',
+  'port-shut': 'Port shut by the switch', 'port-open': 'Port no longer shut',
+  'link-differs': 'Link ends differ', 'link-matches': 'Link ends match',
+  'vlan-missing': 'VLAN missing on the port', 'vlan-back': 'VLAN no longer missing on the port',
+  'optics-degraded': 'Optics degraded', 'optics-recovered': 'Optics recovered',
+  'discards': 'Packets discarded', 'discards-ended': 'Discards ended'
+};
+var allEvents = [];
+var analysisScope = {scope: null, names: null};   // names: the switches of the Analysis Scope, null for all
+var TABLE_ROW_LIMIT = 2000;
+var domainAvailable = {};
+// Per domain: time of the newest event the per-domain cap discarded (0 = none).
+var domainDroppedThrough = {};
+// Per domain: from when on its events were recorded.
+var domainSince = {};
+var activeDomains = new Set(EVENT_SOURCES.map(function(s){ return s.domain; }));
+var rangeSeconds = 604800;
+var deviceFilter = '';
+// One row for what many devices reported together. An analyzer stamps the
+// events of one collection within seconds of each other, and a cause that
+// hits the whole fabric (a stalled control plane, a deploy) shows up on
+// many devices in the same collection: 80 rows that say one thing.
+var groupIncidents = true;
+var INCIDENT_MIN_DEVICES = 3;   // fewer devices are listed as they are
+var INCIDENT_GAP = 120;         // seconds between two events of one incident
+var INCIDENT_SPAN = 600;        // an incident is never longer than this
+// What a device reports this long after its configuration was deployed is
+// marked: most often it is the consequence of the change.
+var DEPLOY_WINDOW = 1200;
+var incidentsShown = [];
+
+function noCacheUrl(path){ return path + (path.includes('?') ? '&' : '?') + '_=' + Date.now(); }
+function esc(value){
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];
+  });
+}
+function fmtTime(ts){
+  var d = new Date(ts * 1000), pad = function(n){ return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+    + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+function severityBadge(severity){
+  if (severity === 'critical') return "<span class='badge badge-red'>critical</span>";
+  if (severity === 'warning') return "<span class='badge badge-orange'>warning</span>";
+  return "<span class='badge badge-gray'>info</span>";
+}
+
+async function loadEvents(){
+  var unread = '';
+  var results = await Promise.all(EVENT_SOURCES.map(async function(source){
+    try {
+      var response = await fetch(noCacheUrl('/monitor-results/events/' + source.domain + '.json'), {cache:'no-store'});
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      var payload = await response.json();
+      if (!payload || !Array.isArray(payload.events)) return null;
+      domainDroppedThrough[source.domain] = Number(payload.dropped_through) || 0;
+      domainSince[source.domain] = Number(payload.since) || 0;
+      return payload.events.filter(function(event){
+        return event && typeof event === 'object' && Number.isFinite(Number(event.ts));
+      }).map(function(event){
+        return {
+          ts: Number(event.ts),
+          severity: String(event.severity || 'info'),
+          device: String(event.device || ''),
+          object: String(event.object || ''),
+          kind: String(event.kind || ''),
+          detail: String(event.detail || ''),
+          domain: source.domain
+        };
+      });
+    } catch (error) {
+      // No answer says nothing about the events: those read before stay.
+      unread = error.message;
+      return domainAvailable[source.domain] ? allEvents.filter(function(event){ return event.domain === source.domain; }) : null;
+    }
+  }));
+  // The session has ended: on to the login page, as a reload would do.
+  if (unread === 'HTTP 401') NFAAuth.check();
+  allEvents = [];
+  results.forEach(function(events, index){
+    domainAvailable[EVENT_SOURCES[index].domain] = events !== null;
+    if (events) allEvents = allEvents.concat(events);
+  });
+  var names = analysisScope.names;
+  if (names) allEvents = allEvents.filter(function(event){ return names.has(window.NFAAnalysisScope.hostKey(event.device)); });
+  allEvents.sort(function(a, b){ return b.ts - a.ts; });
+
+  try {
+    var response = await fetch(noCacheUrl('/monitor-results/.nfa-current.json'), {cache:'no-store'});
+    if (response.ok) {
+      var manifest = await response.json();
+      var completed = Date.parse(manifest && manifest.completed_at) / 1000;
+      if (Number.isFinite(completed)) {
+        // An empty chart is a quiet time only as long as the scans go on. The rule and the
+        // words are those of the reports (analysis-guard.js), the clock is that of the server.
+        var limit = Number(manifest.max_age_seconds);
+        var age = (Date.parse(response.headers.get('Date') || '') || Date.now()) / 1000 - completed;
+        var old = age > (Number.isFinite(limit) && limit >= 0 ? limit : 1800) + 600;
+        document.getElementById('lastUpdated').textContent =
+          'Pipeline: ' + fmtTime(completed) + ' — ' + allEvents.length + ' event(s) retained' +
+          (old ? ' — no collection has completed for ' + (age < 5400 ? Math.round(age / 60) + ' minutes' :
+            age < 172800 ? Math.round(age / 3600) + ' hours' : Math.round(age / 86400) + ' days') +
+            '; what happened since then is not here' : '');
+      }
+    }
+  } catch (error) {}
+  if (document.getElementById('lastUpdated').textContent.indexOf('Pipeline') !== 0) {
+    document.getElementById('lastUpdated').textContent = allEvents.length + ' event(s) retained';
+  }
+  if (names) document.getElementById('lastUpdated').textContent += ' · ' + window.NFAAnalysisScope.label(analysisScope.scope);
+  var banner = document.getElementById('freshnessBanner');
+  if (unread) {
+    banner.style.display = 'block';
+    banner.innerHTML = 'The events could not be read (' + esc(unread) + ')' +
+      (allEvents.length ? ', what is shown here was read before' : '') + '. This page tries again every 3 minutes.';
+  } else if (allEvents.length === 0 && Object.values(domainAvailable).every(function(v){ return !v; })) {
+    banner.style.display = 'block';
+    banner.innerHTML = 'No event sidecars found yet &mdash; they are produced by the ' +
+      'monitor pipeline (every 10 minutes by default). This page fills in as analyzers detect events.';
+  } else {
+    banner.style.display = 'none';
+  }
+  render();
+}
+
+function visibleEvents(){
+  var cutoff = rangeSeconds > 0 ? (Date.now() / 1000) - rangeSeconds : 0;
+  return allEvents.filter(function(event){
+    if (event.ts < cutoff) return false;
+    if (!activeDomains.has(event.domain)) return false;
+    if (deviceFilter && event.device.toLowerCase() !== deviceFilter) return false;
+    return true;
+  });
+}
+
+// Domains whose retained events do not reach back to the start of the range.
+function truncatedDomains(){
+  var cutoff = rangeSeconds > 0 ? (Date.now() / 1000) - rangeSeconds : 0;
+  return EVENT_SOURCES.filter(function(source){
+    var dropped = domainDroppedThrough[source.domain] || 0;
+    return domainAvailable[source.domain] && dropped > 0 && dropped >= cutoff;
+  });
+}
+
+function renderRetentionBanner(){
+  var banner = document.getElementById('retentionBanner');
+  var truncated = truncatedDomains();
+  var begun = Object.keys(domainSince).map(function(domain){ return domainSince[domain]; }).filter(Boolean);
+  var first = begun.length ? Math.min.apply(null, begun) : 0;
+  if (!truncated.length && rangeSeconds > 0 && first > Date.now() / 1000 - rangeSeconds) {
+    banner.style.display = 'block';
+    // The file of an old version has the time of its oldest event: before that nobody looked, or nothing happened
+    banner.textContent = 'Nothing is recorded before ' + fmtTime(first).slice(0, 16) + '. NFA may not have been watching yet.';
+    return;
+  }
+  // A kind that came with an update: "0" for a week is not that nothing happened
+  var late = EVENT_SOURCES.filter(function(source){
+    return rangeSeconds > 0 && domainAvailable[source.domain] && domainSince[source.domain] > Math.max(first + 3600, Date.now() / 1000 - rangeSeconds);
+  });
+  if (!truncated.length && late.length) {
+    banner.style.display = 'block';
+    var times = {};      // those of one minute together: after an update from an old version it is most of them
+    late.forEach(function(source){ var at = fmtTime(domainSince[source.domain]).slice(0, 16); (times[at] = times[at] || []).push(source.label); });
+    banner.textContent = 'Recorded for a shorter time than the others: ' + Object.keys(times).map(function(at){
+      return times[at].join(', ') + ' (since ' + at + ')'; }).join('; ') + '.';
+    return;
+  }
+  if (!truncated.length) { banner.style.display = 'none'; return; }
+  banner.style.display = 'block';
+  banner.innerHTML = 'Only the newest events of each kind are kept, so this range is not ' +
+    'complete for: ' + truncated.map(function(source){
+      return '<b>' + esc(source.label) + '</b> (complete since ' + esc(fmtTime(domainDroppedThrough[source.domain] + 1)) + ')';
+    }).join(', ') + '. Earlier activity is not shown here; the analysis pages keep their own history.';
+}
+
+function render(){
+  var events = visibleEvents();
+  renderRetentionBanner();
+  renderCards();
+  renderActivity(events);
+  renderTable(events);
+  renderDeviceOptions();
+}
+
+function renderCards(){
+  var cutoff = rangeSeconds > 0 ? (Date.now() / 1000) - rangeSeconds : 0;
+  var truncated = truncatedDomains().map(function(source){ return source.domain; });
+  var html = EVENT_SOURCES.map(function(source){
+    var count = allEvents.filter(function(event){
+      return event.domain === source.domain && event.ts >= cutoff &&
+        (!deviceFilter || event.device.toLowerCase() === deviceFilter);
+    }).length;
+    var available = domainAvailable[source.domain];
+    var classes = 'summary-card ' + source.card;
+    if (!available) classes += ' nodata';
+    else if (!activeDomains.has(source.domain)) classes += ' inactive';
+    return "<div class='" + classes + "' data-domain='" + source.domain + "'>" +
+      "<div class='metric'>" + (available ? count.toLocaleString() +
+        (truncated.indexOf(source.domain) >= 0 && !deviceFilter ? '+' : '') : '—') + "</div>" +
+      "<div class='metric-label'>" + esc(source.label.toUpperCase()) +
+      (available ? '' : ' (NO DATA)') + "</div></div>";
+  }).join('');
+  var container = document.getElementById('domainCards');
+  container.innerHTML = html;
+  container.querySelectorAll('.summary-card[data-domain]').forEach(function(card){
+    var domain = card.getAttribute('data-domain');
+    if (!domainAvailable[domain]) return;
+    card.addEventListener('click', function(){
+      if (activeDomains.has(domain)) activeDomains.delete(domain);
+      else activeDomains.add(domain);
+      render();
+    });
+  });
+}
+
+function renderActivity(events){
+  var svg = document.getElementById('activitySvg');
+  var now = Date.now() / 1000;
+  var span = rangeSeconds > 0 ? rangeSeconds :
+    Math.max(3600, now - (allEvents.length ? Math.min.apply(null, allEvents.map(function(e){ return e.ts; })) : now - 3600));
+  var start = now - span;
+  var buckets = 48;
+  var counts = [], worst = [];   // of the events in a bar: 0 info, 1 warning, 2 critical
+  for (var i = 0; i < buckets; i++) { counts.push(0); worst.push(0); }
+  events.forEach(function(event){
+    var index = Math.floor((event.ts - start) / span * buckets);
+    if (index < 0 || index >= buckets) return;
+    counts[index]++;
+    worst[index] = Math.max(worst[index],
+      event.severity === 'critical' ? 2 : event.severity === 'warning' ? 1 : 0);
+  });
+  var max = Math.max.apply(null, counts.concat([1]));
+  var width = 960, height = 74, gap = 2;
+  var barWidth = (width - gap * (buckets - 1)) / buckets;
+  var parts = [];
+  for (var j = 0; j < buckets; j++) {
+    var barHeight = counts[j] ? Math.max(3, Math.round(counts[j] / max * (height - 14))) : 1;
+    var x = j * (barWidth + gap);
+    var color = counts[j] === 0 ? '#333' : ['#76b900', '#ff9800', '#f44336'][worst[j]];
+    parts.push('<rect x="' + x.toFixed(1) + '" y="' + (height - barHeight) +
+      '" width="' + barWidth.toFixed(1) + '" height="' + barHeight +
+      '" fill="' + color + '" rx="1"><title>' + counts[j] + ' event(s)</title></rect>');
+  }
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  svg.innerHTML = parts.join('');
+  document.getElementById('activityLabel').textContent =
+    '— ' + events.length + ' event(s) in range, peak bucket ' + max;
+  document.getElementById('activityFrom').textContent = fmtTime(start);
+  document.getElementById('activityTo').textContent = 'now';
+}
+
+// The events as rows: [{event}] or [{incident}], in the order of the events.
+// An incident stands where its newest event stood.
+function groupedItems(events){
+  if (!groupIncidents || deviceFilter) {
+    return events.map(function(event){ return {event: event}; });
+  }
+  var lists = {};
+  events.forEach(function(event){
+    // A fan, a full disk and a dead service on three switches are three things
+    var key = event.domain + '|' + event.kind + (event.kind.indexOf('hardware-') === 0 ? '|' + event.object : '');
+    (lists[key] = lists[key] || []).push(event);
+  });
+  var incidentOf = new Map();
+  Object.keys(lists).forEach(function(key){
+    var list = lists[key], run = [];
+    function close(){
+      var devices = new Set(run.map(function(event){ return event.device; }));
+      if (devices.size >= INCIDENT_MIN_DEVICES) {
+        var incident = { events: run, devices: Array.from(devices).sort() };
+        run.forEach(function(event){ incidentOf.set(event, incident); });
+      }
+    }
+    list.forEach(function(event){   // newest first
+      var last = run[run.length - 1];
+      if (last && (last.ts - event.ts > INCIDENT_GAP || run[0].ts - event.ts > INCIDENT_SPAN)) {
+        close();
+        run = [];
+      }
+      run.push(event);
+    });
+    close();
+  });
+  var items = [], seen = new Set();
+  events.forEach(function(event){
+    var incident = incidentOf.get(event);
+    if (!incident) items.push({event: event});
+    else if (!seen.has(incident)) { seen.add(incident); items.push({incident: incident}); }
+  });
+  return items;
+}
+
+// device -> the times its configuration was deployed, from every loaded
+// event: the mark does not depend on the range or on the domain cards.
+function deployTimes(){
+  var times = {};
+  allEvents.forEach(function(event){
+    if (event.kind !== 'config-deploy') return;
+    (times[event.device.toLowerCase()] = times[event.device.toLowerCase()] || []).push(event.ts);
+  });
+  return times;
+}
+function deployedBefore(event, times){
+  if (event.kind === 'config-deploy' || event.kind === 'config-deploy-failed') return 0;
+  var list = times[event.device.toLowerCase()] || [];
+  for (var i = 0; i < list.length; i++) {
+    if (event.ts >= list[i] && event.ts - list[i] <= DEPLOY_WINDOW) return list[i];
+  }
+  return 0;
+}
+function deployTag(deployedAt, count){
+  if (!deployedAt) return '';
+  return " <span class='badge badge-blue tag-deploy' title='" +
+    esc((count ? count + ' of these devices got a new configuration' : 'The configuration of this device was deployed') +
+      ' at ' + fmtTime(deployedAt) + ', within ' + (DEPLOY_WINDOW / 60) + ' minutes before this') +
+    "'>after deploy</span>";
+}
+
+function eventRow(event, times, extraClass){
+  var kind = KIND_LABELS[event.kind] || event.kind;
+  // data-sort keeps the machine sort key; data-filter feeds the funnel
+  // popup a human label (rendered timestamp / severity name).
+  var severityLabel = event.severity === 'critical' ? 'critical'
+    : event.severity === 'warning' ? 'warning' : 'info';
+  return "<tr" + (extraClass ? " class='" + extraClass + "'" : '') + " data-devices='" + esc(event.device.toLowerCase()) + "'>" +
+    "<td class='mono' data-sort='" + event.ts + "' data-filter='" + esc(fmtTime(event.ts)) + "'>" + esc(fmtTime(event.ts)) + "</td>" +
+    "<td>" + domainBadge(event.domain) + "</td>" +
+    "<td data-sort='" + (event.severity === 'critical' ? 0 : event.severity === 'warning' ? 1 : 2) +
+      "' data-filter='" + severityLabel + "'>" +
+      severityBadge(event.severity) + "</td>" +
+    "<td>" + esc(event.device) + "</td>" +
+    "<td class='mono'>" + (esc(event.object) || "<span class='dim'>&mdash;</span>") + "</td>" +
+    "<td data-filter='" + esc(kind) + "'>" + esc(kind) + deployTag(deployedBefore(event, times)) + "</td>" +
+    "<td class='mono'>" + esc(event.detail) + "</td></tr>";
+}
+
+// What most devices of an incident wrote into their logs, without the time, the
+// name of the switch and the numbers that change; '' when they say different things.
+function commonLine(events){
+  var said = {};
+  events.forEach(function(event){
+    var text = event.detail.replace(/^(?:\d{4}-\d\d-\d\d[T ]\S+|\w{3}\s+\d+\s+[\d:]+)\s+\S+\s+/, '');
+    var key = text.replace(/\d+/g, '#');
+    said[key] = said[key] || { text: text, devices: new Set() };
+    said[key].devices.add(event.device);
+  });
+  var lines = Object.keys(said).map(function(key){ return said[key]; })
+    .sort(function(a, b){ return b.devices.size - a.devices.size; });
+  if (lines[0].devices.size < INCIDENT_MIN_DEVICES) return '';
+  var text = lines[0].text.length > 200 ? lines[0].text.slice(0, 200) + '…' : lines[0].text;
+  return text + (lines.length > 1 ? ' (and ' + (lines.length - 1) + ' other line' + (lines.length > 2 ? 's' : '') + ')' : '');
+}
+
+function incidentRow(incident, index, times){
+  var events = incident.events, newest = events[0];
+  var kind = KIND_LABELS[newest.kind] || newest.kind;
+  var severity = events.some(function(e){ return e.severity === 'critical'; }) ? 'critical'
+    : events.some(function(e){ return e.severity === 'warning'; }) ? 'warning' : 'info';
+  var objects = new Set(events.map(function(e){ return e.device + '|' + e.object; }));
+  var after = events.map(function(e){ return deployedBefore(e, times); }).filter(Boolean);
+  var deployedDevices = new Set(events.filter(function(e){ return deployedBefore(e, times); })
+    .map(function(e){ return e.device; }));
+  var names = incident.devices.slice(0, 4).join(', ') +
+    (incident.devices.length > 4 ? ' and ' + (incident.devices.length - 4) + ' more' : '');
+  var line = newest.domain === 'log' ? commonLine(events) : '';
+  return "<tr class='incident' data-incident='" + index + "' data-devices='" + esc(incident.devices.join(' ').toLowerCase()) + "'>" +
+    "<td class='mono' data-sort='" + newest.ts + "' data-filter='" + esc(fmtTime(newest.ts)) + "'>" + esc(fmtTime(newest.ts)) + "</td>" +
+    "<td>" + domainBadge(newest.domain) + "</td>" +
+    "<td data-sort='" + (severity === 'critical' ? 0 : severity === 'warning' ? 1 : 2) + "' data-filter='" + severity + "'>" +
+      severityBadge(severity) + "</td>" +
+    "<td data-filter='" + incident.devices.length + " devices'><b>" + incident.devices.length + " devices</b></td>" +
+    "<td class='mono'>" + (newest.kind.indexOf('hardware-') === 0 ? esc(newest.object) : objects.size > incident.devices.length ? objects.size + ' objects' : "<span class='dim'>&mdash;</span>") + "</td>" +
+    "<td data-filter='" + esc(kind) + "'>" + esc(kind) +
+      deployTag(after.length ? Math.max.apply(null, after) : 0, deployedDevices.size) + "</td>" +
+    "<td class='mono'>" + events.length + " events on " + incident.devices.length + " devices in one collection: " +
+      esc(names) + ". " + (line ? '<br>' + esc(line) + '<br>' : '') + "Click to list them.</td></tr>";
+}
+
+function toggleIncident(row){
+  var incident = incidentsShown[Number(row.getAttribute('data-incident'))];
+  if (!incident) return;
+  var open = row.classList.toggle('open');
+  incident.open = open;
+  var next = row.nextElementSibling;
+  while (next && next.classList.contains('incident-child')) {
+    var after = next.nextElementSibling;
+    next.remove();
+    next = after;
+  }
+  if (!open) return;
+  var times = deployTimes();
+  row.insertAdjacentHTML('afterend', incident.events.map(function(event){
+    return eventRow(event, times, 'incident-child');
+  }).join(''));
+}
+function toggleGrouping(){
+  groupIncidents = !groupIncidents;
+  var button = document.getElementById('groupToggle');
+  button.classList.toggle('active', groupIncidents);
+  button.textContent = groupIncidents ? 'Grouped' : 'Ungrouped';
+  // A group has "5 devices" and a text of its own in these columns: a filter for
+  // the names of single events would hide every group, and the other way round.
+  if (window.TableFilter) window.TableFilter.clearAll(document.getElementById('tlt'), [3, 4, 6]);
+  render();
+}
+
+function renderTable(events){
+  var body = document.querySelector('#tlt tbody');
+  // The page reads again every three minutes: a group that is open stays open
+  var opened = incidentsShown.filter(function(incident){ return incident.open; }).map(function(incident){ return incident.events[0]; });
+  // tbody is rebuilt in default order (newest first), so drop the stored
+  // sort direction — otherwise the next header click toggles the wrong way.
+  document.getElementById('tlt').removeAttribute('data-sc');
+  if (!events.length) {
+    body.innerHTML = "<tr><td colspan='7' class='empty'>No events in the selected range.</td></tr>";
+    return;
+  }
+  // Events arrive newest first. The table (and the CSV made from it) holds
+  // the newest TABLE_ROW_LIMIT rows; the cards and the activity chart cover
+  // every event in range.
+  var items = groupedItems(events);
+  var shown = items.slice(0, TABLE_ROW_LIMIT);
+  var times = deployTimes();
+  incidentsShown = [];
+  body.innerHTML = shown.map(function(item){
+    if (item.event) return eventRow(item.event, times, '');
+    incidentsShown.push(item.incident);
+    return incidentRow(item.incident, incidentsShown.length - 1, times);
+  }).join('') + (items.length > shown.length
+    ? "<tr class='tf-always'><td colspan='7' class='empty'>Showing the newest " + shown.length.toLocaleString() +
+      " of " + items.length.toLocaleString() + " rows in this range. Pick a shorter range, " +
+      "a device or fewer domains to see the rest.</td></tr>"
+    : '');
+  if (sorted) sortTable('tlt', sorted.col, sorted.numeric, sorted.asc);
+  Array.prototype.slice.call(body.querySelectorAll('tr.incident')).forEach(function(row){
+    var again = incidentsShown[Number(row.getAttribute('data-incident'))].events.some(function(event){
+      return opened.some(function(one){
+        return one.ts === event.ts && one.kind === event.kind && one.device === event.device && one.object === event.object;
+      });
+    });
+    if (again) toggleIncident(row);
+  });
+}
+
+function domainBadge(domain){
+  var source = EVENT_SOURCES.find(function(s){ return s.domain === domain; });
+  if (!source) return esc(domain);
+  return "<span class='badge " + source.badge + "'>" + esc(source.label) + "</span>";
+}
+
+function renderDeviceOptions(){
+  if (!window.jQuery) return;
+  var $search = jQuery('#deviceSearch');
+  var initialized = !!$search.data('tl-init');
+  var devices = Array.from(new Set(allEvents.map(function(e){ return e.device; }))).sort();
+  if (!devices.length && !initialized) return; // no events yet; retry on a later render
+  var current = initialized ? String($search.val() || '') : '';
+  // Keep the selected device listed even if its events aged out of the set.
+  if (current && devices.indexOf(current) === -1) { devices.push(current); devices.sort(); }
+  var key = devices.join('\n');
+  if ($search.data('tl-devices') === key) return;
+  var options = '<option value=""></option>';
+  devices.forEach(function(device){ options += '<option value="' + esc(device) + '">' + esc(device) + '</option>'; });
+  $search.html(options).data('tl-devices', key);
+  if (initialized) {
+    // Rebuilding the options drops the selection; restore it without
+    // firing select2:select (deviceFilter is untouched).
+    $search.val(current).trigger('change.select2');
+    return;
+  }
+  $search.data('tl-init', true);
+  $search.select2({placeholder:'Search Device...', allowClear:true, width:'200px', dropdownAutoWidth:true});
+  $search.on('select2:select', function(e){
+    var tmp = document.createElement('textarea');
+    tmp.innerHTML = e.params.data.id;
+    deviceFilter = tmp.value.toLowerCase();
+    document.getElementById('clearSearchBtn').style.display = 'inline-block';
+    render();
+  });
+  $search.on('select2:clear', function(){ clearDeviceSearch(); });
+}
+function clearDeviceSearch(){
+  deviceFilter = '';
+  document.getElementById('clearSearchBtn').style.display = 'none';
+  if (window.jQuery && jQuery('#deviceSearch').data('select2')) jQuery('#deviceSearch').val('').trigger('change.select2');
+  render();
+}
+
+document.getElementById('rangeGroup').addEventListener('click', function(event){
+  var button = event.target.closest('.range-btn');
+  if (!button) return;
+  document.querySelectorAll('.range-btn').forEach(function(b){ b.classList.remove('active'); });
+  button.classList.add('active');
+  rangeSeconds = parseInt(button.getAttribute('data-range'), 10) || 0;
+  render();
+});
+
+function sortKey(cell){ if(!cell) return ''; var v=cell.getAttribute('data-sort'); return v!==null ? v : (cell.innerText||'').trim(); }
+// Which column the table is sorted by, for the next time that it is made; null: the newest first
+var sorted = null;
+function sortTable(tid, col, numeric, direction) {
+  var t = document.getElementById(tid), tb = t.tBodies[0];
+  // The events of an open incident follow their row: they are folded away
+  // before the rows are put in another order
+  Array.prototype.slice.call(tb.querySelectorAll('tr.incident-child')).forEach(function(r){ r.remove(); });
+  Array.prototype.slice.call(tb.querySelectorAll('tr.incident.open')).forEach(function(r){ r.classList.remove('open'); });
+  incidentsShown.forEach(function(incident){ incident.open = false; });
+  var rows = Array.prototype.slice.call(tb.rows).filter(function(r){return !r.querySelector('.empty');});
+  if (!rows.length) return;
+  var asc = direction === undefined ? t.getAttribute('data-sc') != (col+(numeric?'n':'')) : direction;
+  t.setAttribute('data-sc', asc ? (col+(numeric?'n':'')) : '');
+  sorted = {col: col, numeric: numeric, asc: asc};
+  document.getElementById('orderOf').textContent = col === 0 && !asc ? '(most recent first)' :
+    '(sorted by ' + t.tHead.rows[0].cells[col].textContent.replace(/[^\w ]/g, '').trim().toLowerCase() + (asc ? '' : ', backwards') + ')';
+  rows.sort(function(a,b){
+    var x=sortKey(a.cells[col]), y=sortKey(b.cells[col]);
+    if (numeric){ x=parseFloat(String(x).replace(/[^0-9.\-]/g,''))||0; y=parseFloat(String(y).replace(/[^0-9.\-]/g,''))||0; return asc?x-y:y-x; }
+    return asc ? String(x).localeCompare(String(y)) : String(y).localeCompare(String(x));
+  });
+  rows.forEach(function(r){ tb.appendChild(r); });
+}
+Array.prototype.forEach.call(document.querySelectorAll('#tlt thead th'), function(th, i){
+  var num = /Time|Severity/i.test(th.innerText);
+  th.addEventListener('click', function(){ sortTable('tlt', i, num); });
+});
+
+function csvEsc(v){ v=(v==null?'':String(v)); return '"'+v.replace(/"/g,'""')+'"'; }
+function downloadCSV(){
+  var t = document.getElementById('tlt');
+  var out = [Array.prototype.slice.call(t.tHead.rows[0].cells).map(function(c){ return (c.innerText||'').trim(); })];
+  // A group goes into the file as its events: "5 devices, and 1 more" names nobody
+  var closed = Array.prototype.filter.call(t.tBodies[0].rows, function(r){
+    return r.classList.contains('incident') && !r.classList.contains('open') && !r.classList.contains('tf-hidden');
+  });
+  closed.forEach(toggleIncident);
+  if (closed.length && window.NFAP2P) window.NFAP2P.apply();
+  Array.prototype.slice.call(t.tBodies[0].rows).forEach(function(r){
+    if(r.style.display==='none' || r.querySelector('.empty') || r.classList.contains('tf-hidden') || r.classList.contains('incident')) return;
+    out.push(Array.prototype.slice.call(r.cells).map(function(c){ return (c.innerText||'').trim().replace(/\s+/g,' '); }));
+  });
+  closed.forEach(toggleIncident);
+  var cut = t.tBodies[0].querySelector('.tf-always');
+  if (cut) out.push(['# ' + cut.textContent.trim()]);
+  var csv = out.map(function(r){ return r.map(csvEsc).join(','); }).join('\n');
+  var d=new Date(), pad=function(n){ return (n<10?'0':'')+n; };
+  var ts=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'_'+pad(d.getHours())+'-'+pad(d.getMinutes());
+  var blob=nfaCSV(csv); var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download='Event_Timeline_'+ts+'.csv'; document.body.appendChild(a); a.click(); a.remove();
+}
+
+// The filter of these columns finds the names of single events, not those in a
+// group. The others stay as they are: a group is one of the newest rows, its
+// events can push an older one out of the table.
+window.addEventListener('click', function(event){
+  var head = groupIncidents && event.target.closest && event.target.closest('#tlt .tf-btn') && event.target.closest('th');
+  if (!head || !/^(Device|Object|Detail)/.test(head.textContent.trim())) return;
+  toggleGrouping();
+  if (window.NFAP2P) window.NFAP2P.apply();
+}, true);
+
+document.querySelector('#tlt tbody').addEventListener('click', function(event){
+  var row = event.target.closest('tr.incident');
+  if (row) toggleIncident(row);
+});
+
+// The events of the switches in the Analysis Scope of this tab, or of all. When it cannot
+// be told which these are, nothing is shown: not the events of all under its name.
+async function loadScopedEvents(){
+  try {
+    analysisScope = await window.NFAAnalysisScope.selection();
+  } catch (error) {
+    // A refresh that got no answer goes on with the switches that were read before.
+    if (!analysisScope.names) {
+      var banner = document.getElementById('freshnessBanner');
+      banner.style.display = 'block';
+      banner.textContent = 'Analysis Scope could not be verified, so no events are shown. ' +
+        'This page tries again every 3 minutes.';
+      render();
+      return;
+    }
+  }
+  await loadEvents();
+}
+loadScopedEvents().finally(function(){
+  document.documentElement.dataset.nfaScopeReady = '1';
+  document.dispatchEvent(new CustomEvent('nfa-scope-ready'));
+});
+
+// Auto-refresh: re-read the event sidecars when the tab becomes visible and
+// every 3 minutes. Domain/range/device filters live in module state, so
+// render() re-applies them to the fresh event set.
+var refreshInFlight = false;
+function refreshEvents(){
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  loadScopedEvents().finally(function(){ refreshInFlight = false; });
+}
+setInterval(refreshEvents, 180000);
+document.addEventListener('visibilitychange', function(){
+  if (document.visibilityState === 'visible') refreshEvents();
+});
+</script>
+<script src="/p2p-alias.js"></script>
+<script src="/css/table-filter.js?v=20270101-tf-9"></script>
+<script src="/css/csv-file.js?v=20261229-1"></script>
+<script src="/css/map-link.js?v=20261225-1"></script>
+</body>
+</html>

@@ -107,6 +107,10 @@ class LostRoutesTests(unittest.TestCase):
         back = page(20, red=9)
         self.assertEqual(card(back), "card-warning")
         self.assertRegex(back, r"BGP routes lost \(9 → 0\), over since ")
+        page(30, red=0)
+        worse = page(40)                                                # "over since" the minute in which it got worse
+        self.assertIn("BGP routes lost (9 → 0), then the VRF disappeared</td>", worse)
+        self.assertRegex(page(50, red=9), r"VRF disappeared, over since ")
         self.assertIn("<th>Previous</th><th>Then</th>", back)
 
     def test_the_timeline_says_when_a_loss_is_over(self):

@@ -2481,6 +2481,11 @@
         
         const diffedFiles = {};     // device -> the generated file that the last Diff or Config Scan of this tab compared
         try { Object.assign(diffedFiles, JSON.parse(sessionStorage.getItem('fabricDeploy_diffed'))); } catch (e) {}
+        function noteDiffed(state, outcome) {       // not of a device that this run could not compare
+            const unchecked = new Set(outcome ? [...outcome.unreachable, ...outcome.noResult, ...outcome.notTargeted] : []);
+            for (const [host, file] of Object.entries((state && state.generated) || {})) if (!unchecked.has(host)) diffedFiles[host] = file;
+            try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
+        }
 
         async function runDiff() {
             const selected = getSelectedDevices();
@@ -2501,14 +2506,13 @@
                 const result = await runAnsibleJob('diff', hosts);
 
                 if (result.success) {
-                    Object.assign(diffedFiles, (state && state.generated) || {});
-                    try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     const output = result.output || '';
 
                     // Check for changes and for devices the run could not check
                     const diff = validatedDiff(output, selected);
                     if (diff?.invalid) { showLoading(false); return; }
                     const outcome = diff?.outcome;
+                    noteDiffed(state, outcome);
                     if (!outcome) {
                         appendOutput('The diff finished but printed no summary, so nothing can be said about these devices.', 'warning');
                         appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
@@ -2574,11 +2578,10 @@
 
                 if (result.success) {
                     const output = result.output || '';
-                    Object.assign(diffedFiles, (state && state.generated) || {});
-                    try { sessionStorage.setItem('fabricDeploy_diffed', JSON.stringify(diffedFiles)); } catch (e) {}
                     const diff = validatedDiff(output, Array.from(allDevices));
                     if (diff?.invalid) { showLoading(false); return; }
                     const outcome = diff?.outcome;
+                    noteDiffed(state, outcome);
                     if (!outcome) {
                         appendOutput('The scan finished but the diff printed no summary. Pending marks were left unchanged.', 'error');
                         appendOutput(SUMMARY_CONTRACT_HINT, 'warning');
@@ -2976,7 +2979,7 @@
                       hiddenSelected.slice(0, 10).join(', ') +
                       (hiddenSelected.length > 10 ? ` ... and ${hiddenSelected.length - 10} more` : '')
                     : '') +
-                (again.length ? `\n\nWARNING: generated again since your Diff, with other content: ${again.slice(0, 10).join(', ')}. Run Diff to see what is sent.` : '') +
+                (again.length ? `\n\nWARNING: generated again since your Diff, with other content: ${again.slice(0, 10).join(', ')}${again.length > 10 ? ` and ${again.length - 10} more` : ''}. Run Diff to see what is sent.` : '') +
                 `\n\nThis will apply changes to live network devices!`;
 
             const confirmed = await confirmAsync(confirmMsg, 'Confirm Deploy');

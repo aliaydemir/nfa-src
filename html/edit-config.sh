@@ -185,7 +185,7 @@ if [ "$ACTION" = "validate" ]; then
         HOSTVARS_DIR="$ANSIBLE_DIR/inventory/host_vars" \
         GROUPVARS_DIR="$ANSIBLE_DIR/inventory/group_vars" \
         REQ_DEVICES="$DEVICES" python3 << 'PYEOF'
-import os, json, glob, hashlib
+import os, json, glob, hashlib, subprocess
 
 config_dir = os.environ.get('CONFIG_DIR', '')
 hostvars_dir = os.environ.get('HOSTVARS_DIR', '')
@@ -219,17 +219,32 @@ def var_files(folder):
                 yield os.path.join(root, fn)
 
 
-def src_mtime(dev):
+def sources(dev):
     # The variables of a device are a file or a folder
     p = os.path.join(hostvars_dir, dev)
-    return newest([p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p)))
+    return [p + ext for ext in ('', '.yaml', '.yml', '.json') if os.path.isfile(p + ext)] + list(var_files(p))
+
+
+changed = None
+def saved_here(paths):
+    # Or did a clone or a pull write them: then they are as git knows them
+    global changed
+    if changed is None:
+        git = lambda *command: subprocess.run(['git', '-c', 'safe.directory=*', '-C', project, *command], capture_output=True, text=True, errors='surrogateescape')
+        prefix, status = git('rev-parse', '--show-prefix'), git('status', '--porcelain', '-z', '-uall', '--', 'inventory', 'templates', 'roles')
+        if prefix.returncode or status.returncode:
+            changed = set() if os.path.exists(os.path.join(project, '.git')) else set(paths)
+        else:
+            changed = {os.path.join(project, entry[3 + len(prefix.stdout.strip()):]) for entry in status.stdout.split('\0')}
+    return any(path in changed for path in paths)
 
 
 # The templates and what a role sets itself count as well: a pull brings them beside the variables
 project = os.path.dirname(os.path.dirname(hostvars_dir))
 parts = [os.path.join(project, 'templates')] + [part for name in ('templates', 'defaults', 'vars') for part in glob.glob(os.path.join(project, 'roles', '*', name))]
 templates = [os.path.join(root, fn) for part in parts for root, _dirs, files in os.walk(part) for fn in files if not fn.startswith('.')]
-global_mt = max(newest(var_files(groupvars_dir)) if groupvars_dir else 0.0, newest(templates))
+shared = [(path, newest([path])) for path in [*(var_files(groupvars_dir) if groupvars_dir else ()), *templates]]
+global_mt = max((at for _path, at in shared), default=0.0)
 
 if req:
     devices = [d.strip() for d in req.split(',') if d.strip()]
@@ -259,8 +274,11 @@ for dev in devices:
         missing.append(dev)
         continue
     # A clone or a pull writes the files of one commit one after the other, the
-    # generated ones first when they are in git: that makes none of them old
-    if max(src_mtime(dev), global_mt) > gmt + 5:
+    # generated ones first when they are in git: that makes none of them old.
+    # What somebody saves in the seconds after a Generate does
+    own = sources(dev)
+    latest = max(newest(own), global_mt)
+    if latest > gmt + 5 or latest > gmt and saved_here([path for path in own if newest([path]) > gmt] + [path for path, at in shared if at > gmt]):
         stale.append(dev)
 
 print(json.dumps({

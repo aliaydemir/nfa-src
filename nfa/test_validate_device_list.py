@@ -143,9 +143,30 @@ class ValidateDeviceListTests(unittest.TestCase):
         for number, path in enumerate(sorted(order, key=lambda name: "generated" not in name)):       # as git writes them
             os.utime(path, (begun + number / 1000,) * 2)
         state = lambda: self.validate("action=validate&state=only")["generate_state"]["stale_devices"]
-        self.assertEqual(state(), [])
-        os.utime(project / f"inventory/host_vars/{self.devices[0]}.yaml", (begun + 20,) * 2)        # saved after that
-        self.assertEqual(state(), [self.devices[0]])
+        saved = project / f"inventory/host_vars/{self.devices[0]}.yaml"
+        for repository in (project, self.root):                     # the project, or a folder above it
+            with self.subTest(repository=repository.name):
+                git = lambda *command: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-C", str(repository), *command],
+                                                      check=True, capture_output=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                git("init", "-q")
+                git("add", "-A", str(project))
+                git("commit", "-q", "-m", "all of it")
+                self.assertEqual(state(), [])
+                # Somebody saves in the seconds after a Generate, as soon as it lets him: Config Scan said "synchronized", and his Deploy left it out
+                saved.write_text("a: 2\n")
+                os.utime(saved, (begun + 3,) * 2)
+                self.assertEqual(state(), [self.devices[0]])
+                saved.write_text("a: 1\n")
+                os.utime(saved, (begun + 3,) * 2)                   # a pull has written it
+                self.assertEqual(state(), [])
+                os.utime(saved, (begun + 20,) * 2)
+                self.assertEqual(state(), [self.devices[0]])
+                os.utime(saved, (begun + 0.05,) * 2)
+                shutil.rmtree(repository / ".git")
+        os.utime(saved, (begun + 3,) * 2)
+        self.assertEqual(state(), self.devices)                     # no git, so no clone: whatever is newer was saved
+        (project / ".git").write_text("gitdir: nowhere\n")
+        self.assertEqual(state(), [])                               # git says nothing: as after a clone
 
     def test_the_state_says_which_file_it_is(self):
         one, two, three = self.devices[:3]

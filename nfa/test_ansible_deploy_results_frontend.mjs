@@ -602,6 +602,11 @@ test('Config Scan notes which files it has compared, and calls none synchronized
     const said = page.output().join('\n');
     assert.match(said, /Synchronized: 0 device\(s\)/);
     assert.match(said, /Generated files older than the variables or templates: 2 device\(s\)\. Run Generate first\./);
+    // One that this run could not reach has not been compared
+    page.context.checkGenerateState = async () => ({ stale_devices: [], generated: { leaf1: 'cc', leaf2: 'dd' } });
+    page.context.runAnsibleJob = async () => ({ success: true, output: diffLog({ inSync: 2, unreachable: ['leaf2'] }) });
+    await page.context.scanFabric();
+    assert.equal(vm.runInContext('JSON.stringify(diffedFiles)', page.context), '{"leaf1":"cc","leaf2":"bb"}');
 });
 
 test('a scan older than the marks this tab holds does not bring a mark back', async () => {

@@ -514,8 +514,10 @@ class RoutesAnalyzer:
                     if (_is_over(event, now) if event.get("kind") == "route-drop" else
                             now and was_gone.get(event.get("vrf"), {}).get("at") == event.get("sample_time")):
                         event["over"] = sample_time
-                        if now:                 # a VRF that is gone as well has no routes back
+                        if now:
                             event["back"] = now["bgp" if event.get("current_bgp") == 0 else "total"]
+                        else:                   # no longer counted and not back: the VRF has a row of its own
+                            event["gone"] = True
 
             # A stale scan republishes the same frozen tables; appending
             # identical samples would blind drop detection and fill the
@@ -885,7 +887,8 @@ class RoutesAnalyzer:
                     local_time(int(event["ts"])) if event.get("ts") else "",
                     html.escape(str(event.get("host") or "")),
                     html.escape(str(event.get("vrf") or "")),
-                    html.escape(label) + (", over since " + local_time(int(event["over"])) if event.get("over") else ""),
+                    html.escape(label) + (", then the VRF disappeared" if event.get("gone") else
+                                          ", over since " + local_time(int(event["over"])) if event.get("over") else ""),
                     int(event.get("prev") or 0),
                     "{:,}".format(int(event.get("prev") or 0)),
                     int(event.get("current") or 0),

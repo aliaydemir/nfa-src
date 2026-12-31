@@ -323,25 +323,24 @@ function renderRetentionBanner(){
   var banner = document.getElementById('retentionBanner');
   var truncated = truncatedDomains();
   var begun = Object.keys(domainSince).map(function(domain){ return domainSince[domain]; }).filter(Boolean);
-  var first = begun.length ? Math.min.apply(null, begun) : 0;
+  var first = begun.length ? Math.min.apply(null, begun) : 0, says = [];
+  // The first scan reads log lines and deploys that are older than itself
+  allEvents.forEach(function(event){ if (first && event.ts < first) first = event.ts; });
   if (!truncated.length && rangeSeconds > 0 && first > Date.now() / 1000 - rangeSeconds) {
-    banner.style.display = 'block';
     // The file of an old version has the time of its oldest event: before that nobody looked, or nothing happened
-    banner.textContent = 'Nothing is recorded before ' + fmtTime(first).slice(0, 16) + '. NFA may not have been watching yet.';
-    return;
+    says.push('Nothing is recorded before ' + fmtTime(first).slice(0, 16) + '. NFA may not have been watching yet.');
   }
   // A kind that came with an update: "0" for a week is not that nothing happened
   var late = EVENT_SOURCES.filter(function(source){
     return rangeSeconds > 0 && domainAvailable[source.domain] && domainSince[source.domain] > Math.max(first + 3600, Date.now() / 1000 - rangeSeconds);
   });
   if (!truncated.length && late.length) {
-    banner.style.display = 'block';
     var times = {};      // those of one minute together: after an update from an old version it is most of them
     late.forEach(function(source){ var at = fmtTime(domainSince[source.domain]).slice(0, 16); (times[at] = times[at] || []).push(source.label); });
-    banner.textContent = 'Recorded for a shorter time than the others: ' + Object.keys(times).map(function(at){
-      return times[at].join(', ') + ' (since ' + at + ')'; }).join('; ') + '.';
-    return;
+    says.push('Recorded for a shorter time than the others: ' + Object.keys(times).map(function(at){
+      return times[at].join(', ') + ' (since ' + at + ')'; }).join('; ') + '.');
   }
+  if (says.length) { banner.style.display = 'block'; banner.textContent = says.join(' '); return; }
   if (!truncated.length) { banner.style.display = 'none'; return; }
   banner.style.display = 'block';
   banner.innerHTML = 'Only the newest events of each kind are kept, so this range is not ' +

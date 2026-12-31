@@ -180,6 +180,8 @@ get_nfa_hostname() {
                 "$NFA_CONFIG_FILE" 2>/dev/null) || value=""
         fi
     fi
+    value=${value%%[[:space:]]#*}       # a comment behind it
+    value=${value%"${value##*[![:space:]]}"}
     case "$value" in
         \"*\") value=${value#\"}; value=${value%\"} ;;
         \'*\') value=${value#\'}; value=${value%\'} ;;
@@ -252,7 +254,8 @@ get_user_record() {
     # From the environment: in a -v value awk reads "\145" as the letter e. A
     # name written that way signed in, and the session under it was not found
     # when the password was changed or the account deleted.
-    NFA_WANTED_USER="$1" awk -F: '$1 "" == ENVIRON["NFA_WANTED_USER"] { print; exit }' "$USERS_FILE" 2>/dev/null
+    # A list that was edited on Windows ends its lines, and so the role, with a \r.
+    NFA_WANTED_USER="$1" awk -F: '$1 "" == ENVIRON["NFA_WANTED_USER"] { sub(/\r$/, ""); print; exit }' "$USERS_FILE" 2>/dev/null
 }
 
 acquire_users_read_lock() {
@@ -354,8 +357,7 @@ verify_credentials() {
 # Function to get user role
 get_user_role() {
     local username="$1"
-    # Of a list that was edited on Windows the role was "admin\r": signed in, and refused on every page of an administrator
-    get_user_record "$username" | cut -d':' -f3 | tr -d '\r'
+    get_user_record "$username" | cut -d':' -f3
 }
 
 # Clean expired sessions
@@ -594,14 +596,14 @@ case "$ACTION" in
         USERS_JSON="["
         FIRST=true
         while IFS=':' read -r username hash role; do
-            if [ -n "$username" ]; then
+            if [ -n "${username%$'\r'}" ]; then
                 if [ "$FIRST" = true ]; then
                     FIRST=false
                 else
                     USERS_JSON="$USERS_JSON,"
                 fi
                 username_json=$(printf '%s' "$username" | json_escape)
-                role_json=$(printf '%s' "$role" | json_escape)
+                role_json=$(printf '%s' "${role%$'\r'}" | json_escape)
                 USERS_JSON="$USERS_JSON{\"username\":$username_json,\"role\":$role_json}"
             fi
         done < "$USERS_FILE"

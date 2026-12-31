@@ -179,6 +179,12 @@ class UnreadableUsersTests(StateDirectory):
         answer = self.run_script(self.api, None, body=body, QUERY_STRING="action=login", REQUEST_METHOD="POST", CONTENT_LENGTH=str(len(body)))
         self.assertEqual(json.loads(answer.split("\n\n", 1)[1])["role"], "admin")
         self.assertEqual({path.read_text().splitlines()[2] for path in self.sessions.iterdir() if path.is_file() and len(path.read_bytes().splitlines()) == 3}, {"admin"})
+        # The next request found another role in the list, and ended the session: back to the login page, for ever
+        cookie = re.search(r"^Set-Cookie: ([^;]+)", answer, re.M)[1]
+        for _ in range(2):
+            check = self.auth("check", cookie=cookie)[1]
+            self.assertEqual((check["authenticated"], check["role"]), (True, "admin"))
+        self.assertEqual(self.auth("list-users", cookie=cookie)[1], {"success": True, "users": [{"username": "admin", "role": "admin"}]})
 
 
 class CableSessionTests(StateDirectory):

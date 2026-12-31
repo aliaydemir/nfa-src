@@ -171,7 +171,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"<td", row)), 11)
         titles = re.search(r"const headers = \[(.*?)\];", page, re.S)[1].split(",\n")
         cells = re.findall(r"^\s+cells\[(\d+)\]", page, re.M)
-        self.assertEqual((len(titles), cells), (11, head))
+        self.assertEqual((len(titles), titles[-1].strip().strip("'"), cells), (12, "Reported", head))       # the last one is why, from the details of the row
 
 
 class AlertTests(rules.AlertSite):

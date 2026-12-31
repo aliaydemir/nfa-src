@@ -63,7 +63,7 @@ class HydrationSourceContractTests(unittest.TestCase):
         self.assertIn('id="flap-deferred-rows"', self.flap)
         self.assertIn("function hydrateFlapDeferredRows()", self.flap)
         self.assertIn("__FLAP_DEVICE_LIST_JSON__", self.flap)
-        self.assertIn('(table_rows if dashboard_status != "ok" else '
+        self.assertIn('(table_rows if dashboard_status == "problematic" else '
                       "deferred_rows).append", self.flap)
 
     def test_device_filters_match_on_data_keys(self):

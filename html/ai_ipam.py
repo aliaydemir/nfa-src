@@ -63,6 +63,7 @@ MAX_WARNING_EXAMPLES = 3
 _PLACEHOLDERS = {
     "", "tbd", "tba", "n/a", "na", "none", "null", "-", "--", "?", "x", "xx",
     "l2-only", "l2 only", "l2only",
+    "#n/a", "#ref!", "#name?", "#value!",  # a formula of Excel that failed
 }
 
 
@@ -478,7 +479,7 @@ def _fabric_row(values, col_map, records, sheet_name, stats):
     if device and device != hostname:
         record["device"] = device
     role = _cell(values, col_map, "role")
-    if role and not _is_placeholder(role.lstrip("#")):
+    if role and not _is_placeholder(role):
         record["role"] = role
     fabric = _cell(values, col_map, "fabric")
     if fabric:

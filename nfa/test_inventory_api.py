@@ -9,6 +9,8 @@ mirroring the extract-heredoc pattern of test_nfa_config_write.py.
 import base64
 import fcntl
 import json
+import zipfile
+import io
 import os
 import select
 import shutil
@@ -162,7 +164,12 @@ class InventoryApiTests(unittest.TestCase):
 
     def test_a_file_that_is_no_workbook_says_what_to_do(self):
         body = self.root / "body.json"
-        for content, advice in ((b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600, "protected with a password, or is an old .xls: save it in Excel as .xlsx without a password"),
+        strict = io.BytesIO()
+        with zipfile.ZipFile(strict, "w") as archive:
+            archive.writestr("xl/workbook.xml", '<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"><sheets/></workbook>')
+            archive.writestr("xl/_rels/workbook.xml.rels", "<Relationships/>")
+        for content, advice in ((strict.getvalue(), "saved as Strict Open XML: save it in Excel as Excel Workbook (.xlsx)"),
+                                (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600, "protected with a password, or is an old .xls: save it in Excel as .xlsx without a password"),
                                 (b"PK\x03\x04 half of a file", "the file is damaged or no Excel workbook: save or download it once more")):
             for kind in ("p2p", "ipam", "locations"):
                 body.write_text(json.dumps({"kind": kind, "filename": "plan.xlsx", "content_b64": base64.b64encode(content).decode()}))

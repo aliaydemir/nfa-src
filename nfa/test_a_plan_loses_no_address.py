@@ -99,9 +99,12 @@ class AddressPlanTests(unittest.TestCase):
 
     def test_a_role_that_is_not_known_yet(self):
         plan = parse(Sheet("Switches", [["Hostname", "Role", "Mgmt IP"]] + [[f"leaf-{number:02d}", role, f"192.0.2.{number}"]
-                                                                           for number, role in enumerate(("TBD", "N/A", "-", "none", "Leaf"), 1)]))
-        self.assertEqual([record.get("role") for record in plan["fabric"]], [None, None, None, None, "Leaf"])
-        self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["yaml"].count("@leaf"), 5)
+                                                                           for number, role in enumerate(("TBD", "N/A", "-", "none", "#N/A", "Leaf"), 1)]))
+        self.assertEqual([record.get("role") for record in plan["fabric"]], [None, None, None, None, None, "Leaf"])
+        self.assertEqual(ai_generate.ipam_to_devices_yaml(plan)["yaml"].count("@leaf"), 6)
+        # A formula that failed is no device either
+        plan = parse(Sheet("Servers", [["Hostname", "Interface", "IP Address"], ["#N/A", "bond0", "192.0.2.1"], ["gpu-001", "bond0", "192.0.2.2"]]))
+        self.assertEqual([host["hostname"] for host in plan["hosts"]], ["gpu-001"])
 
     def test_a_server_with_an_address_of_its_own_and_one_of_its_bmc(self):
         plan = parse(Sheet("Servers", [["Hostname", "IP Address", "BMC IP"], ["gpu-001", "192.0.2.1", "198.51.100.1"]]))
@@ -185,13 +188,13 @@ class InventoryPageTests(inventory.InventoryApiTests):
         self.set_active("p2p", "1700000000-bbbb2222.json")
         self.use(fabric=[{"hostname": name, "role": role, "mgmt_ip": f"192.0.2.{number}", "sheet": "S"}
                          for number, (name, role) in enumerate((("spine-01", "Spine"), ("leaf-01", "Leaf"), ("x1", "T0")), 1)])
-        answer = self.run_api("generate-topology", SCOPE="sw-to-sw")
+        answer = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
         self.assertEqual(answer["preview"].count(" -- "), 1)
         self.assertIn("2 links are left out, because the IP allocation in use does not have these as switches "
                       "(not listed, or with a role NFA does not know): x1, x2.", " ".join(answer["warnings"]))
         # None is left: the reason is the address plan and not the cabling
         self.use(fabric=[{"hostname": "other-leaf", "role": "Leaf", "mgmt_ip": "192.0.2.9", "sheet": "S"}])
-        answer = self.run_api("generate-topology", SCOPE="sw-to-sw")
+        answer = self.run_api("generate-topology", QS_SCOPE="sw-to-sw")
         self.assertIn("3 links are left out, because the IP allocation in use does not have these as switches", answer["error"])
         # And devices.yaml says which words it looked for
         self.use(fabric=[{"hostname": name, "role": "T0", "mgmt_ip": f"192.0.2.{number}", "sheet": "S"} for number, name in enumerate(("x1", "x2"), 1)])

@@ -103,6 +103,15 @@ class PlanTests(unittest.TestCase):
         plan = parse(Sheet("Leafs", [HEADER, *spine()]), addresses)
         self.assertEqual((len(plan["connections"]), plan["warnings"]), (4, []))
 
+    def test_a_list_of_cables_with_an_address_column_says_why_it_is_not_read(self):
+        # "names a device and a port for each end of a cable": that is what the sheet does
+        header = ["Source Device", "Source Port", "Dest Device", "Dest Port", "Subnet"]
+        plan = parse(Sheet("Links", [header, ["spine-01", "1", "leaf-01", "49", "192.0.2.0/31"]]))
+        self.assertEqual((plan["connections"], len(plan["warnings"])), ([], 2))
+        self.assertEqual(plan["warnings"][1], "sheet 'Links' names both ends of a cable, and with its address column(s) 'Subnet' it counts as "
+                                              "an address plan. Without them it is read as cabling")
+        self.assertEqual(len(parse(Sheet("Links", [header[:4], ["spine-01", "1", "leaf-01", "49"]]))["connections"]), 1)
+
     def test_a_date_is_no_port_and_no_unit(self):
         rows = spine()
         rows[1][3], rows[2][2] = Day(46023), Day(46030)

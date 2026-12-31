@@ -53,7 +53,8 @@ BASE_FIELDS = (
 PATH_FIELDS = ("compute_tray_id", "shuffle_box_id", "cassette_id", "shuffle_port")
 OPTIONAL_FIELDS = ("cable_length", "cable_type", "cable_part", "seq", "bundle_id") + PATH_FIELDS
 
-_PLACEHOLDER_NAMES = {"", "tbd", "tba", "n/a", "na", "none", "null", "-", "--", "?", "x", "xx"}
+_PLACEHOLDER_NAMES = {"", "tbd", "tba", "n/a", "na", "none", "null", "-", "--", "?", "x", "xx",
+                      "#n/a", "#ref!", "#name?", "#value!"}  # the last four: a formula of Excel that failed
 _PLACEHOLDER_MARKERS = ("customer", "tbd", "to be determined", "future", "not used", "spare port")
 
 # Ports that mark a row as OOB/BMC management plane even inside compute sheets
@@ -148,6 +149,8 @@ def _sheet_targets(zf):
     out = []
     sheets_el = wb_root.find(_M + "sheets")
     if sheets_el is None:
+        if wb_root.tag.startswith("{http://purl.oclc.org/ooxml/"):
+            raise ValueError("the workbook is saved as Strict Open XML: save it in Excel as Excel Workbook (.xlsx)")
         return out
     names = set(zf.namelist())
     for sheet in sheets_el:
@@ -651,6 +654,15 @@ def sniff_header(rows):
     return -1, {}
 
 
+def _cabling_header_with_addresses(rows):
+    """The address columns of a header that would be one of cabling without them, else []."""
+    for values in rows[:MAX_HEADER_SCAN_ROWS]:
+        columns = [idx for idx, raw in enumerate(values) if _ADDRESS_WORDS & set(_norm_header(raw).split())]
+        if columns and _map_worded_header([None if idx in columns else raw for idx, raw in enumerate(values)]):
+            return [_clean_value(values[idx]) for idx in columns]
+    return []
+
+
 def _unread_cabling_header(rows):
     """The header texts of a sheet that looks like a cabling table and is not read, else None."""
     for idx in range(min(len(rows), MAX_HEADER_SCAN_ROWS)):
@@ -1049,6 +1061,7 @@ def parse_workbook(path):
     sheets = []
     skipped = []
     unread = []
+    addressed = []
     hidden = []
     section = None
     compute_sheets = set()
@@ -1067,6 +1080,8 @@ def parse_workbook(path):
             header = _unread_cabling_header(rows)
             if header:
                 unread.append((sheet_name, header))
+            elif not rows.hidden:
+                addressed.append((sheet_name, _cabling_header_with_addresses(rows)))
             continue
         sheets.append((sheet_name, records, sheet_warnings))
         if section and section[0] == "compute":
@@ -1081,6 +1096,13 @@ def parse_workbook(path):
             "names a device and a port for each end of a cable, as Source/Dest Name and Port or as "
             "Name and Port twice" % len(skipped)
         )
+        for sheet_name, columns in addressed:
+            if columns:
+                warnings.append(
+                    "sheet '%s' names both ends of a cable, and with its address column(s) %s it counts as "
+                    "an address plan. Without them it is read as cabling"
+                    % (sheet_name, ", ".join("'%s'" % column for column in columns[:4]))
+                )
     repeating = _repeating_sheets(sheets, warnings, compute_sheets)
     for sheet_name, records, sheet_warnings in sheets:
         if sheet_name in repeating:

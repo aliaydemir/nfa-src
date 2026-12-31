@@ -1544,7 +1544,9 @@ class LogAnalyzer:
                 contentDiv.children[index].style.display = other ? 'none' : '';
                 return other;
             }).length;
-            contentDiv.children[logs.length].textContent = without ? `${without} more without "${messageText}"` : '';
+            const others = contentDiv.children[logs.length];
+            others.textContent = without ? `${without} more without "${messageText}"` : '';
+            others.style.display = without ? '' : 'none';
             
             detailsRow.style.display = 'table-row';
         }

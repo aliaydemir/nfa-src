@@ -152,6 +152,7 @@ test('a text search in the logs opens the lines that have it, not only their swi
         ctx.filterByMessage(text);
         if (!text) ctx.toggleLogDetails(selected, 'warning');       // with a text they are open without a click
         assert.deepEqual([details.style.display, errors.style.display], ['table-row', 'none']);
+        assert.equal(content.children.at(-1).style.display, content.children.at(-1).textContent ? '' : 'none');    // no empty bar
         return [shown(), content.children.at(-1).textContent];
     };
     assert.deepEqual(open('Password is'), [1, '2 more without "password is"']);

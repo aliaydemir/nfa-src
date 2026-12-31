@@ -395,6 +395,7 @@ function summaryChips(kind, sum) {
         chips.push('<span class="badge green">' + n(sum.fabric) + ' fabric</span>');
         if (sum.hosts) chips.push('<span class="badge blue">' + n(sum.hosts) + ' hosts</span>');
         if (sum.subnets) chips.push('<span class="badge gray">' + n(sum.subnets) + ' subnets</span>');
+        if (sum.l3_links) chips.push('<span class="badge gray">' + n(sum.l3_links) + ' links</span>');
     }
     return chips.join('');
 }

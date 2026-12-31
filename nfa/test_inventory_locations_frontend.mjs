@@ -194,6 +194,12 @@ test('a plan without a cable replaces the active one only after a question', asy
     assert.equal(p.calls[1].action, 'activate');
 });
 
+test('the card of an address plan counts everything that was read', () => {
+    const { context } = plans({}, []);
+    const card = context.summaryChips('ipam', { total_records: 330, fabric: 24, hosts: 224, subnets: 2, l3_links: 80 });
+    assert.deepEqual([...card.matchAll(/>([^<]+)</g)].map(match => match[1]), ['330 records', '24 fabric', '224 hosts', '2 subnets', '80 links']);
+});
+
 test('a plan with warnings alone is not green', async () => {
     for (const [severities, expected] of [[[], 'status ok'], [['warning', 'warning'], 'status info'], [['warning', 'error'], 'status err']]) {
         const p = plans({ validate: { report: { issues: severities.map(severity => ({ severity, kind: 'x', message: 'y' })), counts: { total_records: 3 }, warnings: [] } } });

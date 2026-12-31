@@ -6190,6 +6190,18 @@ if _drift_history_available:
     TOOL_INSTRUCTIONS += DIFF_INSTRUCTIONS
 
 
+def _suggested_fixes(response):
+    """The [FIX: device command] lines of an answer. The page Commands runs what only reads, the rest is for the Console."""
+    found = []
+    for device, command in re.findall(r'\[FIX:\s*(\S+)\s+(.+?)\]', response):
+        command = command.strip()
+        # A journal without a limit is read there as well
+        reads = _validate_ai_readonly_command is not None and any(
+            _validate_ai_readonly_command(command + limit)[0] for limit in ('', ' --no-pager -n 100'))
+        found.append({'device': device.strip(), 'command': command, 'reads': reads})
+    return found
+
+
 def _policy_block_hint(command, error):
     """Nearest policy-allowed alternative for a blocked command so the model's
     next round self-corrects instead of resending the same request."""
@@ -8502,8 +8514,7 @@ def action_chat():
     followups = []
     consoles = []
     if not meta_question:
-        for dev, cmd in re.findall(r'\[FIX:\s*(\S+)\s+(.+?)\]', response or ''):
-            fixes.append({'device': dev.strip(), 'command': cmd.strip()})
+        fixes = _suggested_fixes(response or '')
         # Suggested follow-up questions -> one-click chips.
         followups = [q.strip() for q in re.findall(r'\[NEXT:\s*(.+?)\]', response or '')][:4]
         # Suggested live-console targets -> "Open Console" buttons. Models

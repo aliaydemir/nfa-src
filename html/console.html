@@ -224,9 +224,12 @@
         else if (host) openTarget(host, host);
         else {
             // A session is with one switch
-            say = (group ? `${group} is a group: open its switches one by one on the left.` : `${target} is not in the list. Select a target on the left to open a session.`) + paste;
+            say = (group ? `${group} is a group: open its switches one by one on the left.`
+                : inventoryLoadedSuccessfully ? `${target} is not in the list. Select a target on the left to open a session.` : 'The list of the switches could not be read.') + paste;
             if (group) { collapsed[group] = false; renderList(); }
+            switchTo(null);     // the paste must not go to the session that was in front
             document.getElementById('emptyHint').textContent = say;
+            document.getElementById('emptyHint').style.display = '';
         }
         if (say) showToast(say, 'info');
     }

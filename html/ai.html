@@ -1509,8 +1509,10 @@ function renderFixes(fixes) {
         f = f && typeof f === 'object' ? f : {};
         const b = document.createElement('button');
         b.className = 'fix-btn';
-        // Commands takes no command that changes a switch; the Console does
-        const changes = /^\s*(?:sudo\s+)?(?:nv\s+(?!show\b|config\s+(?:show|diff|find|history)\b)|systemctl\s+(?:re)?(?:start|stop|load)|ip\s+link\s+set\b|if(?:up|down|reload)\b)/.test(String(f.command ?? ''));
+        // Commands takes no command that changes a switch; the Console does. The server knows which is
+        // which; an answer of an older version does not say it
+        const changes = typeof f.reads === 'boolean' ? !f.reads
+            : /^\s*(?:sudo\s+)?(?:nv\s+(?!show\b|config\s+(?:show|diff|find)\b)|systemctl\s+(?:re)?(?:start|stop|load)|ip\s+link\s+set\b|if(?:up|down|reload)\b)/.test(String(f.command ?? ''));
         b.title = changes ? 'Copies the command and opens the Console of the switch (review, then paste)' : 'Open in Commands (prefilled — review, then run)';
         const device = document.createElement('span');
         device.className = 'fix-dev';

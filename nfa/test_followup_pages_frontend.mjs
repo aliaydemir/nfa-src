@@ -149,7 +149,7 @@ const askSwitch = () => fragment(read('html/device.html'), '        let switchTu
 test('cl-support keeps the old bundle until the new one is there, and says why none was made', async () => {
     const source = askSwitch() + fragment(read('html/device.html'), '        let clsupportFilePath = null;', '        async function checkClSupportStatus(');
     const OLD = '/var/support/cl_support_leaf-1_20261230_101500.txz', NEW = '/var/support/cl_support_leaf-1_20261231_060000.txz';
-    const generate = async ({ after, log, busy, reload }) => {
+    const generate = async ({ after, log, busy, reload, then }) => {
         const element = stubElements(), sent = [], kept = new Map();
         let tick = null, started = false, clock = 0;
         const globals = () => ({ console, encodeURIComponent, setTimeout: done => setImmediate(done), Date: { now: () => (clock += 9000) }, clsupportRequestId: 0,
@@ -167,8 +167,16 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
             } });
         const context = vm.createContext(globals());
         vm.runInContext(source, context);
+        if (then === 'early') {
+            // Generate, while the tab still says "Checking...": that look knows nothing of it
+            const look = context.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
+            await Promise.all([context.executeGenerateClSupport({ device: 'leaf-1', generation: 1 }), look]);
+            return element('clsupportStatus').textContent;
+        }
         await context.executeGenerateClSupport({ device: 'leaf-1', generation: 1 });
-        if (reload) {
+        if (then === 'other switch') await context.executeGenerateClSupport({ device: 'leaf-2', generation: 1 });
+        if (then) for (const _look of [1, 2]) await context.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
+        else if (reload) {
             const again = vm.createContext(globals());
             vm.runInContext(source, again);
             await again.loadClSupportStatus({ device: 'leaf-1', generation: 1 });
@@ -192,6 +200,14 @@ test('cl-support keeps the old bundle until the new one is there, and says why n
     assert.equal(lost.status, 'No new bundle was made. The switch says: tar: No space left on device. Below is the one from before.');
     const found = await generate({ after: [NEW, OLD], reload: true });
     assert.deepEqual([found.path, found.sent.filter(command => /rm/.test(command))], [NEW, [`sudo rm -f "${OLD}"`]]);
+
+    // The reason was said once, behind the tab that was open; the next look said "Bundle ready" in green
+    for (const then of ['again', 'other switch']) {
+        assert.equal((await generate({ after: [OLD], log: 'tar: No space left on device\n', then })).status, lost.status, then);
+        const made = await generate({ after: [NEW, OLD], then });
+        assert.deepEqual([made.status, made.sent.filter(command => /rm/.test(command))], [well.status, [`sudo rm -f "${OLD}"`]], then);
+    }
+    assert.equal(await generate({ after: [OLD], log: '', then: 'early' }), 'Generating... (2-5 minutes)');
 
     const busy = await generate({ after: [NEW], busy: true });
     assert.deepEqual([busy.status, busy.sent.includes('start-clsupport')], ['Error: busy', false]);
@@ -242,25 +258,33 @@ test('a suggested change is copied and the Console opens, a check goes to Comman
     assert.deepEqual(opened, [['console', 'leaf-1'], ['console', 'leaf-1'], ['commands', ...fixes[2]], ['commands', ...fixes[3]]]);
     const label = command => context.renderFixes([{ device: 'leaf-1', command }]).children[0].children[2].textContent;
     assert.deepEqual(['nv config show -o commands', 'nv config diff', 'sudo systemctl status frr', 'ip link show swp1'].map(label), Array(4).fill('Run in Commands ›'));
-    assert.deepEqual(['nv unset interface swp5', 'nv action clear', 'sudo systemctl restart frr', 'sudo ifreload -a', 'sudo ip link set swp1 up'].map(label), Array(5).fill('Copy, open Console ›'));
+    assert.deepEqual(['nv unset interface swp5', 'nv action clear', 'nv config history', 'sudo systemctl restart frr', 'sudo ifreload -a', 'sudo ip link set swp1 up'].map(label), Array(6).fill('Copy, open Console ›'));
+    // The server says it, and knows more: "Run in Commands" stood beside `clear bgp`, which Commands refuses
+    const known = (command, reads) => context.renderFixes([{ device: 'leaf-1', command, reads }]).children[0].children[2].textContent;
+    assert.deepEqual([known('sudo vtysh -c "clear bgp *"', false), known('nv show vrf', false), known('sudo l1-show swp1', true)], ['Copy, open Console ›', 'Copy, open Console ›', 'Run in Commands ›']);
 });
 
 test('a suggestion for a group does not end in an empty Console', () => {
-    const said = [], opened = [], hint = { textContent: '' };
+    const said = [], opened = [], hint = { textContent: '', style: { display: 'none' } };
     const context = vm.createContext({ allTargets: ['leaf-1', 'Leaf-2'], groupOrder: ['leafs', 'spines'], collapsed: {}, HOST_TARGET: '__host__', openTarget: target => opened.push(target),
+        inventoryLoadedSuccessfully: true, switchTo: id => opened.push(id),
         renderList: () => opened.push('list'), showToast: text => said.push(text), document: { getElementById: () => hint } });
     vm.runInContext(fragment(read('html/console.html'), '    function openAsked(', '    async function loadDevices('), context);
     const PASTE = 'The command is on the clipboard: review it, then paste it.';
     context.openAsked('leaf-2', true);
     assert.deepEqual([opened, said], [['Leaf-2'], [PASTE]]);
     context.openAsked('Leafs', true);
-    assert.deepEqual([opened, context.collapsed.leafs, said.at(-1)], [['Leaf-2', 'list'], false, `leafs is a group: open its switches one by one on the left. ${PASTE}`]);
-    assert.equal(hint.textContent, said.at(-1));
+    // The session of Leaf-2 was in front, with the cursor in it, and would have taken the paste
+    assert.deepEqual([opened, context.collapsed.leafs, said.at(-1)], [['Leaf-2', 'list', null], false, `leafs is a group: open its switches one by one on the left. ${PASTE}`]);
+    assert.deepEqual([hint.textContent, hint.style.display], [said.at(-1), '']);
     context.openAsked('leaf-9', false);
     assert.equal(said.at(-1), 'leaf-9 is not in the list. Select a target on the left to open a session.');
     context.openAsked('leaf-1', false);
     context.openAsked(null, false);
-    assert.deepEqual([opened, said.length], [['Leaf-2', 'list', 'leaf-1'], 3]);
+    assert.deepEqual([opened, said.length], [['Leaf-2', 'list', null, null, 'leaf-1'], 3]);
+    context.inventoryLoadedSuccessfully = false;
+    context.openAsked('leaf-9', false);
+    assert.equal(said.at(-1), 'The list of the switches could not be read.');
 });
 
 test('a live capture that never began does not end in green, and a double click on Start does not hit Stop', async () => {

@@ -1525,6 +1525,7 @@
                 for (let tries = 0, end = Date.now() + 35000; ; await new Promise(done => setTimeout(done, 700))) {
                     onTry(tries++);
                     const response = await fetch('/fabric-api.sh?action=run-device-command', options);
+                    if (response.status === 401) NFAAuth.redirectToLogin();     // "Device unreachable", said the tab
                     if (!response.ok) return response;
                     const data = await response.json();
                     if (data.error_code !== 'device_busy' || Date.now() > end ||
@@ -3972,7 +3973,12 @@
         let clsupportSourceDevice = null;
         let clsupportPollingInterval = null;
         let clsupportPollContext = null;
-        let clsupportBefore = null;     // {device, files}: the bundles that were there when this page started a new one
+        let clsupportBefore = {};       // {device: files}: the bundles that were there when this page started a new one
+        try { clsupportBefore = JSON.parse(sessionStorage.getItem('nfa_clsupport_before')) || {}; } catch (e) {}
+        function keepClsupportBefore(device, files) {
+            if (files) clsupportBefore[device] = files; else delete clsupportBefore[device];
+            try { sessionStorage.setItem('nfa_clsupport_before', JSON.stringify(clsupportBefore)); } catch (e) {}     // a reload is no other page
+        }
         const CLSUPPORT_MAX_POLL_ERRORS = 20;
 
         // Classify a `pgrep -f cl-support` run-device-command result. A non-zero
@@ -4028,6 +4034,7 @@
             
             statusEl.textContent = 'Checking...';
             statusEl.style.color = '#888';
+            const known = clsupportBefore[requestContext.device];      // one that is started from here on is not over yet
             
             try {
                 // Check if cl-support is running
@@ -4080,13 +4087,12 @@
                 const lsTransient = lsData.error_code === 'device_busy' || lsData.exit_code === 255;
 
                 // Older bundles go when the new one is there. Without a new one the switch has said why
-                try { clsupportBefore ||= JSON.parse(sessionStorage.getItem('nfa_clsupport_before')); } catch (e) {}
-                const before = !lsTransient && clsupportBefore?.device === requestContext.device ? clsupportBefore.files : null;
+                if (known !== clsupportBefore[requestContext.device]) return false;
+                const before = lsTransient ? null : known;
                 let failure = '';
                 if (before) {
-                    clsupportBefore = null;
-                    try { sessionStorage.removeItem('nfa_clsupport_before'); } catch (e) {}
                     if (bundleLines.length && !before.includes(bundleLines[0])) {
+                        keepClsupportBefore(requestContext.device, null);
                         for (const file of before) {
                             if (/^\/var\/support\/cl_support[A-Za-z0-9_.:-]+\.txz$/.test(file)) await runOnDevice(requestContext.device, `sudo rm -f "${file}"`);
                         }
@@ -4260,6 +4266,7 @@
         async function executeGenerateClSupport(requestContext) {
             if (!requestContext || !requestContext.device) return false;
             const operationId = ++clsupportOperationId;
+            clsupportRequestId += 1;        // a look that is on its way knows nothing of this one
             const statusEl = document.getElementById('clsupportStatus');
             const progressEl = document.getElementById('clsupportProgress');
             const resultEl = document.getElementById('clsupportResult');
@@ -4293,8 +4300,7 @@
                 if (!startData.success) {
                     throw new Error(startData.error || 'Failed to start cl-support');
                 }
-                clsupportBefore = { device: requestContext.device, files: String(there.output || '').split('\n').map(line => line.trim()).filter(Boolean) };
-                try { sessionStorage.setItem('nfa_clsupport_before', JSON.stringify(clsupportBefore)); } catch (e) {}     // a reload is no other page
+                keepClsupportBefore(requestContext.device, String(there.output || '').split('\n').map(line => line.trim()).filter(Boolean));
                 
                 // Show progress
                 progressEl.style.display = 'block';
@@ -4836,10 +4842,7 @@
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({device: requestContext.device, command: cmd})
                 }, tries => { if (tries && isCurrentCommand()) cmdResult.textContent = 'Running... the switch still answers another command'; });
-                if (response.status === 401) {
-                    NFAAuth.redirectToLogin();
-                    return false;
-                }
+                if (response.status === 401) return false;
                 const data = await response.json();
                 if (!isCurrentCommand()) return false;
 

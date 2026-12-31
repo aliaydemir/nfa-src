@@ -394,6 +394,21 @@ class RebootInformationTests(unittest.TestCase):
 class RunnerStaysReadOnlyTests(unittest.TestCase):
     """The forms added to the generic whitelist must not admit a write."""
 
+    def test_a_suggestion_leads_to_the_page_that_takes_it(self):
+        """"Run in Commands" stood beside `clear bgp` and `reboot`, and Commands refused 12 of 15 commands."""
+        reads = {"nv config diff": True, "nv config history": False, 'sudo vtysh -c "show bgp vrf RED summary"': True, 'sudo vtysh -c "clear bgp vrf RED swp1"': False,
+                 "sudo ip neigh flush dev vlan10": False, "ip neigh show": True, "sudo ethtool -s swp1 speed 100000": False, "sudo ethtool swp1": True, "sudo reboot": False,
+                 "sudo systemctl status frr": False, "sudo systemctl restart frr": False, "sudo journalctl -u frr": True, "sudo journalctl -u frr -n 50": True,
+                 "sudo journalctl -n --vacuum-size=1K": False, "nv set interface swp1 link state up": False}
+        ns = load_symbols("_suggested_fixes")
+        ns["_validate_ai_readonly_command"] = validate_ai_readonly_command
+        found = ns["_suggested_fixes"]("Try these.\n" + "".join(f"[FIX: leaf-01 {command}]\n" for command in reads))
+        self.assertEqual([(row["device"], row["command"], row["reads"]) for row in found], [("leaf-01", *row) for row in reads.items()])
+        verdicts = runner_verdicts(reads, "")
+        self.assertEqual({command: verdicts[command] for command in reads if reads[command] and verdicts[command]}, {})
+        ns["_validate_ai_readonly_command"] = None      # the module is not installed: the Console takes everything
+        self.assertEqual({row["reads"] for row in ns["_suggested_fixes"]("[FIX: leaf-01 nv show vrf]")}, {False})
+
     def test_the_number_of_lines_is_a_number(self):
         """journalctl takes "-n" without one and obeys what stands behind it: "-n --vacuum-size=1K" deleted the logs of a switch."""
         cases = {"sudo journalctl -n --vacuum-size=1K": False, "sudo journalctl -n --rotate -n --vacuum-time=1s": False, "sudo journalctl --lines --flush": False,

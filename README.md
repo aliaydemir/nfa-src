@@ -3388,7 +3388,18 @@ above a port without information (`NO INFO`), as on the page.
 ### NFA 0.1.87 upgrade notes
 
 - **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
-  VLAN of its configuration, are events when they begin and when they end.
+  VLAN of its configuration, are events when they begin and when they end. It says when no scan
+  has completed for a while, and since when NFA has recorded events: an empty chart read as a
+  quiet time. A change of a configuration says between which two collections it was made, and
+  three faults of the hardware on three switches are no longer one row.
+- **Topology maps**: the panel of a switch asks Fabric Check, Duplicate and PFC/ECN as well; it
+  said "ok" for a port without its VLAN. Without the endpoints, v2 counts the cables to them
+  too. The row of a missing cable says what its port is cabled to. The CSV of the lists on v1
+  works.
+- **Column filters**: a value that comes with a refresh is shown when only a few were
+  unticked. On an open Timeline without "Logs" it hid every new kind of event.
+- **A switch that answers ping** is asked twice for Assets. One lost connection was a critical
+  "Device Unreachable", and a switch less in every report of that scan.
 - **Fewer messages**: a BGP session that flaps about three times an hour is told once, not
   each time that the last hour has a third one. An update storm, a port that flaps, one
   with bit errors, an optical module at its limit and log lines as well. A second port is

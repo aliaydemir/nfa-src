@@ -5206,7 +5206,7 @@ def read_dhcp_networks(content):
                 address = ipaddress.IPv4Address(word)
             except ValueError:
                 continue  # A name, which dhcpd asks DNS for
-            reserved[str(address)] = name, macs
+            reserved.setdefault(str(address), []).append((name, macs))
             for mac in macs if not ours or start < ours.start() else ():
                 own_hosts.setdefault(mac, []).append((name, address))
     return pools, ''
@@ -5674,6 +5674,7 @@ def validate_bindings_against_pools(bindings, pools):
             twice.append(f'{hostname} ({address}): {", ".join(own)}')
             continue
         reason = ''
+        others = [name for name, macs in pool.get('reserved', {}).get(str(address), ()) if mac not in macs]
         if address == pool['network'].network_address:
             reason = 'is the network address of'
         elif address == pool['network'].broadcast_address:
@@ -5687,8 +5688,8 @@ def validate_bindings_against_pools(bindings, pools):
             reason = 'is inside the dynamic range of'
         elif any(first <= address <= last for first, last in pool.get('ranges', ())):
             reason = 'is inside a dynamic range of'
-        elif mac not in pool.get('reserved', {}).get(str(address), ('', [mac]))[1]:
-            reason = f'is reserved in dhcpd.conf for {pool["reserved"][str(address)][0]} in'
+        elif others:
+            reason = f'is reserved in dhcpd.conf for {others[0]} in'
         if reason:
             conflicts.append(
                 f'{hostname or "(unnamed)"} ({address}) {reason} '

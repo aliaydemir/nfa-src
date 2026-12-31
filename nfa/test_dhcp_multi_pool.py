@@ -1275,6 +1275,9 @@ class DhcpConfigSaveTests(ApiFixture):
                 self.assertTrue(self.bindings_beside(file, ('leaf1', new), ('leaf2', '10.20.30.11'))['success'], file)
                 if own != new:
                     self.assertIn('is reserved in dhcpd.conf for old in', self.bindings_beside(file, ('leaf1', new), ('leaf2', own))['error'])
+        # Two hosts with the address: the last one is the switch itself, the first one another card.
+        two = ''.join(f'host {name} {{ hardware ethernet {mac}; fixed-address 192.168.100.11; }}\n' for name, mac in (('old', '0:11:22:33:44:99'), ('leaf1', '0:11:22:33:44:1')))
+        self.assertIn('leaf1 (192.168.100.11) is reserved in dhcpd.conf for old in', self.bindings_beside(conf + two, ('leaf1', '192.168.100.11'))['error'])
         # An address in another network, and a host that only sets an option, leave this one alone.
         for own in ('fixed-address 10.20.30.99;', 'filename "x";', 'fixed-address con1.example.com;'):
             self.assertTrue(self.bindings_beside(above + 'host old { hardware ethernet 00:11:22:33:44:01; ' + own + ' }\n' + ours,

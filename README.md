@@ -696,7 +696,8 @@ correlations, and the checks performed by the agent.
 
 - **Analyze** performs an autonomous review of the previous 24 hours. A saved baseline is replaced only when collection is complete and current.
 - Chat runs as a background job with live progress lines and a **Stop** button; long multi-round investigations are no longer bound by the request timeout.
-- Suggested fixes open **Commands** prefilled for administrator review; Ask-AI never executes them automatically.
+- Suggested checks open **Commands** prefilled for administrator review; a command that changes
+  a switch (`nv set`) is copied, and the Console of the switch opens. Ask-AI never executes them.
 - Console suggestions can open the interactive Console for the selected device.
 - `[AUDIT: <pack> <device|@role>]` runs a named read-only audit pack (`bgp`, `evpn`, `optical`, `mtu-path`, `pfc`, `hardware`) in one SSH session per device and prepends a deterministic verdict block to the evidence.
 - `[P2P: <device>[:<port>]]` looks up the intended peer, rack/RU,

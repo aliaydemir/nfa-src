@@ -204,6 +204,22 @@ test('Details asks before it gives up a running capture', async () => {
     assert.match(page, /if \(clsupportPollingInterval \|\| activeCaptureContext\) \{\n\s+e\.preventDefault\(\)/);
 });
 
+// "Command is not allowed from Device Details": the button of every "nv set" that Ask-AI suggests led there
+test('a suggested change is copied and the Console opens, a check goes to Commands', async () => {
+    const opened = [], copied = [];
+    const element = () => ({ children: [], appendChild(child) { this.children.push(child); } });
+    const context = vm.createContext({ document: { createElement: element }, navigator: {}, fallbackCopyText: text => copied.push(text),
+        openInConsole: device => opened.push(['console', device]), encodeURIComponent, window: { location: {} } });
+    vm.runInContext(fragment(read('html/ai.html'), 'function renderFixes(fixes) {', 'function openInCommands('), context);
+    context.openInCommands = (device, command) => opened.push(['commands', device, command]);
+    const fixes = [['leaf-1', 'nv set interface swp5 link state up'], ['leaf-1', 'nv config apply'], ['leaf-2', 'nv show interface swp5'], ['leaf-3', 'sudo journalctl -n 50']];
+    const buttons = context.renderFixes(fixes.map(([device, command]) => ({ device, command }))).children;
+    assert.deepEqual(buttons.map(button => button.children[2].textContent), ['Copy, open Console ›', 'Copy, open Console ›', 'Run in Commands ›', 'Run in Commands ›']);
+    for (const button of buttons) await button.onclick();
+    assert.deepEqual(copied, ['nv set interface swp5 link state up', 'nv config apply']);
+    assert.deepEqual(opened, [['console', 'leaf-1'], ['console', 'leaf-1'], ['commands', ...fixes[2]], ['commands', ...fixes[3]]]);
+});
+
 const migration = read('html/fabric-migration.html');
 
 // Runs fragments of the Fabric Migration page and records the limit of every

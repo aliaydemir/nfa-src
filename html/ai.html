@@ -1482,7 +1482,9 @@ function renderFixes(fixes) {
         f = f && typeof f === 'object' ? f : {};
         const b = document.createElement('button');
         b.className = 'fix-btn';
-        b.title = 'Open in Commands (prefilled — review, then run)';
+        // Commands takes no command that changes a switch; the Console does
+        const changes = /^\s*(?:sudo\s+)?nv\s+(?!show\b)/.test(String(f.command ?? ''));
+        b.title = changes ? 'Copies the command and opens the Console of the switch (review, then paste)' : 'Open in Commands (prefilled — review, then run)';
         const device = document.createElement('span');
         device.className = 'fix-dev';
         device.textContent = String(f.device ?? '');
@@ -1490,11 +1492,19 @@ function renderFixes(fixes) {
         command.textContent = String(f.command ?? '');
         const go = document.createElement('span');
         go.className = 'fix-go';
-        go.textContent = 'Run in Commands ›';
+        go.textContent = changes ? 'Copy, open Console ›' : 'Run in Commands ›';
         b.appendChild(device);
         b.appendChild(command);
         b.appendChild(go);
-        b.onclick = () => openInCommands(f.device, f.command);
+        b.onclick = changes ? async () => {
+            const text = String(f.command);
+            try {
+                await navigator.clipboard.writeText(text);
+            } catch (e) {       // no clipboard without HTTPS
+                fallbackCopyText(text);
+            }
+            openInConsole(String(f.device ?? ''));
+        } : () => openInCommands(f.device, f.command);
         box.appendChild(b);
     });
     return box;

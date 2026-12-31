@@ -664,7 +664,7 @@ class NFAAlerts:
         return news, told_now
 
     def _summary_due(self, items):
-        """(whether the summary has something to tell, what notes that it was told, what comes and goes and is not there) of *items*, {name: grade or count}.
+        """(whether the summary has something to tell, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}.
 
         What the last one did not say, and no other of the last hour, is told at once. What comes and
         goes is told once: that it is over, or less, or there again, has to last for an hour.
@@ -678,9 +678,13 @@ class NFAAlerts:
             if told:
                 height[name] = max(level, height.get(name, 0))
         flapping, recently = self._flapping(known), self.SAME_FAULT_SECONDS
-        less = {name for (name, level), (_told, seen, _back) in known.items() if name in flapping and level > items.get(name, 0) and self._within(seen, recently)}
-        waits = less | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
-        away = less - items.keys()
+        less = {}
+        for (name, level), (_told, seen, _back) in known.items():
+            if name in flapping and level > items.get(name, 0) and self._within(seen, recently):
+                less[name] = max(level, less.get(name, 0))
+        waits = less.keys() | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
+        # Of critical ones without a name there can be fewer: three at times, and one now
+        away = {name: level for name, level in less.items() if name not in items or name.startswith("critical ")}
         due = (any(grade > height.get(name, 0) for name, grade in items.items())
                or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits))
 
@@ -688,8 +692,8 @@ class NFAAlerts:
             self._leave_out(known, items)
             known.update({(name, grade): [True, now, known.get((name, grade), (0, 0, 0))[2]] for name, grade in items.items()})
             # Of what comes and goes it says just that: there for an hour, or gone for one, is something else
-            return self._keep(now, path, {**dict.fromkeys(away, -1), **items}, known)
-        return due, told_now, sorted(name for name in away if not name.startswith("number "))
+            return self._keep(now, path, {**items, **dict.fromkeys(away, -1)}, known)
+        return due, told_now, {name: level for name, level in away.items() if not name.startswith("number ")}
 
     def _nothing_new(self, device, alert_type, state, told):
         """True when what is left of the *told* state is no message: the same, or some of it is well again.
@@ -3242,7 +3246,12 @@ class NFAAlerts:
             self._load_bgp_current_stats()
             lost = sorted(((device, neighbor) for device in devices for neighbor in self._lost_neighbors(device).values()),
                           key=lambda row: (self._newest_first(row[1]), row[0]))
-        lost_names = lambda grade: self._names_text([f"{device} lost {neighbor[0]}" for device, neighbor in lost if self._lost_grade(neighbor) == grade])
+
+        def lost_names(grade):
+            names = [(f"{device} lost {neighbor[0]}", neighbor[1]) for device, neighbor in lost if self._lost_grade(neighbor) == grade]
+            twice = Counter(name for name, _where in names)       # a firewall with a session in two VRFs
+            return self._names_text([f"{name} ({where})" if where and twice[name] > 1 else name for name, where in names])
+
         if bgp_stats.get('critical', 0) > 0:
             critical_issues.append(
                 f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({lost_names(2)})" if lost_names(2) else "")
@@ -3485,7 +3494,7 @@ class NFAAlerts:
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
-                             ("neighbors", sorted((device, *neighbor[:2]) for device, neighbor in lost)), ("hardware", broken)):
+                             ("neighbors", sorted((device, *neighbor[:2], self._lost_grade(neighbor)) for device, neighbor in lost)), ("hardware", broken)):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
         for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
@@ -3515,8 +3524,11 @@ class NFAAlerts:
                 without_a_name("number " + duplicate_stats.get("active_ip_signature", ""), 0)
         due, told_now, away = self._summary_due(items)
         if away:
-            # Without this line the summary would say that they are over
-            warning_issues.append(f"Comes and goes, not there in this scan: {self._names_text(away)}")
+            # Without this line the summary would say that they are over, and at this
+            # moment nothing else names them. What was critical stands first
+            away = [f"more {name}" if name in items else name for name in sorted(away, key=lambda name: (
+                not name.startswith("critical ") and (name in words or away[name] < 2), name))]
+            warning_issues.append(f"Comes and goes, not there in this scan: {self._names_text(away, 8)}")
             summary_signature += "_away_" + hashlib.sha256(json.dumps(away).encode()).hexdigest()
         if unreachable_names:
             # A recovered host and a newly unreachable host can cancel

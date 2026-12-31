@@ -242,7 +242,9 @@ class ComesAndGoesTests(Site):
                 ({"stats": {"lldp": {"failed": 1, "issue_signature": "a" * 64, "issue_grades": {"leaf-02/swp7": 2}}}}, "LLDP leaf-02/swp7"),
                 ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "mlag_open": [{"switches": ["leaf-01", "leaf-02"], "severity": "critical", "cause": "x"}]}}}, "MLAG leaf-01/leaf-02"),
                 ({"reports": {"evpn-mh": {**QUIET["evpn-mh"], "es_open": [{"esi": "03:44:38:39:be:ef:aa:00:00:01", "switches": ["leaf-01", "leaf-02"], "bond": "bond1", "cause": "x"}]}}},
-                 "EVPN Multihoming leaf-01/leaf-02 (03:44:38:39:be:ef:aa:00:00:01)")):
+                 "EVPN Multihoming leaf-01/leaf-02 (03:44:38:39:be:ef:aa:00:00:01)"),
+                # What was critical stands first
+                ({"stats": {"ber": {"warnings": 3}, "link-flap": {"warnings": 3}}, "unreachable": ["leaf-07"]}, "leaf-07 unreachable, BER warnings, link flaps")):
             with self.subTest(name):
                 self.sent.clear()
                 for minute in range(0, 60, 10):
@@ -270,6 +272,31 @@ class ComesAndGoesTests(Site):
                                  ["[WARNING] BGP: 1 warning-state neighbors" + ("" if beside else " (leaf-05 lost spine-02)")])
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
+
+    def test_there_are_fewer_critical_ones_at_this_moment(self):
+        """Three ports were critical in every second scan. In that of 9:00 it was one, and the summary said so."""
+        ber = lambda count: {"ber": {"critical": count}}
+        for minute in range(0, 60, 10):
+            self.scan(minute, stats=ber(3 if minute // 10 % 2 else 1))
+        self.assertEqual(self.scan(60, stats={**ber(1), "log": {"critical": 1}})[0][2][-1], "[WARNING] Comes and goes, not there in this scan: more critical BER")
+        self.assertEqual([len(self.scan(minute, stats={**ber(count), "log": {"critical": 1}})) for minute, count in ((70, 3), (120, 1), (130, 1), (170, 1))],
+                         [0, 0, 1, 0])       # an hour without more of them is something else
+        self.assertEqual(self.sent[-1][2], ["[CRITICAL] Logs: 1 critical log entries", "[CRITICAL] BER: 1 ports with critical errors"])
+
+    def test_a_neighbor_that_was_told_as_a_warning(self):
+        """It was named when it was lost, beside one that is critical. That it is critical now as well was no news."""
+        lost = lambda peer, since, vrf="default": {"neighbor_name": f"{peer}(swp{peer[-1]})", "peer_hostname": peer, "interface": f"swp{peer[-1]}", "vrf": vrf,
+                                                   "state": "active", "down_since": self.start + 60 * since}
+        def told(minute, critical, warnings, *rows):
+            (self.root / "monitor-results/bgp_history.json").write_text(json.dumps({"current_bgp_stats": {"leaf-05": {"neighbors": list(rows)}}}))
+            return [line for *_message, lines in self.scan(minute, stats={"bgp": {"critical": critical, "warnings": warnings, "down": len(rows)}}) for line in lines]
+        rows = lost("spine-01", -90), lost("spine-02", -2)
+        self.assertEqual(told(0, 1, 2, *rows), ["[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost spine-01)", "[WARNING] BGP: 2 warning-state neighbors (leaf-05 lost spine-02)"])
+        self.assertEqual([told(10, 2, 1, *rows), told(40, 2, 1, *rows)], [[], [
+            "[CRITICAL] BGP: 2 critical neighbors (leaf-05 lost spine-02, leaf-05 lost spine-01)", "[WARNING] BGP: 1 warning-state neighbors"]])
+        # One firewall in two VRFs
+        self.assertEqual(told(90, 2, 0, lost("fw-01", 0, "blue"), lost("fw-01", 0, "red")),
+                         ["[CRITICAL] BGP: 2 critical neighbors (leaf-05 lost fw-01 (swp1, VRF blue), leaf-05 lost fw-01 (swp1, VRF red))"])
 
     def test_another_neighbor_is_another_fault(self):
         """spine-01 is back and spine-02 is lost: one critical neighbor before and after, and no word of it."""

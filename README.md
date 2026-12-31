@@ -3421,7 +3421,8 @@ above a port without information (`NO INFO`), as on the page.
   dialog offers the VRFs of its groups. A host that the inventory names in a range
   (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
   (`[leafs]  # hall 2`) NFA did not know the groups of any device, and one that is not
-  UTF-8 closed the page.
+  UTF-8 closed the page. A VRF deleted everywhere is no longer called "deleted" without a
+  word when a file of a group still defines it.
 - **Fabric Deploy**: the box of a group goes for its devices in all of their groups. One that
   stood in a second group as well was deployed although its group had been unticked. A Deploy
   says when somebody has generated again since your Diff, and **Config Scan** calls no device
@@ -3437,7 +3438,8 @@ above a port without information (`NO INFO`), as on the page.
   deadline. A byte that is no UTF-8 no longer costs the whole answer. `grep -c` is allowed.
 - **Details**: its tabs wait for each other. Two of them, opened in a second, ended in
   "Another command is already running on this device". A live capture that could not begin
-  no longer ends in "Capture complete", and leaving a running one asks first.
+  no longer ends in "Capture complete", and leaving a running one asks first. A port that
+  discards is named also when one of its two counters is unknown.
 - **Logs**: a text search opens the lines that have the text, for the first ten switches, and
   the file has these alone. It chose the switches, and showed all of their lines.
 - **Tracepath** writes its warnings under the result, with the switches and the age they are

@@ -4952,7 +4952,7 @@ if remaining_devices == 0 and not group_vars_refs:
 result = {'success': True, 'leaking_removed': leaking_removed, 'remaining_devices': remaining_devices}
 if group_vars_refs:
     result['group_vars_definitions'] = group_vars_refs
-    result['warning'] = 'VRF is still defined in group_vars; leaking references were kept: ' + ', '.join(group_vars_refs)
+    result['warning'] = 'VRF is still defined in ' + ', '.join(group_vars_refs) + ', which this did not change; leaking references were kept.'
 if _leak_cleanup_error:
     result['leaking_cleanup_failed'] = True
     result['warning'] = f'leak cleanup failed: {_leak_cleanup_error}'
@@ -5056,7 +5056,8 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
 inventory_base = os.path.join(ansible_dir, 'inventory')
 group_vars_refs = []
 for gv in _iter_inventory_var_files(inventory_base):
-    if os.path.dirname(gv) == host_vars_dir:
+    # Done above; a device can have its variables in <device>.json or <device> as well
+    if os.path.dirname(gv) == host_vars_dir and gv.endswith(('.yaml', '.yml')):
         continue
     try:
         with open(gv, 'r') as f:
@@ -5121,7 +5122,7 @@ result = {
 }
 if group_vars_refs:
     result['group_vars_definitions'] = group_vars_refs
-    result['warning'] = 'VRF is still defined in group_vars; leaking references were kept: ' + ', '.join(group_vars_refs)
+    result['warning'] = 'VRF is still defined in ' + ', '.join(group_vars_refs) + ', which this did not change; leaking references were kept.'
 if file_errors:
     result['file_errors'] = file_errors
     result['error'] = 'Some files failed to update: ' + ', '.join(file_errors.keys())

@@ -5156,15 +5156,16 @@
                     if (devices.length > 0) {
                         message += `<div style="color: #888; margin-bottom: 5px;">Removed from ${devices.length} device(s):</div>`;
                         message += `<div style="color: #aaa; margin-bottom: 10px; padding-left: 10px; font-size: 12px;">${devices.join(', ')}</div>`;
-                    } else {
+                    } else if (!result.warning) {
                         message += `<div style="color: #888; margin-bottom: 10px;">No devices were using this VRF</div>`;
                     }
                     if (result.leaking_removed) {
                         message += `<div style="color: #4fc3f7; margin-bottom: 10px;">✓ Leaking references also removed</div>`;
                     }
+                    if (result.warning) message += `<div style="color: #ff9800; margin-bottom: 10px;">⚠ ${escapeHtml(result.warning)}</div>`;
                     message += `<div style="color: #888;">Run <strong>Generate</strong>, then <strong>Deploy</strong>, to apply changes.</div>`;
                     
-                    showOutputModal('VRF Deleted', message, 'success', true);
+                    showOutputModal('VRF Deleted', message, result.warning ? 'warning' : 'success', true);
                     
                     // Refresh current device if selected
                     if (selectedDevice) {

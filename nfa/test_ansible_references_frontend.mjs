@@ -209,6 +209,19 @@ test('Fabric Config lists the references of a refused global delete as text, not
     assert.deepEqual(page.events, []);
 });
 
+test('Fabric Config names the files in which a VRF deleted everywhere is still defined', async () => {
+    // VRF Report said it. Here it was "deleted", and "No devices were using this VRF" for one that comes from a group
+    const warning = 'VRF is still defined in group_vars/<pod>/vrfs.yaml, which this did not change; leaking references were kept.';
+    for (const [more, type] of [[{ warning }, 'warning'], [{}, 'success']]) {
+        const page = fabricConfig(() => ({ success: true, devices_updated: [], leaking_removed: false, ...more }));
+        page.run(`deletingVrfName = 'red'`);
+        await page.run('executeDeleteVrf()');
+        assert.equal(page.modals[0].type, type);
+        assert.equal(page.modals[0].content.includes('⚠ VRF is still defined in group_vars/&lt;pod&gt;/vrfs.yaml, which'), type === 'warning');
+        assert.equal(page.modals[0].content.includes('No devices were using this VRF'), type === 'success');
+    }
+});
+
 test('Fabric Config caps the reference list of a refused global delete', async () => {
     const in_use = Array.from({ length: 34 }, (_, i) => ({ device: `leaf-${i}`, ref: 'interface swp1' }));
     const page = fabricConfig(() => ({ ...REFUSED_DELETE, in_use }));

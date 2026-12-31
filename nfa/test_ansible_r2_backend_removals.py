@@ -206,6 +206,21 @@ class DeleteVrfGlobalLeakCleanupTest(RemovalTestBase):
                          {"from_vrf": ["RED"]})
         self.assertEqual(self.load(leaf), {"vrfs": {"default": {}}})
 
+    def test_a_file_that_is_not_changed_and_still_has_the_vrf_is_named(self):
+        # Ansible reads <device>.json and <device> without an extension as well: "deleted" was said, and the VRF stayed
+        (self.inventory / "inventory.ini").write_text("[switches]\nleaf1\nleaf2\nleaf3\nleaf4.dc1\n")
+        self.host("leaf1.yaml", "vrfs:\n  BLUE: {l3vni: 4001}\n")
+        self.host("leaf2.json", '{"vrfs": {"BLUE": {"l3vni": 4001}}}')
+        for name in ("leaf3", "leaf4.dc1"):
+            self.host(name, "vrfs:\n  BLUE: {l3vni: 4001}\n")
+        profiles = self.group_all / "bgp_profiles.yaml"
+        profiles.write_text(PROFILES_WITH_EMPTY_STANZAS)
+        stay = ["host_vars/leaf2.json", "host_vars/leaf3", "host_vars/leaf4.dc1"]
+        result = run_action(DELETE_VRF_GLOBAL_BODY, {"vrf_name": "BLUE"}, self.ansible_dir)
+        self.assertEqual((result["devices_updated"], sorted(result["group_vars_definitions"]), result["leaking_removed"]), (["leaf1"], stay, False))
+        self.assertRegex(result["warning"], r"^VRF is still defined in host_vars/.*, which this did not change; leaking references were kept\.$")
+        self.assertEqual(profiles.read_text(), PROFILES_WITH_EMPTY_STANZAS)
+
 
 class EmptiedVrfsTest(RemovalTestBase):
     """ruamel writes an emptied block mapping whose key carries a comment as

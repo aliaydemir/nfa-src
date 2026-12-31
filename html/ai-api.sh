@@ -10416,6 +10416,11 @@ elif ACTION == 'save-learnings':
         error_json("learnings must be a list")
 
     def _replace_learnings(_existing):
+        # The facts that the window showed when it was opened. One that another
+        # tab has added since would be gone without a word
+        if isinstance(_d.get('read'), list) and _d['read'] != [
+                entry.get('text') or '' if isinstance(entry, dict) else '' for entry in _existing]:
+            return None
         _cleaned = save_learnings(_learnings)
         # Wholesale UI edit: one supersede event snapshots the new active list.
         _append_learning_event({
@@ -10425,6 +10430,8 @@ elif ACTION == 'save-learnings':
         return _cleaned
 
     _items = _locked_learnings_update(_replace_learnings)
+    if _items is None:
+        error_json("Nothing was saved: the memory has changed since this window was opened. Copy what you typed, close the window and open it again.")
     result_json({"success": True, "count": len(_items)})
 else:
     error_json(f"Unknown action: {ACTION}")

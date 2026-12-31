@@ -985,11 +985,17 @@ function toggleSettings() {
 }
 
 // ===================== MEMORY (site facts) =====================
+let memoryRead = [];    // the facts as the server had them: a save replaces them all
 async function openMemory() {
     const data = await apiCall('get-learnings');
+    if (!data || !data.success) {
+        showToast('The memory could not be read: ' + ((data && data.error) || 'no answer'), 'error');
+        return;
+    }
     const box = document.getElementById('memoryRows');
     box.innerHTML = '';
-    const items = (data && data.learnings) || [];
+    const items = data.learnings || [];
+    memoryRead = items.map(it => (it && it.text) || '');
     if (!items.length) addMemoryRow('');
     else items.forEach(it => addMemoryRow((it && it.text) || ''));
     document.getElementById('memoryStatus').textContent = '';
@@ -1018,7 +1024,7 @@ async function saveMemory() {
     });
     const status = document.getElementById('memoryStatus');
     status.style.color = '#888'; status.textContent = 'Saving...';
-    const data = await apiCall('save-learnings', { learnings });
+    const data = await apiCall('save-learnings', { learnings, read: memoryRead });
     if (data && data.success) {
         status.style.color = '#76b900'; status.textContent = 'Saved (' + data.count + ')';
         setTimeout(closeMemory, 600);

@@ -84,3 +84,24 @@ test('Setup saves Slack without a webhook, and does not call it done', async () 
     assert.deepEqual(await save(false, 'https://hooks.slack.com/services/x', false), ['Saved notifications.yaml \u2713', 'ok']);
     assert.deepEqual(await save(true, 'https://hooks.slack.com/services/x', true, ' '), ['Saved. Without a Server URL the alerts have no link to NFA.', 'info']);
 });
+
+// The server answered once with 502. The window opened empty, and a save replaced every fact of the site with the one typed.
+test('the memory of Ask-AI does not open when it could not be read', async () => {
+    const rows = [], toasts = [], posted = [], modal = { style: { display: 'none' } };
+    const box = { set innerHTML(_none) { rows.length = 0; }, appendChild: row => rows.push(row) };
+    let answer = { success: false, error: 'HTTP 502' };
+    const element = tag => ({ tag, style: {}, children: [], appendChild(child) { this.children.push(child); }, remove() {} });
+    const page = vm.createContext({ showToast: text => toasts.push(text), setTimeout() {},
+        document: { getElementById: id => ({ memoryRows: box, memoryModal: modal }[id] || { style: {} }), createElement: element,
+            querySelectorAll: () => rows.map(row => row.children[0]) },
+        apiCall: async (action, body) => { if (body) posted.push(JSON.parse(JSON.stringify(body))); return answer; } });
+    vm.runInContext(between(ai, '// ===================== MEMORY', '// ===================== CHAT'), page);
+    await page.openMemory();
+    assert.deepEqual([modal.style.display, toasts], ['none', ['The memory could not be read: HTTP 502']]);
+    answer = { success: true, learnings: [{ text: 'rack 1 is dgx-02', ts: 1 }] };
+    await page.openMemory();
+    assert.deepEqual([modal.style.display, rows.map(row => row.children[0].value)], ['flex', ['rack 1 is dgx-02']]);
+    page.addMemoryRow('leaf-07 is in the lab');
+    await page.saveMemory();
+    assert.deepEqual(posted, [{ learnings: [{ text: 'rack 1 is dgx-02' }, { text: 'leaf-07 is in the lab' }], read: ['rack 1 is dgx-02'] }]);
+});

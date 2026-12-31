@@ -108,9 +108,16 @@ def parse_load_per_core(hardware_data):
 
 
 def kind_of_line(line):
-    """The same for lines that differ only in their numbers; another port or address is another line. As the Logs page counts."""
+    """The same for lines that differ only in their numbers; another port or address is another line, as on the Logs
+    page, and so is another part (PSU2, leaf-03, tenant2). By its beginning: the report cuts a line, and one with
+    longer numbers at an earlier letter."""
     from process_log_data import LogAnalyzer
-    return LogAnalyzer._repeat_key(line)
+    # What counts, or is another one each time: 0x7f3a12c0, a UUID, a long number, Thread-12
+    line = re.sub(r"\b(?:0x[0-9a-f]+|(?:[0-9a-f]+-){4}[0-9a-f]{12}|(?=[a-f]*\d)[0-9a-f]{8,})\b", "#", line, flags=re.I)
+    keep = lambda number: "".join(chr(0x2460 + int(digit)) for digit in number[0])
+    return LogAnalyzer._repeat_key(re.sub(
+        r"(?<![\w:.-])(?!thread|worker|(?:swp|eth|bond|vlan|vni|vxlan)\d)[a-z][\w-]*(?!:[0-9a-f]{1,4}\b)",
+        lambda name: re.sub(r"(?<!\d)[0-9]{1,3}(?!\d)", keep, name[0]), line, flags=re.I))[:100]
 
 
 def read_stable_pipeline_file(path, run_manifest=None):
@@ -924,7 +931,8 @@ class NFAAlerts:
             if len({alert.message for alert in alerts}) > 1:
                 kinds = {}
                 for alert in alerts:
-                    kinds.setdefault(kind_of_line(alert.message), alert)
+                    # Each one has another port or neighbor: three examples of the same, and the disk that fails was not told
+                    kinds.setdefault(re.sub(r"[\d.:]+", "#", alert.message), alert)
                 text = f"{names}. For example " + "; ".join(f"{alert.device}: {alert.message}" for alert in [*kinds.values()][:3]) + (
                     f" (+{len(kinds) - 3} other)" if len(kinds) > 3 else "")
             if alert_type == "bgp_neighbors" and severity == "CRITICAL":
@@ -1651,7 +1659,7 @@ class NFAAlerts:
                 if current_state == "CRITICAL":
                     self.send_stateful_notification(
                         f"⚡ Critical BGP Update Storm",
-                        f"Sessions with UPDATE floods: {', '.join(critical_storm_sessions)}" + self._beside(high_storm_sessions, unmeasured),
+                        f"Sessions with UPDATE floods: {', '.join(critical_storm_sessions)}" + self._beside(high_storm_sessions, unmeasured and not affected["critical"]),
                         "CRITICAL", device, "bgp_update_storm", current_state, after=told_now
                     )
                 elif current_state == "WARNING":
@@ -2891,7 +2899,7 @@ class NFAAlerts:
             if current_state == "CRITICAL":
                 self.send_stateful_notification(
                     f"⚡ Critical BGP Session Flapping",
-                    f"Sessions with excessive flaps: {', '.join(critical_flap_sessions)}" + ("" if critical_only else self._beside(high_flap_sessions, unmeasured)),
+                    f"Sessions with excessive flaps: {', '.join(critical_flap_sessions)}" + ("" if critical_only else self._beside(high_flap_sessions, unmeasured and not affected["critical"])),
                     "CRITICAL", device, "bgp_session_flaps", current_state, after=told_now
                 )
             elif current_state == "WARNING":

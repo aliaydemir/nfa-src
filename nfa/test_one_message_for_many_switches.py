@@ -308,11 +308,12 @@ class ManySwitchesTests(unittest.TestCase):
         """Five switches logged a lost neighbor, the sixth a dying disk: it was in no message, and counted as told."""
         run, sent = check_alerts.NFAAlerts(self.root), []
         run.send_notification = lambda title, message, *_more: sent.append((title, message)) or True
-        said = [*(f"bgpd[{number}]: neighbor swp3(spine-04) Down" for number in range(5)), "smartd[812]: /dev/sda, FAILED SMART self-check",
+        # Each on another port, as when a rack loses its power
+        said = [*(f"bgpd[{number}]: neighbor swp{number}(spine-0{number}) Down" for number in range(5)), "smartd[812]: /dev/sda, FAILED SMART self-check",
                 "switchd[9]: x", "clagd[9]: y"]
         run._held = [check_alerts._Alert("Critical System Logs", text, "CRITICAL", leaf, "system_logs", "CRITICAL", None) for leaf, text in zip(leaves(8), said)]
         run._deliver_held()
-        self.assertEqual(sent, [("Critical System Logs on 8 switches", "leaf-001, leaf-002, leaf-003 ... and 5 more. For example leaf-001: bgpd[0]: neighbor swp3(spine-04) Down; "
+        self.assertEqual(sent, [("Critical System Logs on 8 switches", "leaf-001, leaf-002, leaf-003 ... and 5 more. For example leaf-001: bgpd[0]: neighbor swp0(spine-00) Down; "
                                  "leaf-006: smartd[812]: /dev/sda, FAILED SMART self-check; leaf-007: switchd[9]: x (+1 other)")])
 
 

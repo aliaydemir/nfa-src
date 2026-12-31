@@ -714,6 +714,21 @@ class FlapBypassTests(AlertSite):
         self.assertEqual(sum((scan(swp10=2 + turn % 2) for turn in range(30)), []), [])
         self.assertEqual(sum((scan(swp1=6, swp10=2 + turn % 2) for turn in range(12)), []), ["CRITICAL"])
 
+    def test_a_warning_beside_a_critical_session_that_was_not_compared(self):
+        """The old message came once more without the new session, which counted as told."""
+        def scan(compared, **counts):
+            (self.root / "monitor-results" / "bgp_history.json").write_text(json.dumps({
+                "current_bgp_stats": {HOST: {"data_status": "current", "neighbors": [], "flaps_compared": False, "compared_sessions": {"flaps": compared}}},
+                "update_storms": {}, "flap_events": {HOST: [{"ts": time.time() - 60, "vrf": "default", "neighbor": name, "count": count} for name, count in counts.items()]}}))
+            checker, told = self.alerts(), []
+            checker.send_notification = lambda title, message, *_more: told.append(message) or True
+            checker._check_bgp_session_flaps_alert(HOST)
+            self.pass_time(HOST, "bgp_session_flaps", 40)
+            return told
+
+        self.assertEqual([scan(["default/swp1", "default/swp10"], swp1=6), scan(["default/swp10"], swp1=6, swp10=1)], [
+            ["Sessions with excessive flaps: default/swp1: 6"], ["Sessions with excessive flaps: default/swp1: 6; with a warning: default/swp10: 1"]])
+
     def test_the_summary_bypass_sends_critical_and_its_recovery_only(self):
         self.flaps(1)
         self.bypass()
@@ -869,6 +884,30 @@ class LogLineTests(AlertSite):
                                  [f"Critical System Logs: Found 1 critical log entries: {text}"])
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
+
+    def test_what_makes_two_lines_two_things(self):
+        """The load of PSU1 was told, and nobody heard of that of PSU2: "PSU#"."""
+        for line, same, other in (
+                ("smond[912]: {}: power consumption exceeded critical threshold: 1133W / 1100W", (), ("PSU1", "PSU2")),
+                ("bgpd[1]: neighbor 10.1.1.1(fw-01) in vrf {} Down", (), ("tenant1", "tenant2")),
+                ("bgpd[1]: neighbor {}(ew-p2-leaf-04) Down", (), ("swp1", "swp10", "swp1s0", "swp1s0.4001", "swp1s0.4002", "bond_stor02", "bond_stor03", "10.0.0.1", "10.0.0.2", "fe80::1", "fe80::2")),
+                ("bgpd[1]: neighbor swp3({}) Down", (), ("ew-p2-leaf-04", "ew-p2-leaf-05", "ew-p1-leaf-04")),
+                ("bridge: {} moves", (), ("c5:d6:e7:00:00:12", "c5:d6:e7:00:00:13", "00:d6:e7:00:0a:c5", "00:d6:e7:00:0a:c6", "vlan4001", "vlan4002")),
+                ("kernel: bgpd[{}] general protection fault", ("2232", "99"), ()), ("nvued: {} failed", ("Thread-17", "Thread-201264"), ()),
+                ("kernel: fault ip:{} in bgpd", ("55d0c1a2b3c4", "5601c1a2b3c5"), ()), ("kernel: page fault for address: {}", ("0xffffb1c2", "0x10"), ()),
+                ("job {} failed", ("550e8400-e29b-41d4-a716-446655440000", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"), ()),
+                ("kernel: {} blocked for more than 120 seconds", ("kworker/u16:3", "kworker/u16:11"), ()), ("PSU1: {}W / 1100W", ("1133", "990"), ())):
+            with self.subTest(line):
+                self.assertLessEqual(len({check_alerts.kind_of_line(line.format(word)) for word in same}), 1)
+                self.assertEqual(len({check_alerts.kind_of_line(line.format(word)) for word in other}), len(other))
+
+    def test_a_line_that_was_cut_is_the_same_line(self):
+        """The report keeps 200 characters, with longer numbers one more letter of the end is missing: told again each time."""
+        line = "[CRITICAL] " + "Dec 31 03:41:41 AMS01-ROW11-RACK42-LEAF-A01 kernel: Out of memory: Killed process {0} (switchd) total-vm:{0}kB, anon-rss:{0}kB, file-rss:{0}kB, shmem-rss:{0}kB, UID:0 pgtables:{0}kB oom_score_adj:0"
+        cut = lambda number: line.format(number)[:211]
+        self.assertGreater(len({cut(number)[-9:] for number in (99, 123456)}), 1)
+        self.scan()
+        self.assertEqual([len(self.scan(cut(number))) for number in (99, 123456, 7, 1234567, 88)], [1, 0, 0, 0, 0])
 
     def test_one_that_comes_and_goes_is_told_once(self):
         for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):

@@ -118,7 +118,7 @@ test('log lines flag a device, a configuration change does not', () => {
     assert.deepEqual(spine2.findings.map(f => [f.level, f.domain, f.text]), [
         ['warn', 'bgp', 'BGP: 1 warning of 2 sessions'],
         ['warn', 'logs', '3 critical log messages'],
-        ['info', 'drift', 'Configuration change detected 2026-11-30 00:00 (+4 −2 lines)']]);
+        ['info', 'drift', 'Configuration change detected 2026-11-30 00:00 server time (+4 −2 lines)']]);
     assert.equal(spine2.label, 'warning · 2 findings');
 
     const good = { generated_at: 1010, rows: [{ device: 'spine-2', health: 'GOOD' }] };

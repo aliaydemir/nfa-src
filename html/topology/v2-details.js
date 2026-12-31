@@ -373,7 +373,7 @@
         }
         if (found && found.drift && found.drift.at) {
             add('info', 'drift', 'Configuration change detected ' + found.drift.at.slice(0, 16)
-                + ' (+' + found.drift.added + ' −' + found.drift.removed + ' lines)');
+                + ' server time (+' + found.drift.added + ' −' + found.drift.removed + ' lines)');
         }
 
         // "ok" takes at least one analysis that looked and found nothing.

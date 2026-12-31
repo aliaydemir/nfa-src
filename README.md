@@ -290,8 +290,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   a stalled control plane or a deploy shows up as "BGP session flap, 42
   devices" instead of 80 rows, and a click lists the events. A row of log
   lines shows the line that most of the devices wrote. The **Grouped**
-  button switches this off, and so does the filter of the Device or Object
-  column; a device filter lists every event of the device. **Download CSV** has
+  button switches this off, and so does the filter of the Device, Object or
+  Detail column; a device filter lists every event of the device. **Download CSV** has
   every event of a group.
   **Fabric Deploy runs** are events of the System domain: the deploy playbook
   of the Ansible project leaves `backups/<run>/<host>-result.json`, and a
@@ -1875,14 +1875,16 @@ plan) and **No LLDP** (the port is up and its neighbor says nothing). Servers
 and other endpoints often send no LLDP: their silence is counted, but it is
 not a problem.
 
-The maps draw the devices of `devices.yaml`, the endpoints that it names and
-the devices of the plan. Somebody else on a port, a switch that nobody knows of
-or a server that the plan does not have, is not on them: where the plan has a
-cable, the row of the missing one says what is there in its place ("border-02
-swp10 is cabled to ..."), and for any other port the **LLDP** tab of **Fabric
-Search** lists the neighbors of a switch. With `topology: full` in
-`topology_config.yaml` the maps draw every neighbor that LLDP reports, those as
-**Unexpected**: right for a fabric whose plan has its servers as well.
+The maps draw the devices of `devices.yaml` and the endpoints that its
+[`endpoint_hosts`](#endpoint_hosts-optional) names. A server that is only in the
+plan is not on them; **LLDP Results** and **LLDP Problems** judge every cable of
+the plan. Nor is a switch that nobody knows of: where the plan has a cable
+between two devices of the map, the row of the missing one says what is there in
+its place ("border-02 swp10 is cabled to ..."), and for any other port the
+**LLDP** tab of **Fabric Search** lists the neighbors of a switch. With
+`topology: full` in `topology_config.yaml` the maps draw every neighbor that LLDP
+reports, those without a cable in the plan as **Unexpected**: right for a fabric
+whose plan has its servers as well.
 
 All three pages have the same tools:
 
@@ -2037,8 +2039,9 @@ once even when it connects to two planes and the frontend.
   filters and endpoint and problem settings in this browser. **PNG** exports
   the drawing and its labels.
 - Click a device to inspect its neighbours, both ports of every cable, its
-  inventory and what the analyses found: the verdict and the findings of
-  Topology v2, each with the time of its analysis. They stay in the panel.
+  inventory and what the analyses found: the findings of Topology v2, each
+  with the time of its analysis, and their verdict. A cable with a problem is
+  no part of this verdict; a line beside it says so. They stay in the panel.
   The drawing, its colours and the problem tour show the cabling only. For
   managed devices, admins also get **Open device page** and **Console**, which
   opens that device in a new tab.

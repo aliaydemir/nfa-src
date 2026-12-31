@@ -232,6 +232,10 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             page = (Path(tmp) / "monitor-results/config-drift-analysis.html").read_text()
             badges = dict(re.findall(r"<td>(Leaf\d)</td><td><span class='badge[^>]*>([^<]*)<", page))
             self.assertEqual(badges, {"Leaf1": "not read", "Leaf2": "current"})
+            self.assertNotIn("No configuration has been collected since", page)
+            # Nobody collects any more: all of them were "current", and "0 changed" for nine days
+            self._run(tmp, now=1_000_000_600 + 9 * 86400)
+            self.assertIn("No configuration has been collected since", (Path(tmp) / "monitor-results/config-drift-analysis.html").read_text())
 
     def test_missing_configs_dir_still_produces_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -192,6 +192,12 @@ test('what a refresh brings is shown when a few values were taken away', () => {
     assert.deepEqual(hidden('bgp', 'flap', 'cables'), []);      // no log line at this moment
     untick('flap');
     assert.deepEqual(hidden('bgp', 'flap', 'log', 'pfc'), ['flap', 'log']);
+    // Of two values one is as many as are left: "info" unticked on a calm day hid the first critical events
+    const calm = harness(['info', 'warning'].map(value => ({value}))), box = calm.open().querySelector('.tf-list');
+    box.boxes.find(one => one.value === 'info').checked = false; box.dispatch('change');
+    calm.table.tBodies[0].rows = harness(['info', 'critical'].map(value => ({value}))).rows;
+    calm.api.refresh(calm.table);
+    assert.deepEqual(calm.table.tBodies[0].rows.map(row => calm.api.isHidden(row)), [true, false]);
     // One that was chosen stays the only one
     const popup = h.open(), list = popup.querySelector('.tf-list');
     popup.querySelector('.tf-clear').dispatch('click');

@@ -533,12 +533,13 @@ def add_neighbors_seen(links, advertised_ports, resolver):
     """
     for link in links:
         for side, other in (("src", "tgt"), ("tgt", "src")) if link["is_missing"] == "yes" else ():
-            planned = resolver.key(link[other + "Device"])
-            seen = sorted(" ".join(filter(None, peer)) for peer in
-                          (advertised_ports.get(link[side + "Device"]) or {}).get(port_key(link[side + "IfName"])) or ()
-                          if peer[0] and resolver.key(peer[0]) != planned)
+            planned = resolver.key(link[other + "Device"]), port_key(link[other + "IfName"])
+            peers = (advertised_ports.get(link[side + "Device"]) or {}).get(port_key(link[side + "IfName"])) or ()
+            seen = sorted(" ".join(filter(None, (peer[0] or "a neighbor without a name", peer[1]))) for peer in peers if resolver.key(peer[0]) != planned[0])
             if seen and link[side + "PortStatus"] != "DOWN":
-                link[side + "PortSees"] = ", ".join(seen)
+                # The BMC of the planned server speaks on its port as well: the cable is right
+                right = [" ".join(peer) for peer in peers if (resolver.key(peer[0]), peer[1]) == planned]
+                link[side + "PortSees"] = (right[0] + " as planned, and to " if right else "") + ", ".join(seen)
 
 
 def iter_lldp_neighbors(

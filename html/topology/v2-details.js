@@ -25,6 +25,7 @@
         logs: '/monitor-results/log_summary.json',
         fabric: '/monitor-results/export/fabric-check.json',
         duplicate: '/monitor-results/export/duplicate.json',
+        loops: '/monitor-results/summary/duplicate-summary.json',
         pfc: '/monitor-results/summary/pfc-ecn-summary.json',      // the ports that discard; the export has every port
         assets: '/assets-api',
         locations: '/inventory-api.sh?action=device-locations',
@@ -217,13 +218,14 @@
                 if (device) (device.links || (device.links = [])).push({ check: text(row.check), port: text(row['port_' + side]), level: levelOf(row.severity) || 'warn' });
             });
         });
-        rowsOf(src.duplicate).forEach((row) => {
+        // The export has MACs and hosts without DHCP as well (nfa/device_reports.py)
+        rowsOf(src.duplicate).filter((row) => row.finding_type === 'ip').forEach((row) => {
             text(row.hosts).split(/\s+/).forEach((name) => {
                 const device = levelOf(row.severity) && mark(name, 'duplicate');
                 if (device) (device.twice || (device.twice = [])).push({ address: text(row.address), level: levelOf(row.severity) });
             });
         });
-        ((src.duplicate && src.duplicate.open_loops) || []).forEach((loop) => (loop.switches || []).forEach((name) => {
+        ((src.loops || src.duplicate || {}).open_loops || []).forEach((loop) => (loop.switches || []).forEach((name) => {
             const device = mark(name, 'duplicate');
             if (device) (device.loops || (device.loops = [])).push({ vlans: loop.vlans || [], others: loop.switches.filter((other) => other !== name) });
         }));

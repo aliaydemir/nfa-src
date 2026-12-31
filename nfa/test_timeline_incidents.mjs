@@ -71,7 +71,10 @@ test('three parts of the hardware are three faults', async () => {
     const { context } = await load();
     const broken = (device, object) => flap(device, T, object, { kind: 'hardware-problem', domain: 'system' });
     assert.deepEqual(kinds(context.groupedItems([broken('a', 'FAN3'), broken('b', '/var'), broken('c', 'nvued')])), ['a', 'b', 'c']);
-    assert.deepEqual(kinds(context.groupedItems([broken('a', 'PSU2'), broken('b', 'PSU2'), broken('c', 'PSU2'), broken('d', '/var')])), ['3 devices/3 events', 'd']);
+    const group = context.groupedItems([broken('a', 'PSU2'), broken('b', 'PSU2'), broken('c', 'PSU2'), broken('d', '/var')]);
+    assert.deepEqual(kinds(group), ['3 devices/3 events', 'd']);
+    // Two such groups on the same switches were two rows that were the same word for word
+    assert.match(context.incidentRow(group[0].incident, 0, {}), /<td class='mono'>PSU2<\/td>/);
 });
 
 test('an open group and the order of the table outlast the next reading', async () => {

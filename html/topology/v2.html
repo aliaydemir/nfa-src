@@ -660,7 +660,7 @@
         // What a document is called where it has to be said that it is missing.
         const DOCUMENTS = { bgp: 'BGP', hardware: 'hardware', flap: 'link flaps', ber: 'bit errors', optical: 'optics', mh: 'EVPN-MH', mlag: 'MLAG',
             drift: 'configuration changes', routes: 'routes', logs: 'log messages', fabric: 'Fabric Check',
-            duplicate: 'duplicate addresses', pfc: 'PFC/ECN', assets: 'inventory', locations: 'rack and unit' };
+            duplicate: 'duplicate addresses', loops: 'possible loops', pfc: 'PFC/ECN', assets: 'inventory', locations: 'rack and unit' };
         const loadDetails = async () => {
             const keys = Object.keys(D.SOURCES);
             const docs = await Promise.all(keys.map(async (key) => {
@@ -1131,6 +1131,9 @@
                         item.appendChild(el('i'));
                         if (finding.href) item.appendChild(el('a', { href: finding.href, target: '_self' }, finding.text));
                         else item.appendChild(el('span', null, finding.text));
+                        // "Analysed 5 min ago" below is the time of the newest report
+                        const at = S.details.generated[finding.domain];
+                        if (at && S.details.analysed - at > 900) item.appendChild(el('small', null, ' report of ' + D.ago(now() - at)));
                         list.appendChild(item);
                     });
                     body.appendChild(list);

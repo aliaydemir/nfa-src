@@ -100,6 +100,8 @@ test('two scans are the same map in whatever order they are written, and any dif
         state: (d) => { d.links[0].is_missing = 'yes'; },
         port: (d) => { d.links[1].srcIfName = 'swp99'; },
         speed: (d) => { d.links[2].tgtPortSpeed = '400G'; },
+        'who is there in place of the planned one': (d) => { d.links[d.links.length - 2].srcPortSees = 'lab-sw-3 swp1'; },     // the open list named the one before
+        'why the switch shut it': (d) => { d.links[3].tgtPortShut = 'BPDU guard'; },
         'state of a second cable': (d) => { d.links[d.links.length - 2].is_missing = 'no'; },
         'one more cable': (d) => { d.links.push(link('leaf-01', 'spine-01', 'no', { srcIfName: 'swp8' })); },
         'a cable less': (d) => { d.links.shift(); },

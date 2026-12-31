@@ -78,6 +78,9 @@ test('nobody looked is not that nothing happened', async () => {
     // Installed two days ago: the days before were not quiet
     assert.match((await open(scans(0, {}, now - 2 * 86400))).since(), /^NFA has recorded events since \d{4}-\d\d-\d\d [\d:]+\. What happened before that is not here\.$/);
     assert.equal((await open(scans(0, {}, now - 30 * 86400))).since(), '');
+    // A kind that came with the update of yesterday: "0" for a week
+    const updated = url => (url.includes('/fabric-check.json') ? scans(0, {}, now - 86400) : scans(0, {}, now - 30 * 86400))(url);
+    assert.match((await open(updated)).since(), /^Recorded for a shorter time than the others: Fabric Check \(since \d{4}-\d\d-\d\d [\d:]+\)\.$/);
 });
 
 test('only an answer that there is none says so', async () => {

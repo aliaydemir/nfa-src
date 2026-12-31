@@ -271,9 +271,8 @@
                 st.filters.delete(col);
                 active = null;
             } else {
-                // More taken away than kept is a choice, as after Clear or a search
                 var out = values.filter(function (v) { return !next.has(v); });
-                if ((active === null || active.without) && out.length < next.size) {
+                if (active === null || active.without) {
                     // Of what was left out before, some may not be in the table at this moment
                     next.without = new Set(out.concat(Array.from((active && active.without) || []).filter(function (v) {
                         return values.indexOf(v) < 0;

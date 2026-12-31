@@ -304,6 +304,18 @@ test('only a critical finding is marked on the drawing', () => {
     assert.match(page, /'analyses: ' \+ health\.label/);
 });
 
+test('the maps take what the Details page takes of the Duplicate report', () => {
+    // A leaf that sees sixty hosts without DHCP was "critical · Duplicate IP" with nothing behind it, and a loop was never named
+    const rows = [{ finding_type: 'apipa', severity: 'CRITICAL', hosts: 'leaf-01', address: '' }, { finding_type: 'mac', severity: 'WARNING', hosts: 'leaf-01', address: '52:54:00:aa:00:01' },
+        { finding_type: 'ip', severity: 'CRITICAL', hosts: 'leaf-02 leaf-03', address: '10.1.1.7' }];
+    const open_loops = [{ vlans: ['VLAN 100'], switches: ['leaf-04', 'leaf-05'] }];
+    const said = (index, name) => D.device(index, name, null).findings.map(finding => finding.text);
+    const maps = D.index({ duplicate: { generated_at: 1766000000, rows }, loops: { generated_at: 1766000000, open_loops } });
+    assert.deepEqual(['leaf-01', 'leaf-02', 'leaf-04'].map(name => said(maps, name)), [[], ['Duplicate IP 10.1.1.7'], ['Possible loop in VLAN 100 with leaf-05']]);
+    // Details gets both in one document from the server (nfa/device_reports.py)
+    assert.deepEqual(said(D.index({ duplicate: { generated_at: 1766000000, rows: [], open_loops } }), 'leaf-05'), ['Possible loop in VLAN 100 with leaf-04']);
+});
+
 test('the page reads only documents the pipeline already publishes', () => {
     const page = read('html/topology/v2.html');
     assert.match(page, /<script src="v2-layout\.js"><\/script>\s*<script src="v2-details\.js"><\/script>/);

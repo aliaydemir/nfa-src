@@ -447,6 +447,12 @@ class ConfigDriftAnalyzer:
                 "</span></div>"
             ) % (counts["devices_with_config"], counts["devices_expected"],
                  html.escape(missing_shown))
+        # The report is made with every scan, also when nobody collects any more
+        newest = max([row["collected_at"] or 0 for row in self.device_rows], default=0)
+        if newest and self.now - newest > 90000:
+            coverage_banner += (
+                "<div class='coverage-banner'>No configuration has been collected since %s &mdash; "
+                "a change made after that is not seen here.</div>" % local_time(newest))
 
         cards = [
             ("card-info", counts["devices_expected"], "DEVICES TRACKED", ""),
@@ -510,7 +516,6 @@ class ConfigDriftAnalyzer:
                     "no configuration has been collected yet."))
 
         device_html = []
-        newest = max([row["collected_at"] or 0 for row in self.device_rows], default=0)
         for row in self.device_rows:
             status_badge = (
                 "<span class='badge badge-orange' title='The last collections did not get this configuration:"

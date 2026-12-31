@@ -99,7 +99,7 @@
     // Whether two scans give the same drawing. The generator writes the links
     // in the order it met them, which differs from run to run, so they are
     // compared pair by pair and not as text.
-    const sameEnd = (x, y) => !!x && !!y && x.port === y.port && x.status === y.status && x.speed === y.speed;
+    const sameEnd = (x, y) => !!x && !!y && ['port', 'status', 'speed', 'shut', 'sees'].every((key) => x[key] === y[key]);
     const sameCable = (x, y, edge) => x.state === y.state && x.unusable === y.unusable
         && sameEnd(x.ends[edge.a], y.ends[edge.a]) && sameEnd(x.ends[edge.b], y.ends[edge.b]);
     const NODE_KEYS = ['icon', 'layer', 'endpoint', 'unreachable', 'block', 'pod', 'ip', 'model', 'serial', 'version', 'href'];

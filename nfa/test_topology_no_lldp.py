@@ -125,11 +125,15 @@ class TestNoLLDPTopology(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "lldp-results").mkdir()
-            for name, text in (("border-a", neighbor("core-rtr-9", "xe-0/0/1")), ("border-b", neighbor("fw-b", "port7")), ("border-c", "")):
+            # border-d hears its planned firewall and, on the same port, the BMC of that firewall; border-e somebody who gives no name
+            bmc = neighbor("fw-d", "port1") + "-" * 79 + "\n" + neighbor("bmc-of-fw-d", "nc-si")
+            nameless = "Interface: swp1, via: LLDP\n  ChassisID: mac 94:6d:ae:00:00:01\n  PortID: mac 94:6d:ae:00:00:01\n"
+            for name, text in (("border-a", neighbor("core-rtr-9", "xe-0/0/1")), ("border-b", neighbor("fw-b", "port7")), ("border-c", ""), ("border-d", bmc), ("border-e", nameless)):
                 (root / f"lldp-results/{name}_lldp_result.ini").write_text(capture("UP", text))
-            (root / "topology.dot").write_text('graph {"border-a":"swp1" -- "fw-a":"port1"; "border-b":"swp1" -- "fw-b":"port1"; "border-c":"swp1" -- "fw-c":"port1";}\n')
-            (root / "devices.yaml").write_text("devices: {192.0.2.1: border-a, 192.0.2.2: border-b, 192.0.2.3: border-c}\nendpoint_hosts: [fw-a, fw-b, fw-c]\n")
-            (root / "assets.ini").write_text("# inventory\n" + "".join(f"border-{one} 192.0.2.{number} - - switch v1\n" for number, one in enumerate("abc", 1)))
+            (root / "topology.dot").write_text('graph {"border-a":"swp1" -- "fw-a":"port1"; "border-b":"swp1" -- "fw-b":"port1"; "border-c":"swp1" -- "fw-c":"port1";'
+                                              ' "border-d":"swp1" -- "fw-d":"port1"; "border-e":"swp1" -- "fw-e":"port1";}\n')
+            (root / "devices.yaml").write_text("devices: {" + ", ".join(f"192.0.2.{number}: border-{one}" for number, one in enumerate("abcde", 1)) + "}\nendpoint_hosts: ['fw-*']\n")
+            (root / "assets.ini").write_text("# inventory\n" + "".join(f"border-{one} 192.0.2.{number} - - switch v1\n" for number, one in enumerate("abcde", 1)))
             for script in GENERATORS:
                 with self.subTest(generator=script):
                     result = subprocess.run([sys.executable, str(SOURCE / script), str(root / "lldp-results"), str(root / "topology.js")],
@@ -141,7 +145,8 @@ class TestNoLLDPTopology(unittest.TestCase):
                         if link["is_missing"] in ("yes", "no_lldp"):
                             seen[min(link["srcDevice"], link["tgtDevice"])] = link.get("srcPortSees") or link.get("tgtPortSees")
                     # Another port of the planned device is on the map as a cable of its own
-                    self.assertEqual(seen, {"border-a": "core-rtr-9 xe-0/0/1", "border-b": None, "border-c": None})
+                    self.assertEqual(seen, {"border-a": "core-rtr-9 xe-0/0/1", "border-b": None, "border-c": None,
+                                            "border-d": "fw-d port1 as planned, and to bmc-of-fw-d nc-si", "border-e": "a neighbor without a name"})
 
 
 if __name__ == "__main__":

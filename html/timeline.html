@@ -127,7 +127,7 @@ table.tl-table { width:100%; border-collapse:collapse; font-size:13px; }
   <div class="section-content"><div class="summary-grid" id="domainCards"></div></div>
 </div>
 <div class="dashboard-section">
-  <div class="section-header">Events (most recent first)</div>
+  <div class="section-header">Events <span id="orderOf">(most recent first)</span></div>
   <div class="section-content">
     <table class="tl-table" id="tlt" data-filterable>
       <thead><tr><th>Time</th><th>Domain</th><th>Severity</th><th>Device</th><th>Object</th><th>Event</th><th>Detail</th></tr></thead>
@@ -326,6 +326,16 @@ function renderRetentionBanner(){
   if (!truncated.length && rangeSeconds > 0 && first > Date.now() / 1000 - rangeSeconds) {
     banner.style.display = 'block';
     banner.textContent = 'NFA has recorded events since ' + fmtTime(first) + '. What happened before that is not here.';
+    return;
+  }
+  // A kind that came with an update: "0" for a week is not that nothing happened
+  var late = EVENT_SOURCES.filter(function(source){
+    return rangeSeconds > 0 && domainAvailable[source.domain] && domainSince[source.domain] > Math.max(first + 3600, Date.now() / 1000 - rangeSeconds);
+  });
+  if (!truncated.length && late.length) {
+    banner.style.display = 'block';
+    banner.textContent = 'Recorded for a shorter time than the others: ' + late.map(function(source){
+      return source.label + ' (since ' + fmtTime(domainSince[source.domain]) + ')'; }).join(', ') + '.';
     return;
   }
   if (!truncated.length) { banner.style.display = 'none'; return; }
@@ -532,7 +542,7 @@ function incidentRow(incident, index, times){
     "<td data-sort='" + (severity === 'critical' ? 0 : severity === 'warning' ? 1 : 2) + "' data-filter='" + severity + "'>" +
       severityBadge(severity) + "</td>" +
     "<td data-filter='" + incident.devices.length + " devices'><b>" + incident.devices.length + " devices</b></td>" +
-    "<td class='mono'>" + (objects.size > incident.devices.length ? objects.size + ' objects' : "<span class='dim'>&mdash;</span>") + "</td>" +
+    "<td class='mono'>" + (newest.kind.indexOf('hardware-') === 0 ? esc(newest.object) : objects.size > incident.devices.length ? objects.size + ' objects' : "<span class='dim'>&mdash;</span>") + "</td>" +
     "<td data-filter='" + esc(kind) + "'>" + esc(kind) +
       deployTag(after.length ? Math.max.apply(null, after) : 0, deployedDevices.size) + "</td>" +
     "<td class='mono'>" + events.length + " events on " + incident.devices.length + " devices in one collection: " +
@@ -673,6 +683,8 @@ function sortTable(tid, col, numeric, direction) {
   var asc = direction === undefined ? t.getAttribute('data-sc') != (col+(numeric?'n':'')) : direction;
   t.setAttribute('data-sc', asc ? (col+(numeric?'n':'')) : '');
   sorted = {col: col, numeric: numeric, asc: asc};
+  document.getElementById('orderOf').textContent = col === 0 && !asc ? '(most recent first)' :
+    '(sorted by ' + t.tHead.rows[0].cells[col].textContent.replace(/[^\w ]/g, '').trim().toLowerCase() + (asc ? '' : ', backwards') + ')';
   rows.sort(function(a,b){
     var x=sortKey(a.cells[col]), y=sortKey(b.cells[col]);
     if (numeric){ x=parseFloat(String(x).replace(/[^0-9.\-]/g,''))||0; y=parseFloat(String(y).replace(/[^0-9.\-]/g,''))||0; return asc?x-y:y-x; }

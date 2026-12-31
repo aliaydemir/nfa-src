@@ -87,6 +87,52 @@ class Site(unittest.TestCase):
         return self.sent[before:]
 
 
+class SecondCriticalTests(Site):
+    """The settings NFA comes with: critical log lines and flapping ports counted as "some", and a second one was told at nine in the morning."""
+
+    DOWN, OOM = "bgpd[7]: neighbor swp{} Down", "kernel: Out of memory: Killed process {} (switchd)"
+
+    def told(self, minute, lines=None, flaps=None):
+        """The line about them of the summary that this scan sends, or None."""
+        lines, flaps = lines or {}, flaps or {}
+        recent = {leaf: [f"[CRITICAL] Dec 31 03:0{number}:00 {leaf} {text}" for number, text in enumerate(texts)] for leaf, texts in lines.items()}
+        with mock.patch.object(check_alerts.NFAAlerts, "_load_log_summary", lambda _self: {"recent_messages": recent}), \
+                mock.patch.object(check_alerts.NFAAlerts, "get_device_flap_counts", lambda _self, device, **_more: flaps.get(device, {})):
+            sent = self.scan(minute, stats={"log": {"critical": sum(map(len, lines.values()))}, "link-flap": {"critical": sum(map(len, flaps.values()))}})
+        return next((line for _minute, _severity, text in sent for line in text if "Logs:" in line or "Link Flap:" in line), "over") if sent else None
+
+    def test_another_line_of_the_log(self):
+        self.scan(0)
+        one, two = self.DOWN.format(1), self.OOM.format(4242)
+        self.assertEqual([self.told(minute, lines) for minute, lines in (
+            (10, {"leaf-01": [one]}), (20, {"leaf-01": [one]}), (50, {"leaf-01": [one], "leaf-02": [two]}), (90, {"leaf-01": [one], "leaf-02": [self.OOM.format(77)]}),
+            (130, {"leaf-01": [one, self.DOWN.format(2)], "leaf-02": [two]}))], [
+                f"[CRITICAL] Logs: 1 critical log entries (leaf-01: {one})", None, f"[CRITICAL] Logs: 2 critical log entries (leaf-02: {two}; leaf-01: {one})", None,
+                f"[CRITICAL] Logs: 3 critical log entries (leaf-01: {self.DOWN.format(2)}; leaf-01: {one} (+1 more))"])
+        # They leave the last three hours one by one: that the last one is gone is told
+        self.assertEqual([self.told(minute, lines) for minute, lines in ((190, {"leaf-01": [self.DOWN.format(2)], "leaf-02": [two]}), (230, {"leaf-02": [two]}), (290, {}), (330, {}))],
+                         [None, None, "over", None])
+        self.assertEqual(self.told(400, {"leaf-02": [two]}), f"[CRITICAL] Logs: 1 critical log entries (leaf-02: {two})")
+
+    def test_another_port_that_flaps(self):
+        self.scan(0)
+        self.assertEqual([self.told(minute, flaps=flaps) for minute, flaps in (
+            (10, {"leaf-01": {"swp1": 24, "swp2": 3}}), (50, {"leaf-01": {"swp1": 31}, "leaf-03": {"swp9": 40}}), (90, {"leaf-03": {"swp9": 22}}), (180, {}))], [
+                "[CRITICAL] Link Flap: 2 problematic ports (leaf-01 swp1: 24 in the last hour)",
+                "[CRITICAL] Link Flap: 2 problematic ports (leaf-03 swp9: 40 in the last hour; leaf-01 swp1: 31 in the last hour)", None, "over"])
+
+    def test_the_first_scan_after_an_update_tells_nothing_twice(self):
+        """0.1.86 kept no names of them."""
+        self.scan(0)
+        self.told(10, {"leaf-01": [self.DOWN.format(1)]})
+        path = self.root / "alert-states/network_summary_last_summary.known"
+        last, said, rows = json.loads(path.read_text())
+        path.write_text(json.dumps([last, {name: grade for name, grade in said.items() if "log line" not in name}, [row for row in rows if "log line" not in row[0]]]))
+        both = {"leaf-01": [self.DOWN.format(1)], "leaf-02": [self.OOM.format(4)]}
+        self.assertEqual([self.told(50, both), self.told(90, both)], [None, None])
+        self.assertIn("leaf-03: x[1]: y", self.told(130, {**both, "leaf-03": ["x[1]: y"]}))
+
+
 class ComesAndGoesTests(Site):
     def test_every_second_scan_of_a_day(self):
         for mode, first, last in (("immediate", "CRITICAL", "RECOVERED"), ("summary", "CRITICAL", "INFO")):

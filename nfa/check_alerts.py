@@ -676,6 +676,16 @@ class NFAAlerts:
             return sent
         return news, told_now
 
+    # What leaves the last hours by itself, by its count: each one is told, and not that one of several is gone
+    PASSING = {"critical log entries": "critical log line of ", "critical link flaps": "flapping port "}
+
+    def _summary_said(self):
+        """{name: grade or count} of what the last summary said."""
+        try:
+            return json.loads(self._alert_marker_file("network_summary", "last_summary", "known").read_text())[1]
+        except (OSError, ValueError, IndexError):
+            return {}
+
     def _summary_due(self, items):
         """(whether the summary has something to tell, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}.
 
@@ -684,6 +694,11 @@ class NFAAlerts:
         """
         now, path = time.time(), self._alert_marker_file("network_summary", "last_summary", "known")
         said, known = self._remember(now, path, items)
+        for count, passing in self.PASSING.items():
+            if count in said and not any(name.startswith(passing) for name in said):       # by a version that did not name them
+                told = {name: grade for name, grade in items.items() if name.startswith(passing)}
+                said.update(told)
+                known.update({(name, grade): [True, now, 0] for name, grade in told.items()})
         if known:
             self._keep(now, path, said, known)
         height = dict(said)
@@ -697,9 +712,10 @@ class NFAAlerts:
                 less[name] = max(level, less.get(name, 0))
         waits = less.keys() | {name for (name, _level), (_told, _seen, back) in known.items() if name in flapping and self._within(back, recently)}
         # Of critical ones without a name there can be fewer: three at times, and one now
-        away = {name: level for name, level in less.items() if name not in items or name.startswith("critical ")}
+        passed = {name for name in {*said, *less} - items.keys() if name.startswith((*self.PASSING.values(),))}
+        away = {name: level for name, level in less.items() if (name not in items or name.startswith("critical ")) and name not in passed}
         due = (any(grade > height.get(name, 0) for name, grade in items.items())
-               or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits))
+               or any(said.get(name, 0) != items.get(name, 0) for name in {*said, *items} - waits - passed))
 
         def told_now():
             self._leave_out(known, items)
@@ -2332,6 +2348,27 @@ class NFAAlerts:
             if count >= LINK_FLAPS_PER_DAY_WARNING
         }
 
+    def _critical_flaps(self, device):
+        """[(port, flaps)] of a device that flapped too often in the last hour, as on the Flap page."""
+        try:
+            limit = bgp_thresholds.link_flap_limits(self.config.get('thresholds', {}).get('network', {}))[1]
+        except (OverflowError, TypeError, ValueError):
+            limit = 20
+        counts = self.get_device_flap_counts(device, window_seconds=3600, precise_rate=True) or {}
+        return sorted((port, count) for port, count in counts.items() if 0 < limit <= count)
+
+    def _log_lines(self, device, *grades):
+        """{kind: line} of the log lines of these grades of a device, those of the report, the oldest first."""
+        lines = {}
+        for grade in grades:
+            for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or ():
+                if str(text).startswith(f"[{grade}] "):
+                    # Without its time and the name of the switch, and without the clock of the kernel
+                    line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[len(grade) + 3:])
+                    line = re.sub(r"^(kernel: )?\[ *\d+\.\d+\] ", lambda clock: clock[1] or "", line)
+                    lines[kind_of_line(line)] = line
+        return lines
+
     def check_log_alerts(self, device):
         """Check for critical system logs"""
         if not self.config.get('alert_types', {}).get('log_alerts', True):
@@ -2353,15 +2390,8 @@ class NFAAlerts:
             current_state = "OK"
 
         # Each kind of critical line is a fault of its own, that there are
-        # warnings is one. The lines are those of the report, the oldest first.
-        lines = {}
-        for grade in ("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR"):
-            for text in ((self._load_log_summary() or {}).get("recent_messages") or {}).get(device) or ():
-                if str(text).startswith(f"[{grade}] "):
-                    # Without its time and the name of the switch, and without the clock of the kernel
-                    line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[len(grade) + 3:])
-                    line = re.sub(r"^(kernel: )?\[ *\d+\.\d+\] ", lambda clock: clock[1] or "", line)
-                    lines[kind_of_line(line)] = line
+        # warnings is one.
+        lines = self._log_lines(device, *(("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR")))
         items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1} if current_state == "WARNING" else {}
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
@@ -3327,8 +3357,19 @@ class NFAAlerts:
         for (severity, what), names in stopped.items():
             (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(names)}")
 
+        # Each critical line and each port that flaps by its name, what nobody was told of first:
+        # as numbers a second one was told at nine in the morning
+        said, passing = self._summary_said(), {}
+
+        def named(texts):
+            passing.update(dict.fromkeys(texts, 2))
+            texts = [text if len(text) <= 120 else text[:119] + "…" for name, text in sorted(texts.items(), key=lambda row: row[0] in said)]
+            return f" ({'; '.join(texts[:2])}{f' (+{len(texts) - 2} more)' if len(texts) > 2 else ''})" if texts else ""
+
         if log_stats.get('critical', 0) > 0:
-            critical_issues.append(f"Logs: {log_stats['critical']} critical log entries")
+            critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named({
+                f"{self.PASSING['critical log entries']}{device}: {kind}": f"{device}: {line}"
+                for device in devices for kind, line in reversed(self._log_lines(device, "CRITICAL").items())}))
         if log_stats.get('warnings', 0) > 0:
             warning_issues.append(f"Logs: {log_stats['warnings']} warning entries")
         if log_stats.get('errors', 0) > 0:
@@ -3430,7 +3471,9 @@ class NFAAlerts:
         ber_awaiting = ber_stats.get('unknown', 0) - ber_idle
 
         if flap_stats.get('critical', 0) > 0:
-            critical_issues.append(f"Link Flap: {flap_stats['critical']} problematic ports")
+            critical_issues.append(f"Link Flap: {flap_stats['critical']} problematic ports" + named({
+                f"{self.PASSING['critical link flaps']}{device} {port}": f"{device} {port}: {count:g} in the last hour"
+                for device in devices for port, count in self._critical_flaps(device)}))
         if flap_stats.get('warnings', 0) > 0:
             warning_issues.append(
                 f"Link Flap: {flap_stats['warnings']} warning ports"
@@ -3565,6 +3608,9 @@ class NFAAlerts:
                  *(["", ""] if duplicate_skipped else ["duplicate addresses", "quiesced duplicate addresses"])]
         items = {(words[place:place + 1] or [""])[0] or (f"number {place}" if part.isdecimal() else f"number {part}"): int(part) if part.isdecimal() else 1
                  for place, part in enumerate(re.split("[_:]", summary_signature)) if part != "0"}
+        items.update(passing)
+        if passing:
+            summary_signature += "_passing_" + hashlib.sha256(json.dumps(sorted(passing)).encode()).hexdigest()
 
         def without_a_name(count, left):
             """Of what has names their number is no news of its own: three of four that come and go."""

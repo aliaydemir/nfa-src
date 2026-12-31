@@ -236,7 +236,7 @@ class AlertTests(AlertSite):
         """The recovery waits for half an hour. A value just inside its limit is no new alert then."""
         for name, inside in (("cpu", 73), ("memory", 78), ("disk", 88), ("load", 0.92)):
             with self.subTest(name):
-                self.scan(*[{}] * 5)
+                self.scan(*[{}] * 8)        # the value before this one came back, so its end takes an hour
                 self.assertEqual(self.scan({name: VALUES[name][0]}, {}, {name: inside}), ["WARNING"])
                 self.assertEqual(self.scan({name: inside}, {name: inside}), ["RECOVERED"])
                 # and the limit itself is one

@@ -257,8 +257,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   two readers ask for the port counters at once (`sx_sdk ... BULK_COUNTER`)
   are counted and left out of it, so that they cannot fill it; the report
   says how many there were. On a virtual switch the `Failed to read VPD data`
-  lines are left out as well: it has no VPD to read. Of the lines that differ
-  only in their numbers
+  lines are left out as well: it has no VPD to read, and no What Just Happened,
+  whose channels NVUE looks for. Of the lines that differ only in their numbers
   (an interface name and an address are no numbers) a section holds the
   newest three, and the newest of them says how many more like it the switch
   wrote: `+7,197 more like this` in the report, `repeats` in the export.
@@ -741,16 +741,16 @@ saved API key: without one no request is sent, and the Ask-AI page names the
 reason. While nothing changes, the last report is kept for up to six hours
 without a request to the provider, and the page marks it as reused. A change is
 a device that answers or stops answering, a running configuration, a new event
-of the 24-hour timeline, or a problem that comes or goes in Hardware, Cable Check,
-Fabric Check, Duplicate IP/MAC, EVPN Multihoming, MLAG, Routes or the critical
-log messages. The analysis is tiered: a cheap findings-only scan gates the full
-synthesis call (skipped entirely when complete coverage is clean), and critical
-findings trigger a targeted per-device drill-down. The scan stage uses
-`AI_FALLBACK_MODEL` automatically when configured; single-model setups use
-the same `AI_MODEL` for the scan — savings come from skipping calls, not from
+of the 24-hour timeline, or a problem that comes or goes in Hardware, Cable
+Check, Fabric Check, Duplicate IP/MAC, EVPN Multihoming, MLAG, Routes or the
+critical log messages, a port that its switch has shut, or a BGP update storm.
+The analysis is tiered: a cheap findings-only scan gates the full synthesis
+call (skipped entirely when complete coverage is clean), and critical findings
+trigger a targeted per-device drill-down. The scan stage uses
+`AI_FALLBACK_MODEL` automatically when configured; single-model setups use the
+same `AI_MODEL` for the scan — savings come from skipping calls, not from
 requiring a second model. AI memory, analyses, and snapshots are stored under
-`/var/lib/nfa/ai`; Docker deployments should persist the
-`nfa-ai-state` volume.
+`/var/lib/nfa/ai`; Docker deployments should persist the `nfa-ai-state` volume.
 
 The active P2P design selected on the admin **Inventory** page is also
 used to enrich autonomous incident candidates with intended physical

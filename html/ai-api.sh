@@ -1896,16 +1896,16 @@ def _names(devices, limit=20):
 
 
 def _bgp_storms(window=3600):
-    """{(device, vrf, neighbor): (messages a minute above its quiet rate, time, severity)} of the last hour, as the
+    """{(device, vrf, neighbor): (messages a minute above its quiet rate, time, severity, scans with it)} of the last hour, as the
     BGP page counts them. Such a session is Established all the time: no state and no flap says it."""
     bgp, storms = _load_json_cached(_mr_path('bgp_history.json')), {}
     for device in _current_bgp_stats(bgp):
         for event in (bgp.get('update_storms') or {}).get(device) or []:
             if event['ts'] >= time.time() - window:
                 session = (device, event.get('vrf') or 'default', event['neighbor'])
-                rate, at, severity = storms.get(session, (0, 0, 'warning'))
+                rate, at, severity, scans = storms.get(session, (0, 0, 'warning', 0))
                 storms[session] = (max(rate, event.get('above_quiet') or 0), max(at, event['ts']),
-                                   'critical' if severity == 'critical' else event.get('severity') or 'warning')
+                                   'critical' if severity == 'critical' else event.get('severity') or 'warning', scans + 1)
     return storms
 
 
@@ -1914,12 +1914,12 @@ def _bgp_storm_lines():
     if not storms:
         return []
     devices = {device for device, _vrf, _neighbor in storms}
-    rates, times, severities = zip(*storms.values())
+    rates, times, severities, scans = zip(*storms.values())
     where = f"{len(storms)} sessions of {_names(devices)}" if len(storms) > 5 else ', '.join(
         f"{device} → {neighbor}" + ('' if vrf == 'default' else f" in VRF {vrf}") for device, vrf, neighbor in sorted(storms))
     return [('critical' if 'critical' in severities else 'warning',
-             f"BGP update storm, last seen at {time.strftime('%H:%M', time.gmtime(max(times)))} UTC: {where}: up to {max(rates):.0f} messages "
-             "a minute above the quiet rate. Routes behind these neighbors came and went all the time; the sessions can stay Established with it")]
+             f"BGP update storm, seen by {max(scans)} scan{'s'[:max(scans) > 1]} of the last hour, last at {time.strftime('%H:%M', time.gmtime(max(times)))} UTC: {where}: "
+             f"up to {max(rates):.0f} messages a minute above the quiet rate. Routes behind these neighbors came and went; the sessions can stay Established with it")]
 
 
 def _open_problem_lines(limit=15):

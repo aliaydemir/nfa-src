@@ -699,11 +699,12 @@ border-01 → spine-1(swp52): Active
             return self.summary()
         self.assertNotIn("OPEN PROBLEMS", bgp(**storm("alpha", 4, ago=3700), **storm("gone", 4)))      # over, and no device of this fabric
         seen = time.strftime("%H:%M", time.gmtime(now - 600))
-        rest = "a minute above the quiet rate. Routes behind these neighbors came and went all the time; the sessions can stay Established with it"
-        self.assertIn(f"  BGP update storm, last seen at {seen} UTC: 8 sessions of alpha, zulu: up to 60 messages {rest} [warning]\n",
+        rest = "a minute above the quiet rate. Routes behind these neighbors came and went; the sessions can stay Established with it"
+        self.assertIn(f"  BGP update storm, seen by 1 scan of the last hour, last at {seen} UTC: 8 sessions of alpha, zulu: up to 60 messages {rest} [warning]\n",
                       bgp(**storm("alpha", 4), **storm("zulu", 4)) + "\n")
-        self.assertIn(f"  BGP update storm, last seen at {seen} UTC: alpha → 10.0.0.1 in VRF red, zulu → 10.0.0.1: up to 150 messages {rest} [critical]\n",
-                      bgp(**storm("alpha", 1, vrf="red"), **storm("zulu", 1, above_quiet=150.0, severity="critical")) + "\n")
+        twice = {"zulu": storm("zulu", 1, ago=1200)["zulu"] + storm("zulu", 1, above_quiet=150.0, severity="critical")["zulu"]}
+        self.assertIn(f"  BGP update storm, seen by 2 scans of the last hour, last at {seen} UTC: alpha → 10.0.0.1 in VRF red, zulu → 10.0.0.1: "
+                      f"up to 150 messages {rest} [critical]\n", bgp(**storm("alpha", 1, vrf="red"), **twice) + "\n")
         self.write("open-port-shut.json", {"version": 1, "kinds": ["port"], "hosts": {"alpha": {
             "port swp5": {"severity": "critical", "text": "swp5 was shut by the switch: BPDU guard", "now": "critical"},
             "port swp6": {"severity": "critical", "text": "swp6 was shut by the switch: BPDU guard", "now": None}}, "zulu": {}}})

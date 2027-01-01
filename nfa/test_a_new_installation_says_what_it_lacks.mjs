@@ -1,0 +1,96 @@
+// Before the first scan there is no report, and a new container has no devices.
+// That is no error: the pages said "HTTP 404", "[Errno 2]" or "Loading..." there.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const read = name => readFileSync(new URL(`../html/${name}`, import.meta.url), 'utf8');
+function slice(page, from, to) {
+    const begin = page.indexOf(from), end = page.indexOf(to, begin);
+    assert.ok(begin > 0 && end > begin, from);
+    return page.slice(begin, end);
+}
+function element() {
+    return { textContent: '', innerHTML: '', className: '', hidden: true, style: {}, dataset: {}, children: [], rows: [],
+        append(child) { this.children.push(child); }, appendChild(child) { this.children.push(child); return child; },
+        setAttribute() {}, addEventListener() {}, querySelector() { return element(); } };
+}
+function load(source, globals = {}) {
+    const elements = {}, one = id => (elements[id] ??= element());
+    const context = vm.createContext({ console: { error() {} }, CustomEvent: class {}, ...globals,
+        document: { getElementById: one, createElement: element, querySelectorAll: () => [], dispatchEvent() {},
+            createDocumentFragment: element, documentElement: { dataset: {} } } });
+    vm.runInContext(source, context);
+    return { context, one };
+}
+const answer = (status, body) => async () => ({ ok: status === 200, status, headers: { get: () => 'application/json' }, json: async () => body, text: async () => body });
+const NONE = 'No devices yet. Add them under Assets → Edit Devices.';
+
+test('LLDP Problems does not look for a report that was never made four times', async () => {
+    for (const [status, text, next] of [[404, 'No LLDP results yet. Run an LLDP check to generate the first report.', 60000], [502, '', 5000]]) {
+        const timers = [];
+        const page = load(slice(read('lldp-problem.html'), '        const REFRESH_INTERVAL_MS', '        function parseReportTimestamp('), {
+            window: { NFAAnalysisScope: { selection: async () => ({ scope: null, names: null }) } },
+            fetch: answer(status), clearTimeout() {}, setTimeout: (_call, delay) => timers.push(delay) });
+        await vm.runInContext('fetchAndDisplayLLDPResults()', page.context);
+        await new Promise(done => setImmediate(done));
+        assert.equal(page.one('metinAlani-1').textContent, text);
+        assert.deepEqual(timers, [next]);
+    }
+});
+
+test('LLDP Results calls a report that was never made by that name, and has its search box', async () => {
+    for (const [status, text] of [[404, 'LLDP report contains no port rows'], [502, 'Data file not found. Status: 502']]) {
+        const seen = [];
+        const page = load(`let pendingConnectionsRender, allConnections, scopedConnections, scopeHosts; const lldpSession = Promise.resolve(true);
+            const NFAAuth = { inCableCheck: () => false, isCable: () => false }, window = { NFAAnalysisScope: { selection: async () => ({ names: null }) } };`
+            + slice(read('lldp.html'), '        let lldpReportGeneration = 0;', '        // Generic table sorting functionality'), {
+            fetch: answer(status), updateCsvExportAvailability() {}, populateDeviceList() {}, initDeviceSearch: () => seen.push('search'),
+            showFallbackContent: error => seen.push(error.message) });
+        page.one('lldp-data').replaceChildren = () => {};
+        await vm.runInContext('loadLLDPData()', page.context);
+        assert.deepEqual(seen, ['search', text]);
+    }
+});
+
+test('Fabric Config says it in the list of the devices, which went on loading', async () => {
+    const source = slice(read('fabric-config.html'), '        async function loadDevices() {', '        // Render device list');
+    const open = async body => {
+        const shown = [], page = load('let devices, ansibleDir;' + source, { fetch: answer(200, body), escapeHtml: text => text, renderDeviceList() {}, showError: text => shown.push(text) });
+        await vm.runInContext('loadDevices()', page.context);
+        return [page.one('device-list').innerHTML.replace(/<[^>]+>/g, ''), shown];
+    };
+    assert.deepEqual(await open({ success: false, no_devices: true, error: NONE }), [NONE, []]);
+    assert.deepEqual(await open({ success: false, error: 'Failed to parse devices.yaml: line 3' }),
+        ['Not loaded', ['Failed to load devices: Failed to parse devices.yaml: line 3']]);
+});
+
+test('Predictive does not call a scan well that read no port', async () => {
+    const source = 'let allRows = []; function updateVisibleCount() {}\n'
+        + slice(read('predictive.html'), '            var loadFailed = false;', '                var frag = document.createDocumentFragment();') + '}\n'
+        + slice(read('predictive.html'), '            async function loadData() {', '            // Summary card click filtering');
+    const open = async (status, physical, hardware = 55) => {
+        const page = load(source, { window: {}, fetch: answer(status, { rows: [], by_device: {}, counts: {}, generated_at: '2027-01-01T02:00:13Z',
+            by_family: { physical: { total: physical }, congestion: { total: physical }, hardware_control: { total: hardware } } }) });
+        await vm.runInContext('loadData()', page.context);
+        const row = page.one('risk-tbody').children.at(-1);
+        return [row.children[0].textContent, row.className, page.one('meta-line').textContent];
+    };
+    assert.deepEqual((await open(200, 834)).slice(0, 2), ['No predictive warnings or critical risks detected in the latest snapshot.', 'empty-row ok']);
+    assert.deepEqual((await open(200, 0)).slice(0, 2), ['The last scan read no port; no risk assessment is available.', 'empty-row']);
+    assert.match((await open(404, 0))[2], /^No scan yet\. Add devices under Assets/);
+    assert.equal((await open(502, 0))[2], 'Predictive results could not be read (HTTP 502)');
+});
+
+test('Assets says it below its table: a notification would lie on Edit Devices', async () => {
+    const open = async error => {
+        const told = [], page = load(slice(read('assets.html'), '    async function fetchAndDisplayAssetResults() {', '    function assetWallClock(text) {'), {
+            fetch: answer(503, { success: false, error }), assetText: value => value, setLastUpdated() {}, generateAssetTable() {},
+            updateAssetsNotification: (_kind, title) => told.push(title) });
+        await vm.runInContext('fetchAndDisplayAssetResults()', page.context);
+        return [page.one('no-scan-yet').hidden, told];
+    };
+    assert.deepEqual(await open('No scan yet. Add devices under Edit Devices; the report appears after the first scan.'), [false, []]);
+    assert.deepEqual(await open('Assets report is unavailable: [Errno 13] Permission denied'), [true, ['Assets Data Unavailable']]);
+});

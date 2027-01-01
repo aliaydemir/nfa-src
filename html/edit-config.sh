@@ -134,7 +134,7 @@ if not groups and devices_yaml and os.path.isfile(devices_yaml):
 if groups:
     print(json.dumps({'success': True, 'groups': groups}))
 else:
-    print(json.dumps({'success': False, 'error': 'No device inventory found. Provide Ansible inventory or devices.yaml'}))
+    print(json.dumps({'success': False, 'error': 'No devices yet. Add them under Assets → Edit Devices.'}))
 PYEOF
     exit 0
 fi

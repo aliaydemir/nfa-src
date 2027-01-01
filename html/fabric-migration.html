@@ -790,6 +790,7 @@
     async function loadDevices() {
         const resp = await fetch('/fabric-api.sh?action=list-devices');
         const data = await resp.json();
+        if (data.no_devices) { showAlert(data.error, 'Devices'); return; }
         if (!data.success) { showAlert('Failed to load devices: ' + (data.error || 'unknown'), 'Error'); return; }
         devices = data.devices || {};
         renderDeviceList();

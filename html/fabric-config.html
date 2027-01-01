@@ -1310,12 +1310,19 @@
                     devices = data.devices;
                     ansibleDir = data.ansible_dir;
                     renderDeviceList();
+                } else if (data.no_devices) {
+                    showInDeviceList(data.error);
                 } else {
-                    showError('Failed to load devices: ' + data.error);
+                    throw new Error(data.error);
                 }
             } catch (err) {
+                showInDeviceList('Not loaded');
                 showError('Failed to load devices: ' + err.message);
             }
+        }
+        
+        function showInDeviceList(text) {
+            document.getElementById('device-list').innerHTML = `<div class="loading">${escapeHtml(text)}</div>`;
         }
         
         // Render device list

@@ -3068,7 +3068,8 @@ if devices:
 else:
     print(json.dumps({
         'success': False,
-        'error': 'No device inventory found. Provide Ansible inventory or devices.yaml'
+        'no_devices': True,
+        'error': 'No devices yet. Add them under Assets → Edit Devices.'
     }))
 PYTHON
 }

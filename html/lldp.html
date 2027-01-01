@@ -1605,6 +1605,7 @@
                     fetch('lldp_results.ini', {cache: 'no-store'}),
                     cable ? {names:null} : window.NFAAnalysisScope.selection()
                 ]);
+                if (response.status === 404) throw new Error('LLDP report contains no port rows');     // not made yet
                 if (!response.ok) throw new Error(`Data file not found. Status: ${response.status}`);
                 const lastModified = response.headers?.get?.('Last-Modified') || '';
                 const data = await response.text();
@@ -1628,6 +1629,7 @@
                 document.getElementById('lldp-data').replaceChildren();
                 document.getElementById('filter-info').style.display = 'none';
                 populateDeviceList();
+                initDeviceSearch();
                 showFallbackContent(error);
             }
             document.documentElement.dataset.nfaScopeReady = '1';

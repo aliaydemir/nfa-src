@@ -1753,7 +1753,7 @@
                 const data = await devResponse.json();
                 
                 if (!data.success || !data.devices) {
-                    throw new Error(data.error || 'Failed to load devices');
+                    throw Object.assign(new Error(data.error || 'Failed to load devices'), { told: true });
                 }
                 
                 // Preserve every inventory device and map its actual collection status.
@@ -1799,7 +1799,7 @@
                 
             } catch (e) {
                 console.error('Failed to load device list:', e);
-                const message = setElementMessage('deviceList', 'Failed to load devices');
+                const message = setElementMessage('deviceList', e.told ? e.message : 'Failed to load devices');
                 if (message) {
                     message.style.padding = '15px';
                     message.style.color = '#888';

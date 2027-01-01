@@ -293,8 +293,7 @@ async function loadEvents(){
       (allEvents.length ? ', what is shown here was read before' : '') + '. This page tries again every 3 minutes.';
   } else if (allEvents.length === 0 && Object.values(domainAvailable).every(function(v){ return !v; })) {
     banner.style.display = 'block';
-    banner.innerHTML = 'No event sidecars found yet &mdash; they are produced by the ' +
-      'monitor pipeline (every 10 minutes by default). This page fills in as analyzers detect events.';
+    banner.innerHTML = 'No scan yet. Add devices under Assets &rarr; Edit Devices; the scans (every 10 minutes by default) fill this page.';
   } else {
     banner.style.display = 'none';
   }
@@ -630,7 +629,6 @@ function renderDeviceOptions(){
   var $search = jQuery('#deviceSearch');
   var initialized = !!$search.data('tl-init');
   var devices = Array.from(new Set(allEvents.map(function(e){ return e.device; }))).sort();
-  if (!devices.length && !initialized) return; // no events yet; retry on a later render
   var current = initialized ? String($search.val() || '') : '';
   // Keep the selected device listed even if its events aged out of the set.
   if (current && devices.indexOf(current) === -1) { devices.push(current); devices.sort(); }

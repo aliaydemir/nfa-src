@@ -1150,6 +1150,10 @@
         async function loadDeviceList() {
             try {
                 const data = await apiFetchJson('search-api.sh?action=list-devices');
+                if (data.no_devices) {
+                    showPageError(data.error);
+                    return;
+                }
                 if (!data.success || !Array.isArray(data.devices)) {
                     throw new Error(data.error || 'Device inventory could not be loaded.');
                 }

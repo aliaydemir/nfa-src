@@ -578,6 +578,7 @@
                 <tbody>
                 </tbody>
             </table>
+            <p id="no-scan-yet" style="margin: 0; padding: 24px; text-align: center; color: #888;" hidden></p>
         </div>
     </div>
     
@@ -651,11 +652,18 @@
                 throw new Error('Assets response contained an invalid collection timestamp');
             }
             generateAssetTable(report.rows);
+            document.getElementById('no-scan-yet').hidden = true;
             return true;
         } catch (error) {
-            console.error('Error fetching Asset results:', error);
+            const first = document.getElementById('no-scan-yet');
+            first.hidden = !/^No scan yet/.test(error.message);
             setLastUpdated(null);
             generateAssetTable([]);
+            if (!first.hidden) {        // a notification would lie on the button that the sentence names
+                first.textContent = error.message;
+                return false;
+            }
+            console.error('Error fetching Asset results:', error);
             updateAssetsNotification('failure', 'Assets Data Unavailable', error.message,
                 'No report data was treated as current.');
             return false;

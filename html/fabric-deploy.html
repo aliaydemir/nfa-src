@@ -1164,7 +1164,8 @@
                     deviceListError = '';
                 } else {
                     devices = {};
-                    deviceListError = (devicesData && devicesData.error) || 'unknown error';
+                    deviceListError = devicesData?.no_devices ? devicesData.error
+                        : 'Could not load the device list: ' + ((devicesData && devicesData.error) || 'unknown error');
                 }
 
                 // Apply last scan result (nightly cron / local cache) for instant paint + age
@@ -1518,7 +1519,7 @@
             // The reason stays in the panel across the repaints of the git scans
             if (deviceListError) {
                 totalDeviceCount = 0;
-                container.innerHTML = `<div class="output-placeholder" style="color: #f44336;">Could not load the device list: ${escapeHtml(deviceListError)}</div>`;
+                container.innerHTML = `<div class="output-placeholder" style="color: #f44336;">${escapeHtml(deviceListError)}</div>`;
                 document.getElementById('total-devices').textContent = '-';
                 updateCounts();
                 return;

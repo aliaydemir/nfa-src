@@ -2232,7 +2232,8 @@ void main() {
                     upload(); paint(); tint();
                     if (!S.tool && S.sel?.type === 'edge') panel();
                 }
-                if (!S.data) say('Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.');
+                if (!S.data) say(error.message === 'HTTP 404' ? 'The topology has no devices yet. Run an LLDP check first.'
+                    : 'Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.');
             } finally {
                 clearTimeout(timeout);
                 S.loading = false;

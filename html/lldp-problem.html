@@ -195,7 +195,7 @@
             fetch('problems-lldp_results.ini', { cache: 'no-store' })
                 .then(async response => {
                     if (!response.ok) {
-                        throw Object.assign(new Error('File not found'), { signedOut: response.status === 401 });
+                        throw Object.assign(new Error('File not found'), { signedOut: response.status === 401, never: response.status === 404 });
                     }
                     const lastModified = response.headers?.get?.('Last-Modified') || '';
                     return { data: inScope(await response.text(), names), lastModified };
@@ -222,6 +222,12 @@
                 })
                 .catch(error => {
                     scopeReady();
+                    if (error.never && !hasRenderedData) {
+                        document.getElementById('metinAlani-1').textContent =
+                            'No LLDP results yet. Run an LLDP check to generate the first report.';
+                        scheduleNextFetch(REFRESH_INTERVAL_MS);
+                        return;
+                    }
                     if (retryCount < MAX_RETRIES && !error.signedOut) {
                         retryCount += 1;
                         scheduleNextFetch(RETRY_DELAY_MS);

@@ -1538,8 +1538,8 @@
                 if (S.data) $('refresh-warning').hidden = false;
                 else {
                     $('message').style.display = 'flex';
-                    $('message').textContent = 'Topology data could not be loaded (' + String(error.message || error).slice(0, 80)
-                        + '). Trying again every minute.';
+                    $('message').textContent = error.message === 'HTTP 404' ? 'The topology has no devices yet. Run an LLDP check first.'
+                        : 'Topology data could not be loaded (' + String(error.message || error).slice(0, 80) + '). Trying again every minute.';
                 }
             }
             renderAge();

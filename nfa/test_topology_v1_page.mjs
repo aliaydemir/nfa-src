@@ -653,8 +653,8 @@ test('a scan that cannot be read leaves the last map and says so', async () => {
     await page.scan(() => {});
     assert.equal(page.text('refreshNote'), '');
     // Not even the first one can be read
-    const none = await open(404);
-    assert.match(none.text('cy-message'), /could not be loaded \(HTTP 404\)/);
+    const none = await open(502);
+    assert.match(none.text('cy-message'), /could not be loaded \(HTTP 502\)/);
     none.server.topology = fabric();
     await none.clock.pass(61000);
     assert.equal(none.text('cy-message'), '');
@@ -668,6 +668,8 @@ test('an empty map says why it is empty, until there is something on it', async 
     await page.clock.pass(61000);
     assert.equal(page.text('cy-message'), '');
     assert.equal(page.visible().length, 10);
+    // The same before the first scan, when there is no file
+    assert.match((await open(404)).text('cy-message'), /no device on the map yet/);
     // The link the page was opened with is followed now
     assert.deepEqual(page.selected(), ['leaf-02']);
     assert.equal(page.text('stageNote'), '');

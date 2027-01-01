@@ -2054,7 +2054,7 @@ function updateStageMessage(shown) {
     if (!message) return;
     let text = '';
     // The model, not topologyData: that one follows when the scan is drawn
-    if (!topologyModel) text = topologyError ? `The topology could not be loaded (${topologyError}). Trying again every minute.` : '';
+    if (!topologyModel && topologyError !== 'HTTP 404') text = topologyError ? `The topology could not be loaded (${topologyError}). Trying again every minute.` : '';
     else if (cy.nodes().length === 0) text = 'There is no device on the map yet. It is drawn after the first LLDP scan: Run NFA starts one.';
     else if (shown === 0 && showProblemsOnly && topologyProblems === 0) text = 'No wiring problem in this scan. Turn off Problems Only to see the map.';
     else if (shown === 0 && showProblemsOnly) text = 'The problems of this scan are on devices that are hidden: turn on EndPoint, or press Reset.';

@@ -130,6 +130,10 @@ except (KeyError, TypeError, ValueError, json.JSONDecodeError):
 list_devices() {
     local records
     if ! records=$(inventory_json 2>/dev/null); then
+        if [[ "$(inventory_json 2>&1 >/dev/null)" == "ERROR: No devices found" ]]; then
+            printf '%s\n' '{"success": false, "no_devices": true, "error": "No devices yet. Add them under Assets \u2192 Edit Devices."}'
+            return
+        fi
         printf '%s\n' '{"success": false, "error": "Device inventory is invalid or unavailable"}'
         return
     fi

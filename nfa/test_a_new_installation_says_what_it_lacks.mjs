@@ -67,11 +67,12 @@ test('Fabric Config says it in the list of the devices, which went on loading', 
 });
 
 test('Predictive does not call a scan well that read no port', async () => {
+    const again = [], setTimeout = (call, delay) => again.push([call.name, delay]);
     const source = 'let allRows = []; function updateVisibleCount() {}\n'
-        + slice(read('predictive.html'), '            var loadFailed = false;', '                var frag = document.createDocumentFragment();') + '}\n'
+        + slice(read('predictive.html'), "            var loadFailed = '';", '                var frag = document.createDocumentFragment();') + '}\n'
         + slice(read('predictive.html'), '            async function loadData() {', '            // Summary card click filtering');
     const open = async (status, physical, hardware = 55) => {
-        const page = load(source, { window: {}, fetch: answer(status, { rows: [], by_device: {}, counts: {}, generated_at: '2027-01-01T02:00:13Z',
+        const page = load(source, { window: {}, setTimeout, fetch: answer(status, { rows: [], by_device: {}, counts: {}, generated_at: '2027-01-01T02:00:13Z',
             by_family: { physical: { total: physical }, congestion: { total: physical }, hardware_control: { total: hardware } } }) });
         await vm.runInContext('loadData()', page.context);
         const row = page.one('risk-tbody').children.at(-1);
@@ -79,11 +80,16 @@ test('Predictive does not call a scan well that read no port', async () => {
     };
     assert.deepEqual((await open(200, 834)).slice(0, 2), ['No predictive warnings or critical risks detected in the latest snapshot.', 'empty-row ok']);
     assert.deepEqual((await open(200, 0)).slice(0, 2), ['The last scan read no port; no risk assessment is available.', 'empty-row']);
-    assert.match((await open(404, 0))[2], /^No scan yet\. Add devices under Assets/);
+    const first = await open(404, 0);
+    assert.match(first[2], /^No scan yet\. Add devices under Assets/);
+    assert.equal(first[0], 'No risk assessment is available.');
+    // The page that is open over the first scan finds its report
+    assert.deepEqual(again.splice(0), [['loadData', 60000]]);
     // The same answer on a server that is scanned: Predictive is switched off there
-    const page = load(source, { window: {}, fetch: async url => ({ ok: !url.includes('predictive'), status: url.includes('predictive') ? 404 : 200 }) });
+    const page = load(source, { window: {}, setTimeout, fetch: async url => ({ ok: !url.includes('predictive'), status: url.includes('predictive') ? 404 : 200 }) });
     await vm.runInContext('loadData()', page.context);
     assert.equal(page.one('meta-line').textContent, 'The last scan made no report of this analysis. It may be switched off in Setup.');
+    assert.deepEqual(again, []);
     assert.equal((await open(502, 0))[2], 'Predictive results could not be read (HTTP 502)');
 });
 
@@ -119,13 +125,40 @@ test('the start page says it where the time of the last scan stands', () => {
 });
 
 test('Assets says it below its table: a notification would lie on Edit Devices', async () => {
+    const again = [], setTimeout = (call, delay) => again.push([call.name, delay]);
     const open = async error => {
         const told = [], page = load(slice(read('assets.html'), '    async function fetchAndDisplayAssetResults() {', '    function assetWallClock(text) {'), {
-            fetch: answer(503, { success: false, error }), assetText: value => value, setLastUpdated() {}, generateAssetTable() {},
+            setTimeout, fetch: answer(503, { success: false, error }), assetText: value => value, setLastUpdated() {}, generateAssetTable() {},
             updateAssetsNotification: (_kind, title) => told.push(title) });
         await vm.runInContext('fetchAndDisplayAssetResults()', page.context);
         return [page.one('no-scan-yet').hidden, told];
     };
     assert.deepEqual(await open('No scan yet. Add devices under Edit Devices; the report appears after the first scan.'), [false, []]);
+    assert.deepEqual(again.splice(0), [['fetchAndDisplayAssetResults', 60000]]);
     assert.deepEqual(await open('Assets report is unavailable: [Errno 13] Permission denied'), [true, ['Assets Data Unavailable']]);
+    assert.deepEqual(again, []);
+});
+
+test('a report that is opened before the first scan comes by itself when it has ended', async () => {
+    const script = slice(read('no-report.html'), '        function ask(opened) {', '    </script>');
+    const open = async answers => {
+        const timers = [], page = load(script, { location: { reload: () => timers.push('reload') }, setTimeout: (call, delay) => timers.push([call, delay]),
+            fetch: async () => { const next = answers.shift(); if (next === null) throw new Error('no answer'); return { ok: next }; } });
+        for (;;) {
+            await new Promise(done => setImmediate(done));
+            if (!answers.length) return [page.one('why').textContent, timers.at(-1)];
+            const [call, delay] = timers.pop();
+            assert.equal(delay, 60000);
+            call();
+        }
+    };
+    assert.deepEqual(await open([true]), ['The last scan made no report of this analysis. It may be switched off in Setup.', undefined]);
+    assert.deepEqual(await open([false, null, false, true]), ['', 'reload']);
+
+    const asked = [], page = load('let totalConnections, successConnections, failedConnections, warningConnections, noInfoConnections; function updateSummaryCards() {} function setLastUpdated() {} function loadLLDPData() {}'
+        + slice(read('lldp.html'), '        function showFallbackContent(error) {', '        function parseLastModifiedHeader('), { setTimeout: (call, delay) => asked.push([call.name, delay]) });
+    vm.runInContext("showFallbackContent(new Error('Data file not found. Status: 502'))", page.context);
+    assert.deepEqual(asked, []);
+    vm.runInContext("showFallbackContent(new Error('LLDP report contains no port rows'))", page.context);
+    assert.deepEqual(asked, [['loadLLDPData', 60000]]);
 });

@@ -646,7 +646,7 @@ test('LLDP Problems does not call it well when not one port was checked', async 
         return area.textContent || area.innerHTML;
     };
     const news = count => `Created on 2026-01-01 00-00-00\n\nGood news, there are no problematic ports among the ${count} checked...\n`;
-    assert.match(await show(news(0)), /^Collection complete\. No ports matched the cabling plan/);
+    assert.match(await show(news(0)), /^Collection complete\. No ports matched the cabling plan.* Assets names the switches that did not answer\.$/);
     assert.match(await show(news(10)), /No problems detected!/);
     assert.match(await show('Created on 2026-01-01 00-00-00\n\nGood news, there are no problematic ports...\n'), /No problems detected!/);
     assert.equal(await show('Created on 2026-01-01 00-00-00\n\n=== leaf-1 ===\nswp1 Fail a b c d UP\n'), 'table');

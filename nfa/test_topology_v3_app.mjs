@@ -185,7 +185,7 @@ async function open(data, { search = '', role = 'admin', documents = {}, webgl =
     const fetch = async (url) => {
         const file = url.split('?')[0], key = Object.keys(D.SOURCES).find((name) => D.SOURCES[name] === url);
         if (site.down) return reply(502, 'Bad Gateway');
-        if (file === 'topology.js') return reply(200, 'var topologyData = ' + JSON.stringify(site.data) + ';');
+        if (file === 'topology.js') return typeof site.data === 'number' ? reply(site.data, '') : reply(200, 'var topologyData = ' + JSON.stringify(site.data) + ';');
         if (site.signedOut) return reply(401, { success: false, error: 'Not authenticated' });
         if (file.endsWith('.nfa-current.json')) return reply(200, { max_age_seconds: 1800 });
         const found = key ? site.documents[key] : file === '/fabric-api.sh' ? site.traffic : undefined;
@@ -508,6 +508,20 @@ test('a view that showed everything goes on doing so, one that somebody chose st
     await page.wait(REFRESH);
     assert.equal(page.S.lay.nodes.length, 60);
     assert.equal(goalOf(page), chosen);
+});
+
+test('before the first scan there is no map, and no refresh that failed', async () => {
+    const page = await open(404);
+    assert.equal(page.text('fresh'), '');
+    page.site.data = 502;
+    await page.wait(REFRESH);
+    assert.match(page.text('message'), /could not be loaded \(HTTP 502\)/);
+    page.site.data = fabric();
+    await page.wait(REFRESH);
+    assert.equal(page.S.model.nodes.size, 24);
+    page.site.data = 404;
+    await page.wait(REFRESH);
+    assert.match(page.text('fresh'), /^Refresh failed · /);
 });
 
 test('a device that is gone is said, and what cannot be drawn leaves the last map in place', async () => {

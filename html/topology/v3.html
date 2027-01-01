@@ -1635,7 +1635,7 @@ void main() {
         const freshness = () => {
             const badge = $('fresh'), age = M.freshness({ written: S.written, now: now(), limit: S.limit });
             badge.classList.toggle('old', S.stale || age.old);
-            badge.textContent = [S.stale ? 'Refresh failed' : '', S.checked ? age.text : ''].filter(Boolean).join(' · ');
+            badge.textContent = [S.stale && S.data ? 'Refresh failed' : '', S.checked ? age.text : ''].filter(Boolean).join(' · ');
             badge.title = S.checked ? age.title + ' Last successful check ' + displayTime(S.checked) + '.' : '';
         };
         const showTip = () => {

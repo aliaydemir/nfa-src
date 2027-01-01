@@ -3507,8 +3507,8 @@ above a port without information (`NO INFO`), as on the page.
   `nv config apply` and `reboot`.
 - **The start page** counts a port that its switch has shut and that is not in the plan as an
   open issue. It was on the Timeline only.
-- **A new installation** says on each page that there is no scan, or no device, yet and where
-  to add one. LLDP Results, the maps, Predictive and Assets had "HTTP 404" or the path of a
+- **A new installation** says that there is no scan, or no device, yet, on most pages also
+  where to add one. LLDP Results, the maps, Predictive and Assets had "HTTP 404" or the path of a
   missing file there, Fabric Config went on "Loading devices...".
 - **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
   were OK, and counted as stable; the export still has them as `ok`, and their number as

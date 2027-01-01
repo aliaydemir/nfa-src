@@ -597,9 +597,9 @@
                 currentSortDir = dir;
             }
 
-            // True when the export could not be read: nothing was scored, which
-            // is not the same as nothing being at risk.
-            var loadFailed = false;
+            // Why there are no rows when the export could not be read: nothing was
+            // scored, which is not the same as nothing being at risk.
+            var loadFailed = '';
             // No port has a reading: a scan that reached no switch predicts nothing, not that all is well.
             var nothingRead = false;
 
@@ -613,8 +613,7 @@
                     var tdEmpty = document.createElement('td');
                     tdEmpty.colSpan = 10;
                     tdEmpty.textContent = loadFailed
-                        ? 'Predictive results could not be loaded; no risk assessment is available.'
-                        : nothingRead ? 'The last scan read no port; no risk assessment is available.' : 'No predictive warnings or critical risks detected in the latest snapshot.';
+                        || (nothingRead ? 'The last scan read no port; no risk assessment is available.' : 'No predictive warnings or critical risks detected in the latest snapshot.');
                     trEmpty.appendChild(tdEmpty);
                     tbody.appendChild(trEmpty);
                     updateVisibleCount();
@@ -885,7 +884,7 @@
                         Object.keys(bf).length + ' families (' + (data.elapsed_ms || 0) + ' ms).';
 
                     allRows = Array.isArray(data.rows) ? data.rows : [];
-                    loadFailed = false;
+                    loadFailed = '';
                     nothingRead = !((bf.physical && bf.physical.total) || (bf.congestion && bf.congestion.total));
                     buildTableRows();
                 } catch (err) {
@@ -895,13 +894,14 @@
                         .then(function (answer) { return answer.ok; }, function () { return false; });
                     if (loadData.current !== request) return;
                     window.nfaPredictive = {unavailable: true};
-                    loadFailed = true;
+                    loadFailed = missing ? 'No risk assessment is available.' : 'Predictive results could not be loaded; no risk assessment is available.';
                     document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
                         el.textContent = '\u2014';
                     });
                     metaEl.textContent = scanned ? 'The last scan made no report of this analysis. It may be switched off in Setup.'
                         : missing ? 'No scan yet. Add devices under Assets → Edit Devices; the predictions appear after the first scan.'
                         : 'Predictive results could not be read (' + (err && err.message ? err.message : 'error') + ')';
+                    if (missing && !scanned) setTimeout(loadData, 60000);       // until the first scan has ended
                     allRows = [];
                     buildTableRows();
                 }

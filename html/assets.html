@@ -661,6 +661,7 @@
             generateAssetTable([]);
             if (!first.hidden) {        // a notification would lie on the button that the sentence names
                 first.textContent = error.message;
+                setTimeout(fetchAndDisplayAssetResults, 60000);     // until the first scan has ended
                 return false;
             }
             console.error('Error fetching Asset results:', error);

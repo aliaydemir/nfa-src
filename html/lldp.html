@@ -1512,7 +1512,7 @@
                 const cell = tbody.insertRow().insertCell();
                 cell.colSpan = 15;
                 cell.textContent = scopeHosts ? 'No LLDP ports match the selected Analysis Scope.' :
-                    'Collection complete. No ports matched the cabling plan or connected managed devices.';
+                    'Collection complete. No ports matched the cabling plan or connected managed devices. Assets names the switches that did not answer.';
             }
             
             // Initialize device search after data is loaded
@@ -1528,6 +1528,7 @@
             let text;
             if (message === 'LLDP report contains no port rows') {
                 text = 'No LLDP results yet. Run an LLDP check to generate the first report.';
+                setTimeout(loadLLDPData, 60000);    // the schedule makes it as well
             } else if (message) {
                 text = `Error loading LLDP data: ${message}`;
             } else {

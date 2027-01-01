@@ -3130,7 +3130,7 @@ async function loadTopology(asked = false) {
     updateStatus();
     updateAge();
     if (!topologyData) updateStageMessage(0);
-    if (asked) showNotification(topologyError ? 'Refresh failed: ' + topologyError : outcome);
+    if (asked) showNotification(!topologyError ? outcome : topologyData || topologyError !== 'HTTP 404' ? 'Refresh failed: ' + topologyError : 'There is no LLDP scan yet');
     checkCollection();
     if (devicePlaces === null || devicePlacesFailed) loadPlaces();
 }

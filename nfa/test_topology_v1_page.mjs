@@ -668,8 +668,14 @@ test('an empty map says why it is empty, until there is something on it', async 
     await page.clock.pass(61000);
     assert.equal(page.text('cy-message'), '');
     assert.equal(page.visible().length, 10);
-    // The same before the first scan, when there is no file
-    assert.match((await open(404)).text('cy-message'), /no device on the map yet/);
+    // The same before the first scan, when there is no file. To look for one by hand is no error either
+    const first = await open(404);
+    assert.match(first.text('cy-message'), /no device on the map yet/);
+    for (const [status, said] of [[404, 'There is no LLDP scan yet'], [502, 'Refresh failed: HTTP 502']]) {
+        first.server.topology = status;
+        await first.run('loadTopology(true)');
+        assert.match(first.text('notification'), new RegExp(said));
+    }
     // The link the page was opened with is followed now
     assert.deepEqual(page.selected(), ['leaf-02']);
     assert.equal(page.text('stageNote'), '');

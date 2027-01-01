@@ -13,11 +13,17 @@
 <body>
     <p id="why">No scan yet. Add devices under Assets → Edit Devices; the reports appear after the first scan.</p>
     <script>
-        // A scan has published its results: then this one analysis was left out.
-        fetch('/monitor-results/.nfa-current.json', { cache: 'no-store' }).then(answer => {
-            if (answer.ok) document.getElementById('why').textContent =
-                'The last scan made no report of this analysis. It may be switched off in Setup.';
-        }).catch(() => {});
+        // A scan has published its results: then this one analysis was left out. One that
+        // ends while this page is open has made the report, and the page is asked for again.
+        function ask(opened) {
+            fetch('/monitor-results/.nfa-current.json', { cache: 'no-store' }).then(answer => {
+                if (!answer.ok) setTimeout(ask, 60000);
+                else if (opened) document.getElementById('why').textContent =
+                    'The last scan made no report of this analysis. It may be switched off in Setup.';
+                else location.reload();
+            }).catch(() => setTimeout(ask, 60000));
+        }
+        ask(true);
     </script>
 </body>
 </html>

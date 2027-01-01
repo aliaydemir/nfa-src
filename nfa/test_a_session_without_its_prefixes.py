@@ -68,7 +68,7 @@ class PrefixTests(rules.AlertSite):
         told = {(row["neighbor"].partition("(")[0], row["address_family"].partition(" ")[0]): row["prefixes_before"]
                 for row in rows if row["health"] == "WARNING"}
         # The start page names them, and a session of two address families once
-        self.assertEqual(self.summary["warning_names"], sorted({f"{row['device']} → {row['neighbor']}" for row in rows if row["health"] == "WARNING"}))
+        self.assertEqual(self.summary["warning_names"], sorted({f"{row['device']} → {row['neighbor'].partition('(')[0]}" for row in rows if row["health"] == "WARNING"}))
         self.assertFalse([key for key in export["counts"] if "names" in key])
         if not unread:
             self.assertEqual([len(told)] * 3, [self.summary["warning_neighbors"], self.stats["warning_neighbors"], self.page.count("BGP_NO_PREFIXES") or

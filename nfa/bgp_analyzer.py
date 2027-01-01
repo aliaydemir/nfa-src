@@ -4716,8 +4716,8 @@ class BGPAnalyzer:
             "isolated_vnis": self.isolated_vni_rows(),
         }
         def names(health):
-            # A session is a row for each of its address families
-            return sorted({f"{row['device']} → {row['neighbor']}" + ("" if row["vrf"] == "default" else f" ({row['vrf']})")
+            # A session is a row for each of its address families. Without the port or address behind the name of the neighbor
+            return sorted({f"{row['device']} → {row['neighbor'].partition('(')[0] or row['neighbor']}" + ("" if row["vrf"] == "default" else f" ({row['vrf']})")
                            for row in row_details.values() if row["health"] == health})[:500]
 
         _atomic_write(

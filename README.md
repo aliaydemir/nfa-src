@@ -3472,6 +3472,8 @@ above a port without information (`NO INFO`), as on the page.
   discards is named also when one of its two counters is unknown.
 - **Logs**: a text search opens the lines that have the text, for the first ten switches, and
   the file has these alone. It chose the switches, and showed all of their lines.
+  What a switch writes because a program reads its state through NVUE ("Unable to parse vtysh
+  output", "Can't mount, would change RO state") is information, not a warning on each switch.
 - **Tracepath** writes its warnings under the result, with the switches and the age they are
   about. They were in a tooltip, and a tablet has none. A leaf that has the host at a port of
   its own and still sends its traffic on to another leaf is named, and that one too; the page

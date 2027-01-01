@@ -140,8 +140,13 @@ class CollectorTests(unittest.TestCase):
 
     def test_vpd_errors_are_left_out_only_on_a_virtual_switch(self):
         # Every "nv show platform environment" of the collection leaves one.
-        vpd = [("nvued.service", 3, "%s leaf01 nvued[3809]:   ERROR: Thread-%d cue_platform_v1.native "
-                "native.py:2493 Failed to read VPD data" % (stamp(index), 100 + index)) for index in range(9)]
+        self.left_out_on_a_virtual_switch("cue_platform_v1.native native.py:2493 Failed to read VPD data")
+
+    def test_so_is_what_just_happened_which_it_does_not_have(self):
+        self.left_out_on_a_virtual_switch("cue_wjh_v1.native native.py:40 run_nv_wjh_cli(getchannels): ")
+
+    def left_out_on_a_virtual_switch(self, words):
+        vpd = [("nvued.service", 3, "%s leaf01 nvued[3809]:   ERROR: Thread-%d %s" % (stamp(index), 100 + index, words)) for index in range(9)]
         other = ("nvued.service", 3, "%s leaf01 nvued[3809]:   ERROR: Thread-7 cue_acl_v1 "
                  "commit failed: invalid rule" % stamp(20))
         sections = ("NVUE_CONFIG_LOGS", "SYSTEM_CRITICAL_LOGS", "JOURNALCTL_PRIORITY_LOGS")

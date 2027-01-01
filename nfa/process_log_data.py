@@ -119,6 +119,8 @@ class LogAnalyzer:
             r'\busb (?:usb\d+|\d+-[\d.]+)-port\d+: connect-debounce failed',
             # NVUE looks which images are installed (nv show system image), and that partition is in use
             r"\bkernel: .*: can't mount, would change ro state",
+            # Somebody asked NVUE for something that is not configured: FRR has no answer, and what it said stands in the next line
+            r'\bcue_frr_v1\.native native\.py:\d+(?: unable to parse vtysh output:| %.*)?\s*$',
             # zebra files as an error that it heard of the mode in which the switch works on, as at the end of a maintenance
             r'\bfrrcsm: \.+ got start mode ',
             # A login in the very second in which logrotate turns this file over, on the first of a month at midnight: a scan is one

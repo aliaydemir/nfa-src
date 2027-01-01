@@ -216,6 +216,13 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.analyzer.categorize_log_line("Dec 31 09:19:43 leaf01 kernel: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_a_question_that_frr_has_no_answer_for_is_no_warning(self):
+        # Two lines for each, on every switch that a program reads through NVUE
+        for text, severity in ((" native.py:837 Unable to parse vtysh output:", "info"), (" native.py:838 ", "info"), (" native.py:838", "info"),
+                               (" native.py:838 % BGP instance not found", "info"), (" native.py:412 Unable to reload FRR: exit code 1", "warning")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Jan 01 02:12:20 leaf01 nvued[3806]: WARNING: Thread-241725 cue_frr_v1.native" + text, "NVUE_CONFIG_LOGS"), severity)
+
     def test_the_end_of_a_maintenance_is_no_error(self):
         for text, severity in (("[KQD45-Z6EQB] FRRCSM: ....... Got start mode cold (converted to cold start), state up", "info"),
                                ("[KQD45-Z6EQB] FRRCSM: Failed to send load complete, error -1", "error")):

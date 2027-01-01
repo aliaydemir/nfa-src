@@ -4614,11 +4614,13 @@ EOF
         # A virtual switch has no VPD to read, and nvued writes an error for
         # every "nv show platform environment" of this collection: 165 lines
         # on 55 such switches, which the AI report named as their main
-        # warning. On real hardware the same line is a fault and stays.
+        # warning. On real hardware the same line is a fault and stays. Nor has
+        # it What Just Happened, and nvued looks for that whenever somebody
+        # reads the state of the system.
         _nfa_log_own=""
         case "$(systemd-detect-virt 2>/dev/null)" in
             ""|none) ;;
-            *) _nfa_log_own="nvued([[][0-9]+[]])?: .*Failed to read VPD data" ;;
+            *) _nfa_log_own="nvued([[][0-9]+[]])?: .*(Failed to read VPD data|run_nv_wjh_cli[(]getchannels[)])" ;;
         esac
         # A line that comes again and again fills a section as well. On 60
         # switches a proxy that had run out of connections wrote two lines

@@ -449,12 +449,13 @@ It reports:
 - **Bypass** — LACP bypass is actively forwarding; dual-DF behavior is treated
   according to bypass semantics rather than reported as an ordinary conflict
 - **Inactive** — one or more local ES bonds are down
-- **Warning** — orphan ESI, missing remote ES, unsynchronized LACP, VNI
-  mismatch or missing BGP ES state
+- **Warning** — orphan ESI, missing remote ES, unsynchronized LACP, missing BGP
+  ES state, or a VNI that one of the switches lacks (`leaf-06 lacks 10030`), as
+  between the two steps of adding a VLAN: critical when it lacks it for more than a day
 - **Partial data** — a switch of the segment was not read in this scan. The card
   of all segments says how many there are
-- **Critical** — inconsistent BGP VNI state, or dual/no DF while every remote PE is active and
-  bypass is not active. A segment on more than two switches is no fault
+- **Critical** — inconsistent BGP VNI state though all switches of the segment have
+  the same VNIs, or dual/no DF while every remote PE is active and bypass is not active. A segment on more than two switches is no fault
 
 Summary cards filter the device-first table by health, bypass, inactive,
 inconsistent and orphan state. Expanding a row shows both PE attachments and

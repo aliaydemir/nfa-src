@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -13,6 +15,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from process_evpn_mh_data import (
     correlate_snapshots,
+    judge_forgotten_vlans,
     parse_snapshot,
     render_report,
     summary_counts,
@@ -439,6 +442,64 @@ class EvpnMhAnalyzerTests(unittest.TestCase):
         self.assertEqual(row["status"], "warning")
         self.assertIn("VNI membership mismatch", row["reason"])
         self.assertIn("partial BGP collection", row["reason"])
+
+    def test_a_vlan_that_one_of_two_switches_does_not_have_yet(self):
+        """Added to leaf-05 tonight and to leaf-06 tomorrow: bgpd marks the segment, and each was critical until then."""
+        def pair(staged):
+            first, second = snapshot("leaf-05", df=False), snapshot("leaf-06", df=True)
+            esi = next(iter(first["esi"]))
+            first["esi"][esi]["vni-count"] += len(staged)
+            first["bgp_esi"][esi]["inconsistent-vni-count"] = 1
+            first["bgp_es_evi"][esi] += [{"vni": vni, "flags": "LRI", "vteps": ""} for vni in staged]
+            return correlate_snapshots({"leaf-05": first, "leaf-06": second})[0]
+        row = pair([200230])
+        self.assertEqual((row["status"], row["faults"], row["inconsistent"], row["reason"]), ("warning", [], False, "VNI membership mismatch: leaf-06 lacks 200230"))
+        self.assertIn("VNI membership mismatch: leaf-06 lacks 200230, 200231, 200232 (+1 more)", pair(range(200230, 200234))["reason"])
+        # leaf-06 has the VLAN, on other ports than this bond: the entry there is that of leaf-05
+        first, second = snapshot("leaf-05", df=False), snapshot("leaf-06", df=True)
+        esi = next(iter(first["esi"]))
+        first["esi"][esi]["vni-count"] += 1
+        first["bgp_es_evi"][esi].append({"vni": 200230, "flags": "LRI", "vteps": "172.16.2.16(E)"})
+        second["bgp_es_evi"][esi].append({"vni": 200230, "flags": "R", "vteps": "172.16.2.14(V)"})
+        row, = correlate_snapshots({"leaf-05": first, "leaf-06": second})
+        self.assertEqual((row["status"], row["faults"], row["reason"], row["vnis"]), ("warning", [], "VNI membership mismatch: leaf-06 lacks 200230", [200215, 200230]))
+        # Both have the same ones, and BGP has lost the routes of one
+        row = pair([])
+        self.assertEqual((row["status"], row["faults"], row["inconsistent"]), ("critical", ["BGP reports inconsistent VNI state"], True))
+
+    def test_a_vlan_that_was_forgotten_on_one_of_two_switches(self):
+        """It was a warning for as long as it lasted, and no message, while half of the connections were lost."""
+        def scan(hours, vnis=(), read=("leaf-05", "leaf-06"), up=True):
+            first, second = snapshot("leaf-05", df=False, oper=up), snapshot("leaf-06", df=True, oper=up)
+            esi = next(iter(first["esi"]))
+            first["esi"][esi]["vni-count"] += len(vnis)
+            first["bgp_es_evi"][esi] += [{"vni": vni, "flags": "LRI", "vteps": ""} for vni in vnis]
+            rows = correlate_snapshots({name: value for name, value in (("leaf-05", first), ("leaf-06", second)) if name in read}, len(read) < 2)
+            judge_forgotten_vlans(rows, set(read), results, 1_800_000_000 + 3600 * hours)
+            return rows[0]["status"], rows[0]["faults"], rows[0]["reason"]
+        late = lambda text: ("critical", [f"leaf-06 lacks {text} for more than a day"], f"leaf-06 lacks {text} for more than a day")     # and nothing else
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory)
+            self.assertEqual(scan(0)[0], "healthy")
+            # Tonight on one of them and tomorrow on the other, while the next ones begin
+            for hours, vnis in ((1, [200230]), (25, [200230, 200231]), (26, [200231]), (50, [200231])):
+                self.assertEqual(scan(hours, vnis)[0], "warning", hours)
+            # It stays so, and a switch that does not answer for a while is no new beginning
+            fault = "leaf-06 lacks 200231 for more than a day"
+            self.assertEqual(scan(52, [200231, 200232]), ("critical", [fault], fault + "; VNI membership mismatch: leaf-06 lacks 200231, 200232"))
+            for read in (["leaf-05"], ["leaf-06"]):
+                self.assertEqual(scan(53, [200231, 200232], read)[:2], ("partial_data", []))
+            self.assertEqual(scan(80, [200231, 200232]), late("200231, 200232"))
+            # With the server off nothing is lost; when it comes up the VLAN is as late as before
+            self.assertEqual([scan(hours, [200231, 200232], up=hours != 81)[0] for hours in (81, 82)], ["inactive", "critical"])
+            self.assertEqual(scan(82)[0], "healthy")
+            self.assertEqual(scan(82, [200231])[0], "warning")
+            # 0.1.88 said so at once. It is not over with the update
+            (results / "open-segment-lacks.json").unlink()
+            (results / "summary").mkdir()
+            esi = next(iter(snapshot("leaf-05", df=False)["esi"]))
+            (results / "summary/evpn-mh-summary.json").write_text(json.dumps({"es_open": [{"esi": esi, "cause": "BGP reports inconsistent VNI state"}]}))
+            self.assertEqual([scan(83, [200231]), scan(84, [200231])], [late("200231")] * 2)
 
     def test_runtime_member_and_ifalias_fallback(self):
         left = snapshot("tan-leaf-06", df=True)

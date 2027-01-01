@@ -415,6 +415,14 @@ def build_attachment(
         int(row["vni"]) for row in evi_rows
         if isinstance(row, Mapping) and isinstance(row.get("vni"), int)
     })
+
+    # Remote-only ES-EVI entries do not claim local bridge membership: bgpd has one for a VLAN
+    # that the other switch has on its bond, and this one on other ports alone.
+    def local_vnis(rows):
+        return {row["vni"] for row in rows if isinstance(row, Mapping)
+                and isinstance(row.get("vni"), int) and "L" in str(row.get("flags", ""))}
+
+    own_vnis = local_vnis(evi_rows) if any("R" in str(row.get("flags", "")) for row in evi_rows if isinstance(row, Mapping)) else set(vnis)
     incomplete = []
     for member in member_details:
         if member["mii"] == "DOWN":
@@ -443,15 +451,10 @@ def build_attachment(
     preference = number(segment if "df-preference" in segment else operational, "df-preference")
     vni_count = number(operational, "vni-count")
     mac_count = number(operational, "mac-count")
-    if not evi_partial and vni_count is not None and vni_count != len(vnis):
-        incomplete.append(f"reported {vni_count} VNIs but observed {len(vnis)} EVI memberships")
+    if not evi_partial and vni_count is not None and vni_count != len(own_vnis):
+        incomplete.append(f"reported {vni_count} VNIs but observed {len(own_vnis)} EVI memberships")
         evi_partial = True
-    # Remote-only ES-EVI entries do not claim local bridge membership.
     # Compare independently observed local sets only when both are present.
-    def local_vnis(rows):
-        return {row["vni"] for row in rows if isinstance(row, Mapping)
-                and isinstance(row.get("vni"), int) and "L" in str(row.get("flags", ""))}
-
     if (not evi_partial and "EVPN_MH_ES_EVI" not in errors
             and _mapping(snapshot.get("coverage")).get("ES_EVI") != "ERROR"):
         local = local_vnis(_mapping(snapshot.get("es_evi")).get(esi, []))
@@ -482,6 +485,9 @@ def build_attachment(
         "mac_count": mac_count,
         "vni_count": vni_count,
         "vnis": vnis,
+        # Not for the page
+        "_own_vnis": own_vnis,
+        "_marked_vnis": {row["vni"] for row in evi_rows if isinstance(row, Mapping) and "I" in str(row.get("flags", ""))},
         "vlans": _bridge_vlans(interface) or _bridge_vlans(configured),
         "segment_mac": str(segment.get("mac-address", "")),
         "local_id": segment.get("local-id", segment.get("identifier", "")),
@@ -583,8 +589,13 @@ def correlate_snapshots(
         )
         # Only missing views are unknown. A third PE cannot invalidate a
         # disagreement already observed on two successfully collected PEs.
-        vni_mismatch = len({tuple(item["vnis"]) for item in attachments
-                            if not item["bgp_evi_partial"]}) > 1
+        members = {item["hostname"]: item["_own_vnis"] for item in attachments if not item["bgp_evi_partial"]}
+        uneven = set().union(*members.values()) - set.intersection(*members.values()) if members else set()
+        vni_mismatch = bool(uneven)
+        lacks = {name: sorted(uneven - vnis) for name, vnis in sorted(members.items()) if uneven - vnis}
+        # A VLAN that one of them does not have yet: bgpd logs it, and the servers that are there go on.
+        # Where all have the same VNIs, BGP has lost the routes of one.
+        inconsistent = inconsistent and not vni_mismatch
         bgp_missing = any(not item["bgp_present"] for item in attachments
                           if not item["bgp_esi_partial"])
         suppressed_bgp_checks = any(item["bgp_partial"] for item in attachments)
@@ -632,7 +643,7 @@ def correlate_snapshots(
         if lacp_degraded:
             reasons.append("LACP not fully synchronized")
         if vni_mismatch:
-            reasons.append("VNI membership mismatch")
+            reasons.append("VNI membership mismatch: " + _lacking(lacks))
         if bgp_missing:
             reasons.append("BGP ES record missing")
         if suppressed_bgp_checks:
@@ -656,10 +667,66 @@ def correlate_snapshots(
             "reason": "; ".join(reasons),
             "orphan": orphan,
             "inconsistent": inconsistent,
+            "lacks": lacks,
             "bypass_active": bypass_active,
             "vnis": sorted({vni for item in attachments for vni in item["vnis"]}),
         })
     return rows
+
+
+def _lacking(lacks: Mapping[str, Sequence[int]]) -> str:
+    return ", ".join(f"{name} lacks {', '.join(map(str, vnis[:3]))}" + (f" (+{len(vnis) - 3} more)" if len(vnis) > 3 else "")
+                     for name, vnis in lacks.items())
+
+
+# A VLAN goes to one switch of a pair tonight and to the other tomorrow
+UNEVEN_SECONDS = 26 * 3600
+
+
+def judge_forgotten_vlans(rows: Sequence[Dict[str, Any]], read: Any, results: Path, now: int) -> None:
+    """Make a segment critical whose switches have not had the same VNIs for more than a day: what the servers
+    send by way of the one that lacks a VLAN is lost, and nobody is about to add it any more.
+
+    ``open-segment-lacks.json`` has {switch: {VNI that it lacks: since when}}. *read*: the switches that answered.
+    """
+    path = results / "open-segment-lacks.json"
+    try:
+        known, told = _mapping(json.loads(path.read_text(encoding="utf-8"))), ()
+    except (OSError, ValueError):
+        known, told = {}, ()
+        try:    # Up to 0.1.88 such a segment was critical at once. It is not over because NFA was updated
+            told = {row["esi"] for row in json.loads((results / "summary" / "evpn-mh-summary.json").read_text(encoding="utf-8")).get("es_open") or ()
+                    if "inconsistent VNI" in row["cause"]}
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            pass
+    lacking: Dict[str, Dict[str, int]] = {}
+    for row in rows:
+        for host, vnis in row["lacks"].items():
+            for vni in map(str, vnis):
+                since = 0 if row["esi"] in told else _mapping(known.get(host)).get(vni, now)
+                lacking.setdefault(host, {})[vni] = min(since, lacking.get(host, {}).get(vni, since))
+    # The peer that lacks it was not read in this scan, and the mark of bgpd stands there alone
+    absent = {vni for host, vnis in known.items() if host not in read for vni in _mapping(vnis)}
+    for row in rows:
+        marked = {str(vni) for item in row["attachments"] for vni in item["_marked_vnis"]}
+        if len(row["attachments"]) == 1 and row["inconsistent"] and marked and marked <= absent:
+            row["reason"] = "; ".join(part for part in row["reason"].split("; ") if part not in row["faults"])
+            row["status"], row["faults"], row["inconsistent"] = "partial_data", [], False
+        late = {host: [vni for vni in vnis if now - lacking[host][str(vni)] >= UNEVEN_SECONDS] for host, vnis in row["lacks"].items()}
+        late = {host: vnis for host, vnis in late.items() if vnis}
+        # With the server off, or a port that waits for one, nothing is lost. When it comes up it is late at once
+        if late and row["status"] != "inactive":
+            row["faults"] = row["faults"] + [_lacking(late) + " for more than a day"]
+            row["status"], row["inconsistent"] = "critical", True
+            row["reason"] = "; ".join(row["faults"][-1:] + [part for part in row["reason"].split("; ")
+                                                            if late != row["lacks"] or not part.startswith("VNI membership mismatch: ")])
+    # A switch that does not answer, or whose peer does not, still lacks what it lacked
+    unsure = {item["hostname"] for row in rows if row["status"] == "partial_data" for item in row["attachments"]}
+    for host, vnis in known.items():
+        if host not in read or host in unsure:
+            lacking[host] = {**_mapping(vnis), **lacking.get(host, {})}
+    if rows or path.exists():
+        _atomic_write(path, json.dumps(lacking, sort_keys=True) + "\n")
 
 
 def _h(value: Any) -> str:
@@ -825,7 +892,7 @@ def render_report(
         str(item["hostname"]) for row in rows for item in row["attachments"]
     }, key=str.lower)
     details = {
-        str(row["esi"]): row["attachments"]
+        str(row["esi"]): [{key: value for key, value in item.items() if not key.startswith("_")} for item in row["attachments"]]
         for row in rows
     }
     details_json = json.dumps(details, separators=(",", ":"), ensure_ascii=True).replace("<", "\\u003c")
@@ -998,8 +1065,8 @@ tr.status-inactive {{ border-left-color:#777; }} tr.status-critical {{ border-le
    <li><b>Healthy:</b> two local PEs, bonds operational, LACP synchronized, remote ES present and one DF.</li>
    <li><b>Bypass:</b> LACP bypass is actively forwarding. Dual DF is expected because Type-1/Type-4 and DF filtering are withdrawn.</li>
    <li><b>Inactive:</b> one or more local ES bonds are down or not operational.</li>
-   <li><b>Warning:</b> orphan ESI, missing remote ES, unsynchronized LACP, VNI mismatch or missing BGP ES state.</li>
-   <li><b>Critical:</b> BGP inconsistent VNI, or dual/no DF while every remote PE is active and bypass is not active.</li>
+   <li><b>Warning:</b> orphan ESI, missing remote ES, unsynchronized LACP, missing BGP ES state, or a VNI that one of the switches lacks.</li>
+   <li><b>Critical:</b> BGP inconsistent VNI though all switches have the same ones, a VNI that one of them has lacked for more than a day, or dual/no DF while every remote PE is active and bypass is not active.</li>
  </ul></div></div>
 </div>
 </div>
@@ -1346,6 +1413,7 @@ def process_evpn_mh_data_files(
             host = attachment["hostname"]
             if attachment["incomplete"] and host not in coverage_failures:
                 coverage_failures[host] = attachment["bond"] + " " + ", ".join(attachment["incomplete"])
+    judge_forgotten_vlans(rows, read_hosts, result_dir, int(datetime.now(timezone.utc).timestamp()))
     mlag_rows = mlag_analysis.correlate({
         hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
     }, unread)

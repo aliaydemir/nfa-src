@@ -354,7 +354,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   and FEC mismatches (critical) and autoneg mismatches (warning), plus ports
   whose running MTU differs from their explicit configured `link mtu`
   (warning, NVUE ranges like `swp1-48` are expanded; platform defaults are
-  never inferred). A port on which the bridge lacks a VLAN that the
+  never inferred; the file that NVUE writes on the switch says which that is, without a
+  line for 9216, its default, and the collected configuration alone only where that file
+  was not read, so that a planned change is no finding until the next collection). A port on which the bridge lacks a VLAN that the
   configuration gives it is critical: the link is up, and the host behind it
   reaches nobody. Both sides come from the switch in the same second,
   `/etc/network/interfaces` and `bridge vlan show`, for bridge ports, bonds and

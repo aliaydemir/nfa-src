@@ -944,6 +944,33 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             self.assertEqual(result.collection_status(), "partial")
             self.assertFalse(result.findings)
 
+    def test_a_planned_change_of_the_mtu(self):
+        """The configurations are collected twice a day: until then each port had another MTU than configured."""
+        running = {port: attrs["mtu"] for port, attrs in self.SIDECAR["ports"]["Leaf1"].items() if "mtu" in attrs}
+        for filed, config, count in ((running, 1400, 0), ({}, 1400, 0), ({"swp49": 1400, "swp50": running["swp50"]}, running["swp50"], 1), (None, 1400, 2)):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(filed=filed, config=config):
+                found = self._run(tmp, {**self.SIDECAR, **({"file_mtus": {"Leaf1": filed}} if filed is not None else {})},
+                                  config_lines=f"nv set interface swp49-50 link mtu {config}\n")
+                self.assertEqual(found.summary_counts()["config_mtu_mismatches"], count)
+                self.assertEqual([row["value_b"] for row in found.findings if row["check"] == "config-mtu-mismatch"], ["1400"] * count)
+
+    def test_an_mtu_that_nvue_does_not_write_down(self):
+        """`link mtu 9216` is no line in the file of the switch, for that is the default: 1500 that somebody typed was told to nobody."""
+        lines = "nv set interface swp49,eth0 link mtu 9216\nnv set interface swp50 link mtu 1500\n"
+        for running, expected in (({"swp49": 1500, "swp50": 9216, "eth0": 9216}, [("swp49", "9216")]),
+                                  # The line of swp50 was taken away since the configuration was collected
+                                  ({"swp49": 9216, "swp50": 1500, "eth0": 1500}, [("eth0", "9216"), ("swp50", "9216")])):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(running):
+                found = self._run(tmp, {**self.SIDECAR, "ports": {**self.SIDECAR["ports"], "Leaf1": {port: {"mtu": mtu} for port, mtu in running.items()}}, "file_mtus": {"Leaf1": {}}},
+                                  config_lines=lines)
+                self.assertEqual(sorted((row["port_a"], row["value_b"]) for row in found.findings if row["check"] == "config-mtu-mismatch"), expected)
+                self.assertEqual(found.ports_config_compared, 3)
+        # eth0 without its line is what the policy of the switch says, 1500
+        with tempfile.TemporaryDirectory() as tmp:
+            found = self._run(tmp, {**self.SIDECAR, "ports": {**self.SIDECAR["ports"], "Leaf1": {"eth0": {"mtu": 1500}}}, "file_mtus": {"Leaf1": {}}},
+                              config_lines="nv set interface eth0 link mtu 1400\n")
+            self.assertEqual((found.ports_config_compared, found.summary_counts()["config_mtu_mismatches"]), (0, 0))
+
     def test_detects_all_three_check_types(self):
         with tempfile.TemporaryDirectory() as tmp:
             analyzer = self._run(

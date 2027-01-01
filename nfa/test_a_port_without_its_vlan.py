@@ -75,6 +75,14 @@ class ReadingTests(unittest.TestCase):
     def missing(self, **more):
         return {port: tuple(row.values()) for port, row in lldp_validate._parse_bridge_vlans(section(**more))["missing"].items()}
 
+    def test_the_mtu_that_the_file_gives_each_port(self):
+        file = "auto swp1\niface swp1\n    mtu 9000\n    mtu 1500\n    bridge-access 102\niface swp2\niface peerlink\n\tmtu 9202\n  %s\niface br_default\n    bridge-vlan-aware yes\n"
+        self.assertEqual(lldp_validate._parse_file_mtus(section(file % "")), {"swp1": 9000, "peerlink": 9202})
+        self.assertEqual(lldp_validate._parse_file_mtus(section("iface swp1\n")), {})
+        # A template, nothing read, an older collector: nobody knows
+        for unknown in (section(file % "%for port in range(1, 49):"), section(""), "=== leaf ===\n"):
+            self.assertIsNone(lldp_validate._parse_file_mtus(unknown))
+
     def test_a_switch_that_is_well(self):
         self.assertEqual(lldp_validate._parse_bridge_vlans(section()),
                          {"ports": ["bond1", "bond2", "bond3", "swp20", "swp21", "swp22", "swp99", "vxlan48"],
@@ -138,7 +146,7 @@ class ReadingTests(unittest.TestCase):
             root = Path(folder)
             (root / "interfaces.d").mkdir()
             (root / "interfaces").write_text(f"# made by NVUE\nsource {folder}/interfaces.d/*.intf\nsource-directory {folder}/interfaces.d\n"
-                                            "auto swp20\niface swp20\n\talias to host-7\n\tbridge_access 102")
+                                            "auto swp20\niface swp20\n\talias to host-7\n\tmtu 9000\n\tbridge_access 102")
             (root / "interfaces.d/more.intf.old").write_text("iface swp20\n    bridge-access 7\n")
             (root / "interfaces.d/ports").write_text("iface swp20\n    bridge-access 7\n")
             (root / "interfaces.d/more.intf").write_text("auto br_default\niface br_default\n    bridge-ports swp20\n    bridge-vlan-aware yes\n")
@@ -153,6 +161,7 @@ class ReadingTests(unittest.TestCase):
             said = subprocess.run(["bash", "-c", f'printf %s "{lines}"'], capture_output=True, text=True, check=True).stdout
             answer = subprocess.run(["sh", "-c", said], capture_output=True, text=True).stdout
         self.assertNotIn("alias", answer)
+        self.assertEqual(lldp_validate._parse_file_mtus(answer), {"swp20": 9000})
         self.assertEqual(lldp_validate._parse_bridge_vlans(answer), {"ports": ["swp20"], "checked": ["swp20"], "missing": {"swp20": {"missing": "102", "configured": "102", "running": "1"}}})
 
 

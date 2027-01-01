@@ -651,8 +651,11 @@ class FabricCheckAnalyzer:
 
         # ------------------------------------------------------------------
         # Configured vs running MTU (per managed port with an explicit
-        # `link mtu` line in the collected NVUE command export)
+        # `link mtu` line in the collected NVUE command export, or with one
+        # in the file of the switch: that one is of this scan)
         # ------------------------------------------------------------------
+        filed = sidecar.get("file_mtus")
+        filed = filed if isinstance(filed, dict) else {}
         config_ports = {}
         dot1x_ports = {}
         collected = {}      # {device: (when, what its configuration says)}
@@ -665,6 +668,9 @@ class FabricCheckAnalyzer:
                           errors="replace") as handle:
                     text = handle.read()
                     configured = parse_configured_mtus(text)
+                    if isinstance(filed.get(device), dict):
+                        # For 9216 NVUE writes no line, and a port that lost its line is 9216 again. Not eth0, which is 1500 then
+                        configured = {**{port: 9216 for port, mtu in configured.items() if mtu == 9216 or port != "eth0"}, **filed[device]}
                     written = os.fstat(handle.fileno()).st_mtime
             except OSError:
                 continue

@@ -44,6 +44,40 @@ def _inventory_hostnames():
     return hostnames or None
 
 
+# An active optical cable is told from an active copper one by what ethtool names, or by its laser
+OPTICAL_CABLE = re.compile(r'(?<![a-z])aoc(?![a-z])|active optical')
+LASER_ON = re.compile(r'^\s*laser (?:bias current|output power)\s*:\s*0*\.?0*[1-9]', re.M)
+LIGHT_SOURCE = re.compile(r'^\s*transmitter technology\s*:[^\n]*\d nm\b', re.M)
+CABLE_LENGTH = re.compile(r'^\s*(?:cable assembly length|length \(copper(?: or active cable)?\))\s*:\s*([\d.]+)\s*m\b', re.M)
+
+
+def module_medium(lines):
+    """(what a module is, metres of a cable or None), from the lines of ethtool -m that describe it.
+
+    The length is that of a cable: a module prints there how far its light goes over a fibre (OM4).
+    """
+    metres = CABLE_LENGTH.search('\n'.join(lines).lower())
+    metres = float(metres.group(1)) if metres else 0
+    # "Length (Copper or Active cable)" stands in every module, and a serial number can hold any word
+    text = '\n'.join(line for line in lines if not re.match(r'\s*(?:vendor|serial|date|length)', line, re.I)).lower()
+    light = LIGHT_SOURCE.search(text)
+    if 'rj45' in text or re.search(r'\d+g?base-t\b', text):
+        return 'RJ45 module', None
+    if OPTICAL_CABLE.search(text):
+        medium = 'active optical cable'
+    elif 'copper cable' in text or 'passive cable' in text or 'passive cu cmplnce' in text or 'base-cr' in text:
+        medium = 'active copper cable' if re.search(r'active equalizers|active copper', text) else 'copper cable'
+    elif light and 'no separable connector' in text or 'active cable' in text and (light or LASER_ON.search(text)):
+        medium = 'active optical cable'
+    elif 'active cable' in text:
+        medium = 'active cable'
+    elif light or re.search(r'^\s*laser wavelength\s*:\s*0*[1-9]', text, re.M):
+        return 'optical module', None
+    else:
+        return '', None
+    return medium, (int(metres) if metres == int(metres) else metres) or None
+
+
 def parse_optical_vendor_info(filepath):
     """Parse vendor/model info from ethtool -m output (optical-data/*.txt)"""
     modules = {}
@@ -106,13 +140,16 @@ def parse_optical_vendor_info(filepath):
                         connector = m.group(1)
 
             if vendor or part_number:
+                medium, length_m = module_medium(lines[1:])
                 modules[iface] = {
                     'identifier': identifier,
                     'vendor': vendor,
                     'part_number': part_number,
                     'serial': serial,
                     'vendor_rev': vendor_rev,
-                    'connector': connector
+                    'connector': connector,
+                    'medium': medium,
+                    'length_m': length_m
                 }
 
     except Exception as e:
@@ -322,7 +359,9 @@ def process_transceiver_data(optical_dir='monitor-results/optical-data',
                 'fw_version': fw,
                 'cable_byte130': cable_byte130,
                 'fw_status': module_status,
-                'fw_status_detail': module_detail
+                'fw_status_detail': module_detail,
+                'medium': info.get('medium', ''),
+                'length_m': info.get('length_m')
             }
             if host_outcome is not None:
                 # Additive stamps so consumers can flag stale FW rows.

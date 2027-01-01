@@ -335,6 +335,7 @@
             <label>Search</label>
             <input type="text" id="filter-search" value="" placeholder="vendor, serial, port..." oninput="debouncedRenderTable()">
         </div>
+        <div id="filter-count" title="A cable counts at each of its two ends" style="align-self: flex-end; padding-bottom: 9px; color: #ccc; font-size: 13px;"></div>
     </div>
 
     <div class="table-container">
@@ -351,10 +352,12 @@
                     <th onclick="sortBy('vendor_rev')">Rev <span class="sort-arrow" id="sort-vendor_rev"></span></th>
                     <th onclick="sortBy('fw_version')">FW Version <span class="sort-arrow" id="sort-fw_version"></span></th>
                     <th onclick="sortBy('cable_byte130')">Cable-Byte130 <span class="sort-arrow" id="sort-cable_byte130"></span></th>
+                    <th onclick="sortBy('medium')">Type <span class="sort-arrow" id="sort-medium"></span></th>
+                    <th onclick="sortBy('length_m')" title="Of a cable, as its module says">Length <span class="sort-arrow" id="sort-length_m"></span></th>
                 </tr>
             </thead>
             <tbody id="module-table">
-                <tr><td colspan="9"><div class="loading"><div class="spinner"></div>Loading transceiver inventory...</div></td></tr>
+                <tr><td colspan="11"><div class="loading"><div class="spinner"></div>Loading transceiver inventory...</div></td></tr>
             </tbody>
         </table>
     </div>
@@ -515,7 +518,7 @@
             }
             populateFilters();
             document.getElementById('module-table').innerHTML =
-                '<tr><td colspan="9"><div class="no-data"><h3>Inventory unavailable</h3>' +
+                '<tr><td colspan="11"><div class="no-data"><h3>Inventory unavailable</h3>' +
                 '<p>Try Refresh. If this is the first collection, an administrator starts the scan with Run Analysis on this page.</p></div></td></tr>';
         }
     }
@@ -647,7 +650,7 @@
             if (idType && m.identifier !== idType) return false;
             if (fw && m.fw_version !== fw) return false;
             if (search) {
-                const hay = `${m.device} ${m.port} ${m.identifier} ${m.vendor} ${m.part_number} ${m.serial} ${m.vendor_rev} ${m.fw_version} ${m.cable_byte130}`.toLowerCase();
+                const hay = `${m.device} ${m.port} ${m.identifier} ${m.vendor} ${m.part_number} ${m.serial} ${m.vendor_rev} ${m.fw_version} ${m.cable_byte130} ${m.medium || ''}`.toLowerCase();
                 if (!hay.includes(search)) return false;
             }
             return true;
@@ -722,24 +725,31 @@
                 let cmp = ka[0] - kb[0] || ka[1] - kb[1] || ka[2].localeCompare(kb[2]);
                 return sortAsc ? cmp : -cmp;
             }
+            if (sortField === 'length_m') {
+                const cmp = (Number(a.length_m) || 0) - (Number(b.length_m) || 0);
+                return sortAsc ? cmp : -cmp;
+            }
             let va = (a[sortField] || '').toString().toLowerCase();
             let vb = (b[sortField] || '').toString().toLowerCase();
             return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
         });
 
         currentFiltered = filtered;
+        const counted = filtered.length < allModules.length ? summarizeModules(filtered) : null;
+        document.getElementById('filter-count').textContent = counted
+            ? `${counted.total_modules} module${counted.total_modules === 1 ? '' : 's'} (${counted.total_ports} ports)` : '';
 
         if (filtered.length === 0) {
             const hasData = allModules.length > 0;
             if (!hasData && withoutModules()) {
-                tbody.innerHTML = '<tr><td colspan="9"><div class="no-data"><h3>Optical data unavailable</h3><p>Check the optical collection and retry.</p></div></td></tr>';
+                tbody.innerHTML = '<tr><td colspan="11"><div class="no-data"><h3>Optical data unavailable</h3><p>Check the optical collection and retry.</p></div></td></tr>';
                 return;
             }
             const msg = hasData
                 ? 'No transceivers match your filters.'
                 : selectedSwitches ? 'No transceivers match the selected Analysis Scope.'
                     : 'No transceiver modules were found. An administrator starts the scan with Run Analysis on this page.';
-            tbody.innerHTML = `<tr><td colspan="9"><div class="no-data"><h3>No Modules Found</h3><p>${esc(msg)}</p></div></td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="11"><div class="no-data"><h3>No Modules Found</h3><p>${esc(msg)}</p></div></td></tr>`;
             return;
         }
 
@@ -773,6 +783,8 @@
                 <td>${esc(m.vendor_rev || '-')}</td>
                 <td class="${fwClass}">${fwDisplay}</td>
                 <td style="font-family: monospace; font-size: 12px;">${esc(m.cable_byte130 || '-')}</td>
+                <td>${esc(m.medium || '-')}</td>
+                <td>${m.length_m ? esc(m.length_m) + ' m' : '-'}</td>
             </tr>`;
         };
 
@@ -825,11 +837,13 @@
             kv('FW collected', firmwareTime(m.fw_collected_at)) +
             kv('FW Status', fwStatus) +
             kv('Cable-Byte130', m.cable_byte130, true) +
+            kv('Type', m.medium) +
+            kv('Cable length', m.length_m ? m.length_m + ' m' : '') +
             '</div></div>';
 
         const tr = document.createElement('tr');
         tr.className = 'detail-row';
-        tr.innerHTML = `<td colspan="9">${panel}</td>`;
+        tr.innerHTML = `<td colspan="11">${panel}</td>`;
         row.after(tr);
     }
 
@@ -858,12 +872,12 @@
 
     function nfaTransceiverCSVHeaders() {
         return ['Device','Port','Identifier','Vendor','Part Number','Serial Number','Rev','FW Version','Cable-Byte130',
-            'FW Status','FW Status Detail','Last Scan Attempt','FW Collected'];
+            'FW Status','FW Status Detail','Last Scan Attempt','FW Collected','Type','Length (m)'];
     }
 
     function transceiverFields(m) {
         return [m.device, m.port, m.identifier, m.vendor, m.part_number, m.serial, m.vendor_rev, m.fw_version, m.cable_byte130,
-            firmwareStatus(m), m.fw_status_detail, firmwareTime(m.fw_attempted_at), firmwareTime(m.fw_collected_at)];
+            firmwareStatus(m), m.fw_status_detail, firmwareTime(m.fw_attempted_at), firmwareTime(m.fw_collected_at), m.medium, m.length_m];
     }
 
     function nfaTransceiverFields(row) {

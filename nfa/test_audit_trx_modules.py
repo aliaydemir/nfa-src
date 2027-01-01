@@ -34,6 +34,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import process_transceiver_data as transceiver
+import test_audit_opt2_copper_optical as copper_optical
+import test_audit_opt2_fixtures as dumps
 
 
 PART = "PN-EXAMPLE-DR4"
@@ -90,6 +92,33 @@ class FormFactorTests(unittest.TestCase):
                 "0x19 (OSFP 8X Pluggable Transceiver)", text) for index, text in enumerate(names, 1)))
             found = transceiver.parse_optical_vendor_info(str(path))
         self.assertEqual([row["identifier"] for row in found.values()], list(names.values()))
+
+
+class MediumTests(unittest.TestCase):
+    def test_every_kind_of_module_and_the_length_of_a_cable(self):
+        """Which one do I order? ethtool prints both, and no page had them."""
+        found = {label: transceiver.module_medium(dump.splitlines()) for group in (copper_optical.COPPER, copper_optical.ACTIVE_OPTICAL)
+                 for label, dump in group.items()}
+        self.assertEqual({label.split(",")[0]: medium for label, medium in found.items()}, {
+            "10G SFP+ passive DAC": ("copper cable", 3), "10G SFP+ passive DAC with a diagnostics page": ("copper cable", 3),
+            # An active optical cable without diagnostics prints the same
+            "10G SFP+ active copper cable": ("active cable", 7), "25G SFP28 DAC": ("copper cable", 2),
+            "1000BASE-T SFP": ("RJ45 module", None), "10GBASE-T SFP+": ("RJ45 module", None),
+            "40G QSFP+ DAC": ("copper cable", 1), "100G QSFP28 DAC": ("copper cable", 2),
+            "100G QSFP28 DAC with a temperature sensor": ("copper cable", 2), "CMIS DAC": ("copper cable", None),
+            "25G SFP28 AOC": ("active optical cable", None), "10G SFP+ AOC without an AOC code": ("active optical cable", None),
+            "40G QSFP+ AOC": ("active optical cable", 5), "100G QSFP28 AOC": ("active optical cable", 10),
+            "200G AOC": ("active optical cable", 10), "CMIS AOC": ("active optical cable", None)})
+        # The 10 m of such a module are how far it goes over OM4
+        reach = dumps.SFP_10G_SR.replace(dumps.line("Length (Copper)", "0m"), dumps.line("Length (Copper)", "10m"))
+        for module in (reach, dumps.QSFP28_SR4, dumps.cmis()):
+            self.assertEqual(transceiver.module_medium(module.splitlines()), ("optical module", None))
+        short = dumps.CMIS_DAC.replace(dumps.line("Cable assembly length", "0.00m"), dumps.line("Cable assembly length", "0.50m"))
+        active = dumps.QSFP28_DAC.replace("0xa0 (Copper cable unequalized)", "0xf0 (Copper cable, linear active equalizers)")
+        self.assertEqual([transceiver.module_medium(module.splitlines()) for module in (short, active, "No transceiver data")],
+                         [("copper cable", 0.5), ("active copper cable", 2), ("", None)])
+        # A serial number can hold any word
+        self.assertEqual(transceiver.module_medium([dumps.line("Vendor SN", "RJ45AOC"), dumps.line("Connector", "0x07 (LC)")]), ("", None))
 
 
 class InventoryCase(unittest.TestCase):

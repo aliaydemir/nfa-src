@@ -424,7 +424,7 @@ class TransceiverModuleColumnTests(unittest.TestCase):
 
     def test_the_column_is_appended(self):
         self.assertEqual(export_artifacts.EXPORT_SCHEMAS["transceiver"],
-                         self.BEFORE + ("module",))
+                         self.BEFORE + ("module", "medium", "length_m"))
 
     def test_the_published_export_names_the_module_of_every_row(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -445,7 +445,7 @@ class TransceiverModuleColumnTests(unittest.TestCase):
                 (root / "transceiver-export.json").read_text())
             text = (root / "transceiver-export.csv").read_text()
         self.assertEqual(payload["columns"],
-                         list(self.BEFORE + ("module",)))
+                         list(self.BEFORE + ("module", "medium", "length_m")))
         self.assertEqual(
             {row["port"]: row["module"] for row in payload["rows"]},
             {"swp1s0": "leaf1/swp1/SN-EX-0001",
@@ -457,7 +457,7 @@ class TransceiverModuleColumnTests(unittest.TestCase):
                          payload["counts"]["total_modules"])
         table = list(csv.DictReader(io.StringIO(text)))
         self.assertEqual(text.splitlines()[0],
-                         ",".join(self.BEFORE + ("module",)))
+                         ",".join(self.BEFORE + ("module", "medium", "length_m")))
         self.assertEqual([row["module"] for row in table],
                          [row["module"] for row in payload["rows"]])
 

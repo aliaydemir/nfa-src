@@ -1320,7 +1320,9 @@ The complete version-1 registry is:
   `counts.fw_versions` and `counts.status_counts` count each physical module
   once (device + cage `swpN`, plus the serial when printed);
   `counts.total_ports` equals `row_count`. Do not derive the module total
-  from `row_count`
+  from `row_count`. `medium` is what the module is (`copper cable`, `active copper
+  cable`, `active optical cable`, `active cable` where nothing tells which of the two,
+  `optical module`, `RJ45 module`), `length_m` the length of a cable
 - **LLDP results:** `local_device`, `local_port`, `port_status`,
   `expected_device`, `expected_port`, `actual_device`, `actual_port`,
   `lldp_status`, `status`, `connection_health`
@@ -1655,8 +1657,11 @@ names the ones that were not. **Drift History** opens
 
 **Analysis → Transceiver** (`/transceiver.html`) lists the modules of every
 port: Device, Port, Identifier, Vendor, Part Number, Serial Number, Rev, FW
-Version and Cable-Byte130, with filters for device, model, type and firmware
-version, and a CSV download. **Run Analysis** starts the scan on demand; it is
+Version, Cable-Byte130, Type (`copper cable`, `active optical cable`, `optical
+module` and so on) and the Length that a cable says of itself, with filters for
+device, model, type and firmware version, and a CSV download. Beside the filters
+stands how many modules they leave; a cable counts at each of its two ends.
+**Run Analysis** starts the scan on demand; it is
 separate from the periodic monitoring. The same rows are at
 `/transceiver/export_json` and `/transceiver/export_csv`. The page follows the
 selected [Analysis Scope](#02g-switch-lifecycle-and-analysis-scope).
@@ -3517,7 +3522,8 @@ Bulk CLI defaults can also be tuned with `SEND_CMD_MAX_PARALLEL=25`,
 Laser TX bias current is assessed using the module's own low/high warning and
 alarm thresholds and alarm flags from the existing `ethtool -m` collection.
 There is no universal 100 mA maximum and no additional switch command is needed.
-The Optical page's expanded port details show the module limits in mA and the
+The Optical page's expanded port details name the module (vendor, part and serial
+number, for the order of another one), and show the module limits in mA and the
 bias assessment; a bias alert identifies the affected lane, measured value and
 available limit.
 

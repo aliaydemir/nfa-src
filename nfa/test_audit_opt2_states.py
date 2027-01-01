@@ -66,7 +66,11 @@ class UnimplementedMonitorTests(OpticalFileTestCase):
         panel = self.render_panel(page, "leaf1:swp1", details["leaf1:swp1"])
         self.assertIn("Not monitored by this module, not graded: TX power",
                       panel)
+        # Which one to order: the page named the port and its limits only
+        self.assertEqual(details["leaf1:swp1"]["module"]["name"], "ACME")
+        self.assertRegex(panel, r"Vendor: <b>ACME</b> &middot; Part Number: <b>ACME-[^<]*</b> &middot; Serial Number: <b>SN0000001</b>")
         healthy = self.render_panel(page, "leaf1:swp2", {"health": "good"})
+        self.assertNotIn("Serial Number", healthy)
         self.assertNotIn("Not monitored", healthy)
 
     def test_one_dark_tx_lane_among_lit_ones_stays_critical(self):

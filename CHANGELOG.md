@@ -75,6 +75,10 @@ top. How to update is described in [README.md](README.md#05-update).
   of the 439 cables of a fabric without a word of it.
 - **Edit Devices** on Assets and **Edit Topology** on LLDP Results ask before they throw away what
   somebody has typed: a click beside the window or in the menu did it without a word.
+- **Optical** names the module of a port in its details, with vendor, part and serial number: what
+  to order when it has to be replaced. **Transceiver** has the type of each module and the length
+  that a cable says of itself, and how many modules the filters leave. All its numbers were those
+  of all modules. The exports have both at the end, `medium` and `length_m`.
 - **Timeline**: a BGP update storm is a line when it begins, when it gets critical and when it is
   over. Each of its sessions wrote one with every scan, 1,152 a day for the eight neighbors of one
   switch, its end never, and the oldest events of all other sessions went for them. A port that

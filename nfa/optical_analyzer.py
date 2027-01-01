@@ -71,6 +71,7 @@ SIDECAR_ONLY_STAT_KEYS = frozenset({
     "link_state",
     "note",
     "lane_evidence",
+    "module",
 })
 
 # notifications.yaml files whose unusable optical margin was already
@@ -2258,6 +2259,7 @@ class OpticalAnalyzer:
             'module_limits': self._assess_module_limits(optical_params),
             # The power sides this module does not monitor (no value above).
             'not_monitored': optical_params.get('_not_monitored', []),
+            'module': self._module_identity(optical_data),
             'link_state': ('down' if link_down
                            else optical_params.get('_interface_state')),
             # What a link-down row is read with (see _down_row_keeps and
@@ -3480,6 +3482,7 @@ class OpticalAnalyzer:
                 'module_limits': stats.get('module_limits') or {},
                 'not_monitored': stats.get('not_monitored') or [],
                 'link_state': stats.get('link_state'),
+                'module': stats.get('module') or {},
                 'anomalies': [
                     {
                         'severity': item.get('severity', ''),
@@ -3737,6 +3740,10 @@ class OpticalAnalyzer:
             let inner = '<div class="detail-panel">';
             inner += '<div class="detail-title">' + esc(port) + ' — ' +
                 esc(String(data.health || 'unknown').toUpperCase()) + '</div>';
+            // What to order when it has to be replaced
+            const module = data.module || {};
+            const named = [['name', 'Vendor'], ['pn', 'Part Number'], ['sn', 'Serial Number']].filter(([key]) => module[key]);
+            if (named.length) inner += '<div class="detail-empty">' + named.map(([key, label]) => label + ': <b>' + esc(module[key]) + '</b>').join(' &middot; ') + '</div>';
 
             const anomalies = data.anomalies || [];
             if (anomalies.length) {

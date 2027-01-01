@@ -128,7 +128,7 @@ EXPORT_SCHEMAS: dict[str, tuple[str, ...]] = {
         # The physical module a port row belongs to ("<device>/<cage>" plus
         # "/<serial>" when one is printed): the sub-ports of a breakout cage
         # carry the same value, so rows can be counted per module.
-        "module",
+        "module", "medium", "length_m",
     ),
     # Rendered on request by the LLDP export CGI (lldp_export.py), not
     # published by monitor.sh; registered here so column governance is uniform.

@@ -84,7 +84,7 @@ async function page(data) {
         if (!elements.has(id)) {
             elements.set(id, {
                 value: '', textContent: '', innerHTML: '', className: '',
-                options: [{ outerHTML: '<option value="">All</option>' }],
+                options: [{ outerHTML: '<option value="">All</option>' }], classList: { add() {}, remove() {} },
                 insertAdjacentHTML(_where, html) { this.innerHTML += html; },
             });
         }
@@ -247,6 +247,25 @@ test('the card and the CSV header show modules and ports', async () => {
     assert.equal(view.csv().split('\n').filter(line => line.startsWith('"leaf')).length, 9);
 });
 
+test('what the filters leave is counted, with the type and the length of a cable', async () => {
+    const view = await page({ ...inventory, modules: inventory.modules.map((row, at) => ({ ...row,
+        ...(row.device === 'leaf1' ? { medium: 'copper cable', length_m: [2, 2, 2, 2, 10, 0.5, 3][at] } : {}) })) });
+    // "How many of this type?": every number on the page was that of all modules
+    assert.equal(view.text('filter-count'), '');
+    assert.deepEqual(view.search('copper').map(row => row.cells.slice(9)), ['2 m', '2 m', '2 m', '2 m', '10 m', '0.5 m', '3 m'].map(length => ['copper cable', length]));
+    assert.equal(view.text('filter-count'), '4 modules (7 ports)');
+    view.search('sn-ex-0002');
+    assert.equal(view.text('filter-count'), '1 module (1 ports)');
+    view.search('');
+    assert.equal(view.text('filter-count'), '');
+    // Sorted as numbers, and the new columns stand behind the others in the file
+    view.context.sortBy('length_m');
+    assert.deepEqual(view.rows().slice(2).map(row => row.cells[10]), ['0.5 m', '2 m', '2 m', '2 m', '2 m', '3 m', '10 m']);
+    const lines = view.csv().split('\n').filter(line => !line.startsWith('#'));
+    assert.match(lines[0], /,Cable-Byte130,FW Status,FW Status Detail,Last Scan Attempt,FW Collected,Type,Length \(m\)$/);
+    assert.match(lines.at(-1), /,"copper cable","10"$/);
+});
+
 test('the coverage banner counts modules, not ports', async () => {
     const banner = (await page(inventory)).banner();
 
@@ -401,7 +420,7 @@ test('a serial with markup stays text inside the data-module attribute', async (
     // Nothing of the serial closed the attribute or opened a tag of its own.
     assert.deepEqual(rows.map(row => Object.keys(row.attributes).sort()),
         [['class', 'data-idx', 'data-module', 'onclick'], ['class', 'data-idx', 'data-module', 'onclick']]);
-    assert.deepEqual(rows.map(row => row.cells.length), [9, 9]);
+    assert.deepEqual(rows.map(row => row.cells.length), [11, 11]);
     assert.equal(html.text('total-modules'), '1');
 });
 

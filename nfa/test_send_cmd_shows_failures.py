@@ -58,8 +58,12 @@ class SendCmdTests(unittest.TestCase):
     def test_what_changes_a_switch_is_refused_wherever_it_stands(self):
         """README: "refuses high-impact commands". "nv config apply; nv show system" applied, and "/sbin/reboot" was asked of every switch."""
         refused = ("sudo reboot", "sudo reboot; hostname", "/sbin/reboot", "(reboot)", "uptime&&reboot", "sudo bash -c 'reboot'", "sudo /usr/sbin/shutdown -r now", "sudo poweroff", "sudo init 6", "sudo ztp -R", "sudo /usr/sbin/ztp;id",
-                   "nv config apply", "nv config apply; nv show system", "nv config apply&& id", "nv  config  save|cat", "/usr/bin/nv config replace /tmp/x", "echo $(nv config save)", "sudo mlxlink -d x", "sudo /usr/bin/mlxlink -d x", "sudo onie-install -a")
-        runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", 'grep -c "reboot" /var/log/syslog', "sudo grep -c 'nv config apply' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d")
+                   "nv config apply", "nv config apply; nv show system", "nv config apply&& id", "nv  config  save|cat", "/usr/bin/nv config replace /tmp/x", "echo $(nv config save)", "sudo mlxlink -d x", "sudo /usr/bin/mlxlink -d x", "sudo onie-install -a",
+                   'grep "$(reboot)" /etc/hosts', "grep -c x /etc/hosts; reboot", "grep -E 'a|b' /etc/hosts | sudo shutdown -r now", "bash -c \"grep 'x' /etc/hosts; reboot\"")
+        runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", 'grep -c "reboot" /var/log/syslog', "sudo grep -c 'nv config apply' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d",
+                # What grep looks for, also one of several words
+                'last -x | grep -E "reboot|shutdown"', "grep -iE 'panic|reboot' /var/log/syslog | tail -5", 'zgrep -h "system reboot" /var/log/syslog', "journalctl -b | grep halt", "pgrep -a ztp",
+                'nv config diff | grep -v "nv config apply"')
         inventory = self.root / "devices.yaml"
         inventory.write_text("defaults:\n  username: cumulus\ndevices:\n  192.0.2.1: leaf-01 @leaf\n")
         (self.root / "ssh").write_text('#!/bin/bash\necho "${!#}" >> "$CALLS"\n')

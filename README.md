@@ -1760,6 +1760,11 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
   Health, and the rack and U position of both ends where a
   [rack mapping](#rack--unit-mapping) is loaded. Under a `DOWN` stands why,
   when the switch holds the port down itself: `shut by the switch: BPDU guard`.
+  A cable is wrong when its far end says another name or port than the plan, and
+  `NO INFO` when it says nothing that can be compared: `The neighbor sends no name`
+  is the network card of a server, whose firmware speaks LLDP by itself (start
+  `lldpd` on the server), and `its port has no interface name` is the right device,
+  such as ESXi or a router that sends the description of its port.
   The cards count Total,
   Successful, Failed and Warning ports and those with No Information, and a
   click on a card filters the table. **Download CSV** saves it, problems

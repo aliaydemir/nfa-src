@@ -34,6 +34,7 @@ try:
         inventory_details,
         iter_lldp_neighbors,
         managed_addresses,
+        read_cards,
         not_on_map,
         normalize_advertised_port,
         parse_topology_file,
@@ -53,6 +54,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         inventory_details,
         iter_lldp_neighbors,
         managed_addresses,
+        read_cards,
         not_on_map,
         normalize_advertised_port,
         parse_topology_file,
@@ -457,6 +459,7 @@ def parse_lldp_results(
                 ensure_discovered_node(peer)
 
     # Second pass: process LLDP data and create links
+    cards = read_cards(os.path.join(directory, "lldp_neighbors.json"))
     for filename in lldp_filenames:
         filepath = os.path.join(directory, filename)
 
@@ -474,7 +477,7 @@ def parse_lldp_results(
             local_advertisements = advertised_ports.setdefault(device_name_from_lldp, {})
         for neighbor in iter_lldp_neighbors(
                 data,
-                resolver=resolver):
+                resolver=resolver, cards=cards):
             interface_name = neighbor.local_port
             if device_name_from_lldp in reachable_devices and not is_eth0(interface_name):
                 heard.setdefault((device_name_from_lldp, port_key(interface_name)), set()).add(

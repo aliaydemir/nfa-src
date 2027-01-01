@@ -115,7 +115,7 @@
                 if (row.state !== 'unexpected' && !side.reached) out.push(side.device + ' was not read in this scan');
                 if (row.state === 'missing' && side.reached && side.status === 'DOWN') out.push(endText(side) + downText(side.shut));
                 // A device that is not on this map
-                if (row.state === 'missing' && side.sees && !out.some((line) => line.startsWith(endText(side) + ' is cabled to '))) {
+                if ((row.state === 'missing' || row.state === 'nolldp') && side.sees && !out.some((line) => line.startsWith(endText(side) + ' is cabled to '))) {
                     out.push(endText(side) + ' is cabled to ' + side.sees);
                 }
             });

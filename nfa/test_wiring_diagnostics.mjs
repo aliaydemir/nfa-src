@@ -49,6 +49,13 @@ test('a port of a switch that was not read is not one without LLDP', () => {
     assert.equal(health('DOWN'), 'Local Port is DOWN');
 });
 
+test('a neighbor that cannot be compared is not silence', () => {
+    const health = (actualDevice, actualPort) => status({ lldpStatus: 'No-Info', localPort: 'swp1', expectedDevice: 'gpu-01', expectedPort: 'eth1', actualDevice, actualPort, portStatus: 'UP' }).health;
+    assert.equal(health('None', 'None'), 'No LLDP Response Received');
+    assert.equal(health('Unknown', 'Unknown'), 'The neighbor sends no name');
+    assert.equal(health('gpu-01', 'Unknown'), 'The neighbor is the right one, its port has no interface name');
+});
+
 const header = 'Created on 2026-12-14 00-00-00\n=== leaf-a ===\n' +
     'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';
 test('Results and Matrix share the same report, physical design index and CSV formatting', () => {

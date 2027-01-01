@@ -268,14 +268,56 @@ class NeighborSelectionTests(unittest.TestCase):
         for peers in ([host, firmware], [firmware, host]):
             self.assertEqual(self.rows({"leaf": peers}, planned, ["leaf"])["leaf", "swp1"],
                              ("Pass", "gpu-01", "eth1"))
-        # Alone it still shows that something is connected, and a damaged
-        # record may belong to another host.
-        self.assertEqual(self.rows({"leaf": [firmware]}, planned, ["leaf"])["leaf", "swp1"][:2],
-                         ("Fail", "Unknown"))
+        # Alone it still shows that something is connected, and refutes nothing: a card of Broadcom
+        # was "Unknown, wrong neighbor" on 90 servers of one network. A damaged record may belong
+        # to another host.
+        card = self.peer("swp1", "Broadcom Adv. Dual 25Gb Ethernet fw_version:AFW_218.0.219.9", "02:00:00:00:00:01", kind="mac")
+        for nameless in (firmware, card):
+            self.assertEqual(self.rows({"leaf": [nameless]}, planned, ["leaf"])["leaf", "swp1"], ("No-Info", "Unknown", "Unknown"))
+            self.assertEqual(self.rows({"leaf": [nameless, host]}, planned, ["leaf"])["leaf", "swp1"], ("Pass", "gpu-01", "eth1"))
+            # In the place of a switch that NFA reads it is a wrong cable: that one says its name
+            self.assertEqual(self.rows({"leaf": [nameless], "spine": []}, [("leaf", "swp1", "spine", "swp1")], ["leaf", "spine"])["leaf", "swp1"][:2], ("Fail", "Unknown"))
         for other in (self.peer("swp1", "gpu\ufffd02"), self.peer("swp1", port="eth2"),
                       self.peer("swp1", "gpu-02", "02:00:00:00:00:01", kind="mac")):
             self.assertEqual(self.rows({"leaf": [host, other]}, planned, ["leaf"])["leaf", "swp1"][:2],
                              ("Fail", "Ambiguous"))
+
+    def test_the_right_device_with_a_port_that_is_no_interface_name(self):
+        """ESXi and a router of Juniper with a description: "wrong neighbor" for good on a right cable. Onyx names its port in another field."""
+        def far(port, description):
+            return self.peer("swp1", "far-01", port, kind="local" if "/" in port or port.isdigit() else "mac") + f"    PortDescr:    {description}\n"
+        for planned, port, description, wanted in (
+                ("vmnic4", "00:50:56:5a:00:04", "port 12 on dvSwitch DSwitch-Prod (etherswitch)", ("No-Info", "far-01", "Unknown")),
+                ("et-0/0/1", "541", "to leaf swp1", ("No-Info", "far-01", "Unknown")), ("et-0/0/1", "541", "et-0/0/1", ("Pass", "far-01", "et-0/0/1")),
+                ("Eth1/1", "Eth1/1", "uplink to leaf", ("Pass", "far-01", "Eth1/1")), ("Eth1/2", "Eth1/1", "uplink to leaf", ("Fail", "far-01", "Eth1/1"))):
+            with self.subTest(planned=planned, port=port, description=description):
+                self.assertEqual(self.rows({"leaf": [far(port, description)]}, [("leaf", "swp1", "far-01", planned)], ["leaf"])["leaf", "swp1"], wanted)
+        # Another device than the planned one stays what it is
+        self.assertEqual(self.rows({"leaf": [far("541", "to leaf swp1")]}, [("leaf", "swp1", "far-02", "et-0/0/1")], ["leaf"])["leaf", "swp1"][:2], ("Fail", "far-01"))
+
+    def test_a_card_that_speaks_by_turns_with_its_host(self):
+        """With one address for both lldpd keeps the frame that came last: 12 servers made 752 events on the Timeline a day."""
+        v, planned = self.validator, [("leaf", "swp1", "gpu-01", "eth1")]
+        mac = "02:00:00:00:00:0A"
+        card, host = self.peer("swp1", "Broadcom Adv. Dual 25Gb Ethernet", mac, kind="mac"), self.peer("swp1", "gpu-01", mac, kind="mac") + "    PortDescr:    eth1\n"
+        cards, seen = {}, []
+        for scan, text in enumerate((card, host, card, card, host, card)):
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "leaf_lldp_result.ini").write_text(text)
+                resolver, _ = v.collection_resolver(tmp, ["leaf", "gpu-01"], ["leaf"], planned)
+                found, status, attrs, _ = v.get_device_neighbors(tmp, resolver=resolver, cards=cards)
+                (row,) = v.check_connections([v.TopologyEdge(*planned[0])], found, status, managed_devices=["leaf"], resolver=resolver)["leaf"]
+                seen.append((row["Status"], row["Act-Nbr"]))
+                cards = v.learn_cards([[peer.get("mac"), *(None if peer[name] == "Unknown" else peer[name] for name in ("sys_name", "port_id"))] for peer in found["leaf"]], cards, 1000.0 + 600 * scan)
+                v.write_neighbors_sidecar(str(Path(tmp) / "lldp_neighbors.json"), found, resolver, "now", status, attrs, cards=cards)
+                self.assertEqual(v.read_cards(str(Path(tmp) / "lldp_neighbors.json")), cards)
+        self.assertEqual(seen, [("No-Info", "Unknown")] + [("Pass", "gpu-01")] * 5)
+        # A week without a word of it
+        self.assertEqual(v.learn_cards([], cards, 1000.0 + 600 * 5 + 7 * 86400), {})
+        # One address at two ports: nobody can tell which of them it is
+        self.assertEqual(v.learn_cards([["m", "gpu-02", "eth1"], ["m", "gpu-02", "eth2"]], {"m": ["gpu-02", "eth1", 1.0]}, 2.0), {"m": [None, None, 2.0]})
+        # Only an address that was heard without a name is remembered
+        self.assertEqual(v.learn_cards([["02:00:00:00:00:0b", "gpu-02", "eth1"], [None, None, None]], {}, 1.0), {})
 
     def test_a_bmc_in_another_domain_does_not_split_its_server(self):
         planned = [("leaf", f"swp{i}", "gpu-01", f"eth{i}") for i in (1, 2)]

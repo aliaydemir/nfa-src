@@ -16,7 +16,8 @@ inflating report totals.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import json
 import os
 from pathlib import Path
 import re
@@ -64,6 +65,7 @@ class LLDPNeighbor:
     device: Optional[str]
     remote_port: Optional[str]
     said: str = field(default="", compare=False)      # its name as it sent it, or the address of a nameless one
+    mac: str = field(default="", compare=False)       # of its port, where it names the port by that
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,7 @@ class DeviceNameResolver:
                  managed: Iterable[str] = (), allow_unlisted_fqdn: bool = True):
         self._allow_unlisted_fqdn = allow_unlisted_fqdn
         self.literal_ports: set[tuple[str, str]] = set()
+        managed = list(managed)
         names: list[str] = []
         seen: set[str] = set()
         for raw in known_names:
@@ -182,6 +185,7 @@ class DeviceNameResolver:
         self._unique_aliases = {
             alias: next(iter(keys)) for alias, keys in aliases.items() if len(keys) == 1
         }
+        self.managed = {self.key(name) for name in managed}
 
     def key(self, name: Optional[str]) -> str:
         raw = str(name or "").strip().rstrip(".")
@@ -424,6 +428,16 @@ def disputed_ports(advertised_ports, resolver):
             if len(sources) > 1 and len(outgoing.get(port, ())) != 1}
 
 
+def cannot_be_compared(device, port, planned, planned_is_switch, resolver):
+    """Whether what a port hears neither confirms nor refutes its planned cable.
+
+    The firmware of a network card speaks LLDP without a name, or with that of the card: it does
+    not tell one server from another. ESXi, Windows and some routers call their port "port 12 on
+    dvSwitch DSwitch-Prod" or 541, which is no interface. A switch that NFA reads names both.
+    """
+    return not port and not planned_is_switch and (not device or resolver.key(device) == resolver.key(planned))
+
+
 def expected_link_state(link, advertised_ports, resolver, disputed=frozenset()):
     """Distinguish an up but silent LLDP port from an outage or a wiring mismatch."""
     state = link["is_missing"]
@@ -439,7 +453,9 @@ def expected_link_state(link, advertised_ports, resolver, disputed=frozenset()):
         if observed is None:
             continue
         status = link[end + "PortStatus"]
-        peers = observed.get(port_key(link[end + "IfName"]))
+        planned = link[other + "Device"]
+        peers = [peer for peer in observed.get(port_key(link[end + "IfName"])) or ()
+                 if not cannot_be_compared(*peer, planned, resolver.key(planned) in resolver.managed, resolver)]
         if peers:
             # A stale one-way report cannot override a contradictory peer.
             # Partial advertisements still distinguish a busy port from silence.
@@ -533,7 +549,7 @@ def add_neighbors_seen(links, advertised_ports, resolver):
     a port only that it is up.
     """
     for link in links:
-        for side, other in (("src", "tgt"), ("tgt", "src")) if link["is_missing"] == "yes" else ():
+        for side, other in (("src", "tgt"), ("tgt", "src")) if link["is_missing"] in ("yes", "no_lldp") else ():
             planned = resolver.key(link[other + "Device"]), port_key(link[other + "IfName"])
             peers = (advertised_ports.get(link[side + "Device"]) or {}).get(port_key(link[side + "IfName"])) or ()
             seen = sorted(" ".join(filter(None, (peer[0] or "a neighbor without a name", peer[1]))) for peer in peers if resolver.key(peer[0]) != planned[0])
@@ -562,17 +578,60 @@ def iter_lldp_neighbors(
     *,
     resolver: Optional[DeviceNameResolver] = None,
     known_device_names: Iterable[str] = (),
+    cards=None,
 ) -> Iterator[LLDPNeighbor]:
     """Yield normalized neighbor records from one ``lldpctl`` capture.
 
     The LLDP agent in a NIC's firmware sends neither a system name nor an
-    interface name. Next to the host's own complete record on the same port it
-    says nothing about the cable, so it must not make the port ambiguous.
+    interface name, or calls itself "Broadcom Adv. Dual 25Gb Ethernet". Next to
+    the host's own record on the same port it says nothing about the cable, so
+    it must not make the port ambiguous. Alone it is the host that *cards* knows
+    its address from (learn_cards).
     """
-    records = list(_lldp_records(content, resolver, known_device_names))
-    identified = {record.local_port for record, _ in records if record.device and record.remote_port}
+    records = []
+    for record, anonymous in _lldp_records(content, resolver, known_device_names):
+        known = (cards or {}).get(record.mac) if anonymous and record.mac else None
+        if known and known[0]:
+            device = resolver.canonical(known[0]) if resolver else known[0]
+            record, anonymous = replace(record, device=device, remote_port=known[1]), False
+        records.append((record, anonymous))
+    identified = {record.local_port for record, _ in records if record.device}
     return (record for record, anonymous in records
             if not anonymous or record.local_port not in identified)
+
+
+CARD_SECONDS = 7 * 86400
+
+
+def learn_cards(heard, before, now):
+    """The network cards that speak LLDP beside their host: {address of the port: [host, port, last time]}.
+
+    Where both use one address, lldpd keeps the frame that came last: the host in one scan and a
+    neighbor without a name in the next. The card is remembered, and the name that came from its
+    address. *heard* are the neighbors of this scan as [address, host or None, port or None], a list.
+    """
+    cards = {mac: list(known) for mac, known in (before or {}).items() if now - known[2] < CARD_SECONDS}
+    for mac, device, port in heard:
+        if mac and not device and not port:
+            cards[mac] = [*cards.get(mac, [None, None])[:2], now]
+    names = {}
+    for mac, device, port in heard:
+        if mac in cards and device and port:
+            names.setdefault(mac, set()).add((device, port))
+    for mac, found in names.items():
+        # Two ports of one address, such as those of a bond, say nothing about either
+        cards[mac] = [*(found.pop() if len(found) == 1 else (None, None)), now]
+    return cards
+
+
+def read_cards(path):
+    """What learn_cards() left in the LLDP sidecar at *path*."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            cards = json.load(stream).get("cards")
+        return {mac: [device, port, float(at)] for mac, (device, port, at) in cards.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
 
 
 def _lldp_records(content, resolver, known_device_names):
@@ -610,6 +669,9 @@ def _lldp_records(content, resolver, known_device_names):
             port_id_match.group(1) if port_id_match else None,
             port_description_match.group(1) if port_description_match else None,
         )
+        if not remote_port:     # Onyx: "local Eth1/1", beside a description in words. Juniper sends a number there.
+            local_id = re.search(r"PortID:\s+local\s+([A-Za-z][\w/.:-]*\d)[ \t]*$", section, re.IGNORECASE | re.MULTILINE)
+            remote_port = normalize_advertised_port(local_id.group(1), None) if local_id else None
         if remote_port and (resolver.key(device), remote_port) not in resolver.literal_ports:
             remote_port = _strip_device_prefix(remote_port, prefix_names)
         yield LLDPNeighbor(
@@ -617,7 +679,8 @@ def _lldp_records(content, resolver, known_device_names):
             device=device or None,
             remote_port=None if "\ufffd" in (remote_port or "") else remote_port,
             said=raw_device or (re.search(r"ChassisID:\s*\S+\s+(\S+)", section) or ("", ""))[1],
-        ), not raw_device and not remote_port
+            mac=(re.search(r"PortID:\s+mac\s+(\S+)", section) or ("", ""))[1].lower(),
+        ), not remote_port and not device and "\ufffd" not in raw_device
 
 
 # As a word processor or a mail program writes them. They are no quotes here:

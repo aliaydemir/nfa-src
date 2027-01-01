@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import yaml
 from datetime import datetime
 
@@ -32,9 +33,12 @@ try:
         parse_endpoint_hosts,
         LLDPNeighbor,
         TopologyEdge,
+        cannot_be_compared,
         disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        learn_cards,
+        read_cards,
         parse_shut_ports,
         managed_addresses,
         parse_topology_file,
@@ -49,9 +53,12 @@ except ImportError:  # Source-tree imports used by unit tests.
         parse_endpoint_hosts,
         LLDPNeighbor,
         TopologyEdge,
+        cannot_be_compared,
         disputed_ports,
         is_eth0,
         iter_lldp_neighbors,
+        learn_cards,
+        read_cards,
         parse_shut_ports,
         managed_addresses,
         parse_topology_file,
@@ -318,7 +325,7 @@ def get_own_checks(lldp_dir):
             for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state))}
 
 
-def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
+def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=None):
     neighbors = []
     port_status = {}
 
@@ -329,11 +336,12 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
         # The topology view and wiring validator share this exact TLV parser and
         # hostname/interface normalization contract.
         for neighbor in iter_lldp_neighbors(
-                content, resolver=resolver):
+                content, resolver=resolver, cards=cards):
             neighbors.append({
                 'interface': neighbor.local_port,
                 'sys_name': neighbor.device or 'Unknown',
                 'port_id': neighbor.remote_port or 'Unknown',
+                **({'mac': neighbor.mac} if neighbor.mac else {}),
             })
         port_status_matches = re.findall(r'===PORT_STATUS_START===(.*?)===PORT_STATUS_END===', content, re.DOTALL)
         if port_status_matches:
@@ -371,7 +379,7 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
 
     return neighbors, port_status, port_attrs
 
-def get_device_neighbors(lldp_dir, known_device_names=(), *, resolver=None):
+def get_device_neighbors(lldp_dir, known_device_names=(), *, resolver=None, cards=None):
     device_neighbors = {}
     device_port_status = {}
     device_port_attrs = {}
@@ -381,7 +389,7 @@ def get_device_neighbors(lldp_dir, known_device_names=(), *, resolver=None):
             device_name = filename.replace("_lldp_result.ini", "")
             filepath = os.path.join(lldp_dir, filename)
             neighbors, port_status, port_attrs = parse_lldp_output(
-                filepath, known_device_names, resolver=resolver)
+                filepath, known_device_names, resolver=resolver, cards=cards)
             device_neighbors[device_name] = neighbors
             device_port_status[device_name] = port_status
             device_port_attrs[device_name] = port_attrs
@@ -424,7 +432,8 @@ def _group_neighbors(neighbors, resolver):
 
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
-                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None, own_state=None):
+                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None, own_state=None,
+                            cards=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -441,7 +450,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     their configuration, and the VLANs that are missing on them, and
     ``maintenance`` the switches that can be put into maintenance mode, with
     the units that are in it and since when. ``own_state`` has what each
-    switch does otherwise than its own files say.
+    switch does otherwise than its own files say, and ``cards`` what
+    learn_cards() keeps for the next scan.
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
@@ -504,6 +514,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         payload['maintenance'] = maintenance
     if own_state:
         payload['own_state'] = own_state
+    if cards:
+        payload['cards'] = cards
     if scan_id:
         payload['scan_id'] = scan_id
     if ambiguous:
@@ -675,6 +687,10 @@ def check_connections(
                     else:
                         status = 'Pass'
                         reason = 'Expected LLDP neighbor selected'
+                elif cannot_be_compared(*(None if said == 'Unknown' else said for said in (active_neighbor.device, active_neighbor.remote_port)),
+                                        expected_neighbor_sys_name, resolver.key(expected_neighbor_sys_name) in managed_device_keys, resolver):
+                    status = 'No-Info'
+                    reason = 'LLDP neighbor without a name that can be compared'
                 else:
                     status = 'Fail'
                     reason = 'LLDP neighbor mismatch'
@@ -790,10 +806,14 @@ def main():
         resolver, _ = collection_resolver(
             input_folder, [*known_device_names, *sorted(endpoints)], managed_devices,
             (edge.as_tuple() for edge in topology_edges))
+        cards = read_cards(os.path.join(lldp_results_folder, "lldp_neighbors.json"))
         (device_neighbors, device_port_status, device_port_attrs,
          _files_in_order) = get_device_neighbors(
-            input_folder, resolver=resolver
+            input_folder, resolver=resolver, cards=cards
         )
+        cards = learn_cards(
+            [[peer.get('mac'), *(None if peer[name] == 'Unknown' else peer[name] for name in ('sys_name', 'port_id'))]
+             for peers in device_neighbors.values() for peer in peers], cards, time.time())
         results = check_connections(
             topology_edges,
             device_neighbors,
@@ -841,7 +861,7 @@ def main():
                 write_neighbors_sidecar(
                     os.path.join(input_folder, "lldp_neighbors.json"),
                     device_neighbors, resolver, date_str,
-                    device_port_status, device_port_attrs, scan_id=scan_id,
+                    device_port_status, device_port_attrs, scan_id=scan_id, cards=cards,
                     **get_own_checks(input_folder),
                 )
             except Exception as sidecar_exc:
@@ -893,7 +913,7 @@ def main():
             write_neighbors_sidecar(
                 os.path.join(lldp_results_folder, "lldp_neighbors.json"),
                 device_neighbors, resolver, date_str,
-                device_port_status, device_port_attrs, scan_id=scan_id,
+                device_port_status, device_port_attrs, scan_id=scan_id, cards=cards,
                 **get_own_checks(input_folder),
             )
         except Exception as sidecar_exc:

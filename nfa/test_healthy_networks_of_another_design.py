@@ -10,8 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "html"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import lldp_export  # noqa: E402
+import lldp_report  # noqa: E402
 from bgp_analyzer import BGPAnalyzer, BGPHealth  # noqa: E402
 
 
@@ -52,6 +55,16 @@ class AddressFamilyTests(unittest.TestCase):
             analyzer = BGPAnalyzer(folder)
             (neighbor,) = analyzer.parse_bgp_output("IPv4 Unicast Summary:\nswp1 4 65530 100 100 0 0 0 1d02h03m Sleeping 0 fw-01\n")
             self.assertIs(analyzer.assess_neighbor_health(neighbor), BGPHealth.UNKNOWN)
+
+
+class CableTests(unittest.TestCase):
+    def test_the_export_has_the_words_of_the_page(self):
+        """The same three as in test_wiring_diagnostics.mjs."""
+        def health(device, port):
+            return lldp_export.classify(lldp_report.LLDPRow("leaf-01", "swp1", "No-Info", "gpu-01", "eth1", device, port, "UP"))
+        self.assertEqual(health("None", "None"), ("NO INFO", "No LLDP Response Received"))
+        self.assertEqual(health("Unknown", "Unknown"), ("NO INFO", "The neighbor sends no name"))
+        self.assertEqual(health("gpu-01", "Unknown"), ("NO INFO", "The neighbor is the right one, its port has no interface name"))
 
 
 if __name__ == "__main__":

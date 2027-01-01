@@ -99,7 +99,10 @@ function determineLLDPStatus(connection) {
                 healthClass: 'lldp-unknown',
                 statusClass: 'status-no-info',
                 health: isMissingValue(portStatus)
-                    ? 'Not read: no answer from the switch or its lldpd, or no such port' : 'No LLDP Response Received'
+                    ? 'Not read: no answer from the switch or its lldpd, or no such port'
+                    : isMissingValue(actualDevice) ? 'No LLDP Response Received'
+                    : actualDevice === 'Unknown' ? 'The neighbor sends no name'
+                    : 'The neighbor is the right one, its port has no interface name'
             };
         }
     } else if (normalizedLLDPStatus === 'fail') {

@@ -62,6 +62,19 @@ top. How to update is described in [README.md](README.md#05-update).
 - **PFC/ECN**: packets that a switch drops in a class that is not lossless are no finding any more. Without
   RoCE, and in its lossy modes, a full buffer drops packets as it is meant to; the page, the start page
   and the prediction were red by them. The collected configuration says which it is.
+- **LLDP**: a right cable was a wrong one, with a message, when its far end says nothing that can be
+  compared. Network cards of Broadcom, Intel and NVIDIA speak LLDP by themselves, without the name of
+  their server or with that of the card (`Broadcom Adv. Dual 25Gb Ethernet`). Beside the server they
+  are left out now; alone they are `NO INFO`, `The neighbor sends no name`. Where card and server speak
+  by turns from one address, the card keeps the name of its server. The same goes for the right device
+  whose port has no interface name, such as ESXi or a router that sends a description, and the port of
+  an Onyx switch is read.
+- **BGP**: a session whose peer does not speak one of its address families, as IPv6 with a firewall
+  that has none, is up. Cumulus Linux prints `NoNeg` for it: the coverage of that switch was partial
+  for good, and `BGP Neighbors Down` never had its end there. Sessions of the Unreachability and
+  Flowspec families may be without routes: they have some only while something is wrong.
+- **MLAG**: a pair is `Broken` only when `clagd` holds a bond down. A conflict that it names, such as an
+  MLAG id on one switch alone, and the minutes after the start of `clagd` are a warning.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 - **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.

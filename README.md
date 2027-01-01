@@ -3636,6 +3636,9 @@ above a port without information (`NO INFO`), as on the page.
   it half of the memory: the upload put two copies there, and two on the disk. It takes three now,
   all on the disk. For an image of 2 GB or more the page says where to copy it by hand; it said
   `Unexpected token '<'` after the upload. Who leaves the page during an upload is asked first.
+- **Assets → Edit Devices** and **Setup → Inventory** save `devices.yaml` again after a switch was
+  added, renamed or removed on **Provision → Inventory**. From then on every save there ended with
+  `Operation not permitted`, until the next update of NFA.
 - **All pages** say why no answer came: the work took longer than the web server waits, NFA is being
   updated, a file is too large. They showed `Unexpected token '<', "<html>"... is not valid JSON`.
 - **cl-support** and captures: a download from a switch goes on as long as something arrives. It

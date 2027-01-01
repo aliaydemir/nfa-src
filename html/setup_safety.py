@@ -886,10 +886,16 @@ def _write_staged(
             try:
                 os.chown(staged, metadata.st_uid, metadata.st_gid)
             except PermissionError:
-                # Running as the existing owner cannot change group on every platform;
-                # the temp file normally inherits the correct primary group already.
-                staged_meta = os.stat(staged)
-                if staged_meta.st_uid != metadata.st_uid or staged_meta.st_gid != metadata.st_gid:
+                # Only root gives a file away. An Inventory save leaves devices.yaml
+                # to the web server's account (in a container to root), and every
+                # save here failed from then on. It is ours again, as installed.
+                for group in (metadata.st_gid, os.stat(directory).st_gid):
+                    try:
+                        os.chown(staged, -1, group)
+                        break
+                    except PermissionError:
+                        continue
+                if os.stat(staged).st_gid != metadata.st_gid and not mode & stat.S_IROTH:
                     raise
         else:
             os.chmod(staged, 0o664)

@@ -1454,5 +1454,40 @@ printf '%s' "$PROVISION_STATE_DIR"
         )
 
 
+class FileOfTheOtherAccountTests(unittest.TestCase):
+    """An Inventory save leaves devices.yaml to www-data, in a container to root. Every later save of the editor, which
+    runs as NFA's own account, ended with "[Errno 1] Operation not permitted"."""
+
+    def staged(self, mode, gid, mine):
+        """Write over a file of somebody else as an account that may give its files to the groups in `mine` only."""
+        def chown(path, uid, group):
+            if uid not in (-1, os.geteuid()) or group not in mine:
+                raise PermissionError(errno.EPERM, "Operation not permitted", path)
+            given.append(group)
+        given = []
+        with tempfile.TemporaryDirectory() as folder:
+            path, real = os.path.join(folder, "devices.yaml"), os.stat
+            metadata = types.SimpleNamespace(st_uid=os.geteuid() + 1, st_gid=gid, st_mode=stat.S_IFREG | mode)
+            group_of = lambda item, **more: (types.SimpleNamespace(st_gid=given[-1] if given else 77, st_mode=0) if item != folder
+                                             else types.SimpleNamespace(st_gid=33, st_mode=0))
+            with mock.patch.object(SAFETY.os, "chown", chown), mock.patch.object(SAFETY.os, "stat", group_of):
+                try:
+                    name = SAFETY._write_staged(path, b"devices: {}\n", metadata)
+                except PermissionError:
+                    self.assertEqual(os.listdir(folder), [])
+                    return "refused"
+            self.assertEqual((stat.S_IMODE(real(name).st_mode), Path(name).read_bytes()), (mode, b"devices: {}\n"))
+        return given
+
+    def test_it_becomes_ours_and_keeps_its_group(self):
+        self.assertEqual(self.staged(0o664, 33, {33, 1000}), [33])
+
+    def test_of_a_group_that_is_not_ours_it_gets_that_of_the_folder(self):
+        self.assertEqual(self.staged(0o664, 0, {33, 1000}), [33])
+
+    def test_a_file_that_the_web_server_could_not_read_any_more_is_left_alone(self):
+        self.assertEqual(self.staged(0o660, 0, {1000}), "refused")
+
+
 if __name__ == "__main__":
     unittest.main()

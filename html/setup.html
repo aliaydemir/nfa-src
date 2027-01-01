@@ -59,7 +59,7 @@
         .su-panels { flex:1; overflow:auto; padding:22px 26px; }
         .su-panel { display:none; }
         .su-panel.active { display:block; }
-        .su-panel h2 { margin:0 0 4px; font-size:17px; color:#fff; }
+        .su-panel h2 { margin:0 0 4px; font-size:17px; color:#fff; scroll-margin:22px; }
         .su-panel .p-desc { color:#9a9a9a; font-size:13px; line-height:1.6; margin:0 0 16px; max-width:760px; }
         .su-panel code { background:#111; color:#dcdcaa; padding:1px 6px; border-radius:4px; font-size:12px; }
 
@@ -1011,6 +1011,7 @@ function goStep(i) {
     if (i < 0 || i >= STEPS.length) return;
     if (uninstallCommitted || uninstallStarting) return;
     if (current === STEPS.length) invalidateUninstallPreview('', true);
+    const before = current;
     current = i;
     const key = STEPS[i].key;
     document.querySelectorAll('.su-step').forEach((el, idx) => {
@@ -1019,6 +1020,8 @@ function goStep(i) {
         if (active) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current');
     });
     document.querySelectorAll('.su-panel').forEach(el => el.classList.toggle('active', el.dataset.stepKey === key));
+    // It opened in its middle when the step before it had been scrolled
+    if (i !== before) document.querySelector('.su-panel.active h2').scrollIntoView({ block: 'nearest' });
     document.getElementById('nav-ind').textContent = `Step ${i + 1} of ${STEPS.length}`;
     document.getElementById('nav-back').disabled = (i === 0);
     document.getElementById('nav-next').style.visibility = (i === STEPS.length - 1) ? 'hidden' : 'visible';

@@ -81,3 +81,15 @@ test('Tab writes two spaces in a way that the browser can undo', () => {
         assert.deepEqual([h.element('ta-devices').value, stopped, h.devices.dirty, h.inserted.length], ['  ', 1, true, commands ? 1 : 0]);
     }
 });
+
+test('a step opens at its title, however far the one before it was scrolled', () => {
+    const shown = [], panels = ['devices', 'keys', 'run'].map(key => ({ dataset: { stepKey: key }, classList: { toggle(name, on) { if (on) panels.open = key; } } }));
+    const context = vm.createContext({ STEPS: panels.map(panel => ({ key: panel.dataset.stepKey })), current: 0, uninstallCommitted: false, uninstallStarting: false,
+        document: { querySelectorAll: which => (which === '.su-panel' ? panels : []), getElementById: () => ({ style: {} }),
+            querySelector: which => ({ scrollIntoView() { shown.push(`${which} of ${panels.open}`); } }) } });
+    vm.runInContext(slice('function goStep(i) {', '    // Lazy-load file editors') + '}', context);
+    context.goStep(0);
+    assert.deepEqual(shown, []);            // the page has just been opened: its top stays in sight
+    context.goStep(1); context.goStep(2);
+    assert.deepEqual(shown, ['.su-panel.active h2 of keys', '.su-panel.active h2 of run']);
+});

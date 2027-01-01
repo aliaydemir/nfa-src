@@ -3630,7 +3630,8 @@ above a port without information (`NO INFO`), as on the page.
 - **On a phone, a tablet and in half of a screen** every button can be reached. Beside their list
   Device Configs, Device Details, the Command Runner, the Console, Setup, Fabric Config, Fabric
   Deploy and Fabric Migration cut some of them off, `Deploy` for one, and did not scroll there. So
-  did three tabs of Search. On a phone the list stands above the page now.
+  did three tabs of Search. On a phone the list stands above the page now. **Setup** opens each
+  step at its title: after a long one that somebody had scrolled it stood in its middle.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
   `44-38-39`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a

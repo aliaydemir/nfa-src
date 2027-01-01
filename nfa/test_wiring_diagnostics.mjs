@@ -58,7 +58,7 @@ test('Results and Matrix share the same report, physical design index and CSV fo
         let allConnections = [], p2pIndex = new Map(), p2pDesign = null, p2pDesignStatus = 'ready';
         let deviceAliasMap = { 'leaf-a':'Switch-A' }, portAliasMap = { eth1:'M1' };
         let deviceAliasLc, deviceAliasRevLc, portAliasLc, portAliasRevLc;
-        let p2pNamesOn = true, deviceLocations = { 'leaf-a':{rack:'R1',unit:'7'} };
+        let p2pNamesOn = true, deviceLocations = { 'leaf-a':{rack:'R1',unit:'7'} }, shutPorts = { 'leaf-a':{swp2:'BPDU guard'} };
         rebuildAliasLc();
     `, ctx);
     const [link] = ctx.parseLLDPReportData(header + 'swp1 Pass gpu-01 eth1 gpu-01 eth1 UP');
@@ -73,6 +73,8 @@ test('Results and Matrix share the same report, physical design index and CSV fo
     const [, csv] = ctx.buildLLDPCSV([link]).split('\r\n');
     assert.match(csv, /^Switch-A,R1,7,swp1,UP,gpu-01,,,M1,/);
     assert.ok(csv.endsWith(",Cables,2,'=1"));
+    const down = ctx.parseLLDPReportData(header + 'swp2 Fail gpu-01 eth1 None None DOWN');
+    assert.match(ctx.buildLLDPCSV(down), /,FAILED,"Local Port is DOWN, shut by the switch: BPDU guard",/);
 });
 
 test('scope honors exact inventory parentheses before trimming display punctuation', () => {

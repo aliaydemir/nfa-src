@@ -307,6 +307,7 @@ class ConfigDriftAnalyzer:
         self.device_rows.append({
             "host": host,
             "status": status,
+            "first_seen_at": entry.get("first_seen_at"),
             "lines": entry.get("lines"),
             "size": entry.get("size"),
             "collected_at": collected_at,
@@ -545,7 +546,8 @@ class ConfigDriftAnalyzer:
                     "{:,}".format(int(row["lines"] or 0)) if row["lines"]
                     else "<span class='dim'>N/A</span>",
                     _time_cell(row["collected_at"], "N/A"),
-                    _time_cell(row["last_changed_at"], "never"),
+                    # Of the time before the first collection nobody knows anything
+                    _time_cell(row["last_changed_at"], "none", row["first_seen_at"]),
                     row["changes_7d"], row["changes_7d"],
                     row["changes_30d"], row["changes_30d"],
                 ))
@@ -598,12 +600,12 @@ class ConfigDriftAnalyzer:
         )
 
 
-def _time_cell(timestamp, missing):
-    """A cell that sorts by the epoch; ``missing`` stands for no time."""
+def _time_cell(timestamp, missing, since=None):
+    """A cell that sorts by the epoch; ``missing`` stands for no time, *since* this one."""
     if timestamp:
         return "<td data-sort='%d'>%s</td>" % (timestamp, local_time(timestamp))
-    return "<td data-sort='0' data-filter='%s'><span class='dim'>%s</span></td>" % (
-        missing, missing)
+    return "<td data-sort='0' data-filter='%s'><span class='dim'>%s%s</span></td>" % (
+        missing, missing, " since " + local_time(since) if since else "")
 
 
 def _iso(timestamp):

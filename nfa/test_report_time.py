@@ -331,7 +331,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(words, {
             "ber_analyzer": {"a time", "N/A"},
             "duplicate_analyzer": {"CRITICAL", "WARNING", "HEALTHY", "5m ago"},
-            "process_config_drift_data": {"a time", "N/A", "never"},
+            "process_config_drift_data": {"a time", "N/A", "none"},
             "process_fabric_check_data": {"critical", "warning"},
             "process_pfc_ecn_data": {"a time", "leaf-a", "swp1", "ECN marking", "0.0333%", "—"},
             "process_routes_data": {"a time", "N/A"},

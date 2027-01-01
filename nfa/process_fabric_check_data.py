@@ -975,7 +975,12 @@ class FabricCheckAnalyzer:
                         if finding["check"] == "vlan-missing" and self.open_since.get(_finding_key(finding)) else ""),
                 ))
         if not finding_html:
-            if status == "current":
+            if status == "current" and not self.links_checked:
+                finding_html.append(
+                    "<tr><td colspan='9' class='empty'><span class='dim'>No "
+                    "cable between two switches: there is nothing to compare."
+                    "</span></td></tr>")
+            elif status == "current":
                 finding_html.append(
                     "<tr><td colspan='9' class='empty'>No link consistency "
                     "issues found &mdash; MTU and speed agree on every "

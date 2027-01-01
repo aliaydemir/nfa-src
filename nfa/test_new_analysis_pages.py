@@ -725,6 +725,17 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
             self.assertEqual(run().collection_status(), "current")
             self.assertEqual(json.loads(summary.read_text())["open_checks"], [])
 
+    def test_a_network_of_one_switch_has_nothing_to_compare(self):
+        """It said in green that MTU and speed agree on every checked link, beside "0 links checked"."""
+        with tempfile.TemporaryDirectory() as tmp:
+            data = {**self.SIDECAR, "neighbors": {"Leaf1": {"swp1": {"device": "server1", "port": "eno1"}}},
+                    "ports": {"Leaf1": {"swp1": {"mtu": 9216, "speed": 100000}}}}
+            result = self._run(tmp, data, managed=["Leaf1"])
+            self.assertEqual((result.collection_status(), result.links_checked), ("current", 0))
+            page = (Path(tmp) / "monitor-results" / "fabric-check-analysis.html").read_text()
+            self.assertIn("No cable between two switches: there is nothing to compare.", page)
+            self.assertNotIn("No link consistency issues found", page)
+
     def test_same_timestamp_does_not_make_a_previous_sidecar_current(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = dict(self.SIDECAR)

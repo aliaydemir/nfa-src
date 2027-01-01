@@ -102,11 +102,13 @@
                 const br = b.rows.get(key), fr = f.rows.get(key);
                 const ber = grade('ber', br), flap = grade('flap', fr);
                 // Keep confirmed faults even with incomplete coverage. A
-                // missing or partial measurement must never imply healthy.
+                // missing measurement must never imply healthy. BER has no row
+                // of a switch that this run has not read; when the flaps alone
+                // are incomplete nobody knows which of their rows are old.
                 let state = 'unknown';
                 if (ber === 'Critical' || flap === 'Critical') state = 'critical';
                 else if (ber === 'Warning' || flap === 'Warning') state = 'warning';
-                else if (ber === 'OK' && flap === 'OK' && !b.partial && !f.partial) state = 'ok';
+                else if (ber === 'OK' && flap === 'OK' && (b.partial || !f.partial)) state = 'ok';
                 return { state, ber, flap, details: measurements(br, fr) };
             }
         };

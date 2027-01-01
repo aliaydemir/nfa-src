@@ -1732,7 +1732,8 @@ Only a matched design with a resolved port can supply physical groups.
 
 **Link quality** uses separate BER, pre/post-FEC and link flap reports
 for the visible local ports. Incomplete or stale evidence leaves a link
-unrated unless there is a confirmed warning or critical reading. **Refresh
+unrated unless there is a confirmed warning or critical reading. A switch that
+was not read leaves its own links unrated, not those of the others. **Refresh
 quality** reads the latest reports without running another collection.
 
 ## [02p] Fabric dashboard
@@ -3584,6 +3585,8 @@ above a port without information (`NO INFO`), as on the page.
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall
   LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
+- **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the
+  fabric unrated. Now only its own.
 - **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
   page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
   after the update on, also the nightly one, which generated file was compared.

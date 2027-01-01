@@ -71,13 +71,24 @@ test('the worst confirmed analyzer grade survives partial samples and missing da
     assert.equal(port(await load({ ber: new Error('network'), flap: fr })).state, 'critical');
 });
 
-test('missing, ambiguous, partial, stale or malformed samples cannot imply health', async () => {
+test('one switch that was not read does not leave the links of all others unrated', async () => {
+    const partial = { collection_status: 'partial' };
+    const q = await load({ ber: { ...report('ber', good), ...partial },
+        flap: { ...report('flap', stable, { ...stable, device: 'leaf-09' }), ...partial } });
+    assert.equal(port(q).state, 'ok');
+    assert.match(q.note, /BER coverage is partial/);
+    // Its own: the flap report keeps its last reading, BER has none
+    assert.deepEqual([q.lookup('leaf-09', 'swp3s0').state, q.lookup('leaf-09', 'swp3s0').ber], ['unknown', 'No sample']);
+});
+
+test('missing, ambiguous, stale or malformed samples cannot imply health', async () => {
     for (const changed of [
         { flap: 403 }, { ber: 404 }, { ber: null }, { ber: report('ber') },
         { flap: report('flap', stable, { ...stable, device: 'LEAF-01', status: 'critical' }) },
         ...['baseline', 'idle', 'insufficient_traffic', 'counter_reset'].map(sample_status =>
             ({ ber: report('ber', { ...good, sample_status }) })),
-        ...[{ domain: 'optical' }, { schema_version: 2 }, { row_count: 2 }, { collection_status: 'partial' },
+        { flap: { ...report('flap', stable), collection_status: 'partial' } },
+        ...[{ domain: 'optical' }, { schema_version: 2 }, { row_count: 2 },
             { collection_status: 'unavailable' }, { generated_at: ts - 70 }, { generated_at: ts + 190 }]
             .map(data => ({ ber: { ...report('ber', good), ...data } })),
         { manifest: { skipped: ['ber'] } }

@@ -1638,6 +1638,29 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual(f.trace("10.1.2.252", "10.1.1.10", "red")["source_device"], "leaf-02")
             self.assertEqual(f.run("find_ip_vrf", "10.1.2.252")["vrfs"], ["blue", "red"])
 
+    def test_the_addresses_of_an_mlag_pair_are_reached_over_the_peerlink(self):
+        """Both switches of a pair answer for the gateway, and a frame for the other one does not climb to a spine."""
+        pair = ("border-01", "border-02")
+        with Fabric() as f:
+            for index, name in enumerate(pair):
+                node, other = f.read(name), 1 - index
+                node["bonds"]["bond_srv"] = ["swp7"]
+                node["routes"]["red"].append({"prefix": "10.5.0.0/24", "nexthop": "", "interface": "vlan30", "protocol": "kernel", "metric": ""})
+                node["addresses"] = [{"ip": "10.5.0.%d" % (2 + index), "interface": "vlan30", "vrf": "red"},
+                                     {"ip": "10.5.0.1", "interface": "vlan30-v0", "vrf": "red"}]
+                # A server on both, one on border-02 alone, and the other switch itself
+                seen = (("10.5.0.10", "00:00:00:00:05:10", "bond_srv"), ("10.5.0.11", "00:00:00:00:05:11", "swp9" if index else "peerlink"),
+                        ("10.5.0.%d" % (2 + other), "44:38:39:00:05:0%d" % (2 + other), "peerlink"))
+                for ip, mac, port in seen:
+                    node["arp"].append({"ip": ip, "mac": mac, "interface": "vlan30", "vrf": "red", "state": "REACHABLE"})
+                    node["mac"].append({"mac": mac, "interface": port, "vlan": "30"})
+                f.write(name, node)
+            for source, target, between in (("10.5.0.10", "10.5.0.1", [list(pair)]), ("10.5.0.11", "10.5.0.1", ["border-02"]),
+                                            ("10.5.0.11", "10.5.0.2", ["border-02", "border-01"]), ("10.5.0.3", "10.5.0.2", ["border-02", "border-01"])):
+                with self.subTest(source=source, target=target):
+                    result = f.trace(source, target, "red")
+                    self.assertEqual((hop_devices(result), warning_codes(result)), ([source, *between, target], []), result)
+
     def test_a_tenant_host_that_shares_an_address_with_a_loopback_is_found(self):
         # Overlapping address space: 10.0.0.2 is leaf-02's loopback in the
         # default VRF and also a host behind leaf-01 in a tenant VRF.

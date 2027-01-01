@@ -2699,7 +2699,8 @@ try:
                            for m in route.get('ecmp_nexthops') or [route]}
             routed = {host for host in local if via.intersection(all_data[host].get('loopbacks') or [])}
             if vrf in own:      # a gateway that they share: the first one on the way answers
-                attached = [routing_from] if routing_from in local else sorted(routed or local)
+                near = {leaf for (source, _), leaves in attachments.items() if source == source_ip for leaf in leaves}
+                attached = sorted(routing_from and near & local or routed or local)
             else:
                 attached = (list(routed) if len(routed) == 1
                             else attached_switches(ip, vrf, routed or local))
@@ -3386,12 +3387,15 @@ try:
             """Keep the first-hop constraint paired with its own transit lookup."""
             allowed = physical_exits(start, route)
             vteps = routed_vteps(start, route, vrf)
-            if not vteps and vrf != 'default' and connected_route(route, dest_ip):
-                # In the same VLAN on another switch: bridged, to the tunnel end that has its MAC
+            if not vteps and allowed is None and connected_route(route, dest_ip):
+                # In the same VLAN on another switch: bridged, to where its MAC is. That
+                # is a tunnel, or the port to that switch, the peerlink of an MLAG pair.
                 macs = {str(arp.get('mac')).lower() for arp in all_data[start].get('arp') or []
                         if arp.get('ip') == dest_ip and (arp.get('vrf') or 'default') == vrf}
-                vteps = {row['remote_vtep'] for row in all_data[start].get('mac') or []
-                         if row.get('remote_vtep') and str(row.get('mac')).lower() in macs}
+                learned = [row for row in all_data[start].get('mac') or [] if str(row.get('mac')).lower() in macs]
+                vteps = {row['remote_vtep'] for row in learned if row.get('remote_vtep')}
+                allowed = physical_exits(start, {'ecmp_nexthops': [
+                    {'interface': row.get('interface')} for row in learned if not row.get('remote')]}) if not vteps else None
             if allowed or not vteps:
                 yield allowed, dest_ip, vrf
             # Overlay members use the underlay FIB even in a mixed ECMP group.

@@ -247,6 +247,7 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
         elif state != "ok" and not (state in ABSENT_STATES and policies_ok):
             known = False
 
+    absent = [row["name"] for row in result["psus"] if row["state"] in ABSENT_STATES]
     for row in result["leds"]:
         state = row["state"]
         # Up to 5.8 NVUE writes "bad" for every colour but green, amber too. A
@@ -254,7 +255,7 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
         if state == "red" or state in BAD_STATES - {"bad"}:
             issue("led", row, "CRITICAL", f"{row['name']} LED: {state}")
         elif state in {"bad", "amber", "orange", "yellow", "warning", "warn"}:     # 5.13 says orange
-            issue("led", row, "WARNING", f"{row['name']} LED: {state}")
+            issue("led", row, "WARNING", f"{row['name']} LED: {state}" + (f" ({', '.join(absent)} absent)" if absent else ""))
         elif state not in {"green", "ok"}:
             known = False
 

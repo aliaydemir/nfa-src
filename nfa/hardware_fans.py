@@ -180,9 +180,11 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         if [part.lower() for part in parts] == ['no', 'data']:
             continue
         if len(parts) != 6:
-            malformed = True
             if len(parts) < 2:
+                malformed = True
                 continue
+            if parts[1].lower() not in ABSENT_STATES:     # 5.9 leaves the limits of an absent fan empty
+                malformed = True
             # Preserve an explicit absent/bad state even when the command
             # stopped before it printed the speed columns.
             parts = (parts + ['N/A'] * 6)[:6]
@@ -194,9 +196,11 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         row['states'].append(state.lower())
         row.update(rpm=_number(rpm), min_rpm=_number(minimum), max_rpm=_number(maximum), direction=direction)
 
-    # Explicitly optional, absent PSU slots do not have fans to monitor.
+    # An empty bay of a supply has no fan, and NVUE calls the fan absent as well when the supply has no mains. The supply
+    # has a row of its own that says so. (The row about the redundancy that would call it optional comes in no release
+    # but when the redundancy is lost.)
     power = parse_platform_environment(content)
-    optional_psus = {p['name'].upper() for p in power['psus'] if power['complete'] and p['state'] in ABSENT_STATES}
+    optional_psus = {p['name'].upper() for p in power['psus'] if p['state'] in ABSENT_STATES | BAD_STATES}
     sensor_rpms = {}
     counts = {}
     for name, rpm in re.findall(r'^([^\n:]*fan[^\n:]*):[ \t]*(\d+)[ \t]*RPM\b', content, re.I | re.M):
@@ -258,6 +262,9 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         state = row['state']
         if row['optional']:
             grade = None
+        elif state in ABSENT_STATES and not power['psus'] and re.match(r'PSU\d+', name, re.I):
+            grade = 'WARNING'       # 5.0 to 5.5 have no row for a supply: its fan is all that tells of it
+            reason += ' (no supply in the bay, or one without mains)'
         elif state in OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES:
             grade = 'CRITICAL'
         elif state in ('warn', 'warning') and grade != 'CRITICAL':

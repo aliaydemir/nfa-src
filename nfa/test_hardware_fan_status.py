@@ -175,11 +175,29 @@ PSU2Fan1                  29000      2500       6000                 ok'''
 
     def test_optional_absent_psu_fan_needs_confirmed_optional_psu(self):
         fans = fan_section('FAN1/1 ok 9000 22000 2200 F2B\nPSU2/FAN absent N/A N/A N/A N/A')
-        self.assertEqual(evaluate_fan_health(fans)['grade'], 'CRITICAL')
+        self.assertEqual(evaluate_fan_health(section('PSU1 psu ok\nPSU2 psu ok') + fans)['grade'], 'CRITICAL')
         power = section('PSU1 psu ok\nPSU2 psu absent\npolicy ps_r_policy ok : Good PSUs - 1 :: Required PSUs - 1')
         result = evaluate_fan_health(power + fans)
         self.assertEqual(result['grade'], 'EXCELLENT')
         self.assertTrue(result['fans'][1]['optional'])
+
+    def test_an_empty_bay_of_a_supply_has_no_fan(self):
+        """As every release prints it: no row calls the bay optional. It was a fan that had failed, critical for good."""
+        fans = fan_section('FAN1/1 ok 9000 22000 2200 F2B\nPSU1/FAN ok 9000 22000 2200 F2B\nPSU2/FAN absent N/A N/A N/A N/A')
+        bays = 'FAN1/1 fan ok\nPSU1 psu ok\nPSU1/FAN fan ok\nPSU2 psu absent\nPSU2/FAN fan absent\nSYSTEM led amber'
+        result = evaluate_fan_health(section(bays) + fans)
+        self.assertEqual((result['grade'], [fan['optional'] for fan in result['fans']]), ('EXCELLENT', [False, False, True]))
+        # 5.9 leaves the limits of an absent fan empty. That hid what the others say: "Fan status incomplete"
+        self.assertEqual(evaluate_fan_health(section(bays) + fans.replace('absent N/A N/A N/A N/A', 'absent     0                            None'))['summary'], 'Fans OK')
+        # The same when the supply is there and has no mains: the supply is the fault
+        self.assertEqual(evaluate_fan_health(section(bays.replace('PSU2 psu absent', 'PSU2 psu bad')) + fans)['grade'], 'EXCELLENT')
+        # 5.0 to 5.5 have a table of fans and no supply in the other one
+        old = evaluate_fan_health(section('FAN1 fan ok') + fans)
+        self.assertEqual((old['grade'], old['summary']), ('WARNING', 'PSU2/FAN: absent (no supply in the bay, or one without mains)'))
+        # The fan of a supply that is there, and a fan of the switch itself
+        for name, other in (('PSU1/FAN', bays), ('FAN1/1', bays)):
+            broken = evaluate_fan_health(section(other.replace(f'{name} fan ok', f'{name} fan absent')) + fans.replace(f'{name} ok 9000 22000 2200 F2B', f'{name} absent N/A N/A N/A N/A'))
+            self.assertEqual((broken['grade'], broken['summary']), ('CRITICAL', f'{name}: absent'))
 
     def test_legacy_and_virtual_current_rpms_still_work(self):
         self.assertEqual(evaluate_fan_health(PHANTOM_RPM)['grade'], 'EXCELLENT')

@@ -145,6 +145,10 @@ class PowerParsingTests(unittest.TestCase):
         power = parse_platform_environment(section(data + 'ps_r_policy_check ps_r_policy ok : Good PSUs - 1 :: Required PSUs - 1'))
         self.assertEqual(power['grade'], 'EXCELLENT')
 
+    def test_the_light_says_which_supply_is_not_there(self):
+        power = parse_platform_environment(section('PSU1 psu ok\nPSU2 psu absent\nSYSTEM led amber'))
+        self.assertEqual((power['grade'], power['summary']), ('WARNING', 'SYSTEM LED: amber (PSU2 absent)'))
+
     def test_unknown_partial_empty_and_failed_collections_never_look_healthy(self):
         cases = ['', section(''), section(HEALTHY, status='ERROR'),
                  section(HEALTHY, status='UNAVAILABLE'), section(HEALTHY, closed=False),

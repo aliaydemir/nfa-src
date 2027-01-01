@@ -57,8 +57,7 @@ HISTORY_RETENTION_SEC = 90 * 86400   # keep drift events for 90 days
 HISTORY_MAX_EVENTS = 5000            # hard cap regardless of age
 EVENT_DIFF_MAX_LINES = 200           # unified-diff excerpt stored per event
 EXPORT_MAX_EVENTS = 1000             # newest events published in the export
-# What follows one of these words in a command of NVUE is a secret, and the
-# summary of a change is in the export, which needs no login
+# What follows one of these words in a command of NVUE is a secret
 SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|secret)|read(?:only|write)-community(?:-v6)?"
                        r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value)\s.*")
 
@@ -148,7 +147,15 @@ def _diff_stats(previous_lines, current_lines):
 
 
 def _without_secrets(summary):
-    return SECRET_RE.sub(r"\1 [hidden]", summary) if summary else summary
+    summary = re.sub(r"//[^\s/@]+@", "//[hidden]@", summary)
+    return SECRET_RE.sub(r"\1 [hidden]", summary)
+
+
+def _public(summary):
+    """What the export says of a change. It needs no login, and nobody knows which line of a snippet,
+    the file of another program, holds a secret ("rocommunity ...")."""
+    summary = re.sub(r"(\bconfig snippet \S+).*", r"\1 [hidden]", _without_secrets(summary or ""))
+    return re.sub(r"^([+-]) (?!nv (?:set|unset) ).*", r"\1 [a line of a snippet or a message]", summary)
 
 
 def _first_change_summary(excerpt):
@@ -409,8 +416,7 @@ class ConfigDriftAnalyzer:
                 "lines_added": event.get("added"),
                 "lines_removed": event.get("removed"),
                 "collected_at": _iso(event.get("collected_at")),
-                # An older version kept it as it was
-                "summary": _without_secrets(event.get("summary")),
+                "summary": _public(event.get("summary")),
             })
         return rows
 

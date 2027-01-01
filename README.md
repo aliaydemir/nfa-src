@@ -3422,10 +3422,10 @@ above a port without information (`NO INFO`), as on the page.
 
 - **The export of Config Drift** names the first changed line of a configuration, and by default
   it can be read without a login. When that line set an SNMP community, a password or another
-  secret, the value stood in it, for up to 90 days. It reads `[hidden]` now, in the changes that
-  are older than this update as well. If the exports of your server are open and such a value was set
-  or changed while NFA was running, take a new one. [Close the exports](#close-the-exports) if
-  nobody reads them.
+  secret, the value stood in it, for up to 90 days. It reads `[hidden]` now, and a line of a
+  snippet is not shown at all, in the changes that are older than this update as well. If the
+  exports of your server are open and such a value was set or changed while NFA was running, take
+  a new one. [Close the exports](#close-the-exports) if nobody reads them.
 - **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
   VLAN of its configuration, are events when they begin and when they end. Routes that were lost
   and a VRF that disappeared have an end as well. It says when no scan has completed for a while,

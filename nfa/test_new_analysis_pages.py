@@ -135,6 +135,12 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             ("nv set system dot1x radius server 192.0.2.3 shared-secret Example-1", "nv set system dot1x radius server 192.0.2.3 shared-secret [hidden]"),
             ("nv set interface swp1 router ospf authentication md5-key Example-1", "nv set interface swp1 router ospf authentication md5-key [hidden]"),
             ("nv set system ntp key 5 value Example-1", "nv set system ntp key 5 value [hidden]"),
+            (bgp + "description http://ops:Example-1@192.0.2.5/x", bgp + "description http://[hidden]@192.0.2.5/x"),
+            # A snippet is the file of another program, and each of its lines stands alone in the configuration
+            ("nv set system config snippet snmpd content 'rocommunity Example-1", "nv set system config snippet snmpd [hidden]"),
+            *((line, "[a line of a snippet or a message]") for line in (
+                "rocommunity Example-1 default", "createUser ops SHA Example-1 AES Example-2", "trap2sink 192.0.2.9 Example-1", "secret=Example-1",
+                " ip ospf message-digest-key 1 md5 Example-1", "# Example-1", "nvram Example-1")),
             # And what is none
             ("nv set system security password-hardening state enabled",) * 2,
             ("nv set router policy community-list CL rule 10 community 65000:100",) * 2,
@@ -149,6 +155,7 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
                 config.write_text("nv set system\n" + line + "\n")
                 result = self._run(tmp, 1010)
                 self.assertEqual([row["summary"] for row in result.export_rows()], ["+ " + shown])
+                self.assertIn(line.split()[0], result.events[0]["summary"])        # for those who can read the configuration
                 export = Path(tmp) / "monitor-results/export"
                 for name in ("config-drift.json", "config-drift.csv"):
                     self.assertEqual("Example" in (export / name).read_text(), False)

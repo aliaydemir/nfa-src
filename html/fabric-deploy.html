@@ -726,6 +726,7 @@
     <div class="summary-note">Pending = devices that differed in the last Config Scan, plus devices with uncommitted host_vars. Changes that were committed but not deployed, and group_vars changes, only show up after Generate and a Config Scan.</div>
     <div class="summary-note">Synchronized counts devices checked in the last Config Scan with no pending changes. A dash means the scan coverage is unknown.</div>
     <div class="summary-note" id="unlisted-marks-note" style="display: none;"></div>
+    <div class="summary-note" id="old-files-note" style="display: none;"></div>
     <div id="git-no-repo-note" class="summary-note" style="display: none;">This project is not a git repository, so uncommitted host_vars are not detected: Pending shows only what the last Config Scan found.</div>
     
     <!-- Group Vars Warning Banner -->
@@ -919,6 +920,7 @@
 
         // A missing coverage list in an old cache proves no device synchronized.
         let checkedDevices = null;
+        let oldFiles = [];          // checked against a generated file that is older than its variables or templates
 
         // Cache configuration
         const CACHE_KEY = 'fabricDeploy_scanCache';
@@ -1177,7 +1179,7 @@
                 // A device that was compared with a file that is old by now is not known to be in step
                 if (checkedDevices?.size) {
                     const state = await checkGenerateState([...checkedDevices].join(','));
-                    for (const host of state?.stale_devices || []) checkedDevices.delete(host);
+                    oldFiles = (state?.stale_devices || []).filter(host => checkedDevices.delete(host));
                     updateSummaryCards();
                 }
 
@@ -1417,6 +1419,13 @@
                 } else {
                     note.style.display = 'none';
                 }
+            }
+            const oldNote = document.getElementById('old-files-note');
+            if (oldNote) {
+                const shown = oldFiles.slice(0, 10).join(', ') + (oldFiles.length > 10 ? `, and ${oldFiles.length - 10} more` : '');
+                oldNote.textContent = `Neither pending nor synchronized: ${oldFiles.length} device(s) whose generated files are older than the variables or templates: ` +
+                    `${shown}. Run Generate, then Config Scan.`;
+                oldNote.style.display = oldFiles.length ? '' : 'none';
             }
         }
         
@@ -2614,6 +2623,7 @@
                     // Update the scan-derived set with real diff results and re-union
                     checkedDevices = outcome.namesComplete
                         ? new Set([...allDevices].filter(host => !unchecked.has(host) && !(state?.stale_devices || []).includes(host))) : null;
+                    oldFiles = state?.stale_devices || [];
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     

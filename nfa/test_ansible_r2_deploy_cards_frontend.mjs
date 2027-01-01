@@ -185,7 +185,7 @@ const REFUSAL = 'Runtime configuration is missing or unreadable; run install.sh 
 // loadDevices with the list renderer and the cards; list-devices and the git scan are answered by the stub.
 function listPage(listDevicesReply, scanMarks, gitReply, old = []) {
     const elements = {};
-    for (const id of ['device-list', 'total-devices', 'pending-changes', 'synced-devices', 'unlisted-marks-note']) {
+    for (const id of ['device-list', 'total-devices', 'pending-changes', 'synced-devices', 'unlisted-marks-note', 'old-files-note']) {
         elements[id] = { textContent: '-', innerHTML: 'Loading devices...', style: {} };
     }
     const context = vm.createContext({
@@ -218,6 +218,17 @@ test('a refused device list shows the backend error and no Synchronized count', 
     assert.equal(elements['synced-devices'].textContent, '-');
     // An unknown list is not a list without these names.
     assert.equal(elements['unlisted-marks-note'].style.display, 'none');
+});
+
+test('devices that are neither pending nor synchronized are named, with the reason', async () => {
+    const list = { success: true, devices: { leaf: [1, 2, 3].map(n => ({ hostname: `leaf0${n}`, ip: `192.0.2.${n}` })) } };
+    for (const [old, count, note] of [[[], 3, ''], [['leaf01', 'leaf03', 'gone'], 1, /^Neither pending nor synchronized: 2 device\(s\) whose generated files are older .*: leaf01, leaf03\. Run Generate/]]) {
+        const { context, elements } = listPage(list, [], { success: true, modified_devices: [] }, old);
+        await context.loadDevices();
+        assert.equal(elements['synced-devices'].textContent, count);
+        assert.equal(elements['old-files-note'].style.display, note ? '' : 'none');
+        if (note) assert.match(elements['old-files-note'].textContent, note);
+    }
 });
 
 test('the error survives the repaint of the following git scan and is escaped', async () => {

@@ -452,7 +452,7 @@ _SNMP_CREATEUSER_RE = re.compile(
     + _SECRET_VALUE_PATTERN + r')?'
 )
 _BEARER_RE = re.compile(r'(?i)\b(authorization\s*:\s*(?:bearer|basic)\s+)(\S+)')
-_URI_CREDENTIAL_RE = re.compile(r'(?i)(https?://[^\s/@:]+:)([^\s/@]+)(@)')
+_URI_CREDENTIAL_RE = re.compile(r'(?i)((?:https?|s?ftp|scp)://[^\s/@:]+:)([^\s/@]+)(@)')
 _URL_KEY_RE = re.compile(r'(?i)([?&](?:key|api[-_]?key|token)=)[^&\s]+')
 _TOOL_TAG_RE = re.compile(
     r'\[(DRYRUN|RUNALL|RUN|AUDIT|PROMQLRANGE|PROMQL|PATH|SEARCH|P2P|IPAM|KB|DIFF|FIX|NEXT|CONSOLE)\s*:',
@@ -596,6 +596,16 @@ def redact_secrets(text):
         lambda m: m.group(1) + '***REDACTED***'
         + (m.group(2) + '***REDACTED***' if m.group(2) else ''), text
     )
+    # Other lines of snmpd.conf, of a snippet for one: the community is a word behind the
+    # receiver. The programs of Net-SNMP take it with -c, the keys of a user with -A and -X.
+    text = re.sub(r'(?i)(\b(?:(?:trap2?|inform)sink[ \t]+\S+|trapcommunity'
+                  r'|com2sec6?(?:[ \t]+-Cn[ \t]+\S+)?[ \t]+\S+[ \t]+\S+)[ \t]+)' + _SECRET_VALUE_PATTERN,
+                  r'\1***REDACTED***', text)
+    text = re.sub(r'(?i)\b(?:trapsess|snmp(?:bulk)?(?:walk|get|getnext|set|trap|inform|status|table))[ \t][^\r\n]*',
+                  lambda m: re.sub(r'([ \t]-(?:c|A|X)[ \t]*)' + _SECRET_VALUE_PATTERN, r'\1***REDACTED***', m.group(0)), text)
+    # Before Cumulus Linux 5.19 NVUE writes a community down as a part of the address of a request.
+    text = re.sub(r'(?i)(/(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))/)'
+                  r'[^/?\s"\']+', r'\1***REDACTED***', text)
     text = mask_values(added_keys, mask_added_key, text)
     text = named_keys.sub(mask_added_key, text)
     return re.sub(

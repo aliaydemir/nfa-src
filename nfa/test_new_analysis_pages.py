@@ -136,6 +136,7 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             ("nv set interface swp1 router ospf authentication md5-key Example-1", "nv set interface swp1 router ospf authentication md5-key [hidden]"),
             ("nv set system ntp key 5 value Example-1", "nv set system ntp key 5 value [hidden]"),
             (bgp + "description http://ops:Example-1@192.0.2.5/x", bgp + "description http://[hidden]@192.0.2.5/x"),
+            (bgp + "description http://192.0.2.5/x?token=Example-1", bgp + "description http://192.0.2.5/x?[hidden]"),
             # Longer than the summary: it is cut, and the password stands at the end
             (bgp + "description " + "x" * 60 + " http://ops:Example-1" + "x" * 30 + "@192.0.2.5", bgp + "description " + "x" * 60 + " http://[hidden]@192.0.2.5"),
             # A snippet is the file of another program, and each of its lines stands alone in the configuration

@@ -185,15 +185,29 @@ class AnalyzerTests(unittest.TestCase):
 
     def test_the_export_shows_no_secret_of_a_command(self):
         """It needs no login, and a switch writes down what somebody types: "nv action upload ... scp://ops:PASSWORD@server"."""
-        prefix = "Dec 08 04:44:5%d leaf01 "
+        prefix = "Dec 08 04:%02d:00 leaf01 "
         cases = (("nv-cli: ERROR ops nv set system snmp-server readonly-community Example-1 access any", "readonly-community [hidden]"),
                  ("nv-cli: ERROR ops nv action upload system config files startup.yaml scp://ops:Exam@ple-1@192.0.2.9/a.yaml", "scp://[hidden]@192.0.2.9/a.yaml"),
                  ("nv-cli: ERROR ops nv action decrypt system config files startup.yaml passphrase Example-1", "passphrase [hidden]"),
                  ('nvued[3901]: ERROR: werkzeug "PATCH /nvue_v1/system/snmp-server/readonly-community/Example-1/access/any?rev=5"', "readonly-community/[hidden]/access/any?rev=5\""),
                  ("sudo[9]: ops : 1 incorrect password attempt ; COMMAND=/usr/bin/snmpwalk -v2c -c Example-1 192.0.2.1", "COMMAND=/usr/bin/snmpwalk [hidden]"),
                  ("sudo[9]: ops : 1 incorrect password attempt ; COMMAND=/usr/bin/nv set system aaa tacacs server 1 secret Example-1", "server 1 secret [hidden]"),
-                 ("sshd[77]: error: Failed password for ops from 192.0.2.7 port 22 ssh2", "Failed password for ops from 192.0.2.7 port 22 ssh2"))
-        export, report = self.analyze(self.sample(*((prefix % number + text).encode() for number, (text, _end) in enumerate(cases))))
+                 ("sshd[77]: error: Failed password for ops from 192.0.2.7 port 22 ssh2", "Failed password for ops from 192.0.2.7 port 22 ssh2"),
+                 # Typed where the name is asked for
+                 ("sshd[77]: error: Failed password for invalid user Example 1 from 192.0.2.7 port 22 ssh2", "for invalid user [hidden] from 192.0.2.7 port 22 ssh2"),
+                 ("sshd[77]: error: Connection closed by invalid user Example-1 192.0.2.7 port 22 [preauth]", "by invalid user [hidden] 192.0.2.7 port 22 [preauth]"),
+                 # The body of a request, and the settings of other programs
+                 ('nv-api: ERROR PATCH /nvue_v1/?rev=5 {"readonly-community": {"Example-1": {"access": {}}, "Example-2": {}}}', '"readonly-community": [hidden]'),
+                 ('nv-api: ERROR PATCH /nvue_v1/vrf?rev=5 {"password": "a \\"b\\", Example-1", "remote-as": "external"}', '{"password": [hidden], "remote-as": "external"}'),
+                 ("nvued[3901]: ERROR: werkzeug GET /nvue_v1/?pointers=%22%2Fsystem%2Fsnmp-server%2Freadonly-community%2FExample-1%22%2C%22%2Fqos%22",
+                  "%2Freadonly-community%2F[hidden]%22%2C%22%2Fqos%22"),
+                 ("nvued[3901]: ERROR: usermod -p $6$Example$Example.1/2 ops", "usermod -p [hidden] ops"),
+                 ("agent[5]: error: api_key=Example-1 was refused", "api_key=[hidden] was refused"),
+                 ("agent[5]: error: cannot read http://192.0.2.9/image.bin?sig=Example-1 (403)", "http://192.0.2.9/image.bin?[hidden] (403)"),
+                 ("bgpd[7]: error: vty[3]@(config-router)# neighbor 192.0.2.1 password Example-1", "neighbor 192.0.2.1 password [hidden]"),
+                 ("sudo[9]: ops : command not allowed ; USER=root ; ENV=COMMUNITY=Example-1 ; COMMAND=/usr/bin/env", "ENV=[hidden] ; COMMAND=/usr/bin/env"),
+                 ("sudo[9]: ops : 2 incorrect password attempts ; COMMAND=/usr/bin/systemctl stop lldpd", "COMMAND=/usr/bin/systemctl stop lldpd"))
+        export, report = self.analyze(self.sample(*((prefix % (20 + number) + text).encode() for number, (text, _end) in enumerate(cases))))
         shown = sorted(row["message"] for row in export["rows"])
         self.assertEqual(len(shown), len(cases))
         for message, (_text, end) in zip(shown, cases):

@@ -73,6 +73,17 @@ class SecretPatternTests(unittest.TestCase):
             f"    readonly-community-v6:\n      {FIRST}:\n        access:",
             f"      auth-sha:\n        {FIRST}:\n          encrypt-aes:\n            {SECOND}: {{}}",
             f"nv set system ntp key 5 value {FIRST}",
+            # snmpd.conf as a snippet, the programs of Net-SNMP, and what NVUE writes down of a request
+            f"trap2sink 192.0.2.9 {FIRST}",
+            f"trapsink 192.0.2.9 {FIRST} 162",
+            f"informsink 192.0.2.9 {FIRST}",
+            f"trapcommunity {FIRST}",
+            f"com2sec readonly default {FIRST}",
+            f"com2sec6 -Cn ctx readonly default {FIRST}",
+            f"trapsess -v 2c -c {FIRST} 192.0.2.9",
+            f"trapsess -v 3 -u ops -a SHA -A {FIRST} -x AES -X '{SECOND}' 192.0.2.9",
+            f"snmpwalk -v2c -c{FIRST} 192.0.2.4 sysDescr",
+            f'"PATCH /nvue_v1/system/snmp-server/readonly-community/{FIRST}/access/any?rev=5 HTTP/1.1" 200',
             f"    auth_key: {FIRST}\n    privacy: aes\n    privacy_key: {SECOND}",
             f"tacacs_key={FIRST}",
             f'radius-key "{FIRST}"',
@@ -133,6 +144,8 @@ class SecretPatternTests(unittest.TestCase):
             f"wpa-psk {FIRST}",
             f"Authorization: Bearer {FIRST}",
             f"https://backup:{FIRST}@192.0.2.10/configs",
+            f"nv action upload system config files startup.yaml scp://backup:{FIRST}@192.0.2.10/configs/",
+            f"nv action fetch system image sftp://backup:{FIRST}@192.0.2.10/image.bin",
             f"https://example.invalid/v1/models?key={FIRST}&alt=json",
         )
         for line in lines:
@@ -162,6 +175,9 @@ class SecretPatternTests(unittest.TestCase):
             "ntp:\n  server:\n    192.0.2.1: {}\ngauge:\n  value: 7",
             "leaf01 swp1 rx_power -3.2 dBm cable CAB-0001",
             "createUser",
+            "trap2sink 192.0.2.9",
+            "snmptrapd[812]: trap received -c",
+            "    readonly-community:\n",
         )
         for line in lines:
             with self.subTest(line=line):

@@ -1914,16 +1914,32 @@ class LogAnalyzer:
                 off[device] = last if isinstance(last, int) and abs(last - seconds) <= 600 else seconds
         return off
 
-    @staticmethod
-    def _without_secrets(message):
-        """A switch writes down the commands that somebody gives it, and the export needs no login. Before
-        Cumulus Linux 5.19 it also names the community in a request of NVUE, ".../readonly-community/NAME"."""
-        message = re.sub(r"//\S+@", "//[hidden]@", message or "")
-        message = re.sub(r"(/(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))/)[^/?\s\"]+",
-                         r"\1[hidden]", message)
-        # Of other programs nobody knows which word is one: "snmpwalk -c NAME", "curl -u NAME:PASSWORD"
-        message = re.sub(r"(\bCOMMAND=(?!\S*/nv\s)\S+)\s.*", r"\1 [hidden]", message)
-        return re.sub(r"\bnv (?:set|unset|action) .*", lambda command: export_artifacts.without_secrets(command[0]), message)
+    # Words of NVUE before a secret that are a part of an address in a request, and keys in its body
+    _NVUE_SECRETS = r"(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))"
+    _SECRETS_OF_A_LINE = (
+        # ".../readonly-community/NAME" in the requests that NVUE writes down before Cumulus Linux 5.19
+        (r"(?i)((?:/|%2F)" + _NVUE_SECRETS + r"(?:/|%2F))(?:(?!%2F|%22)[^/?\s\"])+", r"\1[hidden]"),
+        # As a setting: api_key=NAME, {"password": "NAME"}, "readonly-community": {"NAME": ...
+        (r"(?i)((?:" + _NVUE_SECRETS + r"|password|passwd|passphrase|secret|token|api[-_]?key|md5-key|snmp[-_]community)[\"']?\s*[:=]\s*)"
+         r"(?:\{.*|\"(?:\\.|[^\"\\])*\"?|'[^']*'?|[^\s\"',;&}]+)", r"\1[hidden]"),
+        # Commands of FRR, and the hash of a password
+        (r"(\b(?:neighbor \S+ password|authentication-key|message-digest-key \S+ md5)\s).*", r"\1[hidden]"),
+        (r"\$\w{1,8}\$[^\s\"']+", "[hidden]"),
+        # sshd names everybody who is not known, and now and then somebody types the password there
+        (r"(\b[Ii]nvalid user ).*?(?=(?: from)? \S+ port \d|$)", r"\1[hidden]"),
+        # Of most programs nobody knows which word is one: "snmpwalk -c NAME", "curl -u NAME:PASSWORD"
+        (r"(\bENV=).*?(?= ; COMMAND=|$)", r"\1[hidden]"),
+        (r"(\bCOMMAND=(?!\S*/(?:nv|systemctl)\s)\S+)\s.*", r"\1 [hidden]"),
+        (r"\bnv [a-z]+ .*", lambda command: export_artifacts.without_secrets(command[0])),
+    )
+
+    @classmethod
+    def _without_secrets(cls, message):
+        """A switch writes down the commands that somebody gives it, and the export needs no login"""
+        message = export_artifacts.without_credentials(message or "")
+        for what, instead in cls._SECRETS_OF_A_LINE:
+            message = re.sub(what, instead, message)
+        return message
 
     def save_summary_data(self):
         """Save summary data for dashboard and AI integration"""

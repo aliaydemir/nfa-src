@@ -1016,7 +1016,7 @@ publish, and while their analysis is switched off; use the index when that state
 | `/ber/export_json`, `/ber/export_csv` | JSON / CSV | Atomic monitor artifact | BER, share of errored frames and counter deltas |
 | `/pfc-ecn/export_json`, `/pfc-ecn/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port traffic signal/delta/rate data |
 | `/hardware/export_json`, `/hardware/export_csv` | JSON / CSV | Atomic monitor artifact | Per-device platform health |
-| `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held; what may be a secret in a command reads `[hidden]` |
+| `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held; what may be a secret, and the name of an unknown user at a login, read `[hidden]` |
 | `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts, the first changed line without the value of a secret) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
 | `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, and ports without a VLAN of their configuration |
@@ -3423,11 +3423,17 @@ above a port without information (`NO INFO`), as on the page.
 - **The exports of Config Drift and Logs** showed secrets, and by default they can be read without
   a login. That of Config Drift names the first changed line of a configuration: when it set an
   SNMP community, a password or another secret, the value stood in it, for up to 90 days. That of
-  Logs has the commands that a switch wrote down in the last three hours, as `nv action upload ...
-  scp://name:password@server/...`. They read `[hidden]` now, and a line of a snippet is not shown
-  at all, in the changes that are older than this update as well. If the exports of your server are
-  open and such a value was set, changed or typed while NFA was running, take a new one.
-  [Close the exports](#close-the-exports) if nobody reads them.
+  Logs has what a switch wrote down in the last three hours: commands, as `nv action upload ...
+  scp://name:password@server/...`, and the names that somebody tried to log in with, which is the
+  password now and then. They read `[hidden]` now, and a line of a snippet is not shown at all, in
+  the changes that are older than this update as well. If the exports of your server are open and
+  such a value was set, changed or typed while NFA was running, take a new one.
+  [Close the exports](#close-the-exports) if nobody reads them: a mask knows the usual forms of a
+  secret, not all.
+- **Ask-AI**: what goes to a cloud provider, and the report in `/ai/export_json`, no longer have the
+  password in an address of `scp://`, `sftp://` or `ftp://`, nor the community in the lines
+  `trap2sink`, `com2sec` and `trapsess` of a snippet for `snmpd`. Those with `https://` and
+  `rocommunity` were masked.
 - **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
   VLAN of its configuration, are events when they begin and when they end. Routes that were lost
   and a VRF that disappeared have an end as well. It says when no scan has completed for a while,

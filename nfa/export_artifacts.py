@@ -248,9 +248,13 @@ _SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|passphrase|secre
                         r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value|certificate \S+ data|config snippet \S+)\s.*")
 
 
+def without_credentials(text: str) -> str:
+    """Addresses without the name and the password in them, and without what follows a "?": a token, now and then."""
+    return re.sub(r"(//[^\s?\"']+\?)[^\s\"']+", r"\1[hidden]", re.sub(r"//\S+@", "//[hidden]@", text))
+
+
 def without_secrets(command: str) -> str:
-    command = re.sub(r"//\S+@", "//[hidden]@", command)       # a name and a password in an address
-    return _SECRET_RE.sub(r"\1 [hidden]", command)
+    return _SECRET_RE.sub(r"\1 [hidden]", without_credentials(command))
 
 
 def normalize_rows(

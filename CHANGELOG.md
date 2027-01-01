@@ -74,7 +74,9 @@ top. How to update is described in [README.md](README.md#05-update).
   for good, and `BGP Neighbors Down` never had its end there. Sessions of the Unreachability and
   Flowspec families may be without routes: they have some only while something is wrong.
 - **MLAG**: a pair is `Broken` only when `clagd` holds a bond down. A conflict that it names, such as an
-  MLAG id on one switch alone, and the minutes after the start of `clagd` are a warning.
+  MLAG id on one switch alone, and the minutes after the start of `clagd` are a warning. So is what it
+  finds different between the two switches as a whole, `Peerlink MTU mismatch between clag peers` for
+  instance: it stood in its answer, and the pair was healthy.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 - **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.

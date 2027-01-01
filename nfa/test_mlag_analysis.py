@@ -216,6 +216,22 @@ class PairTest(unittest.TestCase):
         both = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual", "conflicts": ["duplicate lacp partner mac"], "protoDown": ["duplicate-partner-mac"]}}
         self.assertEqual(self.grade(first=device(clag(interfaces=both)))[0], "critical")
 
+    def test_what_clagd_finds_different_between_the_two_switches(self):
+        """It stands in the answer of 5.1 and later, and the pair was healthy."""
+        def with_conflicts(lines, *names, here="9216", there="1500"):
+            answer = json.loads("\n".join(lines))
+            answer["globalConflicts"] = [{"name": name, "local": here, "peer": there, "description": text} for name, text in names]
+            return device(json.dumps(answer, indent=4).splitlines())
+        other = clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04")
+        mtu, priority = ("peerlink-mtu", "Peerlink MTU mismatch between clag peers"), ("bridge-priority", "bridge stp priority mismatch between clag peers")
+        self.assertEqual(self.grade(first=with_conflicts(clag(), mtu), second=with_conflicts(other, mtu, priority, here="1500", there="9216")),
+                         ("warning", ["clagd on border-01: Peerlink MTU mismatch between clag peers (9216 here, 1500 there)",
+                                      "clagd on border-02: bridge stp priority mismatch between clag peers (1500 here, 9216 there)"]))
+        # One switch of the pair is upgraded before the other
+        self.assertEqual(self.grade(first=with_conflicts(clag(), ("clag-pkg-version", "clag package version mismatch between clag peers"))), ("healthy", []))
+        self.assertEqual(self.grade(first=with_conflicts(clag(), ("peerlink-native-vlan", "native vlan not configured on peerlink"), here="-", there="1")),
+                         ("warning", ["clagd on border-01: native vlan not configured on peerlink"]))
+
     def test_static_and_lacp_on_one_mlag_are_not_compatible(self):
         static = [line.replace("IEEE 802.3ad Dynamic link aggregation", "load balancing (xor)")
                   for line in bonding_file() if not line.startswith("LACP rate:")]

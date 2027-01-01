@@ -477,7 +477,8 @@ One row per MLAG pair, the primary first:
 - **Healthy** — both switches see the peer alive, the backup link is active,
   the peerlink is up and every MLAG interface is dual connected
 - **Warning** — inactive or missing backup link, a single-connected or down
-  MLAG interface, a conflict that `clagd` names (it keeps the bond up), bonds that
+  MLAG interface, a conflict that `clagd` names, of one interface (it keeps the bond
+  up) or of the pair (`Peerlink MTU mismatch between clag peers`), bonds that
   it holds down after its start (`init-delay`), LACP not fully synchronized, an LACP
   rate that differs between the two switches, or a peer switch that is not in the inventory
 - **Partial data** — the peer switch was not read in this scan, and the other

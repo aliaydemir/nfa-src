@@ -70,6 +70,7 @@ def parse_clag(lines: Sequence[str], *, require_response: bool = False) -> Optio
             str(name): dict(item) for name, item in _mapping(interfaces).items()
             if isinstance(item, dict)
         },
+        "conflicts": data.get("globalConflicts"),
     }
 
 
@@ -211,6 +212,19 @@ def _truthy(value: Any) -> bool:
     return bool(value)
 
 
+# While one switch of a pair is upgraded before the other, their versions differ. The system MAC is compared here.
+_NO_CONFLICT = {"clag-pkg-version", "clag-protocol-version", "system-mac"}
+
+
+def _pair_conflicts(device: Mapping[str, Any]) -> Dict[str, str]:
+    """{name: text} of what clagd (5.1 and later) finds different in the configuration of the two switches."""
+    found = _mapping(device.get("clag")).get("conflicts")
+    return {str(item.get("name")): str(item["description"]) + (
+                f" ({item['local']} here, {item['peer']} there)" if item.get("local") not in (None, "", "-") and item.get("peer") not in (None, "", "-") else "")
+            for item in (found if isinstance(found, list) else ())
+            if isinstance(item, Mapping) and item.get("description") and item.get("name") not in _NO_CONFLICT}
+
+
 def _side(hostname: str, device: Mapping[str, Any]) -> Dict[str, Any]:
     status = _mapping(_mapping(device.get("clag")).get("status"))
     peer_if = str(status.get("peerIf") or "")
@@ -232,6 +246,7 @@ def _side(hostname: str, device: Mapping[str, Any]) -> Dict[str, Any]:
         "sys_mac": str(status.get("sysMac") or "").lower(),
         "anycast_ip": str(status.get("vxlanAnycast") or ""),
         "peer_interface": peer_if,
+        "conflicts": _pair_conflicts(device),
         "peerlink": _mapping(device.get("bonds")).get(peerlink) or {"name": peerlink},
     }
 
@@ -417,7 +432,12 @@ def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False) ->
                 raise_to("critical", f"both switches are {first['role']}")
             if first["sys_mac"] and second["sys_mac"] and first["sys_mac"] != second["sys_mac"]:
                 raise_to("critical", "the system MAC differs between the two switches")
+        told = set()        # both switches name the same one
         for side in both:
+            for name, text in side["conflicts"].items():
+                if name not in told:
+                    told.add(name)
+                    raise_to("warning", f"clagd on {side['hostname']}: {text}")
             if side["backup_ip"] and not side["backup_active"]:
                 raise_to("warning", f"backup link of {side['hostname']} is inactive"
                          + (f" ({side['backup_reason']})" if side["backup_reason"] else ""))

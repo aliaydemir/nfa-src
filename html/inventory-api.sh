@@ -1316,6 +1316,20 @@ def unknown_switches(content):
                 ', '.join(missing[:6]), ' and %d more' % (len(missing) - 6) if len(missing) > 6 else ''))
 
 
+def cables_left_behind(current, content):
+    """(cables of the present topology.dot that the new one does not have, all it has)"""
+    folder = os.path.dirname(TOPOLOGY_EDGES)
+    if folder and folder not in sys.path:
+        sys.path.insert(0, folder)
+    try:
+        from topology_edges import parse_topology_text
+        present, new = ({frozenset(((edge.left_device.casefold(), edge.left_port), (edge.right_device.casefold(), edge.right_port)))
+                         for edge in parse_topology_text(text, validate_semantics=False)} for text in (current, content))
+    except (ImportError, ValueError):       # an empty or broken file: nothing to compare with
+        return 0, 0
+    return len(present - new), len(present)
+
+
 def action_generate_topology():
     # Default mirrors the UI default: the expected topology NFA validates is
     # the Ethernet switch fabric; hosts/IB come in via an explicit scope.
@@ -1379,8 +1393,12 @@ def action_generate_topology():
         fail(' '.join(['No links resolved for this topology scope.']
                       + (port_warnings[-1:] if left_out or unnamed or unlisted else ['Check the P2P design and scope before applying.'])))
     port_warnings += [unknown for unknown in [unknown_switches(content)] if unknown]
-    _, revision = read_generation_base(TOPOLOGY_FILE)
-    stats = {'edges': content.count(' -- '), 'source_version': version,
+    current, revision = read_generation_base(TOPOLOGY_FILE)
+    # A plan that holds only a new rack would take the place of that of the whole fabric
+    dropped, present = cables_left_behind(current, content)
+    if dropped:
+        port_warnings.append('%d of the %d cables that topology.dot has now are not in this plan. NFA will not check them any more.' % (dropped, present))
+    stats = {'edges': content.count(' -- '), 'dropped': dropped, 'present': present, 'source_version': version,
              'scope': scope, 'include_mgmt': include_mgmt,
              'switch_source': ('ipam (%d switches)' % switch_count
                                if switch_names else 'heuristic')}

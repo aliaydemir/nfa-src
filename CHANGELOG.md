@@ -70,6 +70,9 @@ top. How to update is described in [README.md](README.md#05-update).
 - **Assets → Edit Devices** and **Setup → Inventory** save `devices.yaml` again after a switch was
   added, renamed or removed on **Provision → Inventory**. From then on every save there ended with
   `Operation not permitted`, until the next update of NFA.
+- **Inventory → Set as expected topology** says how many cables of the present `topology.dot` the new
+  plan does not have, in the preview and in its question. The plan of one new rack took the place
+  of the 439 cables of a fabric without a word of it.
 - **Edit Devices** on Assets and **Edit Topology** on LLDP Results ask before they throw away what
   somebody has typed: a click beside the window or in the menu did it without a word.
 - **Timeline**: a BGP update storm is a line when it begins, when it gets critical and when it is

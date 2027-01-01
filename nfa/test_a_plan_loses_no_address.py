@@ -262,6 +262,27 @@ class InventoryPageTests(inventory.InventoryApiTests):
                      {"name": "mgmt", "prefix": "192.0.2.0/24", "vlan": "5", "sheet": "T"}, {"name": "red", "prefix": "198.51.100.0/25", "vlan": "7", "vrf": "red", "sheet": "S"}])
         self.assertEqual(report["issues"], [])
 
+    def test_a_plan_of_one_rack_says_what_it_takes_the_place_of(self):
+        # 24 cables of a new rack took the place of the 439 of the fabric, and the question named neither number
+        self.seed_version("p2p", "1700000000-bbbb2222.json", {"connections": [
+            {"source_name": "spine-01", "source_port": str(port), "dest_name": leaf, "dest_port": "49", "connection_type": "converged",
+             "network_type": "eth", "unresolved": False} for port, leaf in ((1, "leaf-01"), (9, "leaf-09"))], "total_connections": 2, "source_file": "cables.xlsx"})
+        self.set_active("p2p", "1700000000-bbbb2222.json")
+        present = self.web_root / "topology.dot"
+        def ask(text):
+            present.write_text(text)
+            answer = self.run_api("generate-topology", QS_SCOPE="full")
+            return [answer["stats"]["dropped"], answer["stats"]["present"], [line for line in answer["warnings"] if "has now" in line]]
+        edges = [line for line in self.run_api("generate-topology", QS_SCOPE="full")["preview"].splitlines() if " -- " in line] if present.write_text("graph {}\n") else []
+        self.assertEqual(len(edges), 2)
+        first = edges[0].strip().rstrip(";").split(" -- ")
+        # The same cable from its other end, one that goes, a comment
+        self.assertEqual(ask('graph "x" {\n %s -- %s\n "old-leaf":"swp1" -- "spine-01":"swp7"\n # "a":"swp1" -- "b":"swp1"\n}\n' % (first[1].upper().replace("SWP", "swp"), first[0])),
+                         [1, 2, ["1 of the 2 cables that topology.dot has now are not in this plan. NFA will not check them any more."]])
+        self.assertEqual(ask('graph "x" {\n %s\n}\n' % edges[1]), [0, 1, []])
+        for nothing in ("graph {}\n", "graph { broken"):
+            self.assertEqual(ask(nothing), [0, 0, []])
+
     def test_a_cable_that_the_address_plan_takes_away_is_named(self):
         def cable(spine, leaf, port):
             return {"source_name": spine, "source_port": str(port), "dest_name": leaf, "dest_port": "49", "connection_type": "converged", "network_type": "eth", "unresolved": False}

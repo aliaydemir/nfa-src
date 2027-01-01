@@ -45,6 +45,19 @@ test('the page offers the Ansible inventory first and the IPAM design', () => {
     assert.ok(html.indexOf('id="dev-roles"') < html.indexOf('id="btn-prev-devices"'));
 });
 
+test('the question before topology.dot is replaced names the cables that go', async () => {
+    let stats = { edges: 24, dropped: 439, present: 439 };
+    const p = page(call => (call.query.get('mode') === 'apply' ? { success: true } : { success: true, preview: 'graph {}', token: 'shown', stats, warnings: [] })), asked = [];
+    p.context.window.confirm = text => { asked.push(text); return true; };
+    await p.context.preview('topology');
+    await p.context.applyArtifact('topology');
+    assert.match(asked[0], /^Set this as the expected topology\?.*\n\n439 of the 439 cables that it has now are not in the new one\.$/s);
+    stats = { edges: 440, dropped: 0, present: 439 };
+    await p.context.preview('topology');
+    await p.context.applyArtifact('topology');
+    assert.doesNotMatch(asked[1], /cables/);
+});
+
 test('the chosen source goes with the preview and with the apply', async () => {
     const p = page(call => (call.query.get('mode') === 'apply' ? { success: true, message: 'saved' }
         : drafted({ wanted: call.query.get('roles'), inventory: 'inventory.ini', devices: 3, from_inventory: 2, renamed: [] })));

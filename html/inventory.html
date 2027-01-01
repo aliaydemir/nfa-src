@@ -291,6 +291,7 @@
 <script>
 const API = '/inventory-api.sh';
 const TOKENS = {};        // artifact -> confirm token from the last preview
+let topologyLoses = '';   // what the preview of topology.dot takes away, for the question
 let locationPreview = null;
 let locationPreviewSequence = 0;
 let activeLocationVersion = '';
@@ -726,6 +727,8 @@ async function preview(artifact) {
     finally { setBusy([ui.prev, ui.apply], false); }
     if (!data.success) { setStatus(ui.st, data.error || 'Preview failed', 'err'); TOKENS[artifact] = null; return; }
     TOKENS[artifact] = data.token || null;
+    if (artifact === 'topology') topologyLoses = data.stats?.dropped
+        ? '\n\n' + data.stats.dropped + ' of the ' + data.stats.present + ' cables that it has now are not in the new one.' : '';
     document.getElementById(ui.ta).value = data.preview || '';
     if (artifact === 'devices') {
         document.getElementById('diff-devices').innerHTML = renderDevicesDiff(data.diff, data.skipped, data.roles);
@@ -767,7 +770,7 @@ async function applyArtifact(artifact) {
     const token = TOKENS[artifact];
     if (!token) { setStatus(ui.st, 'Re-preview before applying.', 'err'); return; }
     const msg = artifact === 'topology'
-        ? 'Set this as the expected topology?\n\n' + ui.file + ' will be overwritten (the current file is backed up to .bak).'
+        ? 'Set this as the expected topology?\n\n' + ui.file + ' will be overwritten (the current file is backed up to .bak).' + topologyLoses
         : 'Write ' + ui.file + '?\n\nThe current file is backed up to .bak.';
     if (!window.confirm(msg)) return;
     setStatus(ui.st, 'Applying…', 'info');

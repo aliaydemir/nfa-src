@@ -2,7 +2,7 @@
 """Faults that a page shows and the Timeline did not: when each began and when it ended.
 
 A broken MLAG pair, a cable in the wrong port, a link that went down, a port that the switch
-itself has shut, the ends of a link that differ, a port without a VLAN of its configuration,
+itself has shut, the ends of a link that differ, a port without a VLAN of its configuration, a maintenance mode,
 optics at their limits and packets that a port discards. Each stood on its own page as it is
 now; since when, no page could say. This runs when the analyses of a scan are done and
 reads what they have written. What is open is kept by open_problems, one file for each kind.
@@ -169,11 +169,14 @@ def _fabric_check(checks, state, tell):
         summary = _load(results / "summary/fabric-check-summary.json")
         waits = {(kind, *end) for kind, ends in summary.get("open_checks") or () for end in ends}
         once = {("vlan-missing", host, port) for host, port, _since in summary.get("vlans_seen") or ()}      # the next scan says it
+        once |= {("maintenance-mode", host, unit) for host, unit, _since in summary.get("maintenance_seen") or ()}
         waits |= once
         wiring = _load(lldp / "lldp_neighbors.json"); ports, neighbors = wiring.get("ports") or {}, wiring.get("neighbors") or {}
         samples = {device: ({}, set(), set(checks), set()) for device in ports}
         def compared(kind, device, port):
             # A link that is down, or whose other end was not read, was not repaired
+            if kind == "maintenance-mode":
+                return device in (wiring.get("maintenance") or {})
             if kind == "vlan-missing":      # a bond has no state in "ports"
                 return port in (((wiring.get("bridge_vlans") or {}).get(device) or {}).get("checked") or ())
             other = str(((neighbors.get(device) or {}).get(port) or {}).get("device"))
@@ -208,6 +211,7 @@ LINK = {"mtu-mismatch": "MTU", "speed-mismatch": "speed", "fec-mismatch": "FEC",
 links = _fabric_check(LINK, "open-link-differs.json", lambda row, port, value, device, other, theirs:
                       f"{port} has {LINK[row['check']]} {value}, {device} {other} has {theirs}")
 lost_vlans = _fabric_check(("vlan-missing",), "open-vlan-missing.json", lambda row, port, *_: f"{port}: {row['detail']}")
+maintenance = _fabric_check(("maintenance-mode",), "open-maintenance-mode.json", lambda row, *_: row["detail"])
 
 
 # domain of the Timeline, who reads it, (kind of event when it begins, when it ends), what is said of a part that is well again
@@ -217,10 +221,12 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("cables", lost_links, ("link-down", "link-up"), "{port}"),
          ("fabric-check", links, ("link-differs", "link-matches"), "the {what} of {port}"),
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
+         ("fabric-check", maintenance, ("maintenance-mode", "maintenance-over"), "the maintenance mode"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
 # A port that drops a packet now and then discards all the time
 CALM = {"discards": 3}
+OVER = {"link-down": "is up again", "maintenance-mode": "is over"}
 TOGETHER = 5
 
 
@@ -229,8 +235,8 @@ def _events(device, began, ended, name, at, changed, first=None):
     events, texts = [], {}
     together = {}
     for part, severity, text in changed:
-        if began == "link-down" and not severity:
-            text = text.replace("is all right again", "is up again")
+        if not severity and began in OVER:
+            text = text.replace("is all right again", OVER[began])
         kind, _, port = part.partition(" ")
         together.setdefault((bool(severity), port), []).append((severity, text if severity else f"{name.format(port=port, what=LINK.get(kind))} {text}"))
     for (_begins, port), rows in together.items():

@@ -12,11 +12,14 @@ Link-level consistency checks between connected neighbor ports:
                           NVUE `link mtu` value
     vlan-missing          the bridge lacks a VLAN that the configuration of
                           the switch gives the port, seen in two scans
+    maintenance-mode      somebody put the switch into maintenance mode, seen
+                          in two scans
 
 Data comes from the LLDP neighbor sidecar (lldp-results/lldp_neighbors.json),
 whose `ports` map carries per-port oper/speed/mtu (sysfs) plus best-effort
 fec/autoneg (ethtool, carrier-up ports) collected during the LLDP stage and
-whose `bridge_vlans` the ports that lack a VLAN, and
+whose `bridge_vlans` the ports that lack a VLAN and `maintenance` the switches
+in maintenance mode, and
 from the collected NVUE command exports ($WEB_ROOT/configs/<host>.txt) for
 configured MTU.
 
@@ -72,6 +75,9 @@ UNVERIFIED_MAX_AGE_SEC = 24 * 3600
 # Two scans in a row have to see that a port lacks a VLAN, not two looks at the
 # moment in which its configuration is applied.
 SECOND_LOOK_SEC = 240
+# What a unit of `nv set maintenance unit` does to the switch
+MAINTENANCE = {"all-interfaces": "all of its ports are shut"}
+ROUTED_AROUND = "the other switches route around it, while its sessions stay up"
 
 
 def _atomic_write(path, content):
@@ -319,6 +325,8 @@ class FabricCheckAnalyzer:
         self.vlans_compared_before = False      # what is missing in the first one may be so for weeks: nobody knows since when
         self.vlans_seen = {}        # a port that lacks a VLAN in one scan: when that was, with a minus in the first scan that looks for it
         self.vlans_lacking = {}     # "host port" of a finding: the VLANs
+        self.maintenance_seen = {}  # a switch that one scan has seen in maintenance mode: when that was
+        self.maintenance_read = 0   # switches that can be put into it: Cumulus 5.13 and later
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -363,6 +371,8 @@ class FabricCheckAnalyzer:
                 if isinstance(since, int) and since <= self.now)
             self.vlans_seen = {("vlan-missing", ((host, port),)): since
                                for host, port, since in summary.get("vlans_seen") or []}
+            self.maintenance_seen = {("maintenance-mode", ((host, unit),)): since
+                                     for host, unit, since in summary.get("maintenance_seen") or []}
             self.vlans_compared_before = "ports_vlan_compared" in summary
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
@@ -391,6 +401,8 @@ class FabricCheckAnalyzer:
             # Its link is down, or the configuration gives it no VLAN any more.
             host, port = ends[0]
             return host in vlan_ports and port not in vlan_ports[host]
+        if kind == "maintenance-mode":
+            return False    # over when the switch says so, and a day after the last time that it was read
         if all(host in inventories for host, _port in ends):
             for host, port in ends:
                 attrs = inventories[host].get(port)
@@ -645,6 +657,7 @@ class FabricCheckAnalyzer:
                     })
 
         vlan_ports = self._check_vlans(sidecar, config_devices, dot1x_ports)
+        self._check_maintenance(sidecar, config_devices)
         if not self.wiring_data_stale():
             self.unverified.difference_update(self.compared)
             peers = (_verified_peers(report, sidecar.get("scan_id"))
@@ -720,6 +733,36 @@ class FabricCheckAnalyzer:
                 })
         return compared
 
+    def _check_maintenance(self, sidecar, devices):
+        """Switches in maintenance mode: no other page says why a spine carries nothing while all of its sessions are up.
+
+        Somebody works there, or has forgotten to switch it off again. Two scans have to see it, as with a VLAN.
+        """
+        seen_at = self.now - (self.sidecar_age or 0)
+        reported = sidecar.get("maintenance")
+        reported = reported if isinstance(reported, dict) else {}
+        seen_before, self.maintenance_seen = self.maintenance_seen, {}
+        for device in sorted(devices, key=str.casefold):
+            units, host = reported.get(device), device.casefold()
+            if not isinstance(units, dict):
+                continue
+            self.maintenance_read += 1
+            self.compared.update(check for check in self.unverified if check[0] == "maintenance-mode" and check[1][0][0] == host)
+            for unit, since in sorted(units.items()):
+                check = ("maintenance-mode", ((host, unit),))
+                if check not in self.unverified:
+                    first = seen_before.get(check, seen_at)
+                    if seen_at - first < SECOND_LOOK_SEC:
+                        self.maintenance_seen[check] = first
+                        continue
+                    self.open_since[check] = since
+                self.findings.append({
+                    "check": "maintenance-mode", "severity": "warning",
+                    "device_a": device, "port_a": unit, "value_a": "enabled",
+                    "device_b": None, "port_b": None, "value_b": None,
+                    "detail": "in maintenance mode: " + MAINTENANCE.get(unit, ROUTED_AROUND),
+                })
+
     # ------------------------------------------------------------------
     # Persistence + report
     # ------------------------------------------------------------------
@@ -743,7 +786,7 @@ class FabricCheckAnalyzer:
     def summary_counts(self):
         by_check = {"mtu-mismatch": 0, "speed-mismatch": 0,
                     "config-mtu-mismatch": 0, "vlan-missing": 0,
-                    "fec-mismatch": 0, "autoneg-mismatch": 0}
+                    "fec-mismatch": 0, "autoneg-mismatch": 0, "maintenance-mode": 0}
         for finding in self.findings:
             by_check[finding["check"]] = by_check.get(finding["check"], 0) + 1
         return {
@@ -765,6 +808,8 @@ class FabricCheckAnalyzer:
             "fec_mismatches": by_check["fec-mismatch"],
             "autoneg_mismatches": by_check["autoneg-mismatch"],
             "vlans_missing": by_check["vlan-missing"],
+            "maintenance_read": self.maintenance_read,
+            "maintenance_modes": by_check["maintenance-mode"],
             "findings_total": len(self.findings),
         }
 
@@ -803,13 +848,14 @@ class FabricCheckAnalyzer:
             ' data-fec-mismatches="%d"'
             ' data-autoneg-mismatches="%d"'
             ' data-vlans-missing="%d"'
+            ' data-maintenance-modes="%d"'
             ' data-findings-total="%d" style="display:none"></div>'
         ) % (
             status, counts["devices_expected"], counts["devices_covered"],
             counts["links_checked"], counts["mtu_mismatches"],
             counts["speed_mismatches"], counts["config_mtu_mismatches"],
             counts["fec_mismatches"], counts["autoneg_mismatches"],
-            counts["vlans_missing"], counts["findings_total"],
+            counts["vlans_missing"], counts["maintenance_modes"], counts["findings_total"],
         )
 
         # "created" is the LLDP run's local wall clock, written 21-10-03.
@@ -922,6 +968,8 @@ class FabricCheckAnalyzer:
                                      counts["devices_expected"]),
              "DEVICES COVERED", ""),
         ]
+        if counts["maintenance_read"]:      # an older Cumulus has no such mode
+            cards.insert(-1, check_card("card-warning", counts["maintenance_modes"], True, "IN MAINTENANCE MODE", "maintenance"))
         cards_html = "".join(
             "<div class='summary-card %s%s'%s><div class='metric'>%s</div>"
             "<div class='metric-label'>%s</div>%s</div>" % (
@@ -944,6 +992,7 @@ class FabricCheckAnalyzer:
                 "autoneg-mismatch": "Autoneg mismatch",
                 "config-mtu-mismatch": "Config &ne; running MTU",
                 "vlan-missing": "VLAN missing on the port",
+                "maintenance-mode": "In maintenance mode",
             }.get(finding["check"], html.escape(finding["check"]))
             devices_attr = " ".join(
                 sorted({str(finding["device_a"]).lower()} |
@@ -969,10 +1018,10 @@ class FabricCheckAnalyzer:
                     html.escape(str(finding["port_a"])),
                     html.escape(str(finding["value_a"])),
                     side_b,
-                    html.escape(str(finding["value_b"])),
+                    "&mdash;" if finding["value_b"] is None else html.escape(str(finding["value_b"])),
                     html.escape(finding["detail"]) + (
                         ", since %s" % local_time(self.open_since[_finding_key(finding)])
-                        if finding["check"] == "vlan-missing" and self.open_since.get(_finding_key(finding)) else ""),
+                        if finding["check"] in ("vlan-missing", "maintenance-mode") and self.open_since.get(_finding_key(finding)) else ""),
                 ))
         if not finding_html:
             if status == "current" and not self.links_checked:
@@ -1050,6 +1099,7 @@ class FabricCheckAnalyzer:
                 in self.unverified_since.items()),
             "vlans_seen": sorted([*ends[0], since] for (_kind, ends), since in self.vlans_seen.items()),
             "vlans_lacking": self.vlans_lacking,
+            "maintenance_seen": sorted([*ends[0], since] for (_kind, ends), since in self.maintenance_seen.items()),
             "checks_retired": self.scope_changed,
             **summary_counts,
         }) + "\n")
@@ -1216,7 +1266,11 @@ __COVERAGE_BANNER__
       does not have a VLAN on a port that the configuration of the switch gives it: the link is up, and the
       host behind it reaches nobody. Both sides are read on the switch in the same second
       (<code>/etc/network/interfaces</code> and <code>bridge vlan show</code>), for ports whose link is up and
-      that have no 802.1X; it counts when two scans in a row see it.
+      that have no 802.1X; it counts when two scans in a row see it. <b>In maintenance mode</b> (warning)
+      &mdash; somebody put the switch into the maintenance mode of NVUE
+      (<code>nv set maintenance unit &lt;unit&gt; mode enabled</code>, Cumulus 5.13 and later): the other switches
+      route around it, or its ports are shut, until it is switched off again. Read from
+      <code>/etc/cumulus/maintenance.conf</code>; it counts when two scans in a row see it.
       <h4>MTU distribution</h4>
       Informational view of the running MTU across every collected physical port &mdash; a healthy fabric is
       strongly clustered; small islands are worth explaining (host-facing vs fabric MTU is expected,
@@ -1270,7 +1324,7 @@ function showAllRows(){
 function cardFilter(kind, card){
   showAllRows();        // and no device in the search box: the rows are those of all devices
   if(card) card.classList.add('active');
-  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch', vlan:'vlan-missing'};
+  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch', vlan:'vlan-missing', maintenance:'maintenance-mode'};
   var target=checkMap[kind];
   if(!target){ return; }
   Array.prototype.slice.call(document.querySelectorAll('#fct tbody tr')).forEach(function(r){
@@ -1278,7 +1332,7 @@ function cardFilter(kind, card){
     r.style.display = (r.getAttribute('data-check')===target) ? '' : 'none';
   });
   document.getElementById('fct').scrollIntoView({behavior:'smooth', block:'start'});
-  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches', vlan:'Ports without their VLAN'};
+  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches', vlan:'Ports without their VLAN', maintenance:'Switches in maintenance mode'};
   setFilterInfo(labels[kind]);
 }
 function filterByDevice(dev){
@@ -1385,6 +1439,7 @@ def main():
     print("  Speed mismatches     : %d" % counts["speed_mismatches"])
     print("  Config != running MTU: %d" % counts["config_mtu_mismatches"])
     print("  Ports without a VLAN : %d" % counts["vlans_missing"])
+    print("  In maintenance mode  : %d" % counts["maintenance_modes"])
     print("  Ports seen           : %d" % counts["ports_seen"])
     print("  -> %s" % output_file)
     return 0

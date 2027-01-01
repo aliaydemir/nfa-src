@@ -3662,6 +3662,8 @@ class NFAAlerts:
         for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
             if text:
                 critical_issues.append(f"{name}: {text}")
+        if self._open_links_text(link_stats, self.MAINTENANCE):
+            warning_issues.append(f"Fabric Check: {self._open_links_text(link_stats, self.MAINTENANCE)}")
         if bgp_stats.get('stale', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['stale']} device collections stale")
         if bgp_stats.get('unknown', 0) > 0:
@@ -3875,7 +3877,7 @@ class NFAAlerts:
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
         # Which VRFs, segments, links, services and sessions, not only how many
-        links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in self.LINK_FAULTS}))
+        links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE)}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
@@ -4714,6 +4716,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                    ("vlan-missing", "port without a VLAN of its configuration", "ports without a VLAN of their configuration"))
     LINK_WARNINGS = (("autoneg-mismatch", "autoneg mismatch", "autoneg mismatches"),
                      ("config-mtu-mismatch", "port with another MTU than configured", "ports with another MTU than configured"))
+    MAINTENANCE = (("maintenance-mode", "switch in maintenance mode", "switches in maintenance mode"),)
 
     @staticmethod
     def _open_links(stats):
@@ -4726,7 +4729,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return " ↔ ".join(f"{host}/{port}" for host, port in ends)
 
     def _links_of(self, stats, kind):
-        """The open links of a kind, like "leaf-01/swp1 ↔ spine-01/swp3" or "leaf-02/swp21 VLAN 102"."""
+        """The open links of a kind, like "leaf-01/swp1 ↔ spine-01/swp3", "leaf-02/swp21 VLAN 102" or "spine-03 since 00:19"."""
+        if kind == "maintenance-mode":
+            since = {ends[0][0]: at for found, ends, at in stats.get("open_since") or [] if found == kind}
+            return [f"{host} since {time.strftime('%H:%M' if time.time() - since.get(host, 0) < 86400 else '%d %b %H:%M', time.localtime(since.get(host, 0)))}"
+                    for host in dict.fromkeys(ends[0][0] for found, ends in self._open_links(stats) if found == kind)]
         lacking = stats.get("vlans_lacking") or {}
         vlans = lambda ends: lacking.get(" ".join(ends[0]), "") if kind == "vlan-missing" else ""
         return [self._link_text(ends) + (f" VLAN{'' if vlans(ends).isdigit() else 's'} {vlans(ends)}" if vlans(ends) else "")
@@ -4767,7 +4774,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if (stats["wiring_current"] is not True or type(sampled) not in (int, float)
                     or not -300 <= time.time() - sampled <= 2 * 3600):
                 coverage = "stale"
-        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing")
+        maintenance = self._links_of(stats, "maintenance-mode")
+        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing") or stats.get("maintenance_modes")
         if (coverage not in {"current", "partial"}
                 or (coverage != "current" and not findings
                     and "open_checks" not in stats)):
@@ -4789,9 +4797,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
             title = "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port"
-        elif autoneg or config:
+        elif autoneg or config or maintenance:
             severity = "WARNING"
-            title = "Fabric Link Warnings"
+            title = "Fabric Link Warnings" if autoneg or config else "Switch in Maintenance Mode"
         else:
             severity = "OK"
             title = ("Fabric Links Consistent" if coverage == "current"
@@ -4817,7 +4825,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
             return True
-        kinds = (*self.LINK_FAULTS, *self.LINK_WARNINGS)
+        kinds = (*self.LINK_FAULTS, *self.LINK_WARNINGS, *self.MAINTENANCE)
         message = (self._open_links_text(stats, kinds)
                    # A report of before 0.1.84 has the numbers alone
                    or "; ".join(f"{count} {one if count == 1 else more}" for count, (_kind, one, more)
@@ -4828,6 +4836,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 "The hosts behind them do not reach those VLANs" if len(vlans) > 1 else
                 f"The host behind it does not reach {'those VLANs' if ' VLANs ' in vlans[0] else 'that VLAN'}")
                 + ". See the Fabric-Check analysis page.")
+        elif checks and {kind for kind, _ends in checks} == {"maintenance-mode"}:
+            message = (f"{self._names_text(maintenance)}: in maintenance mode. The other switches route around "
+                       f"{'them' if len(maintenance) > 1 else 'it'}, or the ports are shut, until somebody switches it off. "
+                       "See the Fabric-Check analysis page.")
         elif checks:
             if pending:
                 message += f" {pending} previous mismatch(es) still await recheck."
@@ -4836,6 +4848,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             title = "VLAN Back on the Port"
             message = (f"{self._names_text(ports)} {'have the VLANs of their' if len(ports) > 1 else 'has the VLANs of its'} "
                        "configuration again, and no other link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
+        elif {kind for kind, _ends in told_checks} == {"maintenance-mode"}:
+            hosts = list(dict.fromkeys(ends[0][0] for _kind, ends in told_checks))
+            title = "Maintenance Mode Over"
+            message = (f"{self._names_text(hosts)} {'are' if len(hosts) > 1 else 'is'} no longer in maintenance mode, "
+                       "and no link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
         if coverage != "current":
             message += self._partial_coverage_note(stats, "devices_covered")
         if severity == "OK":

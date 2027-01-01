@@ -285,7 +285,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   is not where the design has it, a link of the design that was up and is down in two
   scans in a row, a port that the switch itself has shut, a link whose
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
-  configuration, optics at their limits, and discards; with an
+  configuration, a switch in maintenance mode, optics at their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
   before the first scan began at an unknown time and is not there. Duplicate addresses,
   loops and EVPN Multihoming segments have no event: their pages say what is wrong now.
@@ -348,7 +348,11 @@ is now in the group `www-data`, and a shell that was open before is not.
   row see it. In a file that somebody writes by hand, a port counts that has an
   `iface` stanza of its own: what a range or a glob makes of the others is not
   judged, and of a file with a template (`%for`) nothing. A file that was changed
-  and waits for `ifreload -a` looks like a missing VLAN. Drivers that do not
+  and waits for `ifreload -a` looks like a missing VLAN. A switch in the
+  maintenance mode of NVUE (`nv set maintenance unit <unit> mode enabled`, Cumulus
+  5.13 and later) is a warning once two scans have seen it, with the time since when:
+  the other switches route around it while all of its sessions stay up, or its ports are
+  shut, and nothing else says that somebody forgot to switch it off. Drivers that do not
   disclose their active FEC
   ("Not-reported") are skipped instead of fabricating mismatches. A check
   that compared no link shows N/A on its card instead of a clean zero. An
@@ -1035,7 +1039,7 @@ publish, and while their analysis is switched off; use the index when that state
 | `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held; what may be a secret, and the name of an unknown user at a login, read `[hidden]` |
 | `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts, the first change, a value before and after it, without that of a secret) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
-| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, and ports without a VLAN of their configuration |
+| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, ports without a VLAN of their configuration, and switches in maintenance mode |
 | `/transceiver/export_json`, `/transceiver/export_csv` | JSON / CSV | Atomic transceiver-scan artifact | Firmware/vendor/part/serial inventory, one row per port (module totals in `counts`) |
 | `/predictive/export_json` | JSON only | Atomic predictive-analysis artifact | Actionable predictive-health rows (severity, risk score, horizon, device, port or sensor, family, top risk signals, recommended action) with totals in `counts` |
 | `/ai/export_json` | JSON only | Verbatim current `analysis.json` | Latest autonomous/manual persisted report; `analysis` is Markdown and must be checked for a non-empty value |
@@ -1814,7 +1818,7 @@ it adds up, and every line leads to its page:
   week at most; and for a day at most a VRF that disappeared, until it is back, and a table of
   50 routes or more that lost more than a fifth of them in one scan, until most are back
 - Fabric check: MTU, speed, FEC and autoneg mismatches, configured against
-  running MTU, and ports without a VLAN of their configuration
+  running MTU, ports without a VLAN of their configuration, and switches in maintenance mode
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
@@ -2009,7 +2013,7 @@ it in one place, read from the documents every pipeline run publishes
   page: BGP sessions the BGP analysis flags, hardware
   health, flapping ports, ports with bit errors or optical findings, Ethernet
   segments that are not healthy, a broken MLAG pair, a VRF that lost its routes,
-  links whose ends differ and ports without a VLAN of their configuration (Fabric
+  links whose ends differ, ports without a VLAN of their configuration and a maintenance mode (Fabric
   Check), duplicate addresses and possible loops, ports that discard packets,
   critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
@@ -3961,7 +3965,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
-- **fabric check**: the two ends of a link with different MTU, speed or FEC, and a port without a VLAN of its configuration
+- **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, and a switch in maintenance mode (a warning)
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`)
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings

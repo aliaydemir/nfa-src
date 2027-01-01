@@ -644,7 +644,8 @@
             'fec mismatches': found('fec-mismatch'),
             'autoneg mismatches': found('autoneg-mismatch'),
             'config ≠ running mtu': found('config-mtu-mismatch'),
-            'ports without their vlan': found('vlan-missing')
+            'ports without their vlan': found('vlan-missing'),
+            'in maintenance mode': found('maintenance-mode')
         });
         // "of 82 bridge ports that are up" is the count of the whole fabric
         document.querySelectorAll('.summary-card .metric-sub').forEach(function (note) {

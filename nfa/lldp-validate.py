@@ -290,16 +290,29 @@ def _parse_bridge_vlans(content):
     return {**named, 'checked': sorted(checked, key=port_key), 'missing': missing}
 
 
-def get_bridge_vlans(lldp_dir):
-    """{device: _parse_bridge_vlans()} of the devices that sent it."""
-    found = {}
+def _parse_maintenance(content, answered):
+    """{unit: since when} of the maintenance units that are on, by the clock of this server; None for a switch that has no such file."""
+    blocks = re.findall(r'===MAINTENANCE_START===\n(.*?)===MAINTENANCE_END===', content, re.DOTALL)
+    clocks, _, units = (blocks[-1] if blocks else '').partition('\n')
+    try:
+        now, written = map(int, clocks.split())
+        return {unit['name']: int(answered) - max(now - written, 0)
+                for unit in json.loads(units)['maintenance_units'] if unit['mode'] == 'enabled'}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def get_own_checks(lldp_dir):
+    """What the devices say of themselves, for write_neighbors_sidecar(): {name of the check: {device: its answer}}."""
+    vlans, maintenance = {}, {}
     for filename in os.listdir(lldp_dir):
         if filename.endswith('_lldp_result.ini'):
             with open(os.path.join(lldp_dir, filename), encoding='utf-8', errors='replace') as handle:
-                vlans = _parse_bridge_vlans(handle.read())
-            if vlans is not None:
-                found[filename[:-len('_lldp_result.ini')]] = vlans
-    return found
+                content, answered = handle.read(), os.fstat(handle.fileno()).st_mtime
+            device = filename[:-len('_lldp_result.ini')]
+            vlans[device], maintenance[device] = _parse_bridge_vlans(content), _parse_maintenance(content, answered)
+    return {name: {device: answer for device, answer in found.items() if answer is not None}
+            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance))}
 
 
 def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
@@ -408,7 +421,7 @@ def _group_neighbors(neighbors, resolver):
 
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
-                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None):
+                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -422,7 +435,9 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     collected physical port (link-consistency analysis needs attributes for
     both ends of a link, including ports without a chosen neighbor).
     ``bridge_vlans`` names the ports of each bridge that were compared with
-    their configuration, and the VLANs that are missing on them.
+    their configuration, and the VLANs that are missing on them, and
+    ``maintenance`` the switches that can be put into maintenance mode, with
+    the units that are in it and since when.
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
@@ -481,6 +496,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
                'ports': port_details}
     if bridge_vlans:
         payload['bridge_vlans'] = bridge_vlans
+    if maintenance:
+        payload['maintenance'] = maintenance
     if scan_id:
         payload['scan_id'] = scan_id
     if ambiguous:
@@ -819,7 +836,7 @@ def main():
                     os.path.join(input_folder, "lldp_neighbors.json"),
                     device_neighbors, resolver, date_str,
                     device_port_status, device_port_attrs, scan_id=scan_id,
-                    bridge_vlans=get_bridge_vlans(input_folder),
+                    **get_own_checks(input_folder),
                 )
             except Exception as sidecar_exc:
                 print(f"Warning: could not stage LLDP neighbor sidecar: {sidecar_exc}")
@@ -871,7 +888,7 @@ def main():
                 os.path.join(lldp_results_folder, "lldp_neighbors.json"),
                 device_neighbors, resolver, date_str,
                 device_port_status, device_port_attrs, scan_id=scan_id,
-                bridge_vlans=get_bridge_vlans(input_folder),
+                **get_own_checks(input_folder),
             )
         except Exception as sidecar_exc:
             print(f"Warning: could not write LLDP neighbor sidecar: {sidecar_exc}")

@@ -973,6 +973,17 @@ execute_commands_optimized() {
         echo ''
         echo '===BRIDGE_VLANS_END==='
 
+        # Is the switch in maintenance mode, and since when? NVUE (5.13 and later)
+        # writes the file when that changes; its time is by the clock of the switch.
+        if [ -r /etc/cumulus/maintenance.conf ]; then
+            echo ''
+            echo '===MAINTENANCE_START==='
+            echo \"\$(date +%s) \$(stat -c %Y /etc/cumulus/maintenance.conf)\"
+            grep -v '^[[:space:]]*#' /etc/cumulus/maintenance.conf
+            echo ''
+            echo '===MAINTENANCE_END==='
+        fi
+
         # Port link parameters (active FEC + autoneg), carrier-up ports only:
         # both ends of an LLDP link are up by definition, and the carrier
         # gate bounds the per-port ethtool cost. Read-only ethtool queries;

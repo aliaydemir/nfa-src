@@ -51,7 +51,8 @@ class ReportTests(unittest.TestCase):
                                                              {"switches": ["leaf-03", "leaf-04"], "severity": "warning", "cause": "x"}]})
         write("export/fabric-check.json", {"rows": [{"check": check, "severity": severity, "device_a": "Leaf-01", "port_a": port, "device_b": "spine-01", "port_b": "swp1"}
                                                     for check, severity, port in (("mtu-mismatch", "critical", "swp31"), ("mtu-mismatch", "critical", "swp32"),
-                                                                                  ("config-mtu-mismatch", "warning", "swp7"), ("vlan-missing", "critical", "bond1"))]})
+                                                                                  ("config-mtu-mismatch", "warning", "swp7"), ("vlan-missing", "critical", "bond1"),
+                                                                                  ("maintenance-mode", "warning", "all-protocols"))]})
         write("export/duplicate.json", {"rows": [
             {"finding_type": "ip", "severity": severity, "address": address, "hosts": hosts} for severity, address, hosts in (
                 ("CRITICAL", "10.1.1.7", "leaf-01 leaf-02"), ("WARNING", "10.1.1.8", "leaf-01"), ("CRITICAL", "10.1.1.9", "leaf-011"), ("OK", "10.1.1.10", "leaf-01"), ("CRITICAL", "x", None))]
@@ -116,7 +117,7 @@ class ReportTests(unittest.TestCase):
             ["crit", "2 links with a wiring problem"], ["crit", "BGP: 1 critical of 1 session"], ["crit", "VNI 100102 reaches no other switch"],
             ["crit", "Hardware health critical: frr is not running"], ["crit", "MLAG with leaf-02: peer is not alive"],
             ["crit", "MTU mismatch on swp31, swp32"], ["warn", "Running MTU is not the configured one on swp7"],
-            ["crit", "VLAN missing on bond1"], ["crit", "Duplicate IP 10.1.1.7"],
+            ["crit", "VLAN missing on bond1"], ["warn", "In maintenance mode: all-protocols"], ["crit", "Duplicate IP 10.1.1.7"],
             ["crit", "Possible loop in VLAN 100 with leaf-02"], ["crit", "1,200,034 packets discarded on swp5, swp8"], ["warn", "2 critical log messages"]]])
 
     def test_the_action_takes_a_name_and_nothing_else(self):

@@ -1952,11 +1952,14 @@ def _bgp_storm_lines():
         return []
     devices = {device for device, _vrf, _neighbor in storms}
     rates, times, severities, scans = zip(*storms.values())
+    source = ((_analysis_file('summary', 'bgp') or {}).get('update_storms') or {}).get('source')
     where = f"{len(storms)} sessions of {_names(devices)}" if len(storms) > 5 else ', '.join(
         f"{device} → {neighbor}" + ('' if vrf == 'default' else f" in VRF {vrf}") for device, vrf, neighbor in sorted(storms))
     return [('critical' if 'critical' in severities else 'warning',
              f"BGP update storm, seen by {max(scans)} scan{'s'[:max(scans) > 1]} of the last hour, last at {time.strftime('%H:%M', time.gmtime(max(times)))} UTC: {where}: "
-             f"up to {max(rates):.0f} messages a minute above the quiet rate. Routes behind these neighbors came and went; the sessions can stay Established with it")]
+             f"up to {max(rates):.0f} messages a minute above the quiet rate. Routes behind these neighbors came and went; the sessions can stay Established with it"
+             + (". Read from the table of one of them four times in ten seconds: " + ', '.join(f"{network} from {origin}" for network, origin in source['routes'])
+                + f" came and went, {source['count']} in all" if source else ''))]
 
 
 def _open_problem_lines(limit=15):

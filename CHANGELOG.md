@@ -13,7 +13,9 @@ top. How to update is described in [README.md](README.md#05-update).
   The summary names each once two scans in a row have seen it: a MAC address at a server port of two
   switches (a server that is moved is at both for a moment), a port that its switch has shut and that
   is in no design, ports that discard packets of the lossless class, and a BGP update storm with its
-  switches. The storm stands among the Open Issues as well, and the MAC address on the maps and in
+  switches. Of a storm the line also says the route that comes and goes and the switch that sends it
+  (`172.31.79.0/31 from leaf-06`): the scan reads the table of one of the switches four times within
+  ten seconds. The storm stands among the Open Issues as well, and the MAC address on the maps and in
   Device Details. On the **Timeline** there is now when it began and ended, and the same for an IP
   address that two machines answer for, a possible loop and a critical EVPN Multihoming segment.
 - **Link Error** finds a cable that damages frames before the job starts. On an idle link 2,000 frames

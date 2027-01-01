@@ -172,6 +172,8 @@ test('a number says which sessions, pairs, ports, switches or addresses it count
     const storm = { switches: { 'leaf-1': 8, 'leaf-2': 4 }, sessions: 12, rate: 60, severity: 'warning' };
     assert.deepEqual([names('bgp', 'bgpData', { ...bgp, update_storms: storm }, 'BGP Update Storms'), names('bgp', 'bgpData', { ...bgp, update_storms: null }, 'BGP Update Storms')],
         [[2, 'leaf-1', 'leaf-2'], [0]]);
+    assert.deepEqual(names('bgp', 'bgpData', { ...bgp, update_storms: { ...storm, source: { routes: [['172.31.79.0/31', 'leaf-6'], ['10.0.0.0/31', 'leaf-7']], count: 9 } } }, 'BGP Update Storms'),
+        [2, '172.31.79.0/31 from leaf-6', 'leaf-1', 'leaf-2']);
     const ports = { total_ports: 9, excellent: 8, good: 0, warning: 0, critical: 1, down: 0, unplugged: 0, unknown: 0 };
     for (const [domain, source] of [['optical', 'Optical'], ['ber', 'BER']]) {
         assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical_names: ['leaf-1 swp3'] }, source + ' Critical'), [1, 'leaf-1 swp3']);

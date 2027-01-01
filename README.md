@@ -3984,7 +3984,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage
 - **fabric availability**: total-fabric outage and recovery from current Assets reachability
 - **recovery**: automatic notifications when issues resolve
-- **ports and packets**: a port that its switch itself has shut (BPDU guard, link flap protection) and that is in no design, where a cable of the design is a failed one of LLDP; ports that discard packets of the lossless class, as none or some (not where the configuration of the switch has none: no RoCE or one of its lossy modes, no PFC); and a BGP update storm, with its switches. Each once two scans in a row have seen it
+- **ports and packets**: a port that its switch itself has shut (BPDU guard, link flap protection) and that is in no design, where a cable of the design is a failed one of LLDP; ports that discard packets of the lossless class, as none or some (not where the configuration of the switch has none: no RoCE or one of its lossy modes, no PFC); and a BGP update storm, with its switches, the route that comes and goes and who sends it (`172.31.79.0/31 from leaf-06 comes and goes`; while a storm lasts the scan reads the BGP table of one of its switches four times within ten seconds). Each once two scans in a row have seen it
 - **only in `immediate` mode**: a configuration that changed, and each switch of a BGP update storm in a message of its own
 
 ### how it works:

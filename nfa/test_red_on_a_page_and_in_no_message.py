@@ -11,16 +11,21 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
 
+import bgp_thresholds  # noqa: E402
 import check_alerts  # noqa: E402
 import problem_events  # noqa: E402
+import process_bgp_data  # noqa: E402
 import test_a_fault_that_comes_and_goes as faults  # noqa: E402
 from bgp_analyzer import BGPAnalyzer  # noqa: E402
 from test_bgp_flap_detection import summary_json  # noqa: E402
@@ -90,8 +95,9 @@ class SummaryTests(faults.Site):
         storm = {"switches": {"leaf-01": 8, "leaf-02": 4, "leaf-03": 4, "leaf-04": 2}, "sessions": 18, "rate": 60, "severity": "warning"}
         self.look(0)
         self.assertEqual(self.look(10, storms=storm), ["[WARNING] BGP: update storm on leaf-01, leaf-02, leaf-03 (+1 more): 18 sessions, up to 60 messages a minute more than usual"])
-        self.assertEqual(self.look(20, storms={**storm, "sessions": 31, "rate": 70}), [])
-        self.assertEqual(self.look(60, storms={**storm, "severity": "critical", "rate": 400})[0][:36], "[CRITICAL] BGP: update storm on leaf")
+        self.assertEqual(self.look(20, storms={**storm, "sessions": 31, "rate": 70, "source": {"routes": [["172.31.79.0/31", "leaf-06"]], "count": 1}}), [])
+        self.assertEqual(self.look(60, storms={**storm, "severity": "critical", "rate": 400, "source": {"routes": [["172.31.79.0/31", "leaf-06"]], "count": 1}}),
+                         ["[CRITICAL] BGP: update storm on leaf-01, leaf-02, leaf-03 (+1 more): 18 sessions, up to 400 messages a minute more than usual; 172.31.79.0/31 from leaf-06 comes and goes"])
 
     def test_the_messages_of_the_immediate_mode(self):
         guard, lost = {("leaf-03", "swp7"): "bpduguard"}, {("leaf-05", "swp5"): 1200}
@@ -125,6 +131,115 @@ class StormTests(unittest.TestCase):
                                 ({"tor-a": 1}, 1, 58, "critical"), ({"tor-a": 1}, 1, 58, "critical"), None])
         analyzer.current_bgp_stats = {"tor-a": {"data_status": "stale"}}
         self.assertIsNone(analyzer.open_storms())
+
+
+def path(network, version, origin="4200000006", peer="10.254.0.40", neighbor="spine-01"):
+    """One path as FRR prints it in the table of a switch."""
+    return {"valid": True, "bestpath": True, "pathFrom": "external", "prefix": network.partition("/")[0], "prefixLen": 31, "network": network, "version": version, "weight": 0,
+            "peerId": peer, "path": f"4201000000 {origin}" if origin else "", "origin": "incomplete", "nexthops": [{"ip": peer, "hostname": neighbor, "afi": "ipv4", "used": True}]}
+
+
+def table(*paths):
+    routes = {}
+    for one in paths:
+        routes.setdefault(one["network"], []).append(one)
+    body = "\n,".join(f'"{network}": {json.dumps(found, separators=(",", ":"))}' for network, found in routes.items())
+    return f'{{\n"default":{{\n "vrfId": 0,\n "routes": {{ {body} }} }}\n}}\n'
+
+
+class SourceTests(unittest.TestCase):
+    """64 sessions of 12 switches, and the counters of all of them alike: which route it is and who sends it says the table."""
+
+    STILL = [path(f"172.16.{number}.0/31", 100 + number) for number in range(30)]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def ask(self, *tables, asked="true"):
+        """The part of the collector, with a vtysh that has another table each time; "" for one that does not answer."""
+        script = (SCRIPT_DIR / "monitor.sh").read_text()
+        start, end = '        # Which route comes and goes: the table four times', '            echo "===BGP_CHANGES_END==="\n        fi\n'
+        part = script[script.index(start):script.index(end) + len(end)]
+        for number, text in enumerate(tables, 1):
+            (self.root / f"table-{number}").write_text(text)
+        (self.root / "sudo").write_text(f'#!/bin/sh\ncase "$*" in *ipv6*) exit 0 ;; esac\nn=$(($(cat {self.root}/asked 2>/dev/null || echo 0) + 1)); echo $n > {self.root}/asked; cat {self.root}/table-$n\n')
+        (self.root / "sudo").chmod(0o755)
+        text = f'_nfa_run_bounded() {{ "$@"; }}; sleep() {{ :; }}; _nfa_snapshot_dir={self.root}; STORM_ASKED={asked}\n{part}'
+        answer = subprocess.run(["bash", "-c", text], capture_output=True, text=True, env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"})
+        self.assertEqual(answer.stderr, "")
+        for path_ in self.root.glob("bgp-look-*"):
+            path_.unlink()
+        (self.root / "asked").unlink(missing_ok=True)
+        return answer.stdout
+
+    def source(self, text, **switches):
+        """What the analysis makes of it; switches: {name: its AS}."""
+        rest, changes = process_bgp_data.split_bgp_changes("summary\n" + text + "rest\n")
+        self.assertEqual(rest.split(), ["summary", "rest"])
+        analyzer = BGPAnalyzer(str(self.root))
+        analyzer.current_bgp_stats = {name.replace("_", "-"): {"local_as": number} for name, number in {"leaf_06": "4200000006", "spine_01": "4201000000", **switches}.items()}
+        analyzer.storm_changes = {"spine-01": changes}
+        return analyzer.storm_source()
+
+    def test_the_route_that_comes_and_goes(self):
+        away, there = table(*self.STILL), lambda version: table(*self.STILL, path("172.31.79.0/31", version))
+        text = self.ask(there(2078), away, there(2084), away)
+        self.assertEqual(text.count("172.31.79.0/31"), 2)
+        self.assertNotIn("172.16.", text)
+        source = self.source(text)
+        self.assertEqual(source, {"routes": [["172.31.79.0/31", "leaf-06"]], "count": 1})
+        self.assertEqual(bgp_thresholds.source_text(source), "172.31.79.0/31 from leaf-06 comes and goes")
+
+    def test_a_look_that_failed_is_none(self):
+        """With an empty answer among the four each route was "away" once."""
+        away, there = table(*self.STILL), table(*self.STILL, path("172.31.79.0/31", 7))
+        self.assertEqual(self.source(self.ask(there, "", away, there))["routes"], [["172.31.79.0/31", "leaf-06"]])
+        self.assertEqual(self.ask("", "", there, ""), "===BGP_CHANGES_START===\n===BGP_CHANGES_END===\n")
+        self.assertEqual(self.ask(there, there, there, there), "===BGP_CHANGES_START===\n===BGP_CHANGES_END===\n")
+
+    def test_who_was_not_chosen_is_not_asked(self):
+        self.assertEqual(self.ask(asked=""), "")
+        self.assertEqual(process_bgp_data.split_bgp_changes("summary\n"), ("summary\n", None))
+
+    def test_who_sends_it(self):
+        for changed, switches, origin in (
+                (path("10.0.0.0/31", 1), {"leaf_05": "4200000006"}, "leaf-05/leaf-06"),                                       # a pair with one AS
+                (path("10.0.0.0/31", 1), {"leaf_04": "4200000006", "leaf_05": "4200000006"}, "AS 4200000006 by way of spine-01"),  # all leaves have one
+                (path("10.0.0.0/31", 1, origin="65500"), {}, "AS 65500 by way of spine-01"),                                   # a firewall, a provider
+                (path("10.0.0.0/31", 1, origin="", peer="(unspec)"), {}, "spine-01"),                                          # its own
+                (path("10.0.0.0/31", 1, origin="", neighbor="rr-1"), {}, "rr-1")):                                              # iBGP has no path
+            with self.subTest(origin):
+                self.assertEqual(self.source(self.ask(table(*self.STILL, changed), table(*self.STILL), table(*self.STILL), table(*self.STILL)), **switches)["routes"], [["10.0.0.0/31", origin]])
+
+    def test_many_routes_are_three_and_their_number(self):
+        gone = [path(f"10.9.{number}.0/31", number) for number in range(40)]
+        source = self.source(self.ask(table(*self.STILL, *gone), table(*self.STILL), table(*self.STILL), table(*self.STILL)))
+        self.assertEqual((len(source["routes"]), source["count"]), (3, 40))
+        self.assertEqual(bgp_thresholds.source_text(source), "40 routes come and go, such as 10.9.0.0/31 from leaf-06")
+
+    def test_one_switch_of_the_storm_is_asked_and_nobody_after_it(self):
+        analyzer, asked = BGPAnalyzer(str(self.root)), self.root / "bgp-storm-asked"
+        analyzer.current_bgp_stats = {name: {"data_status": "current"} for name in ("leaf-01", "leaf-02", "leaf-03")} | {"leaf-04": {"data_status": "stale"}}
+        analyzer.flap_baselines = {"leaf-01": {"a": {"storm": "warning"}}, "leaf-02": {"a": {}}, "leaf-03": {"a": {"storm": "warning"}}, "leaf-04": {"a": {"storm": "warning"}}}
+        names = set()
+        for scan in range(4):
+            with mock.patch("time.time", lambda: 1_800_000_000 + 600 * scan):
+                analyzer.ask_one_of_a_storm()
+            names.add(asked.read_text())
+        self.assertEqual(names, {"leaf-01\n", "leaf-03\n"})
+        analyzer.flap_baselines = {"leaf-01": {"a": {"storm": "warning", "calm": 1}}}
+        analyzer.ask_one_of_a_storm()
+        self.assertFalse(asked.exists())
+
+    def test_what_the_scan_before_found_stays_while_the_storm_goes_on(self):
+        (self.root / "summary").mkdir()
+        (self.root / "summary/bgp-summary.json").write_text(json.dumps({"update_storms": {"switches": {"leaf-01": 1}, "source": {"routes": [["10.0.0.0/31", "leaf-06"]], "count": 1}}}))
+        analyzer = BGPAnalyzer(str(self.root))
+        for changes in ({}, {"leaf-01": "\n"}):        # nobody was asked, or it kept still for these ten seconds
+            analyzer.storm_changes = changes
+            self.assertEqual(analyzer.storm_source()["routes"], [["10.0.0.0/31", "leaf-06"]])
 
 
 if __name__ == "__main__":

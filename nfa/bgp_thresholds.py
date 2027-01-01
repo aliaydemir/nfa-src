@@ -49,6 +49,12 @@ def storm_excess(limits, rate, quiet):
     return excess
 
 
+def source_text(source):
+    """"172.31.79.0/31 from leaf-06 comes and goes" of the source of an update storm."""
+    (network, origin), count = source["routes"][0], source["count"]
+    return f"{network} from {origin} comes and goes" if count == 1 else f"{count} routes come and go, such as {network} from {origin}"
+
+
 def grade(limits, metric, value):
     """Grade a count or rate using the resolved limits."""
     for severity in ("critical", "warning"):

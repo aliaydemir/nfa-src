@@ -4407,7 +4407,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return "", ""
         switches = storm["switches"]
         return (f"update storm on {self._names_text(list(switches))}: {storm['sessions']} session{'s'[:storm['sessions'] > 1]}, "
-                f"up to {storm['rate']} messages a minute more than usual", storm["severity"])
+                f"up to {storm['rate']} messages a minute more than usual" + (f"; {bgp_thresholds.source_text(storm['source'])}" if storm.get("source") else ""), storm["severity"])
 
     def _open_vnis(self):
         """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""

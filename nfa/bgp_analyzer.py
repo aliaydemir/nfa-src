@@ -25,6 +25,7 @@ import export_artifacts
 import bgp_thresholds
 from analysis_state import past_events
 from report_time import local_time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Dict, List, Any, Optional, NamedTuple
@@ -275,6 +276,7 @@ class BGPAnalyzer:
         self.flap_baselines = {}  # hostname -> {"vrf|neighbor": {dropped, established, ts}}
         self.flap_events = {}  # hostname -> [{ts, vrf, neighbor, count, estimated?}]
         self.update_storms = {}  # hostname -> [{ts, vrf, neighbor, rate, severity}]
+        self.storm_changes = {}  # the switch that was asked about a storm -> the routes that came and went
         self.cycle_msg_rates = {}  # THIS run only: hostname -> {"vrf|neighbor": msgs/min}
         self.current_evpn_stats = {}  # hostname -> EVPN statistics
         self.thresholds = self.DEFAULT_THRESHOLDS.copy()
@@ -1932,6 +1934,7 @@ class BGPAnalyzer:
             "neighbor_inventory_complete": inventory_complete,
             # {neighbor: when it was first missing} of those that somebody took out of the configuration, for as long as the
             # logs name them: bgpd writes "Neighbor deleted" of them, and of each host of a "listen range" that reboots
+            "local_as": (re.findall(r"local AS number (\d+)", bgp_data) or [None])[0],
             "configured_before": {
                 **{name: at for name, at in ((previous_stats or {}).get("configured_before") or {}).items() if current_time - at < 14400},
                 **{item["neighbor_name"]: int(current_time) for item in (previous_stats or {}).get("neighbors") or ()
@@ -2403,8 +2406,50 @@ class BGPAnalyzer:
                 switches[host] = len(flooded)
                 rates += [session.get("storm_rate") or 0 for session in flooded]
                 severities.update(session["storm"] for session in flooded)
+        source = self.storm_source() if switches else None
         return {"switches": dict(sorted(switches.items(), key=lambda item: (-item[1], item[0]))), "sessions": len(rates), "rate": max(rates),
-                "severity": "critical" if "critical" in severities else "warning"} if switches else None
+                "severity": "critical" if "critical" in severities else "warning", **({"source": source} if source else {})} if switches else None
+
+    def storm_source(self):
+        """{"routes": [[network, the switch or AS it comes from]], "count": all that came and went} by the switch that was asked.
+        When none was, or nothing moved while it looked, as the scan before had it."""
+        if not any(text.strip() for text in self.storm_changes.values()):
+            try:
+                with open(f"{self.data_dir}/summary/bgp-summary.json", encoding="utf-8") as handle:
+                    return (json.load(handle).get("update_storms") or {}).get("source")
+            except (OSError, ValueError, AttributeError):
+                return None
+        switches, seen = {}, {}
+        for host, stats in self.current_bgp_stats.items():
+            number = (stats.get("last_known_stats") or stats).get("local_as")
+            if number:
+                switches.setdefault(number, []).append(host)
+        for asked, text in self.storm_changes.items():
+            for line in text.splitlines():
+                value = dict(re.findall(r'"(network|version|peerId|path|hostname)":"?([^",]*)', line))
+                if not value.get("network"):
+                    continue
+                versions, origins = seen.setdefault(value["network"], (set(), Counter()))
+                versions.add(value.get("version"))
+                number = (value.get("path") or "").split(" ")[-1]
+                names = switches.get(number) or []
+                # An AS can be that of a pair, or of all leaves; a route without a path is of the switch itself or of an iBGP neighbor
+                origins["/".join(sorted(names)) if 0 < len(names) <= 2 else f"AS {number}" + (f" by way of {value['hostname']}" if value.get("hostname") else "") if number else
+                        asked if value.get("peerId") in (None, "(unspec)") else value.get("hostname") or value["peerId"]] += 1
+        # The one that moves most stands first
+        routes = sorted(seen.items(), key=lambda item: (-len(item[1][0]), item[0]))
+        return {"routes": [[network, origins.most_common(1)[0][0]] for network, (_versions, origins) in routes[:3]], "count": len(routes)} if routes else None
+
+    def ask_one_of_a_storm(self):
+        """Name one switch of a storm for the next scan, which reads its table some times in a row. Each scan another one: one may not answer."""
+        flooded = sorted(host for host, sessions in self.flap_baselines.items() if any(
+            isinstance(session, dict) and session.get("storm") and not session.get("calm") for session in sessions.values())
+            and (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") == "current")
+        path = f"{self.data_dir}/bgp-storm-asked"
+        if flooded:
+            _atomic_write(path, flooded[int(time.time() // 600) % len(flooded)] + "\n")
+        elif os.path.exists(path):
+            os.unlink(path)
 
     def set_collection_coverage(
         self,
@@ -2791,6 +2836,10 @@ class BGPAnalyzer:
                     ),
                 })
 
+        source = (self.open_storms() or {}).get("source")
+        for anomaly in anomalies if source else ():
+            if anomaly["type"] == "BGP_UPDATE_STORM":
+                anomaly["action"] = bgp_thresholds.source_text(source) + ". " + anomaly["action"]
         return anomalies
     
     def export_bgp_data_for_web(self, output_file: str):

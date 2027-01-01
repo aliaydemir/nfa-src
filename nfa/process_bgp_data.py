@@ -57,6 +57,13 @@ def split_bgp_neighbor_details(bgp_data):
     return before + after, detail_text
 
 
+def split_bgp_changes(bgp_data):
+    """Split off what the switch that was asked about a storm saw change: (rest, text), text None for all others."""
+    before, asked, rest = bgp_data.partition("===BGP_CHANGES_START===")
+    changes, _, after = rest.partition("===BGP_CHANGES_END===")
+    return before + after, changes if asked else None
+
+
 def split_bgp_sections(bgp_data):
     """Split one raw BGP file into (summary_text, json_text).
 
@@ -64,8 +71,8 @@ def split_bgp_sections(bgp_data):
     empty, or carries the JSON-only failure marker; the flap detector then
     skips this host without advancing its baselines.
     """
-    # The summary text never carries the neighbor detail
-    bgp_data, _ = split_bgp_neighbor_details(bgp_data)
+    # The summary text never carries the neighbor detail, nor the changes of a storm
+    bgp_data, _ = split_bgp_neighbor_details(split_bgp_changes(bgp_data)[0])
     if BGP_JSON_START_MARKER not in bgp_data:
         return bgp_data, None
     before, _, rest = bgp_data.partition(BGP_JSON_START_MARKER)
@@ -283,6 +290,7 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
             # Parse BGP data file; the flap-detection JSON travels inside the
             # same section and is split back out before text-summary checks.
             raw, captured_ns = parse_data_file(filepath, with_timestamp=True)
+            raw, bgp_changes = split_bgp_changes(raw)
             raw_bgp_data, bgp_neighbors_data = split_bgp_neighbor_details(raw)
             bgp_data, bgp_json_data = split_bgp_sections(raw_bgp_data)
 
@@ -332,6 +340,8 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 "collection_checked_at": datetime.now(timezone.utc).isoformat(),
             })
             current_bgp_hosts.add(hostname)
+            if bgp_changes is not None:
+                bgp_analyzer.storm_changes[hostname] = bgp_changes
             
             # Show results
             if hostname in bgp_analyzer.current_bgp_stats:
@@ -417,6 +427,8 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
     )
     
     bgp_analyzer.find_isolated_vnis(read_vtep_ips(result_dir, bgp_analyzer.current_evpn_stats))
+
+    bgp_analyzer.ask_one_of_a_storm()
 
     # Save updated BGP history
     bgp_analyzer.save_bgp_history()

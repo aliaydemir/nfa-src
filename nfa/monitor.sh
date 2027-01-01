@@ -3149,6 +3149,10 @@ EOF
     # Verbose output removed for performance
     local ssh_start=$(date +%s)
 
+    # One switch of a BGP update storm is asked which route comes and goes (BGPAnalyzer.ask_one_of_a_storm)
+    local storm_asked=""
+    [[ "$(cat "$SCRIPT_DIR/monitor-results/bgp-storm-asked" 2>/dev/null)" == "$hostname" ]] && storm_asked=true
+
     # BOUNDED_CMD_COUNT must track the number of _nfa_run_bounded calls in
     # the remote collector below; each one can hold a wedged device for up to
     # MONITOR_COMMAND_TIMEOUT_SECONDS before its own timeout fires. Call
@@ -3156,7 +3160,7 @@ EOF
     # hw-management thermal reads add 8 (ASIC) + 4 (CPU) bounds, and the
     # deadline-shared thermal fallback sweeps add 3 more (a 2-bound deadline
     # plus one in-flight read).
-    local BOUNDED_CMD_COUNT=70
+    local BOUNDED_CMD_COUNT=78
     # Umbrella must cover every per-section budget it forwards plus the sum
     # of the per-command bounds and fixed slack, so a wedged-but-reachable
     # device finishes as a bounded slow collection instead of being killed
@@ -3186,6 +3190,7 @@ EOF
         MONITOR_COMMAND_TIMEOUT_SECONDS="'"$MONITOR_COMMAND_TIMEOUT_SECONDS"'"
         MONITOR_TIMING="'"$MONITOR_TIMING"'"
         MONITOR_SCOPE="'"$MONITOR_SCOPE"'"
+        STORM_ASKED="'"$storm_asked"'"
 
         # The sudo of Cumulus Linux 5.0 to 5.8 outlives a limit in front of it, and one
         # command that hung held the scan for 27 minutes: there root ends it.
@@ -3578,6 +3583,22 @@ EOF
             echo "__NFA_BGP_NEIGHBORS_ERROR__"
         fi
         echo "===BGP_NEIGHBORS_END==="
+        # Which route comes and goes: the table four times, three seconds apart, and
+        # of it what was not there each time, with its version. A look that
+        # failed is none, or every route would be one that was away.
+        if [ -n "$STORM_ASKED" ]; then
+            for _look in 1 2 3 4; do
+                [ "$_look" = 1 ] || sleep 3
+                for _family in ipv4 ipv6; do
+                    _nfa_run_bounded sudo vtysh -c "show bgp vrf all $_family unicast json" 2>/dev/null
+                done | grep -oE "\"network\":\"[^}]*" | cut -c1-400 | sort -u > "$_nfa_snapshot_dir/bgp-look-$_look"
+                [ -s "$_nfa_snapshot_dir/bgp-look-$_look" ] || rm -f "$_nfa_snapshot_dir/bgp-look-$_look"
+            done
+            _looks=$(ls "$_nfa_snapshot_dir"/bgp-look-* 2>/dev/null | wc -l)
+            echo "===BGP_CHANGES_START==="
+            [ "$_looks" -lt 2 ] || sort "$_nfa_snapshot_dir"/bgp-look-* | uniq -c | awk -v looks="$_looks" "\$1 < looks { \$1 = \"\"; print }" | head -n 400
+            echo "===BGP_CHANGES_END==="
+        fi
         fi
         echo "===BGP_DATA_END==="
         _nfa_timing_end BGP_DATA

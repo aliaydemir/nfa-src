@@ -1877,6 +1877,7 @@
                 summaryData.problematic = summaryData.warning + summaryData.critical;
                 summaryData.failed = summaryData.critical;
                 summaryData.stormSwitches = Object.keys(payload.update_storms?.switches || {});
+                summaryData.stormSource = payload.update_storms?.source?.routes?.slice(0, 1).map(([network, origin]) => `${network} from ${origin}`) || [];
                 summaryData.healthPercent = number(payload.health_percent);
                 summaryData.coveragePartial = summaryData.coveragePartial ||
                     summaryData.stale > 0 || summaryData.unknown > 0;
@@ -2750,7 +2751,7 @@
                 'Config vs Running MTU': checks('config-mtu-mismatch'),
                 'BGP Critical': bgpData.criticalNames || [],
                 'BGP Warning': bgpData.warningNames || [],
-                'BGP Update Storms': bgpData.stormSwitches || [],
+                'BGP Update Storms': [...(bgpData.stormSource || []), ...(bgpData.stormSwitches || [])],
                 'MLAG Critical': pairs('critical'),
                 'MLAG Warning': pairs('warning'),
                 'Optical Critical': opticalData.criticalNames || [],

@@ -552,6 +552,8 @@ trace the network path between any two IPv4 addresses across the fabric. uses ca
 - **same-device detection**: local switching when source and dest are on the same leaf
 - **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
 - **loopbacks**: the loopback address of a switch leads to its owner in VRF default. An address that a VRF has itself (`nv set vrf <name> loopback ip address`) leads to its switch in that VRF, also when both are the same address
+- **addresses of a switch**: so does its address on a VLAN or a routed port. A virtual gateway that several switches share is reached on the first one on the way. The address of the management port is not traced
+- **an endpoint that is cut off**: a warning names the port of an endpoint that its switch has shut, or that is not in the VLAN of its configuration. The neighbor entry and the routes stay for a while, and the path is drawn from them
 - **ECMP link health**: shows up/down link counts on spine/core layers from LLDP data. A port that the route also uses, but where LLDP is silent, is missing in the path; a warning names it
 - **VRF auto-correct**: if user selects wrong dest VRF, auto-corrects from ARP data
 - **summary header**: source/dest IP, device, VRF, VRF path, hop count
@@ -3578,6 +3580,10 @@ above a port without information (`NO INFO`), as on the page.
   is told each time; from the third on it was silent. A weak optical module beside a link that
   comes and goes is told once, not each time that the link is back. A second dark link of a
   switch is told when it has been dark for an hour; while the first one was, it never was.
+- **Tracepath** finds the address that a switch has on a VLAN or a port, the gateway of a host for
+  one. It had no answer for most of them, and named a switch beside the right one for the others.
+  The way out of the fabric has all borders that the default route names, also one whose firewall
+  LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
 - **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
   page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
   after the update on, also the nightly one, which generated file was compared.

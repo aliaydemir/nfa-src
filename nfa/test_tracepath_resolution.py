@@ -1309,6 +1309,42 @@ class TracepathResolutionTests(unittest.TestCase):
                 self.assertIn("source_next_hop_unresolved", warning_codes(trace))
                 self.assertNotIn("border-02", str(hop_devices(trace)))
 
+    def test_an_exit_whose_firewall_lldp_does_not_show_is_still_an_exit(self):
+        """The default route of the leaf names two borders. The path had one of them, and no word of the other."""
+        with Fabric() as f:
+            (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
+                lldp_text([link for link in LINKS if link[:2] != ("border-01", "swp10")]))
+            result = f.trace("10.1.1.10", "198.51.100.10", "red")
+            self.assertEqual((hop_devices(result)[-3], warning_codes(result)), (["border-01", "border-02"], []))
+            # Its own route decides whether it is one
+            f.change("border-01", red=("0.0.0.0/0", None))
+            result = f.trace("10.1.1.10", "198.51.100.10", "red")
+            self.assertEqual((hop_devices(result)[-3], warning_codes(result)), ("border-02", ["border_route_rejected"]))
+
+    def test_a_port_that_delivers_nothing_to_the_host_is_named(self):
+        """The switch had shut it, or it had lost the VLAN: the tables still name the host, and the path was whole."""
+        with Fabric() as f:
+            leaf = f.read("leaf-02")
+            leaf["bonds"] = {"bond_srv": ["swp1"]}
+            leaf["mac"] = [{"mac": leaf["arp"][0]["mac"], "interface": "bond_srv", "vlan": "20"}]
+            f.write("leaf-02", leaf)
+            results = f.tables_dir.parent
+            for store, part, text, told in (
+                    ("open-port-shut", "port swp1", "swp1 was shut by the switch: BPDU guard", True),
+                    ("open-vlan-missing", "vlan-missing bond_srv", "bond_srv: VLANs 20, 31 of its configuration are not on the port", True),
+                    ("open-vlan-missing", "vlan-missing bond_srv", "bond_srv: VLAN 30 of its configuration is not on the port", False),
+                    ("open-port-shut", "port swp11", "swp11 was shut by the switch: BPDU guard", False)):
+                for now in ("critical", None):
+                    with self.subTest(text, now=now):
+                        (results / (store + ".json")).write_text(json.dumps(
+                            {"hosts": {"leaf-01": {}, "leaf-02": {part: {"severity": "critical", "text": text, "now": now}}}}))
+                        for source, target in (("10.1.1.10", "10.1.2.10"), ("10.1.2.10", "8.8.8.8")):
+                            self.assertEqual(
+                                [w["message"] for w in f.trace(source, target, "red")["warnings"]],
+                                [f"An endpoint is behind a port with a problem: 10.1.2.10 on leaf-02, {text}."] if told and now else [])
+                (results / (store + ".json")).write_text('{"hosts": []}')
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), [])
+
     def test_active_direct_link_wins_over_parallel_spines(self):
         with Fabric() as f:
             src = f.read("leaf-01")

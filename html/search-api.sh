@@ -3583,7 +3583,9 @@ try:
             owners = {owner for nh in nhs if nh for owner in loopback_owners(nh)}
             matching = [b for b in borders if b in owners]
             if matching:
-                borders = matching
+                # The route names its exits itself. One whose firewall LLDP does not show
+                # today is left out above; its own route is looked at below.
+                borders = sorted(owners)
             elif owners and (dest_is_external and source_route_len > 0 or
                              source_route_len == 0 and
                              any(get_tier(owner) not in (1, 2) for owner in owners)):
@@ -3783,6 +3785,44 @@ try:
     
     path = build_path()
     route_leak_info = route_leak_info or trace_state.get('route_leak')
+
+    def ports_of_host(ip, vrf, leaf):
+        """{(port or bond, VLAN or None)} of the switch that this host is behind."""
+        data, places = all_data[leaf], set()
+        for arp in data.get('arp') or []:
+            if arp.get('ip') != ip or (arp.get('vrf') or 'default') != vrf:
+                continue
+            interface = str(arp.get('interface') or '')
+            vlan = re.search(r'(?:^vlan|\.)(\d+)$', interface)
+            vlan = vlan and vlan[1]
+            places.add((interface.split('.')[0], vlan))
+            places.update((row.get('interface'), vlan) for row in data.get('mac') or []
+                          if str(row.get('mac')).lower() == str(arp.get('mac')).lower()
+                          and not row.get('remote') and (not vlan or str(row.get('vlan')) == vlan))
+        for bond, members in (data.get('bonds') or {}).items():
+            members = members.split() if isinstance(members, str) else members
+            places |= {(member, vlan) for name, vlan in places if name == bond for member in members}
+        return places
+
+    # A port that its switch has shut, or that has lost the VLAN of the host, delivers
+    # nothing. The neighbor entry and the routes stay for a while, and the path looked whole.
+    troubles = {}
+    for store in ('open-port-shut', 'open-vlan-missing'):
+        try:
+            with open(f"{nfa_dir}/monitor-results/{store}.json", encoding='utf-8') as handle:
+                open_ports = json.load(handle)['hosts']
+            for (ip, v), leaves in attachments.items():
+                for leaf in leaves:
+                    for part, row in (open_ports.get(leaf) or {}).items():
+                        lost = re.findall(r'\d+', row['text'].partition(': ')[2]) if 'vlan' in store else []
+                        if row.get('now') and any(port == part.partition(' ')[2] and (not vlan or not lost or vlan in lost)
+                                                  for port, vlan in ports_of_host(ip, v, leaf)):
+                            troubles[f"{ip} on {leaf}, {row['text']}"] = leaf
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    if troubles:
+        add_warning('endpoint_port', 'An endpoint is behind a port with a problem: ' + '; '.join(troubles) + '.',
+                    devices=sorted(set(troubles.values())))
     
     # ─── Post-process: enrich ECMP/transit hops with link health ───
     

@@ -3585,6 +3585,9 @@ above a port without information (`NO INFO`), as on the page.
   a second dark link of a switch, or one beside a critical module, when it has been dark for an
   hour. A module that is pulled beside a dark link is told at once. None of them was. The message
   names all that is wrong with the optics of the switch.
+- **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
+  answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
+  cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.
 - **Tracepath** finds the address that a switch has on a VLAN or a port, the gateway of a host for
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall

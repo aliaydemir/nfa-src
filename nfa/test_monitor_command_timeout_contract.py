@@ -580,6 +580,37 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                 "Bounded optical diagnostics are unavailable for swp1", report
             )
 
+    def test_root_ends_a_command_where_sudo_outlives_the_limit(self):
+        """With sudo 1.8 a command that hung was not ended, and the scan waited for all of the limits together."""
+        start = self.source.index("        # The sudo of Cumulus Linux 5.0 to 5.8 outlives")
+        block = self.source[start:self.source.index("        _nfa_net_class_root=", start)]
+        for version, refused, called in (
+                ("1.8.27", "", "-n timeout -k 2s 20s"), ("1.8.27", "timeout", ""), ("1.9.15p5", "", ""), ("1.9.17p1", "", ""), ("", "", "")):
+            with self.subTest(version=version, refused=refused), tempfile.TemporaryDirectory() as folder:
+                calls = Path(folder) / "calls"
+                (Path(folder) / "sudo").write_text(textwrap.dedent(f"""\
+                    #!/bin/sh
+                    [ "$1" != -V ] || {{ echo "Sudo version {version}"; exit 0; }}
+                    [ "$1 $2" != "-n {refused}" ] || exit 1
+                    echo "$*" >> "{calls}"
+                    [ "$1" != -n ] || shift
+                    exec "$@"
+                    """))
+                (Path(folder) / "sudo").chmod(0o755)
+                script = block + textwrap.dedent("""
+                    _nfa_run_bounded sudo printf "%s-" vtysh "show bgp"
+                    _nfa_run_bounded sudo -n printf "%s-" cat "a  b"
+                    _nfa_run_bounded printf "%s-" nv show
+                    _nfa_run_bounded sudo sh -c "exit 7"; echo $?
+                    """)
+                for shell in ("/bin/sh", "/bin/bash"):
+                    calls.write_text("")
+                    result = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, env={
+                        "PATH": f"{folder}:{os.environ['PATH']}", "MONITOR_COMMAND_TIMEOUT_SECONDS": "20", "MONITOR_SCOPE": "all"})
+                    self.assertEqual((result.stdout, result.stderr), ("vtysh-show bgp-cat-a  b-nv-show-7\n", ""))
+                    self.assertEqual([line for line in calls.read_text().splitlines() if line != "-n timeout 2s true"], [
+                        f"{called} printf %s- vtysh show bgp".strip(), f"{called or '-n'} printf %s- cat a  b", f"{called} sh -c exit 7".strip()])
+
     def test_shared_and_category_commands_use_bounded_runner(self):
         required = (
             "_nfa_run_bounded ip link show",

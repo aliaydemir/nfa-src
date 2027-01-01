@@ -851,8 +851,14 @@ execute_commands_optimized() {
         echo '=========================================${hostname}========================================='
         echo ''
         
-        # LLDP data. An lldpd that hangs held every scan for the three minutes of ssh
-        timeout -k 2 30 sudo lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__'
+        # LLDP data. An lldpd that hangs held every scan for the three minutes of ssh. The
+        # sudo of Cumulus Linux 5.0 to 5.8 outlives a limit in front of it: root ends it.
+        sudo -n timeout -k 2 30 lldpctl 2>/dev/null
+        case \$? in
+            0) ;;
+            124|137) echo '__NFA_LLDP_COLLECTION_ERROR__' ;;
+            *) timeout -k 2 30 sudo lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__' ;;
+        esac
         
         # Port status
         echo ''

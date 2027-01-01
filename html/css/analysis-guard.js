@@ -507,7 +507,10 @@
     }
 
     // Accessibility metadata only; no CSS or layout changes.
-    document.querySelectorAll('.sortable, .summary-card[onclick]').forEach(enableKeyboardActivation);
+    // The listener of a card that filters the table is the page's own: the pointer over it says that there is one
+    Array.from(document.querySelectorAll('.sortable, .summary-card')).filter(function (element) {
+        return element.matches('.sortable, [onclick]') || getComputedStyle(element).cursor === 'pointer';
+    }).forEach(enableKeyboardActivation);
     document.querySelectorAll('.sortable').forEach(function (header) {
         header.setAttribute('aria-sort', 'none');
         header.addEventListener('click', function () {

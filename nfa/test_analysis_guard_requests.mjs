@@ -65,3 +65,15 @@ test('a full run is matched in the same way', async () => {
     assert.equal((await wait([manifest(full(EARLIER)), manifest(full(LATER))])).pipeline_id, full(LATER));
     await assert.rejects(wait([manifest(full(EARLIER))]), /did not complete before the timeout/);
 });
+
+test('a card that filters the table is reached by keyboard, one that only shows a number is not', () => {
+    const element = (names, cursor) => ({ attributes: {}, pressed: 0, cursor, matches: selector => names.some(name => selector.includes(name)),
+        hasAttribute(name) { return name in this.attributes; }, setAttribute(name, value) { this.attributes[name] = value; },
+        addEventListener(name, run) { this[name] = run; }, click() { this.pressed++; } });
+    const all = [element(['.sortable'], 'default'), element([], 'pointer'), element([], 'default'), element(['[onclick]'], 'default')];
+    const from = SOURCE.indexOf('    function enableKeyboardActivation('), to = SOURCE.indexOf("    document.querySelectorAll('.sortable').forEach(", from);
+    vm.runInNewContext(SOURCE.slice(from, to), { document: { querySelectorAll: () => all }, getComputedStyle: one => ({ cursor: one.cursor }) });
+    assert.deepEqual(all.map(one => one.attributes.tabindex), ['0', '0', undefined, '0']);
+    for (const key of ['Enter', ' ', 'Tab']) all[1].keydown({ key, preventDefault() {} });
+    assert.equal(all[1].pressed, 2);
+});

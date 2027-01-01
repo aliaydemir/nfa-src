@@ -292,7 +292,7 @@ class PageExportAndEmptyStateTests(unittest.TestCase):
 
     def test_predictive_load_failure_is_not_shown_as_no_risk(self):
         page = (ROOT / "html/predictive.html").read_text(encoding="utf-8")
-        self.assertIn("trEmpty.className = loadFailed ? 'empty-row' : 'empty-row ok';", page)
+        self.assertIn("trEmpty.className = loadFailed || nothingRead ? 'empty-row' : 'empty-row ok';", page)
         self.assertIn("Predictive results could not be loaded", page)
 
     def test_hardware_detail_rounds_the_memory_percentage(self):

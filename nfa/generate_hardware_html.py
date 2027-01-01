@@ -256,12 +256,12 @@ def threshold_reference_rows():
         )
     (critical, _), (warning, _) = DISK_LIMITS
     rows.append(
-        f"<tr><td>Disk Usage (/ and /var)</td><td>&lt; {warning}%</td><td>&mdash;</td>"
-        f"<td>&ge; {warning}% and &lt; {critical}%</td><td>&ge; {critical}%</td></tr>"
+        f"<tr><td>Disk Usage (/ and /var), space and number of files</td><td>&lt; {warning}%</td><td>&mdash;</td>"
+        f"<td>&ge; {warning}% and &lt; {critical}%</td><td>&ge; {critical}%, or a disk that is read-only</td></tr>"
         "<tr><td>Clock</td><td>Set by a time server</td><td>&mdash;</td>"
         "<td>Not synchronized, or no time service, for 30 minutes</td><td>&mdash;</td></tr>"
         "<tr><td>Services</td><td>Those that start with the switch run</td><td>&mdash;</td>"
-        "<td>nvued, lldpd or clagd is not running</td><td>frr or switchd is not running</td></tr>"
+        "<td>nvued, lldpd, clagd, neighmgrd, rsyslog or a DHCP relay is not running, or nvued or lldpd does not answer</td><td>frr or switchd is not running</td></tr>"
     )
     rows.append(
         "<tr><td>PSU State / Redundancy</td>"
@@ -1880,10 +1880,12 @@ def generate_hardware_html(collection_unavailable=False):
         if clock_problem:
             watchdog_bits.append(clock_problem)
         services = read_services(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
+        # How full a disk is stands in its column; that it takes no file any more would stand nowhere
+        unwritable = [issue for issue in upkeep["issues"] if issue["kind"] == "disk" and issue["name"].endswith((" files", " mount"))]
         stopped_services = "".join(
-            f'<div class="stopped-service {issue["severity"].lower()}">{html.escape(issue["message"])}</div>' for issue in services["issues"])
-        disk_used = max((disk["used"] for disk in upkeep["disks"]), default=None)
-        disk_title = ", ".join(f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"])
+            f'<div class="stopped-service {issue["severity"].lower()}">{html.escape(issue["message"])}</div>' for issue in services["issues"] + unwritable)
+        disk_used = max((disk["used"] for disk in upkeep["disks"] if "used" in disk), default=None)
+        disk_title = ", ".join([f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"] if "used" in disk] + [issue["message"] for issue in unwritable])
         disk_grades = {told.get(f"disk {disk['name']}") for disk in upkeep["disks"]}
         disk_cell_suffix = dot_for(
             next((grade for _, grade in DISK_LIMITS if grade in disk_grades), None),

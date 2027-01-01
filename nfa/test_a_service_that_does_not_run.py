@@ -26,16 +26,16 @@ import generate_hardware_html as hardware  # noqa: E402
 import test_alert_delivery_rules as rules  # noqa: E402
 from hardware_environment import parse_services  # noqa: E402
 
-RUNS = {name: ("active", "enabled", "yes") for name in ("frr", "switchd", "nvued", "clagd", "lldpd")}
+RUNS = {name: ("active", "enabled", "yes") for name in ("frr", "switchd", "nvued", "clagd", "lldpd", "neighmgrd", "rsyslog")}
 STOPPED = ("inactive", "enabled", "yes")
 
 
-def sample(peers=0, uptime="36000.25", **services):
+def sample(peers=0, uptime="36000.25", hang=(), **services):
     """The part of a raw hardware file; a switch without MLAG has clagd switched off."""
     services = {**RUNS, "clagd": ("inactive", "disabled", "no"), **services}
     return (f"===SYS_WATCHDOG_START===\nUPTIME_SECONDS:{uptime}\nCLAGD_PEERS: {peers}\nSERVICE_RESTARTS:\n" + "\n".join(
         f"NRestarts=0\nExecMainStatus={(ended or ['0'])[0]}\nId={name}.service\nActiveState={state}\nUnitFileState={start}\nConditionResult={condition}\n"
-        for name, (state, start, condition, *ended) in services.items()) + "===SYS_WATCHDOG_END===\n")
+        for name, (state, start, condition, *ended) in services.items()) + "".join(f"NO_ANSWER: {name}\n" for name in hang) + "===SYS_WATCHDOG_END===\n")
 
 
 class VerdictTests(unittest.TestCase):
@@ -57,6 +57,12 @@ class VerdictTests(unittest.TestCase):
                 ({"switchd": ("inactive", "enabled", "no")}, "CRITICAL", "switchd has not started since the boot"),
                 ({"switchd": ("inactive", "enabled", "no"), "uptime": "95.10"}, "EXCELLENT", "All services run"),
                 ({"nvued": ("inactive", "disabled", "yes")}, "EXCELLENT", "All services run"),   # switched off
+                # New devices behind the switch get no address, and every port and session is well
+                ({"dhcrelay@RED": STOPPED, "dhcrelay6@RED": ("active", "enabled", "yes")}, "WARNING", "dhcrelay@RED is not running"),
+                ({"rsyslog": STOPPED, "neighmgrd": ("failed", "enabled", "yes")}, "WARNING", "neighmgrd is not running (failed); rsyslog is not running"),
+                # It hangs, and systemd calls it active. One that does not run cannot answer
+                ({"hang": ["lldpd"]}, "WARNING", "lldpd does not answer"),
+                ({"hang": ["nvued", "lldpd"], "nvued": STOPPED}, "WARNING", "nvued is not running; lldpd does not answer"),
                 ({"frr": ("activating", "enabled", "yes")}, "EXCELLENT", "All services run")):   # it is being started
             with self.subTest(**services):
                 found = parse_services(sample(**services))
@@ -71,7 +77,20 @@ class VerdictTests(unittest.TestCase):
     def test_the_question_to_the_switch(self):
         script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
         line = re.search(r"systemctl show (.*?) -p (\S+) 2>/dev/null\)", script)
-        self.assertEqual((set(line[1].split()), line[2]), (set(RUNS), "Id,NRestarts,ActiveState,UnitFileState,ConditionResult,ExecMainStatus"))
+        self.assertEqual((set(line[1].split()), line[2]), ({*RUNS, "$_relays"}, "Id,NRestarts,ActiveState,UnitFileState,ConditionResult,ExecMainStatus"))
+
+    def test_a_daemon_that_hangs_is_asked_once_and_not_for_long(self):
+        script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        part = script[script.index('        # A daemon that hangs is "active" for systemd.'):script.index('        echo "===SYS_WATCHDOG_END==="')]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "sudo").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            for lldpd, environment, fans, said in (("exit 0", 0, 0, ""), ("exit 1", 124, 0, ""), ("exec sleep 30", 124, 137, "NO_ANSWER: nvued\nNO_ANSWER: lldpd\n")):
+                (Path(folder) / "lldpcli").write_text(f"#!/bin/sh\n{lldpd}\n")
+                for name in ("sudo", "lldpcli"):
+                    (Path(folder) / name).chmod(0o755)
+                text = f"_environment_status={environment}; _fan_status={fans}\n" + part.replace("timeout -k 2 5", "timeout -k 2 1")
+                answer = subprocess.run(["sh", "-c", text], capture_output=True, text=True, env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+                self.assertEqual((answer.stdout, answer.stderr), (said, ""))
 
     def test_the_peers_of_a_switch(self):
         script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")

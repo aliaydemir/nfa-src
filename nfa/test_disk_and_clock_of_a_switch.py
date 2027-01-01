@@ -46,9 +46,11 @@ class CollectorTests(unittest.TestCase):
                        script.index("        # System watchdog sub-section")]
         self.assertNotIn("'", lines)            # the whole script stands inside single quotes
         with tempfile.TemporaryDirectory() as folder:
-            for name, answer in commands.items():
+            (Path(folder) / "fstab").write_text(commands.pop("fstab", ""))
+            lines = lines.replace("/etc/fstab", f"{folder}/fstab")
+            for name, answer in {"findmnt": "", **commands}.items():
                 command = Path(folder) / name
-                command.write_text("#!/bin/sh\n" + (f"cat <<'END'\n{answer}\nEND\n" if answer else "exit 1\n"))
+                command.write_text("#!/bin/sh\n" + (f"cat <<{'END' if answer.startswith('$(') else chr(39) + 'END' + chr(39)}\n{answer}\nEND\n" if answer else "exit 1\n"))
                 command.chmod(0o755)
             return subprocess.run(
                 ["bash", "-c", '_nfa_run_bounded() { timeout 20 "$@"; }\n' + lines], text=True, check=True,
@@ -56,14 +58,21 @@ class CollectorTests(unittest.TestCase):
 
     DF = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
           "/dev/sda4 8154588 7746859 0 100% /\n/dev/sda6 3714240 644364 2860724 19% /var")
+    INODES = ("Filesystem Inodes IUsed IFree IUse% Mounted on\n"
+              "/dev/sda4 0 0 0 - /\n/dev/sda6 237568 228000 9568 96% /var")
+    BOTH = f'$([ "$1" = -Pi ] && echo "{INODES}" || echo "{DF}")'        # df is asked twice
 
     def test_what_a_switch_answers(self):
-        self.assertEqual(self.collect(df=self.DF, timedatectl="yes", ps="systemd 99\nntpd 43211\nps 0"),
-                         "DISK_USE: / 100\nDISK_USE: /var 19\nCLOCK: yes ntpd 43211\n")
+        # btrfs says "-" for its number of files
+        self.assertEqual(self.collect(df=self.BOTH, timedatectl="yes", ps="systemd 99\nntpd 43211\nps 0"),
+                         "DISK_USE: / 100\nDISK_USE: /var 19\nDISK_FILES: /var 96\nCLOCK: yes ntpd 43211\n")
+        mounts = "/ rw,relatime\n/mnt/cl-etc ro,relatime,errors=remount-ro\n/boot/efi ro,relatime\n/var rw,errors=remount-ro\n/var rw"
+        self.assertIn("DISK_MOUNT: / rw\nDISK_MOUNT: /mnt/cl-etc ro\nDISK_MOUNT: /var rw\nCLOCK", self.collect(
+            df=self.DF, findmnt=mounts, timedatectl="yes", ps="ntpd 9", fstab="# device mount\nUUID=1 /boot/efi vfat ro,umask=0077 0 1\nUUID=2 /var ext4 defaults,errors=remount-ro 0 2\n"))
 
     def test_var_on_the_root_disk_is_one_disk(self):
         both = self.DF.replace("/dev/sda6 3714240 644364 2860724 19% /var", "/dev/sda4 8154588 7746859 0 100% /")
-        self.assertIn("DISK_USE: / 100\nCLOCK: no none\n", self.collect(df=both, timedatectl="no", ps="systemd 99"))
+        self.assertIn("DISK_USE: / 100\nDISK_FILES: / 100\nCLOCK: no none\n", self.collect(df=both, timedatectl="no", ps="systemd 99"))
 
     def test_a_command_that_fails_says_nothing_about_the_switch(self):
         self.assertEqual(self.collect(df="", timedatectl="", ps=""), "CLOCK: unknown unknown\n")
@@ -104,6 +113,24 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.verdict(root=100, var=91),
                          ("CRITICAL", "disk / is 100% full; disk /var is 91% full"))
 
+    def test_a_disk_that_takes_no_file_any_more(self):
+        """226,000 empty files in /var: no log, no configuration saved, and "disk 39%, Excellent"."""
+        files = lambda used, told=None: [(issue["name"], issue["severity"], issue["message"]) for issue in
+                                         parse_upkeep(sample() + f"DISK_FILES: / 3\nDISK_FILES: /var {used}\n", told)["issues"]]
+        self.assertEqual(files(89), [])
+        self.assertEqual(files(92), [("/var files", "WARNING", "disk /var has hardly any room for more files (92% of its inodes used)")])
+        self.assertEqual(files(100), [("/var files", "CRITICAL", "disk /var has no room for more files (100% of its inodes used)")])
+        self.assertEqual([row[1] for row in files(94, {"/var files": "CRITICAL"})], ["CRITICAL"])        # held near its limit, as the space
+        found = parse_upkeep(sample() + "DISK_MOUNT: / rw\nDISK_MOUNT: /mnt/cl-etc ro\n")
+        self.assertEqual((found["grade"], found["summary"]), ("CRITICAL", "disk /mnt/cl-etc is read-only"))
+        # Each is a thing of its own, so that its end is told too
+        self.assertEqual([disk["name"] for disk in found["disks"]], ["/", "/var", "/ mount", "/mnt/cl-etc mount"])
+
+    def test_what_somebody_mounted_to_read_it(self):
+        """The other system partition, which `nv show system image` of 5.14 to 5.18 mounts so, and a memory stick."""
+        found = parse_upkeep(sample() + "DISK_MOUNT: / rw\nDISK_MOUNT: /mnt ro\nDISK_MOUNT: /mnt/cl-system-2 ro\nDISK_MOUNT: /mnt/usb ro\nDISK_MOUNT: /media/usb ro\n")
+        self.assertEqual((found["grade"], found["issues"], [disk["name"] for disk in found["disks"]]), ("EXCELLENT", [], ["/", "/var", "/ mount"]))
+
     def test_the_clock(self):
         minute = 60
         for changes, message in (
@@ -141,12 +168,20 @@ class PageTests(unittest.TestCase):
                     mock.patch.object(hardware, "read_collection_outcomes", return_value=None), \
                     mock.patch.object(hardware, "is_current_collection", return_value=True), \
                     contextlib.redirect_stdout(io.StringIO()):
-                for changed in ({}, {"leaf-full": sample(var=96), "leaf-clock": sample(service="none")}):
+                broken = sample() + "DISK_FILES: /var 97\nDISK_MOUNT: /mnt/cl-etc ro\n"
+                for changed in ({"leaf-ok": broken}, {"leaf-full": sample(var=96), "leaf-clock": sample(service="none")}):
                     for name in hosts:
                         text = changed.get(name, "" if name == "leaf-old" else sample())
                         (raw / f"{name}_hardware.txt").write_text(virtual + text)
                     hardware.generate_hardware_html()
+                    if "leaf-ok" in changed:
+                        first = Path("monitor-results/hardware-analysis.html").read_text()
+                        # The column says 39% of it, and under the verdict stands why it is red
+                        self.assertIn('<div class="stopped-service critical">disk /var has hardly any room for more files (97% of its inodes used)</div>'
+                                      '<div class="stopped-service critical">disk /mnt/cl-etc is read-only</div>', first)
+                        self.assertIn('>39%<span class="status-dot critical"', first)
             page = Path("monitor-results/hardware-analysis.html").read_text()
+            self.assertNotIn("is read-only</div>", page)
             rows = {row["device"]: row for row in
                     json.loads(Path("monitor-results/export/hardware.json").read_text())["rows"]}
             events = json.loads(Path("monitor-results/events/system.json").read_text())["events"]
@@ -159,7 +194,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(details["leaf-full"]["disks"], "/ 39%, /var 96%")
         self.assertIn('<td title="/ 39%, /var 96%">96%<span class="status-dot critical"', page)
         self.assertIn('leaf-clock<span class="status-dot warning" title="no time service sets the clock">', page)
-        self.assertIn("<td>Disk Usage (/ and /var)</td><td>&lt; 90%</td>", page)
+        self.assertIn("<td>Disk Usage (/ and /var), space and number of files</td><td>&lt; 90%</td>", page)
         self.assertEqual({(event["device"], event["object"], event["severity"], event["detail"])
                           for event in events if event["kind"] == "hardware-problem"},
                          {("leaf-full", "/var", "critical", "disk /var is 96% full"),

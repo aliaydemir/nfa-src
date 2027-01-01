@@ -360,8 +360,10 @@ def parse_upkeep(content, told=None):
     """The disks and the clock of the switch, in the shape of its other parts.
 
     Nothing says whether PTP has set the clock, so such a switch has none in
-    the result. The disks are judged without it. ``told``: the grades that
-    the disks had in the last sample.
+    the result. The disks are judged without it: how full each is ("/var"),
+    how many of its files it can still have ("/var files") and whether it can
+    be written at all ("/var mount"). ``told``: the grades that the disks had
+    in the last sample.
     """
     result = {"disks": [], "clocks": [], "unread": [], "issues": [], "grade": None, "complete": False,
               "summary": "Disk OK"}
@@ -373,6 +375,21 @@ def parse_upkeep(content, told=None):
         if severity:
             result["issues"].append({"kind": "disk", "name": name, "severity": severity,
                                      "message": f"disk {name} is {used}% full"})
+    for name, used in re.findall(r"^DISK_FILES: (\S+) (\d+)$", content, re.M):
+        severity = held_grade(
+            next((grade for limit, grade in DISK_LIMITS if int(used) >= limit), None),
+            (told or {}).get(name + " files"), int(used), DISK_LIMITS[1][0], DISK_LIMITS[0][0])
+        result["disks"].append({"name": name + " files"})
+        if severity:
+            result["issues"].append({"kind": "disk", "name": name + " files", "severity": severity, "message":
+                                     f"disk {name} has {'hardly any' if int(used) < 100 else 'no'} room for more files ({used}% of its inodes used)"})
+    for name, state in re.findall(r"^DISK_MOUNT: (\S+) (ro|rw)$", content, re.M):
+        # An upgrade looks at the other system partition below /mnt, read-only, and now and then leaves it there
+        if re.match(r"/(mnt|media)(/|$)", name) and name != "/mnt/cl-etc":
+            continue
+        result["disks"].append({"name": name + " mount"})
+        if state == "ro":
+            result["issues"].append({"kind": "disk", "name": name + " mount", "severity": "CRITICAL", "message": f"disk {name} is read-only"})
     clock = re.search(r"^CLOCK: (yes|no|unknown) (\S+)(?: (\d+))?$", content, re.M)
     if clock:
         uptime = re.search(r"^UPTIME_SECONDS:(\d+)", content, re.M)
@@ -399,15 +416,18 @@ def parse_upkeep(content, told=None):
     return result
 
 
-# What a switch runs. Without frr or switchd it does not forward for long
-SERVICES = {"frr": "CRITICAL", "switchd": "CRITICAL", "nvued": "WARNING", "lldpd": "WARNING", "clagd": "WARNING"}
+# What a switch runs. Without frr or switchd it does not forward for long. Without neighmgrd the hosts of an
+# EVPN fabric age out of its tables, and without rsyslog its log does not reach the log server. "dhcrelay@RED"
+# is the relay of a VRF: new devices behind the switch get no address without it
+SERVICES = {"frr": "CRITICAL", "switchd": "CRITICAL", **dict.fromkeys(("nvued", "lldpd", "clagd", "dhcrelay", "neighmgrd", "rsyslog"), "WARNING")}
 START_PATIENCE_SECONDS = 600
 
 
 def parse_services(content):
     """The services that start with the switch and do not run now, in the shape of its other parts.
 
-    One that somebody switched off is not missed. clagd is needed on a switch with an MLAG peer,
+    One that runs and hangs is named as well, for the two that were asked something. One that
+    somebody switched off is not missed. clagd is needed on a switch with an MLAG peer,
     whatever systemd says of it: without one it ends by itself, with status 5. None of these has a
     condition, so "no" is a service that nobody has started since the boot: one that it needs failed.
     """
@@ -415,10 +435,12 @@ def parse_services(content):
     section = content.partition("===SYS_WATCHDOG_START===")[2].partition("===SYS_WATCHDOG_END===")[0]
     peers = re.search(r"^CLAGD_PEERS: (\d+)$", section, re.M)
     uptime = re.search(r"^UPTIME_SECONDS:(\d+)", section, re.M)
+    hang = re.findall(r"^NO_ANSWER: (\w+)$", section, re.M)
+    kind = lambda name: "dhcrelay" if name.startswith("dhcrelay") else name
     for block in re.split(r"\n\s*\n", section):
         fields = dict(re.findall(r"^(\w+)=(.*?)\s*$", block, re.M))
         name = fields.get("Id", "").replace(".service", "")
-        if name not in SERVICES or "ActiveState" not in fields:
+        if kind(name) not in SERVICES or "ActiveState" not in fields:
             continue
         result["services"].append({"name": name})
         wanted = fields.get("UnitFileState", "").startswith("enabled")
@@ -428,12 +450,14 @@ def parse_services(content):
         if (wanted and fields["ActiveState"] in ("inactive", "failed")
                 and (started or uptime and int(uptime[1]) >= START_PATIENCE_SECONDS)):
             result["issues"].append({
-                "kind": "service", "name": name, "severity": SERVICES[name],
+                "kind": "service", "name": name, "severity": SERVICES[kind(name)],
                 "message": f"{name} {'is not running' if started else 'has not started since the boot'}"
                            + (" (failed)" if fields["ActiveState"] == "failed" else "")})
+        elif name in hang and fields["ActiveState"] == "active":
+            result["issues"].append({"kind": "service", "name": name, "severity": SERVICES[name], "message": f"{name} does not answer"})
     result["complete"] = bool(result["services"])
     if result["issues"]:
-        result["issues"].sort(key=lambda issue: list(SERVICES).index(issue["name"]))
+        result["issues"].sort(key=lambda issue: list(SERVICES).index(kind(issue["name"])))
         result["grade"] = min((i["severity"] for i in result["issues"]), key=("CRITICAL", "WARNING").index)
         result["summary"] = "; ".join(i["message"] for i in result["issues"])
     elif result["complete"]:

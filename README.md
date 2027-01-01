@@ -247,11 +247,17 @@ is now in the group `www-data`, and a shell that was open before is not.
   Temperature sensors that the switch calls `high` are a warning, `critical`
   ones and a leak of the coolant are critical. A disk (`/` or `/var`) is a
   warning from 90 % and critical from 95 %, the limits the switch has for its
-  own log; a clock that is not synchronized, or that no time service sets, is a
+  own log, of its space and of the number of its files (inodes): when those are used
+  up no log is written and no configuration saved, and `df` says that there is room. A
+  disk that became read-only, as the kernel does with one that has errors, is critical: the
+  switch goes on forwarding, and starts with an old configuration or not at all. A
+  clock that is not synchronized, or that no time service sets, is a
   warning after 30 minutes. A service that starts with the switch and is not running
-  stands there by name: `frr` and `switchd` are critical, `nvued`, `lldpd` and `clagd`
-  a warning. One that somebody has switched off is not missed, and neither is `clagd`
-  on a switch without MLAG
+  stands there by name: `frr` and `switchd` are critical, `nvued`, `lldpd`, `clagd`,
+  `neighmgrd`, `rsyslog` and the DHCP relay of each VRF (`dhcrelay@RED`) a warning. One
+  that somebody has switched off is not missed, and neither is `clagd` on a switch without
+  MLAG. `nvued` and `lldpd` are a warning as well when they run and do not answer: no
+  configuration can be applied then, and the ports of the switch have no neighbors
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
@@ -3956,7 +3962,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
 - **fabric check**: the two ends of a link with different MTU, speed or FEC, and a port without a VLAN of its configuration
-- **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`) that is not running
+- **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`)
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage

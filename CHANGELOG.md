@@ -3,6 +3,13 @@
 What each release of NFA changed, and what to look at before an update. The newest release stands on
 top. How to update is described in [README.md](README.md#05-update).
 
+## NFA 0.1.89 upgrade notes
+
+- **Hardware** names more of what makes a switch useless while its ports and sessions look well, as a
+  warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
+  `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are
+  a disk that became read-only and one that has no room for more files, though `df` says that it has.
+
 ## NFA 0.1.88 upgrade notes
 
 Five of these ask for a look before or after the update: **ZTP** (one click when switches come with

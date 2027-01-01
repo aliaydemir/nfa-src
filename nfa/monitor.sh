@@ -4556,6 +4556,16 @@ EOF
         # stopped, so the service is looked for as well, with its age in seconds.
         _nfa_run_bounded env LC_ALL=C df -Pk / /var 2>/dev/null |
             awk "NR > 1 && !seen[\$6]++ {print \"DISK_USE: \" \$6, \$5 + 0}"
+        # Space is one limit of a disk, the number of its files another: when that is reached no log is
+        # written and no configuration saved, and df says that there is room. btrfs has no such number.
+        _nfa_run_bounded env LC_ALL=C df -Pi / /var 2>/dev/null |
+            awk "NR > 1 && \$5 ~ /^[0-9]+%\$/ && !seen[\$6]++ {print \"DISK_FILES: \" \$6, \$5 + 0}"
+        # The kernel makes a disk with errors read-only, and the switch goes on forwarding with what it has
+        # in memory. One that /etc/fstab wants so has no errors.
+        { cat /etc/fstab 2>/dev/null; echo "--- mounted"; _nfa_run_bounded findmnt -rn -t ext2,ext3,ext4,btrfs,xfs,f2fs,vfat -o TARGET,OPTIONS 2>/dev/null; } |
+            awk "/^--- mounted/ {mounted = 1; next}
+                !mounted {if (\$4 ~ /(^|,)ro(,|\$)/) meant[\$2] = 1; next}
+                !meant[\$1] && !seen[\$1]++ {print \"DISK_MOUNT: \" \$1, ((\",\" \$2 \",\") ~ /,ro,/ ? \"ro\" : \"rw\")}"
         _clock_synced=$(_nfa_run_bounded timedatectl show -p NTPSynchronized --value 2>/dev/null)
         _clock_service=$(ps -eo comm=,etimes= 2>/dev/null | awk "
             \$1 ~ /^(ntpd|chronyd|systemd-timesyn|ptp4l|phc2sys)\$/ && !name {name = \$1; age = \$2}
@@ -4579,7 +4589,9 @@ EOF
         # clagd starts with every switch of 5.0 to 5.7 and ends again without an
         # MLAG peer, and later releases start it without enabling it
         echo "CLAGD_PEERS: $(cat /etc/network/interfaces /etc/network/interfaces.d/* 2>/dev/null | grep -c "^[[:space:]]*clagd-peer-ip[[:space:]]")"
-        _watchdog_output=$(_nfa_run_bounded systemctl show frr switchd nvued clagd lldpd -p Id,NRestarts,ActiveState,UnitFileState,ConditionResult,ExecMainStatus 2>/dev/null)
+        # The DHCP relays by the links that start them: a unit that is not there would be a line in the log of the switch
+        _relays=$(cd /etc/systemd/system/multi-user.target.wants 2>/dev/null && ls -d dhcrelay*.service 2>/dev/null)
+        _watchdog_output=$(_nfa_run_bounded systemctl show frr switchd nvued clagd lldpd neighmgrd rsyslog $_relays -p Id,NRestarts,ActiveState,UnitFileState,ConditionResult,ExecMainStatus 2>/dev/null)
         _watchdog_status=$?
         if [ "$_watchdog_status" -eq 0 ] && [ -n "$_watchdog_output" ]; then
             echo "SERVICE_RESTARTS:"
@@ -4587,6 +4599,10 @@ EOF
         else
             echo "__NFA_SYS_WATCHDOG_ERROR__:SERVICES"
         fi
+        # A daemon that hangs is "active" for systemd. For nvued both questions above have waited in vain
+        case "${_environment_status:-0} ${_fan_status:-0}" in "124 124"|"124 137"|"137 124"|"137 137") echo "NO_ANSWER: nvued" ;; esac
+        sudo -n timeout -k 2 5 lldpcli show chassis >/dev/null 2>&1
+        case $? in 124|137) echo "NO_ANSWER: lldpd" ;; esac
         echo "===SYS_WATCHDOG_END==="
         fi
         echo "===HARDWARE_DATA_END==="

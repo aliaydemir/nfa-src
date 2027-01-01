@@ -127,7 +127,7 @@ def load_assets_payload(
         metadata = asset_file.stat()
         lines = asset_file.read_text(encoding="utf-8", errors="strict").splitlines()
     except FileNotFoundError as error:
-        raise AssetReportError("No scan yet. Add devices under Edit Devices; the report appears after the first scan.") from error
+        raise AssetReportError("No scan yet of the devices under Edit Devices. The report appears after the first one (every 10 minutes by default).") from error
     except (OSError, UnicodeError) as error:
         raise AssetReportError(f"Assets report is unavailable: {error}") from error
 

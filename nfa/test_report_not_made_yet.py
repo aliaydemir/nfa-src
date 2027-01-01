@@ -47,7 +47,7 @@ class ReportNotMadeYetTests(unittest.TestCase):
         self.assertEqual(directive(chain, "add_header"), 'Cache-Control "no-store" always')
 
     def test_it_says_what_to_do(self):
-        self.assertIn("No scan yet. Add devices under Assets → Edit Devices; the reports appear after the first scan.", PAGE)
+        self.assertIn("No scan yet of the devices under Assets → Edit Devices. The reports appear after the first one (every 10 minutes by default).", PAGE)
         # It stands in for a file that is protected: nothing of the installation is on it.
         self.assertEqual(re.findall(r'(?:src|href)=("[^"]*"|[^\s>]*)', PAGE), ['"/css/theme.js"'])
 

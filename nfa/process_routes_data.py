@@ -227,9 +227,28 @@ def _moved(sample, address):
     return bool(recorded and address and recorded != address)
 
 
+def _is_host_route(prefix):
+    address, _, length = prefix.partition("/")
+    return length in ("", "128" if ":" in address else "32")
+
+
+def _hosts_behind_others(entries):
+    """The hosts that a table has a route to. The one to a VTEP goes by way of itself."""
+    return {entry["prefix"].partition("/")[0] for entry in entries
+            if isinstance(entry, dict) and str(entry.get("protocol")).lower() == "bgp" and _is_host_route(str(entry.get("prefix") or ""))
+            and entry["prefix"].partition("/")[0] != entry.get("nexthop")}
+
+
+def _size(counts):
+    """The routes of a table without those of single hosts, which come and go with them."""
+    return counts["total"] - (counts.get("hosts") or 0)
+
+
 def _vrf_metrics(route_entries, arp_by_vrf, vrf):
     total = 0
     bgp = kernel = static = other = 0
+    # In the VRF of a tenant EVPN has a route for each host behind another switch, and for its VTEP
+    hosts = None if vrf in ("default", "mgmt") else 0
     ecmp_routes = 0
     max_width = 0
     for entry in route_entries:
@@ -239,6 +258,8 @@ def _vrf_metrics(route_entries, arp_by_vrf, vrf):
         protocol = str(entry.get("protocol") or "").lower()
         if protocol == "bgp":
             bgp += 1
+            if hosts is not None and _is_host_route(str(entry.get("prefix") or "")):
+                hosts += 1
         elif protocol == "kernel":
             kernel += 1
         elif protocol == "static":
@@ -252,7 +273,7 @@ def _vrf_metrics(route_entries, arp_by_vrf, vrf):
     return {
         "total": total, "bgp": bgp, "kernel": kernel, "static": static,
         "other": other, "ecmp": ecmp_routes, "max_width": max_width,
-        "arp": arp_by_vrf.get(vrf, 0),
+        "arp": arp_by_vrf.get(vrf, 0), **({"hosts": hosts} if hosts is not None else {}),
     }
 
 
@@ -261,7 +282,8 @@ def _is_over(event, now):
     without BGP routes any. A VRF that is not there any more has an event of its own."""
     if now is None:
         return True
-    had, has = (event["prev_bgp"], now["bgp"]) if event.get("current_bgp") == 0 else (event.get("prev") or 0, now["total"])
+    had, has = (event["prev_bgp"], now["bgp"]) if event.get("current_bgp") == 0 else (
+        event.get("prev") or 0, _size(now) if event.get("without_hosts") else now["total"])
     return has >= had * (1 - DROP_FRACTION) or 0 < has and had < DROP_MIN_ROUTES
 
 
@@ -283,6 +305,7 @@ class RoutesAnalyzer:
         self.open_losses = set()   # (host, vrf, sample time) of the losses that are not over
         self.given_up = []         # (host, vrf, kind) of those that are not over and too old to count
         self._pending_shards = []
+        self._known_hosts = self._own_hosts = self._neighbors = self._files = None
         self._recorded_samples = {
             (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time")): e
             for e in self.events if "sample_time" in e
@@ -296,6 +319,65 @@ class RoutesAnalyzer:
     # ------------------------------------------------------------------
     # Analysis
     # ------------------------------------------------------------------
+    def _evpn_neighbors(self):
+        """{switch: its EVPN neighbors}. Two switches with none in common are of two sites, which can have the same VRF."""
+        if self._neighbors is None:
+            path = os.path.join(self.result_dir, "summary", "evpn-summary.json")
+            peers = (_load_json(path, {}) if os.path.isfile(path) else {}).get("peers")
+            self._neighbors = {name: frozenset(near) for name, near in peers.items()} if isinstance(peers, dict) else {}
+        return self._neighbors
+
+    def _misses_hosts(self, host, vrf, snapshot, gone=()):
+        """Whether another switch has a route to a host of this VRF that *host* knows neither as a neighbor nor by a route,
+        or one of the hosts *gone*, to which it had a route, behind a port of its own.
+
+        The last host behind another leaf was switched off: no switch knows it any more. A switch that
+        lost its routes does not reach those that the others do; of a tenant in two racks nobody has a route
+        when they lose each other. The others are those with an EVPN neighbor in common: a second site can
+        have the same VRF, and hosts that never were in reach.
+        """
+        neighbors = self._evpn_neighbors()
+        if self._known_hosts is None:
+            # {(VRF, the EVPN neighbors of a switch): the hosts that one of these switches has a route to}, and the same for
+            # those behind its own ports, from one reading of all tables
+            self._known_hosts, self._own_hosts = {}, {}
+            for other in self.managed_devices:
+                path = os.path.join(self.tables_dir, "%s.json" % other)
+                table = _load_json(path, {}) if SHARD_HOST_RE.match(other) and os.path.isfile(path) else {}
+                collection, routes = table.get("_collection") or {}, table.get("routes")
+                read = self._sample_epoch(collection.get("last_success"))
+                if collection.get("status") != "current" or not isinstance(routes, dict) or not read or self.now - read > _scan_max_age_seconds():
+                    continue
+                for name, entries in routes.items():
+                    if name not in ("default", "mgmt"):
+                        self._known_hosts.setdefault((name, neighbors.get(other)), set()).update(_hosts_behind_others(entries))
+                # With its MAC address at a port. When a server is switched off the bridge forgets that at once, and EVPN takes the
+                # route back; the neighbor stays for as long as the kernel has room
+                plugged = {str(entry.get("mac")).lower() for entry in table.get("mac") or () if isinstance(entry, dict) and not entry.get("remote")}
+                for entry in table.get("arp") or ():
+                    if (isinstance(entry, dict) and entry.get("vrf") in routes and entry["vrf"] not in ("default", "mgmt")
+                            and str(entry.get("mac")).lower() in plugged and not entry.get("extern_learn")
+                            and entry.get("state") not in ("NOARP", "FAILED", "INCOMPLETE")):
+                        self._own_hosts.setdefault((entry["vrf"], neighbors.get(other)), set()).add(str(entry.get("ip")))
+        own = {str(entry.get("ip")) for entry in snapshot.get("arp") or () if isinstance(entry, dict) and str(entry.get("vrf") or "default") == vrf}
+        near, gone = neighbors.get(host), set(gone) - own
+        in_reach = lambda name, others: name == vrf and (not near or others is None or near & others)
+        return (any(hosts - own for switches, hosts in self._known_hosts.items() if in_reach(*switches))
+                or any(hosts & gone for switches, hosts in self._own_hosts.items() if in_reach(*switches)))
+
+    def _taken_off(self, host, vrf, since):
+        """Whether the file of the switch, read after *since*, has no such VRF any more, nor that of any other: it was deleted
+        on purpose. On one switch alone that may have been a mistake, and the hosts behind it are cut off."""
+        if self._files is None:
+            path = os.path.join(os.path.dirname(self.result_dir), "lldp-results", "lldp_neighbors.json")
+            files = _load_json(path, {}) if os.path.isfile(path) else {}
+            self._files = files.get("file_vrfs") if isinstance(files, dict) and isinstance(files.get("file_vrfs"), dict) else {}
+            self._files_read = os.path.getmtime(path) if self._files else 0
+        names, neighbors = self._files.get(host), self._evpn_neighbors()
+        near = neighbors.get(host)
+        return isinstance(names, list) and self._files_read >= since and vrf not in names and not any(
+            isinstance(others, list) and vrf in others and (not near or other not in neighbors or near & neighbors[other]) for other, others in self._files.items())
+
     def analyze(self):
         os.makedirs(self.history_dir, exist_ok=True)
         summary = _load_json(os.path.join(self.tables_dir, "summary.json"), {})
@@ -394,14 +476,19 @@ class RoutesAnalyzer:
                 for vrf in sorted(routes, key=str.casefold)
             }
             current_vrfs = {
-                vrf: {"total": metrics["total"], "bgp": metrics["bgp"]}
+                vrf: {name: metrics[name] for name in ("total", "bgp", "hosts") if name in metrics}
                 for vrf, metrics in measurements.items()
             }
+            for vrf, metrics in measurements.items():
+                if metrics.get("hosts") and metrics["hosts"] == metrics["bgp"]:
+                    # Nothing but hosts: some of them, for the scan that finds no route any more
+                    hosts = sorted(_hosts_behind_others(routes[vrf]))
+                    current_vrfs[vrf]["names"] = hosts[::-(-len(hosts) // 20) or 1]
             # A corrected copy of the last scan replaces the sample and
             # its corresponding events. Compare against the same prior
             # interval, so the correction cannot create a second interval.
             revised = (fresh and bool(history) and sample_time == history[-1]["timestamp"]
-                       and _counts(history[-1]["vrfs"]) != current_vrfs)
+                       and _counts(history[-1]["vrfs"]) != _counts(current_vrfs))
             if revised:
                 history.pop()
                 self.events = [
@@ -442,7 +529,18 @@ class RoutesAnalyzer:
                 known = carried.get("vrfs", {}).get(vrf)
                 lost = known.get("lost") if isinstance(known, dict) else None
                 before = prev_total
-                if fresh and not lost and not metrics["bgp"]:
+                left = known.get("left") if isinstance(known, dict) else None
+                if lost_bgp and prev_metrics.get("hosts") == prev_bgp:
+                    # Nothing but routes to single hosts: they went with their hosts, unless the next scan
+                    # finds that the other switches still have some
+                    left, lost_bgp = {"bgp": prev_bgp, "total": prev_total, "at": sample_time, "names": prev_metrics.get("names") or []}, False
+                    current_vrfs[vrf]["left"] = left
+                elif left and fresh and not metrics["bgp"] and sample_time - left["at"] < LOST_BGP_SEC:
+                    if self._misses_hosts(host, vrf, snapshot, left.get("names") or ()):
+                        lost, before = {"bgp": left["bgp"], "at": sample_time}, left["total"]
+                    else:
+                        current_vrfs[vrf]["left"] = left
+                elif fresh and not lost and not metrics["bgp"]:
                     lost, before = _lost_before(history, vrf, sample_time)
                 if lost_bgp:
                     lost = {"bgp": prev_bgp, "at": sample_time}
@@ -462,15 +560,18 @@ class RoutesAnalyzer:
                 if lost:
                     current_vrfs[vrf]["lost"] = lost
                     self.open_losses.add((host, vrf, lost["at"]))
-                elif (prev_total is not None and prev_total >= DROP_MIN_ROUTES
-                      and metrics["total"] < prev_total * (1 - DROP_FRACTION)):
+                # A record of 0.1.88 and before says nothing of the hosts
+                elif (prev_total is not None and ("hosts" in prev_metrics or not metrics.get("hosts"))
+                      and _size(prev_metrics) >= DROP_MIN_ROUTES
+                      and _size(metrics) < _size(prev_metrics) * (1 - DROP_FRACTION)):
                     severity = "critical"
                     note = "route count dropped %d → %d" % (
-                        prev_total, metrics["total"])
+                        _size(prev_metrics), _size(metrics))
                 if new_sample and severity == "critical" and (not lost or lost["at"] == sample_time):
                     self._record_event(host, sample_time, vrf, "route-drop",
-                                       before if lost else prev_total, metrics["total"],
-                                       lost_bgp_count=lost["bgp"] if lost else None)
+                                       before if lost else _size(prev_metrics), metrics["total"] if lost else _size(metrics),
+                                       lost_bgp_count=lost["bgp"] if lost else None,
+                                       **({"without_hosts": True} if metrics.get("hosts") and not lost else {}))
                 self.rows.append({
                     "host": host, "vrf": vrf, "status": status,
                     "severity": severity, "note": note, "delta": delta,
@@ -490,7 +591,7 @@ class RoutesAnalyzer:
                     gone[vrf] = {"total": prev_total, "at": sample_time}
             for vrf in sorted(gone, key=str.casefold):
                 had, now_gone = gone[vrf]["total"], gone[vrf]["at"] == sample_time
-                if sample_time - gone[vrf]["at"] >= GONE_VRF_SEC:
+                if sample_time - gone[vrf]["at"] >= GONE_VRF_SEC or self._taken_off(host, vrf, gone[vrf]["at"]):
                     self.given_up.append((host, vrf, "vrf-disappeared"))
                     continue
                 self.open_losses.add((host, vrf, gone[vrf]["at"]))
@@ -530,6 +631,9 @@ class RoutesAnalyzer:
             # identical samples would blind drop detection and fill the
             # shard with no information.
             if new_sample:
+                for counts in history[-2]["vrfs"].values() if len(history) > 1 else ():
+                    if isinstance(counts, dict):
+                        counts.pop("names", None)       # a corrected copy of this scan may still ask for those of the last one
                 history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address,
                                 **({"gone": gone} if gone else {})})
                 # Only a drop needs to wait for the durable event log. Keep
@@ -565,13 +669,13 @@ class RoutesAnalyzer:
             "static": 0, "other": 0, "ecmp": 0, "max_width": 0, "arp": 0,
         }
 
-    def _record_event(self, host, sample_time, vrf, kind, prev, current, lost_bgp_count=None):
+    def _record_event(self, host, sample_time, vrf, kind, prev, current, lost_bgp_count=None, **more):
         # If a shard write failed after the event was committed, a retry of
         # that sample must not generate a second notification.
         old = self._recorded_samples.get((host, vrf, kind, sample_time))
         event = {
             "ts": self.now, "host": host, "vrf": vrf, "kind": kind,
-            "prev": prev, "current": current, "sample_time": sample_time,
+            "prev": prev, "current": current, "sample_time": sample_time, **more,
         }
         if lost_bgp_count is not None:
             event.update(prev_bgp=lost_bgp_count, current_bgp=0)

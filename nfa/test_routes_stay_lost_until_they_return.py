@@ -8,6 +8,7 @@ said "current" in green, with 0 routes.
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -382,10 +383,147 @@ class LostRoutesTests(unittest.TestCase):
         self.scan(0, red=9)
         shard = self.root / "routes-history/leaf-01.json"
         document = json.loads(shard.read_text())
-        self.assertEqual(document["history"][-1]["vrfs"], {"red": {"total": 10, "bgp": 9}})
+        self.assertEqual(document["history"][-1]["vrfs"], {"red": {"total": 10, "bgp": 9, "hosts": 0}})
+        del document["history"][-1]["vrfs"]["red"]["hosts"]
+        shard.write_text(json.dumps(document))
         self.scan(10, red=0)
         document = json.loads(shard.read_text())
         self.assertEqual(document["history"][-1]["vrfs"]["red"]["lost"], {"bgp": 9, "at": self.start + 600})
+
+
+class TenantTests(unittest.TestCase):
+    """In the VRF of a tenant EVPN has a route for each host behind another switch, and one for its VTEP."""
+
+    LEAVES = ["leaf-01", "leaf-02", "leaf-03"]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "monitor-results"
+        (self.root / "fabric-tables").mkdir(parents=True)
+        (self.root / "summary").mkdir()
+        self.start = int(time.time()) - 20 * DAY
+
+    def scan(self, minute, tables, networks=(), files=None, files_at=None, neighbors={}):
+        """*tables*: {leaf: (hosts behind others, hosts of its own) in the VRF blue, or None where it has no such VRF}. What is told."""
+        at = self.start + 60 * minute
+        stamp = datetime.fromtimestamp(at, timezone.utc).isoformat()
+        for leaf, table in tables.items():
+            bgp = lambda prefix, via: {"prefix": prefix, "nexthop": via, "interface": "vlan4001_l3", "protocol": "bgp"}
+            routes_of = {"default": [{"prefix": f"10.0.0.{number}", "nexthop": "ECMP", "protocol": "bgp"} for number in range(3)]}
+            if table is not None:
+                routes_of["blue"] = [bgp(f"10.1.{host >> 8}.{host & 255}", "10.0.0.9") for host in table[0]] + [bgp("10.0.0.9", "10.0.0.9")] * bool(table[0]) \
+                    + [bgp(network, "ECMP") for network in networks] + [{"prefix": "10.1.0.0/16", "protocol": "kernel"}]
+            (self.root / f"fabric-tables/{leaf}.json").write_text(json.dumps({
+                "routes": routes_of, "arp": [{"ip": f"10.1.{host >> 8}.{host & 255}", "mac": f"02:00:00:00:00:{host:02x}", "vrf": "blue", "state": "REACHABLE"}
+                                             for host in (table or ((), ()))[1]] + list(neighbors.get(leaf, ())),
+                "mac": [{"mac": f"02:00:00:00:00:{host:02X}", "interface": f"swp{host}", "vlan": "10"} for host in (table or ((), ()))[1]] + [
+                    {"mac": "02:00:00:00:00:15", "interface": "vxlan48", "vlan": "10", "remote": True}],
+                "_collection": {"status": "current", "last_success": stamp}}))
+        (self.root / "fabric-tables/summary.json").write_text(json.dumps({"timestamp": stamp}))
+        if files is not None:
+            (self.root.parent / "lldp-results").mkdir(exist_ok=True)
+            sidecar = self.root.parent / "lldp-results/lldp_neighbors.json"
+            sidecar.write_text(json.dumps({"version": 1, "file_vrfs": files}))
+            os.utime(sidecar, (at + (files_at or 0),) * 2)
+        with mock.patch.object(routes, "load_managed_devices", return_value=self.LEAVES):
+            analyzer = routes.RoutesAnalyzer(str(self.root), now=at + 5)
+        with contextlib.redirect_stdout(io.StringIO()):
+            analyzer.analyze()
+            analyzer.save_state()
+        self.told = [(event["host"], event["vrf"], event["kind"], event["prev"], event["current"]) for event in analyzer.events]
+        self.given_up = analyzer.given_up
+        return {row["host"]: row["note"] for row in analyzer.rows if row["severity"] == "critical"}
+
+    def test_the_last_host_behind_another_leaf_is_switched_off(self):
+        """Critical for a week on every leaf of the VRF, for a server that somebody had shut down."""
+        # Host 1 is behind leaf-01, host 2 behind leaf-02. Leaf-03 has none of its own
+        self.assertEqual(self.scan(0, {"leaf-01": ([2], [1]), "leaf-02": ([1], [2]), "leaf-03": ([1, 2], [])}), {})
+        for minute in (10, 20, 1440):
+            self.assertEqual(self.scan(minute, {"leaf-01": ([], [1]), "leaf-02": ([1], []), "leaf-03": ([1], [])}), {})
+        for minute in (1450, 1460):
+            self.assertEqual(self.scan(minute, {"leaf-01": ([], []), "leaf-02": ([], []), "leaf-03": ([], [])}), {})
+        self.assertEqual(self.told, [])
+        # It comes back, and leaf-03 does not hear of it
+        for minute, expected in ((1470, {"leaf-03": "all BGP routes lost (2 → 0)"}), (1480, {"leaf-03": "all BGP routes lost 10 min ago (2 → 0)"})):
+            self.assertEqual(self.scan(minute, {"leaf-01": ([2], [1]), "leaf-02": ([1], [2]), "leaf-03": ([], [])}), expected)
+
+    def test_a_vrf_without_hosts_for_weeks(self):
+        self.scan(0, {leaf: ([2], [1]) for leaf in self.LEAVES})
+        for day in (0, 1, 3, 6, 7, 8, 9, 20):
+            self.assertEqual(self.scan(10 + 1440 * day, {leaf: ([], []) for leaf in self.LEAVES}), {}, day)
+        self.assertEqual(self.told, [])
+
+    def test_a_leaf_that_lost_the_routes_of_hosts_that_are_there(self):
+        good = {"leaf-01": ([2], [1]), "leaf-02": ([1], [2]), "leaf-03": ([1, 2], [])}
+        bad = {**good, "leaf-03": ([], [])}
+        self.scan(0, good)
+        self.assertEqual(self.scan(10, bad), {})            # the others may not have been read at the same moment
+        self.assertEqual(self.scan(20, bad), {"leaf-03": "all BGP routes lost (3 → 0)"})
+        self.assertEqual(self.told, [("leaf-03", "blue", "route-drop", 4, 1)])
+        self.assertEqual(self.scan(30, good), {})
+        # A second site has the same VRF, and its hosts never were in reach
+        (self.root / "summary/evpn-summary.json").write_text(json.dumps({"peers": {"leaf-01": ["spine-a"], "leaf-02": ["spine-a"], "leaf-03": ["spine-b"]}}))
+        for minute in (40, 50):
+            self.assertEqual(self.scan(minute, bad), {})
+        # The default route went as well: that is no host
+        self.scan(60, good, networks=["0.0.0.0/0"])
+        self.assertEqual(self.scan(70, bad), {leaf: note for leaf, note in {"leaf-03": "all BGP routes lost (4 → 0, total 5 → 1)"}.items()})
+
+    def test_a_tenant_in_two_racks(self):
+        """When they lose each other nobody has a route to any of its hosts, and nobody was told."""
+        good, lost = {"leaf-01": ([21, 22], [11, 12]), "leaf-02": ([11, 12], [21, 22])}, {"leaf-01": ([], [11, 12]), "leaf-02": ([], [21, 22])}
+        both = {"leaf-01": "all BGP routes lost (3 → 0)", "leaf-02": "all BGP routes lost (3 → 0)"}
+        one = {"leaf-01": both["leaf-01"]}
+        scan = lambda minute, tables, **more: self.scan(minute, {**tables, "leaf-03": None}, **more)
+        self.assertEqual([scan(0, good), scan(10, lost), scan(20, lost)], [{}, {}, both])
+        self.assertEqual([scan(30, good), scan(40, {**good, "leaf-01": lost["leaf-01"]}), scan(50, {**good, "leaf-01": lost["leaf-01"]})], [{}, {}, one])
+        # The hosts of the other rack are switched off: what is left there does not count
+        # The kernel keeps a neighbor for weeks, and its port has no MAC address any more
+        for state in ({"mac": "", "state": "FAILED"}, {"mac": "02:00:00:00:00:0b", "state": "NOARP", "extern_learn": True}, {"mac": "02:00:00:00:00:15", "state": "STALE"}):
+            gone = {"leaf-02": [{"ip": f"10.1.0.{host}", "vrf": "blue", **state} for host in (21, 22)]}
+            off = {"leaf-01": ([], [11, 12]), "leaf-02": ([11, 12], [])}
+            self.assertEqual([scan(60, good), scan(70, off, neighbors=gone), scan(80, off, neighbors=gone)], [{}] * 3, state)
+        # Nor does a neighbor to which no other leaf ever had a route, in a VLAN of that leaf alone
+        alone = {"leaf-02": [{"ip": "10.9.0.1", "mac": "02:00:00:00:00:09", "vrf": "blue", "state": "REACHABLE"}]}
+        self.assertEqual([scan(90, good, neighbors=alone), scan(100, off, neighbors=alone), scan(110, off, neighbors=alone)], [{}] * 3)
+        # The hosts are kept for the next two scans and not for the 288 of the history
+        kept = [sample["vrfs"]["blue"].get("names") for sample in json.loads((self.root / "routes-history/leaf-02.json").read_text())["history"]]
+        self.assertEqual((kept[:-2], kept[-2:]), ([None] * (len(kept) - 2), [["10.1.0.11", "10.1.0.12"]] * 2))
+
+    def test_a_third_of_the_hosts_is_switched_off_each_evening(self):
+        day, night = list(range(1, 201)), list(range(1, 131))
+        for minute, hosts in ((0, day), (600, night), (1400, day), (2000, night)):
+            self.assertEqual(self.scan(minute, {leaf: (hosts, []) for leaf in self.LEAVES}), {})
+        # The networks of the provider are not hosts
+        provider = [f"172.16.{number}.0/24" for number in range(100)]
+        self.scan(2010, {leaf: (night, []) for leaf in self.LEAVES}, networks=provider)
+        self.assertEqual(self.scan(2020, {leaf: (day, []) for leaf in self.LEAVES}, networks=provider[:60]), {leaf: "route count dropped 101 → 61" for leaf in self.LEAVES})
+        self.assertEqual(self.scan(2030, {leaf: ([], []) for leaf in self.LEAVES}, networks=provider[:85]), {})
+
+    def test_a_vrf_that_was_deleted_on_purpose(self):
+        """It had "disappeared" for a day, on every leaf."""
+        here, gone = {leaf: ([2], [1]) for leaf in self.LEAVES}, dict.fromkeys(self.LEAVES)
+        files = lambda *vrfs: {leaf: ["mgmt", *vrfs] for leaf in self.LEAVES}
+        self.scan(0, here, files=files("blue"))
+        self.assertEqual(self.scan(10, gone, files=files(), files_at=3), {})
+        self.assertEqual((self.told, len(self.given_up)), ([], 3))
+        self.assertEqual(self.scan(20, gone, files=files()), {})
+        # Somebody took it away by hand: its file still has it. Or the file was read before, or not at all
+        for minute, more in ((40, {"files": files("blue")}), (60, {"files": files(), "files_at": -60}), (80, {"files": {}})):
+            self.scan(minute, here)
+            self.assertEqual(self.scan(minute + 10, gone, **more), {leaf: "VRF disappeared (had 3 routes)" for leaf in self.LEAVES})
+        # Its file follows
+        self.assertEqual(self.scan(100, gone, files=files()), {})
+        # On one leaf alone: a rollout that was wrong, and its hosts are cut off until it is back
+        one, lost = {**files("blue"), "leaf-02": ["mgmt"]}, "VRF disappeared%s (had 3 routes)"
+        self.scan(120, here, files=files("blue"))
+        for minute, since in ((130, ""), (140, " 10 min ago"), (600, " 7 h ago")):
+            self.assertEqual(self.scan(minute, {**here, "leaf-02": None}, files=one, files_at=3), {"leaf-02": lost % since})
+        self.assertEqual(self.given_up, [])
+        # Another site has the same VRF: that says nothing
+        (self.root / "summary/evpn-summary.json").write_text(json.dumps({"peers": {"leaf-01": ["spine-a"], "leaf-02": ["spine-b"], "leaf-03": ["spine-a"]}}))
+        self.assertEqual(self.scan(610, {**here, "leaf-02": None}, files=one, files_at=3), {})
 
 
 if __name__ == "__main__":

@@ -959,14 +959,14 @@ execute_commands_optimized() {
         done | sort -V
         echo '===PORT_MTU_END==='
 
-        # The VLANs of the bridge ports, and the MTU of each port: what the
+        # The VLANs of the bridge ports, the MTU of each port and the VRFs: what the
         # configuration the switch runs gives them (NVUE writes that file when it applies one; with those that
         # it sources, as ifupdown2 reads it), and what the bridge has at this
         # moment. The option of the bridge program in full: its short form "-c"
         # is "-compressvlans" for an older one, "-color" for a newer one.
         echo ''
         echo '===BRIDGE_VLANS_START==='
-        grep -hsE '^[[:space:]]*(%|(iface|mtu|bridge[-_](access|vids|trunk|pvid|ports|allow[-_]untagged|vlan[-_]aware|vlan[-_]vni[-_]map))[[:space:]])' \
+        grep -hsE '^[[:space:]]*(%|(iface|mtu|vrf-table|bridge[-_](access|vids|trunk|pvid|ports|allow[-_]untagged|vlan[-_]aware|vlan[-_]vni[-_]map))[[:space:]])' \
             /etc/network/interfaces \$(sed -n 's/^[[:space:]]*source[[:space:]][[:space:]]*//p' /etc/network/interfaces 2>/dev/null)
         echo '---'
         (cd /sys/class/net && grep -Hs . */operstate)

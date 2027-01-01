@@ -77,11 +77,11 @@ class ReadingTests(unittest.TestCase):
 
     def test_the_mtu_that_the_file_gives_each_port(self):
         file = "auto swp1\niface swp1\n    mtu 9000\n    mtu 1500\n    bridge-access 102\niface swp2\niface peerlink\n\tmtu 9202\n  %s\niface br_default\n    bridge-vlan-aware yes\n"
-        self.assertEqual(lldp_validate._parse_file_mtus(section(file % "")), {"swp1": 9000, "peerlink": 9202})
-        self.assertEqual(lldp_validate._parse_file_mtus(section("iface swp1\n")), {})
+        self.assertEqual(lldp_validate._parse_interfaces_file(section(file % "")), ({"swp1": 9000, "peerlink": 9202}, []))
+        self.assertEqual(lldp_validate._parse_interfaces_file(section("iface swp1\niface RED\n    vrf-table auto\niface mgmt\n    vrf-table 1001\n")), ({}, ["RED", "mgmt"]))
         # A template, nothing read, an older collector: nobody knows
         for unknown in (section(file % "%for port in range(1, 49):"), section(""), "=== leaf ===\n"):
-            self.assertIsNone(lldp_validate._parse_file_mtus(unknown))
+            self.assertEqual(lldp_validate._parse_interfaces_file(unknown), (None, None))
 
     def test_a_switch_that_is_well(self):
         self.assertEqual(lldp_validate._parse_bridge_vlans(section()),
@@ -161,7 +161,7 @@ class ReadingTests(unittest.TestCase):
             said = subprocess.run(["bash", "-c", f'printf %s "{lines}"'], capture_output=True, text=True, check=True).stdout
             answer = subprocess.run(["sh", "-c", said], capture_output=True, text=True).stdout
         self.assertNotIn("alias", answer)
-        self.assertEqual(lldp_validate._parse_file_mtus(answer), {"swp20": 9000})
+        self.assertEqual(lldp_validate._parse_interfaces_file(answer), ({"swp20": 9000}, []))
         self.assertEqual(lldp_validate._parse_bridge_vlans(answer), {"ports": ["swp20"], "checked": ["swp20"], "missing": {"swp20": {"missing": "102", "configured": "102", "running": "1"}}})
 
 

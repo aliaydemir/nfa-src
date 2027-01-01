@@ -244,23 +244,25 @@ def _configured_vlans(port, bridge):
     return vlans if port.get('bridge-allow-untagged') == 'no' else vlans | _vlan_numbers(port.get('bridge-pvid', bridge.get('bridge-pvid', '1')))
 
 
-def _parse_file_mtus(content):
-    """{port: the MTU that the file of the switch gives it}, None without a reading of that file.
+def _parse_interfaces_file(content):
+    """({port: the MTU that the file of the switch gives it}, [the VRFs in it]), None for each without a reading of that file.
 
     The collected configuration is up to twelve hours old: after a planned change each port had
-    "another MTU than configured" until the next one.
+    "another MTU than configured" until the next one, and a VRF that was deleted had "disappeared".
     """
     blocks = re.findall(r'===BRIDGE_VLANS_START===\n(.*?)---\n', content, re.DOTALL)
     if not blocks or not re.search(r'(?m)^\s*iface\s', blocks[-1]) or re.search(r'(?m)^\s*%', blocks[-1]):
-        return None
-    found, port = {}, ''
+        return None, None
+    found, vrfs, port = {}, set(), ''
     for line in blocks[-1].splitlines():
         word, value = (line.split(None, 1) + ['', ''])[:2]
         if word == 'iface':
             port = (value.split() or [''])[0]
         elif word == 'mtu' and value.strip().isdigit():
             found.setdefault(port, int(value))
-    return found
+        elif word == 'vrf-table':
+            vrfs.add(port)
+    return found, sorted(vrfs)
 
 
 def _parse_bridge_vlans(content):
@@ -332,16 +334,17 @@ def _parse_maintenance(content, answered):
 
 def get_own_checks(lldp_dir):
     """What the devices say of themselves, for write_neighbors_sidecar(): {name of the check: {device: its answer}}."""
-    vlans, maintenance, state, mtus = {}, {}, {}, {}
+    vlans, maintenance, state, mtus, vrfs = {}, {}, {}, {}, {}
     for filename in os.listdir(lldp_dir):
         if filename.endswith('_lldp_result.ini'):
             with open(os.path.join(lldp_dir, filename), encoding='utf-8', errors='replace') as handle:
                 content, answered = handle.read(), os.fstat(handle.fileno()).st_mtime
             device = filename[:-len('_lldp_result.ini')]
             vlans[device], maintenance[device] = _parse_bridge_vlans(content), _parse_maintenance(content, answered)
-            state[device], mtus[device] = not_as_configured.parse(content, answered), _parse_file_mtus(content)
+            state[device] = not_as_configured.parse(content, answered)
+            mtus[device], vrfs[device] = _parse_interfaces_file(content)
     return {name: {device: answer for device, answer in found.items() if answer is not None}
-            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state), ('file_mtus', mtus))}
+            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state), ('file_mtus', mtus), ('file_vrfs', vrfs))}
 
 
 def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=None):
@@ -452,7 +455,7 @@ def _group_neighbors(neighbors, resolver):
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
                             device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None, own_state=None,
-                            file_mtus=None, cards=None):
+                            file_mtus=None, file_vrfs=None, cards=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -470,7 +473,7 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     ``maintenance`` the switches that can be put into maintenance mode, with
     the units that are in it and since when. ``own_state`` has what each
     switch does otherwise than its own files say, ``file_mtus`` the MTU that
-    its file gives a port, and ``cards`` what learn_cards() keeps for the next scan.
+    its file gives a port, ``file_vrfs`` the VRFs in it, and ``cards`` what learn_cards() keeps for the next scan.
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
@@ -535,6 +538,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         payload['own_state'] = own_state
     if file_mtus:
         payload['file_mtus'] = file_mtus
+    if file_vrfs:
+        payload['file_vrfs'] = file_vrfs
     if cards:
         payload['cards'] = cards
     if scan_id:

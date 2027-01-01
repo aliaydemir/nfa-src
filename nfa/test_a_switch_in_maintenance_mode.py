@@ -81,7 +81,8 @@ class ReadingTests(unittest.TestCase):
             for device, content in (("spine1", section(conf(all_protocols="enabled"))), ("spine2", section(conf())), ("leaf1", "===PORT_MTU_START===\n")):
                 Path(folder, f"{device}_lldp_result.ini").write_text(content)
                 os.utime(Path(folder, f"{device}_lldp_result.ini"), (20000, 20000))
-            self.assertEqual(lldp_validate.get_own_checks(folder), {"bridge_vlans": {}, "maintenance": {"spine1": {"all-protocols": 10000}, "spine2": {}}, "own_state": {}})
+            self.assertEqual(lldp_validate.get_own_checks(folder), {"bridge_vlans": {}, "maintenance": {"spine1": {"all-protocols": 10000}, "spine2": {}},
+                                                                         "own_state": {}, "file_mtus": {}, "file_vrfs": {}})
 
 
 class Fabric(unittest.TestCase):

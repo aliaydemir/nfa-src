@@ -40,7 +40,10 @@ test('the question before a new support bundle goes on, it does not say Delete',
     assert.equal(element('confirm-modal-button').textContent, 'Delete');
 });
 
-test('a file in the zip of all configurations has the day it was collected', async () => {
+test('a file in the zip of all configurations has the time at which it was collected', async t => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York';        // JSZip writes the hours of UTC, and they are read as local ones
+    t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
     // A switch that had not answered for three weeks had the configuration of today
     const added = [], done = [], element = { innerHTML: '', click() {} };
     const context = vm.createContext({ files: ['leaf-01.txt', 'leaf-02.txt', 'leaf-01.yaml'], setTimeout() {}, alert: text => done.push(text),
@@ -53,7 +56,7 @@ test('a file in the zip of all configurations has the day it was collected', asy
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(done, ['zip']);
     assert.deepEqual(added.map(([name, text, options]) => [name, text, options.date && new Date(options.date).toISOString()]), [
-        ['leaf-01.txt', 'nv set system\n', '2026-12-10T08:00:00.000Z'], ['leaf-02.txt', 'nv set system\n', undefined]]);
+        ['leaf-01.txt', 'nv set system\n', '2026-12-10T03:00:00.000Z'], ['leaf-02.txt', 'nv set system\n', undefined]]);
 });
 
 test('the numbers of ports and links say what they take', () => {

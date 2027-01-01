@@ -1106,9 +1106,11 @@
                 fetch(`/configs/${filename}`, { cache: 'no-store' })
                     .then(r => {
                         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                        // The day it was collected: a switch that is not read keeps its last configuration
+                        // When it was collected: a switch that is not read keeps its last configuration. JSZip
+                        // writes the hours of UTC, and every program reads them as local ones.
                         const collected = Date.parse(r.headers.get('Last-Modified'));
-                        return r.text().then(content => zip.file(filename, content, collected ? { date: new Date(collected) } : {}));
+                        const date = new Date(collected - new Date(collected).getTimezoneOffset() * 60000);
+                        return r.text().then(content => zip.file(filename, content, collected ? { date } : {}));
                     })
                     .then(() => {
                         completed++;

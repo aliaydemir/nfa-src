@@ -45,7 +45,7 @@ class ReportReuseTests(unittest.TestCase):
         self.ns = load_symbols(
             "action_analyze", "_commit_analysis_state", "_save_json_state", "_load_json_file",
             "_mr_path", "_health_snapshot", "_diff_snapshots", "_timeline_news",
-            "_PROBLEM_COUNTS", "_problem_counts",
+            "_PROBLEM_COUNTS", "_problem_counts", "_bgp_storms", "_current_bgp_stats", "_load_json_cached", "_JSON_MEMO",
             "ANALYSIS_STALE_AFTER_SECONDS", "ANALYSIS_REUSE_MAX_AGE_SECONDS",
             "ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS")
 
@@ -150,6 +150,33 @@ class ReportReuseTests(unittest.TestCase):
                 self.assertIsNone(self.hour())
                 self.write(**{domain: quiet[domain]})
                 self.assertEqual(self.hour(), ["%s: %s -> %s" % (name, after, before)])
+
+    def test_a_storm_that_comes_back_every_two_hours_is_paid_for_once(self):
+        def storms(*hours):
+            (self.results / "bgp_history.json").write_text(json.dumps({"current_bgp_stats": {"leaf-01": {"neighbors": []}}, "update_storms": {
+                "leaf-01": [{"ts": begin + 3600 * hour - 60, "vrf": "default", "neighbor": "swp1", "above_quiet": 60, "severity": "warning"} for hour in hours]}}))
+        begin = self.now
+        storms()
+        self.hour()
+        seen = []
+        for hour in range(2, 15):
+            storms(*range(2, hour + 1, 2))
+            seen.append(self.hour())
+        # The quiet fabric above asks every six hours as well
+        self.assertEqual(seen, [["BGP update storms: none -> some"], None, None, None, None, None, [], None, None, None, None, None, []])
+
+    def test_a_shut_port_of_a_switch_that_one_scan_did_not_read_is_still_shut(self):
+        def shut(*ports):
+            (self.results / "open-port-shut.json").write_text(json.dumps({"hosts": {"leaf-01": dict(ports), "leaf-02": {}}}))
+        port = {"severity": "critical", "text": "swp5 was shut by the switch: BPDU guard"}
+        shut()
+        self.hour()
+        shut(("port swp5", {**port, "now": "critical"}))
+        self.assertEqual(self.hour(), ["Ports that their switch has shut: 0 -> 1"])
+        shut(("port swp5", {**port, "now": None, "absent": 0}))
+        self.assertIsNone(self.hour())
+        shut()
+        self.assertEqual(self.hour(), ["Ports that their switch has shut: 1 -> 0"])
 
     def test_an_event_is_a_change_when_it_happens_not_when_it_is_a_day_old(self):
         events, times = [], {}

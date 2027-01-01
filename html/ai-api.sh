@@ -1895,13 +1895,13 @@ def _names(devices, limit=20):
     return ', '.join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else '')
 
 
-def _bgp_storms():
+def _bgp_storms(window=3600):
     """{(device, vrf, neighbor): (messages a minute above its quiet rate, time, severity)} of the last hour, as the
     BGP page counts them. Such a session is Established all the time: no state and no flap says it."""
     bgp, storms = _load_json_cached(_mr_path('bgp_history.json')), {}
     for device in _current_bgp_stats(bgp):
         for event in (bgp.get('update_storms') or {}).get(device) or []:
-            if event['ts'] >= time.time() - 3600:
+            if event['ts'] >= time.time() - window:
                 session = (device, event.get('vrf') or 'default', event['neighbor'])
                 rate, at, severity = storms.get(session, (0, 0, 'warning'))
                 storms[session] = (max(rate, event.get('above_quiet') or 0), max(at, event['ts']),
@@ -1919,7 +1919,7 @@ def _bgp_storm_lines():
         f"{device} → {neighbor}" + ('' if vrf == 'default' else f" in VRF {vrf}") for device, vrf, neighbor in sorted(storms))
     return [('critical' if 'critical' in severities else 'warning',
              f"BGP update storm, last seen at {time.strftime('%H:%M', time.gmtime(max(times)))} UTC: {where}: up to {max(rates):.0f} messages "
-             "a minute above the quiet rate. These sessions stay Established; a route behind them comes and goes all the time")]
+             "a minute above the quiet rate. Routes behind these neighbors came and went all the time; the sessions can stay Established with it")]
 
 
 def _open_problem_lines(limit=15):
@@ -4288,12 +4288,13 @@ def _problem_counts():
         if isinstance(value, int):
             counts[name] = some(value) if 'warning' in field else value
     try:
-        counts['BGP update storms'] = some(_bgp_storms())
+        # One that comes back every two hours would ask for a report each time. This is as long as a text may stay
+        counts['BGP update storms'] = some(_bgp_storms(ANALYSIS_REUSE_MAX_TEXT_AGE_SECONDS))
     except Exception:
         pass
     try:
-        counts['Ports that their switch has shut'] = sum(bool(port.get('now')) for ports in _load_json_file(
-            _mr_path('open-port-shut.json'))['hosts'].values() for port in ports.values())
+        # With those of a switch that this scan did not read: they were 0 for an hour
+        counts['Ports that their switch has shut'] = sum(map(len, _load_json_file(_mr_path('open-port-shut.json'))['hosts'].values()))
     except Exception:
         pass
     logs = _load_json_file(_mr_path('log_summary.json'))

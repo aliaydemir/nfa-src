@@ -3456,7 +3456,8 @@ above a port without information (`NO INFO`), as on the page.
 - **Fabric Deploy**: the box of a group goes for its devices in all of their groups. One that
   stood in a second group as well was deployed although its group had been unticked. A Deploy
   says when somebody has generated again since your Diff, and **Config Scan** calls no device
-  synchronized whose generated file is old.
+  synchronized whose generated file is old: a line below the cards names the devices that are
+  neither pending nor synchronized, and what to run.
 - **Fabric Migration** gives no first profile to a port that has become a bond member or a
   routed port meanwhile, and does not offer one with sub-interfaces. Rollback says what it
   writes, a loaded plan which of its ports are on another profile by now, and the last line of

@@ -197,6 +197,15 @@ const RENAME_ONLY_NOTE = 'Only the profile name was changed. RENAMED holds 2 VLA
 const LOCKED = ['edit-vlan-description', 'edit-vlan-l2vni', 'edit-vlan-svi-enabled', 'edit-vlan-leaking-enabled',
     'edit-vlan-leak-target-vrf'];
 
+test('a profile with several VLANs shows those that it has, and none between them', async () => {
+    const p = editDialog();
+    const shown = async ids => p.run(`getVlanDetails({ vlans: ${JSON.stringify(Object.fromEntries(ids.map(id => [id, {}])))} }).vlanId`);
+    assert.equal(await shown([604, 601, 602]), '601-602, 604');     // "601-604" named VLAN 603 of another switch too
+    assert.equal(await shown([4001, 100]), '100, 4001');
+    assert.equal(await shown([10, 11, 12, 13]), '10-13');
+    assert.equal(await shown([7]), '7');
+});
+
 test('edit: a multi-VLAN profile is name-only', async () => {
     const p = editDialog();
     await p.run('editVlan("TRANSIT")');

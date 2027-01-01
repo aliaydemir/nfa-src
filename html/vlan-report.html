@@ -1262,6 +1262,16 @@
             document.getElementById('vrf-count').textContent = vrfCount;
         }
         
+        // [601, 602, 604] is "601-602, 604". 603 can belong to another profile
+        function idRanges(ids) {
+            return ids.reduce((runs, id) => {
+                const last = runs[runs.length - 1];
+                if (last && id === last[1] + 1) last[1] = id;
+                else runs.push([id, id]);
+                return runs;
+            }, []).map(([from, to]) => from === to ? `${from}` : `${from}-${to}`).join(', ');
+        }
+
         // Helper to extract VLAN details from nested structure
         function getVlanDetails(vlanData) {
             let vlanId = '-';
@@ -1294,10 +1304,8 @@
                         ip = vlanInfo.vrr_vip ? '-' : (vlanInfo.ip || '-');
                     }
                 } else if (vlanCount > 1) {
-                    // Multiple VLANs - show range
-                    const minId = vlanIds[0];
-                    const maxId = vlanIds[vlanIds.length - 1];
-                    vlanId = `${minId}-${maxId}`;
+                    // Multiple VLANs - show ranges
+                    vlanId = idRanges(vlanIds);
                     
                     // Check all VLANs for L3 config and get first VRF/description
                     for (const vid of vlanIds) {

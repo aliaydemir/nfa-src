@@ -3593,6 +3593,8 @@ above a port without information (`NO INFO`), as on the page.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
   has shut a port itself (`Local Port is DOWN, shut by the switch: BPDU guard`), and so does the
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
+- **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and
+  the last one, `601-604`, and a profile with 100 and 4001 was `100-4001`.
 - **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the
   fabric unrated. Now only its own.
 - **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the

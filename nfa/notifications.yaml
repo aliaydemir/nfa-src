@@ -70,6 +70,7 @@ thresholds:
     bgp_down_minutes: 5       # Minutes - BGP neighbor down threshold
     bgp_flaps_warning: 1      # Count - BGP session flaps in 1 hour (warning)
     bgp_flaps_critical: 3     # Count - BGP session flaps in 1 hour (critical)
+    # A storm is three times what is usual for the session as well
     bgp_update_storm_warning: 30   # Msgs/min - BGP messages received per session above its quiet (keepalive) rate (warning)
     bgp_update_storm_critical: 120 # Msgs/min - BGP messages received per session above its quiet (keepalive) rate (critical)
     link_flaps_per_hour: 10   # Count - Link flaps in 1 hour (warning)

@@ -888,9 +888,36 @@ class BgpUpdateStormTests(unittest.TestCase):
         self._baseline(msg_rcvd=1000, age=1200)
         self._quiet_sample(1200)                       # 20 msgs/min
         self.analyzer.update_bgp_flap_stats(
-            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1750))
-        (storm,) = self.analyzer.update_storms["tor-a"]  # 55/min, 35 above
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=1850))
+        (storm,) = self.analyzer.update_storms["tor-a"]  # 65/min, 45 above
         self.assertEqual("warning", storm["severity"])
+
+    def play(self, rates):
+        """One sample every ten minutes at these rates; the steps of those that are a storm."""
+        now, received, storms = time.time() - 600 * len(rates), 0, []
+        self._baseline(msg_rcvd=0, age=600 * len(rates) + 600)
+        for step, rate in enumerate(rates):
+            received += round(rate * 10)
+            before = len(self.analyzer.update_storms.get("tor-a") or ())
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now + step * 600)
+            if len(self.analyzer.update_storms.get("tor-a") or ()) > before:
+                storms.append(step)
+        return storms
+
+    def test_a_session_with_many_routes_is_never_as_quiet_as_it_once_was(self):
+        # The table of an Internet provider: some 130 updates a minute, one
+        # hour half of that and the next one twice. It was an update storm
+        # in nearly every sample, above the lowest rate it ever had.
+        feed = [130 * (1, 0.8, 0.5, 1.3, 2, 1.1, 0.7, 1.2, 0.6, 2.2)[step * 7 % 10] for step in range(140)]
+        self.assertEqual(self.play(feed), [])
+
+    def test_a_storm_goes_on_for_as_long_as_it_lasts(self):
+        # A route that comes and goes every second, on a session with six
+        # keepalives a minute: it does not become the usual rate in a day.
+        self.assertEqual(self.play([6] * 10 + [60] * 130), list(range(10, 140)))
+        usual, seen = self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_usual"]
+        self.assertTrue(6 < usual < 20 and seen == 140, (usual, seen))
 
     def test_a_flap_forgets_the_quiet_rate(self):
         self._baseline(msg_rcvd=1000, age=1200)
@@ -984,12 +1011,12 @@ class BgpUpdateStormTests(unittest.TestCase):
         self._quiet_sample(820, age=1200)              # 82 msgs/min
         self._quiet_sample(1640, age=600)              # 82 msgs/min
         self.analyzer.update_bgp_flap_stats(
-            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=2810),
-            now=now)                                   # 117 msgs/min
+            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=4140),
+            now=now)                                   # 250 msgs/min
         (storm,) = self.analyzer.update_storms["tor-a"]
-        self.assertEqual("warning", storm["severity"])
-        self.assertAlmostEqual(117.0, storm["rate"], delta=0.5)
-        self.assertAlmostEqual(35.0, storm["above_quiet"], delta=0.5)
+        self.assertEqual("critical", storm["severity"])
+        self.assertAlmostEqual(250.0, storm["rate"], delta=0.5)
+        self.assertAlmostEqual(168.0, storm["above_quiet"], delta=0.5)
         self.assertAlmostEqual(82.0, storm["quiet"], delta=0.5)
         (timeline_event,) = [e for e in self.analyzer.cycle_events
                              if e["kind"] == "bgp-update-storm"]

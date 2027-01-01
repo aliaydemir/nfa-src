@@ -255,6 +255,11 @@ class BGPAnalyzer:
     # The value still judges the events written before a quiet rate was
     # recorded, and names the ones older versions judged against it.
     STORM_ASSUMED_QUIET_RATE = 20.0
+    # A busy session was quiet once: one with the table of an Internet provider gets a hundred updates a
+    # minute, now half and now twice as many. A storm is this many times its usual rate too, a geometric
+    # mean that follows slowly: what goes on for days is how it is.
+    STORM_TIMES_USUAL = 3
+    STORM_USUAL_SCANS = 200
     # A session without the prefixes it had: after a week that is how it is.
     # Two scans in a row have to see it, not two looks at one moment, and a
     # session that came up a moment ago may still wait for its routes.
@@ -1448,7 +1453,11 @@ class BGPAnalyzer:
                         comparisons["storms"].add(key)
                     quiet = rate if quiet is None else min(quiet, rate)
                     excess = bgp_thresholds.storm_excess(self.thresholds, rate, quiet)
-                    storm_severity = self.storm_severity(excess)
+                    usual, seen = self._usual_rate(baseline, quiet)
+                    storm_severity = self.storm_severity(excess) if rate >= self.STORM_TIMES_USUAL * usual else None
+                    seen = min(seen + 1, self.STORM_USUAL_SCANS)
+                    weight = self.STORM_USUAL_SCANS if storm_severity else seen
+                    new_baseline["msg_usual"] = [round(usual * (max(rate, 0.1) / usual) ** (1 / weight), 3), seen]
                     if storm_severity is not None:
                         storms.append({
                             "ts": int(now),
@@ -1504,6 +1513,8 @@ class BGPAnalyzer:
                         })
                 if quiet is not None:
                     new_baseline["msg_floor"] = quiet
+                if same_session and "msg_usual" in baseline:
+                    new_baseline.setdefault("msg_usual", baseline["msg_usual"])
             baselines[key] = new_baseline
 
         # Only prune peers absent from both commands. A partial JSON result
@@ -1536,6 +1547,15 @@ class BGPAnalyzer:
             if not storm_events:
                 self.update_storms.pop(hostname, None)
         return cycle_flaps
+
+    @staticmethod
+    def _usual_rate(baseline, quiet):
+        """(the usual rate of a session, how many scans it was learned from); without any the lowest one."""
+        try:
+            usual, seen = baseline["msg_usual"]
+            return max(float(usual), 0.1), int(seen)
+        except (KeyError, TypeError, ValueError):
+            return max(quiet, 0.1), 0
 
     def neighbor_flap_stats(self, hostname, vrf, neighbor_name,
                             interface=None, now=None, window_seconds=None):

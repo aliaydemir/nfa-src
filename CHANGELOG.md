@@ -54,6 +54,10 @@ top. How to update is described in [README.md](README.md#05-update).
   the neighbor in the message and both ends of the time on the Timeline. Something on the way drops the
   packets of BFD; each page called such a session healthy, and a neighbor that died was noticed after
   the hold time and not at once.
+- **BGP**: a session that is busy by nature is no update storm. One with the table of an Internet
+  provider has a hundred updates a minute, now half and now twice as many, and was held against the
+  lowest rate it ever had: critical in nearly every scan. A storm is three times the usual rate of
+  the session as well, which the analysis learns over a day and a half.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 

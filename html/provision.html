@@ -5367,7 +5367,7 @@ async function useImageForZTP(name) {
     const migrationNotice = regenerate
         ? '<br><br><span style="color:#ff9800;">The empty or legacy script will be replaced by the v3 template using the current Quick Settings, including server, password and SSH key.</span>'
         : '<br><br>Only the saved script’s release and image will change' + (withOldInstallerCheck(original) !== original
-            ? ', and the check for installers before Cumulus 5.8 is added' : '') + '. Other Quick Settings edits stay unsaved.';
+            ? ', and the script gets what switches with a release before Cumulus 5.9 need' : '') + '. Other Quick Settings edits stay unsaved.';
     const servedNotice = ztpImagesUnserved.has(name)
         ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; the selection can be saved once the image is reachable.</span>'
         : '';
@@ -5428,7 +5428,7 @@ async function loadZTPScript() {
         if (ztpTemplateNeedsUpgrade(data.ztp_script.content || '')) {
             showToast('Legacy ZTP script detected — Apply to Script to review the hardened upgrade', 'info');
         } else if (withOldInstallerCheck(editor.value) !== editor.value) {
-            showToast('This ZTP script fails on switches that come with a release before 5.8 — Apply to Script adds the check', 'info');
+            showToast('This ZTP script fails on switches that come with a release before Cumulus 5.9 — Apply to Script repairs it', 'info');
         }
     } else {
         showToast(data.ztp_script?.error || 'ZTP script unavailable. Reload before editing.', 'error');
@@ -5799,10 +5799,13 @@ function ztpTemplateNeedsUpgrade(content) {
     return version < ZTP_TEMPLATE_VERSION || !hasFunctions || !hasMainGuard || !hasMainCall || Boolean(firstMatchOnly);
 }
 
-// Earlier scripts give a config to every installer; before Cumulus 5.8 it takes
-// none. The few lines that ask first go into the saved script: the rest of it,
-// also what somebody added, stays as it is.
+// A switch that comes with a release before Cumulus 5.9. Earlier scripts give a
+// config to every installer; before 5.8 it takes none. And the awk of these
+// releases knows no [:alnum:]: it refused every serial mapping. The few lines go
+// into the saved script: the rest of it, also what somebody added, stays as it is.
 function withOldInstallerCheck(content) {
+    content = content.replace(/^ *function serial_ok\(value\)[\s\S]*?\[\[:space:\]\]\*\(#\|\$\)\/ \{ next \}/m,
+        found => found.replace(/\[:alnum:\]/g, 'A-Za-z0-9').replace('[[:space:]]', '[ \\t]'));
     if (content.includes("grep -qx -- '-t'")) return content;
     const lines = generateZTPTemplate('', '', '', '').match(/^ *if \[ -n "\$CONFIG_FILE" \] && ! grep -qx[\s\S]*?^ *fi\n/m)[0];
     return content.replace(/^ *if \[ -n "\$CONFIG_FILE" \]; then\n(?:(?! *(?:else|fi)\b).*\n)*?.*-t "\$CONFIG_FILE"/m,
@@ -5915,7 +5918,7 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     if (!scriptEditorVisible) toggleScriptEditor();
     document.getElementById('ztpEditor').value = content;
     showToast('Quick settings applied to script' + (checkAdded && !needsUpgrade
-        ? ', and the check for installers before Cumulus 5.8 added' : '') + ' (unsaved — click Save)', 'info');
+        ? ', and the script repaired for switches with a release before Cumulus 5.9' : '') + ' (unsaved — click Save)', 'info');
     if (afterApply) afterApply();
     return true;
 }
@@ -6001,17 +6004,18 @@ function select_hostname_from_mapping(){
     fi
 
     printf '%s\\n' "$mapping" | LC_ALL=C awk -v wanted="$serial" '
+        # The awk of Cumulus Linux 5.0 to 5.8 knows no classes like [:alnum:]
         function serial_ok(value) {
             return length(value) > 0 && length(value) <= 128 && \\
-                value ~ /^[[:alnum:]_.:-]+$/
+                value ~ /^[A-Za-z0-9_.:-]+$/
         }
         function hostname_ok(value) {
             return length(value) > 0 && length(value) <= 253 && \\
-                value ~ /^[[:alnum:]][[:alnum:]_.-]*$/
+                value ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
         }
         BEGIN { wanted = tolower(wanted) }
         { sub(/\\r$/, "") }
-        /^[[:space:]]*(#|$)/ { next }
+        /^[ \\t]*(#|$)/ { next }
         {
             if (NF != 2 || !serial_ok($1) || !hostname_ok($2)) {
                 invalid = 1

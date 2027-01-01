@@ -151,15 +151,21 @@ test('a saved script that gives a config to every installer gets the check, and 
     h.context.applyQuickSettings();
     assert.equal(h.confirmations.length, 0);
     assert.equal(h.editor(), current);
-    assert.match(h.events.at(-1).message, /check for installers before Cumulus 5\.8 added/);
+    assert.match(h.events.at(-1).message, /repaired for switches with a release before Cumulus 5\.9/);
     // "Use for ZTP" says so before it saves
     const image = harness(old);
     image.replyWith({success: true, content: old, images: []});
     await image.context.useImageForZTP('cumulus-linux-5.19.0-mlx-amd64.bin');
-    assert.match(image.confirmations[0].message, /check for installers before Cumulus 5\.8 is added/);
+    assert.match(image.confirmations[0].message, /gets what switches with a release before Cumulus 5\.9 need/);
     await image.confirmations[0].callback();
     const sent = image.requests.find(request => request.payload?.content);
     assert.equal(sent.payload.content, current.replace('CUMULUS_TARGET_RELEASE=5.16.0', 'CUMULUS_TARGET_RELEASE=5.19.0'));
+    // The awk of these releases knew no mapping as it was written, in a script of any age
+    const before = current.replace(/ *# The awk of Cumulus Linux 5\.0 to 5\.8.*\n/, '').replace('/^[A-Za-z0-9_.:-]+$/', '/^[[:alnum:]_.:-]+$/')
+        .replace('/^[A-Za-z0-9][A-Za-z0-9_.-]*$/', '/^[[:alnum:]][[:alnum:]_.-]*$/').replace('/^[ \\t]*(#|$)/', '/^[[:space:]]*(#|$)/');
+    assert.equal(before.match(/value ~ \/\^\[\[:alnum:\]|^ *\/\^\[\[:space:\]/gm).length, 3);
+    const after = h.context.withOldInstallerCheck(before);
+    assert.equal(after, current.replace(/ *# The awk of Cumulus Linux 5\.0 to 5\.8.*\n/, ''));
     // A script that has it is left alone, and so is one without that place
     for (const script of [current, '#!/bin/bash\necho custom\n']) assert.equal(h.context.withOldInstallerCheck(script), script);
 });

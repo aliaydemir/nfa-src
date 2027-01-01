@@ -52,6 +52,16 @@ class OldInstallerTests(unittest.TestCase):
             self.assertIn("rebooted", ran.stdout)
             return (root / "calls").read_text(encoding="utf-8").strip(), ran.stdout
 
+    def test_the_awk_of_the_old_releases_reads_the_serial_mapping(self):
+        """mawk 1.3.3 takes "[[:alnum:]]" for five letters and a bracket: it refused every mapping, and with it the switch."""
+        for source in ("cumulus-ztp.sh", "provision.html"):
+            with self.subTest(source=source):
+                text = (ROOT / "html" / source).read_text(encoding="utf-8")
+                start = text.index("awk -v wanted=")
+                program = text[start:text.index("\n    '\n", start)]
+                self.assertIn("function serial_ok(value)", program)
+                self.assertNotRegex("".join(line for line in program.splitlines(True) if not line.lstrip().startswith("#")), r"\[:\w+:\]|\{\d+,?\d*\}")
+
     def test_the_old_installer_gets_the_image_and_the_script_alone(self):
         image = "-fa -i http://192.0.2.1/image.bin -z http://192.0.2.1/cumulus-ztp.sh"
         for source in ("cumulus-ztp.sh", "provision.html"):  # the packaged script and the one the page writes

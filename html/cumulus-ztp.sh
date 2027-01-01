@@ -82,17 +82,18 @@ function select_hostname_from_mapping(){
     fi
 
     printf '%s\n' "$mapping" | LC_ALL=C awk -v wanted="$serial" '
+        # The awk of Cumulus Linux 5.0 to 5.8 knows no classes like [:alnum:]
         function serial_ok(value) {
             return length(value) > 0 && length(value) <= 128 && \
-                value ~ /^[[:alnum:]_.:-]+$/
+                value ~ /^[A-Za-z0-9_.:-]+$/
         }
         function hostname_ok(value) {
             return length(value) > 0 && length(value) <= 253 && \
-                value ~ /^[[:alnum:]][[:alnum:]_.-]*$/
+                value ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
         }
         BEGIN { wanted = tolower(wanted) }
         { sub(/\r$/, "") }
-        /^[[:space:]]*(#|$)/ { next }
+        /^[ \t]*(#|$)/ { next }
         {
             if (NF != 2 || !serial_ok($1) || !hostname_ok($2)) {
                 invalid = 1

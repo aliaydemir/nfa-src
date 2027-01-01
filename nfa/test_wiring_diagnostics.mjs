@@ -44,7 +44,7 @@ test('Results and Matrix pass the selected port once through the correct shell',
 
 test('a port of a switch that was not read is not one without LLDP', () => {
     const health = portStatus => status({ lldpStatus: 'No-Info', localPort: 'swp1', expectedDevice: 'spine-1', expectedPort: 'swp1', portStatus }).health;
-    for (const missing of ['N/A', '', undefined]) assert.equal(health(missing), 'Not read: the switch did not answer, or has no such port');
+    for (const missing of ['N/A', '', undefined]) assert.equal(health(missing), 'Not read: no answer from the switch or its lldpd, or no such port');
     assert.equal(health('UP'), 'No LLDP Response Received');
     assert.equal(health('DOWN'), 'Local Port is DOWN');
 });

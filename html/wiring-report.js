@@ -99,7 +99,7 @@ function determineLLDPStatus(connection) {
                 healthClass: 'lldp-unknown',
                 statusClass: 'status-no-info',
                 health: isMissingValue(portStatus)
-                    ? 'Not read: the switch did not answer, or has no such port' : 'No LLDP Response Received'
+                    ? 'Not read: no answer from the switch or its lldpd, or no such port' : 'No LLDP Response Received'
             };
         }
     } else if (normalizedLLDPStatus === 'fail') {

@@ -189,7 +189,7 @@ class LldpPortSectionTests(unittest.TestCase):
     def test_collection_stays_complete(self):
         self.assertNotIn("__NFA_LLDP_COLLECTION_ERROR__", self.stdout)
 
-    def test_an_lldpd_that_hangs_does_not_cost_the_state_of_the_ports(self):
+    def test_an_lldpd_that_hangs_is_given_up_and_the_rest_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             for name, body in (("sudo", '[ "$1" != -n ] || shift\nexec "$@"'), ("lldpctl", "exec sleep 20")):
                 (Path(folder) / name).write_text(f"#!/bin/sh\n{body}\n")

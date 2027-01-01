@@ -3607,8 +3607,8 @@ above a port without information (`NO INFO`), as on the page.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
   has shut a port itself (`Local Port is DOWN, shut by the switch: BPDU guard`), and so does the
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
-  A port of a switch that was not read says so in all of them, and no longer "No LLDP Response
-  Received".
+  A port of a switch that was not read, or whose `lldpd` gave no answer, says so in all of them,
+  and no longer "No LLDP Response Received".
 - **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
   and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
   54 of 54" said nothing of the 55th.

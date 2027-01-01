@@ -17,6 +17,27 @@
     } catch (e) {}
 })();
 
+// An HTML page where JSON was asked for comes from the web server, not from NFA.
+// The pages show this sentence; they showed "Unexpected token '<'".
+(function () {
+    if (typeof Response === 'undefined') return;
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+        try {
+            return await json.call(this);
+        } catch (e) {
+            if (e.name !== 'SyntaxError' || !/^text\/html/i.test(this.headers.get('Content-Type') || '')) throw e;
+            throw new Error({
+                401: 'Your session has ended. Sign in again',
+                413: 'The file is larger than the web server accepts',
+                502: 'NFA does not answer (HTTP 502). Try again in a minute',
+                503: 'NFA does not answer (HTTP 503). Try again in a minute',
+                504: 'No answer in time (HTTP 504). The work may still go on: reload before you try again'
+            }[this.status] || `The web server sent a page of its own (HTTP ${this.status})`);
+        }
+    };
+})();
+
 const NFAAuth = {
     user: null,
     role: null,

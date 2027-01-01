@@ -640,7 +640,8 @@ class NFAAlerts:
             for name, grade, told, seen, back in rows:
                 recent = seen >= last or self._within(seen, self.SAME_FAULT_SECONDS + 600)
                 if recent or self._within(back, self.FLAPPING_SECONDS):
-                    known[name, grade] = [told and recent, seen, back]
+                    # What only counts as told ("beside", see _news) does so for as long as it is there
+                    known[name, grade] = [told if seen >= last else told is True and recent, seen, back]
             said = {**said, **before}
         except (OSError, ValueError, TypeError):
             last, said = now, dict(told_before or {})
@@ -652,12 +653,13 @@ class NFAAlerts:
 
     @staticmethod
     def _was_there(path, kinds):
-        """Whether the last look had something whose name begins with one of these words."""
+        """Whether the last look had something with a name behind one of these words, and not one that nobody was told of."""
         try:
             last, _said, rows = json.loads(path.read_text())
-            return any(seen >= last and name.partition(" ")[0] in kinds for name, _grade, _told, seen, _back in rows)
         except (OSError, ValueError, TypeError):
             return False
+        there = [name.partition(" ") for name, _grade, told, seen, _back in rows if told and seen >= last]
+        return any(word in kinds and name for word, _, name in there)
 
     def _keep(self, now, path, said, known):
         return self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
@@ -683,7 +685,8 @@ class NFAAlerts:
         in between makes the message about its end wait (_end_waits). One that came and went before
         a message left it out is news when it has stayed for an hour. *told_before* and *unread*:
         see _remember. *alone*: one of these that begins beside another of its kind, the first word
-        of their names, is on the page only and counts as told. Else it is news until it is told.
+        of their names, is on the page only and counts as told while it is there. Else it is news
+        until it is told.
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
         beside = self._was_there(path, {name.partition(" ")[0] for name in alone})
@@ -692,7 +695,7 @@ class NFAAlerts:
             key = name, items[name]
             told, _seen, back = known.get(key, (False, now, 0))
             if key not in known or back == now:         # it begins
-                known[key] = [told or beside, now, back]
+                known[key] = [told or beside and "beside", now, back]
                 if beside:
                     said[name] = items[name]
         news = set()

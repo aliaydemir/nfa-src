@@ -532,12 +532,30 @@ class ComesAndGoesTests(OpticalStateTestCase):
 
     def test_a_message_that_slack_does_not_take_is_sent_again(self):
         """In the next scan the link was one that had been there before, and nobody was told."""
+        # Nor does a link that nobody was told of stand for another one
+        for dark in ("swp7", "swp8"):
+            with self.subTest(dark):
+                good = dict(swp6="excellent", swp7="good", swp8="good")
+                self.told(**good)
+                for turn in range(14):
+                    self.told(**good if turn % 5 else {**good, "swp6": "down"})
+                self.told(slack=False, **{**good, "swp7": "down"})
+                self.assertEqual([self.told(**{**good, dark: "down"}) for _ in range(5)],
+                                 [[f"reports a monitored optical link is down ({dark})"], *[[]] * 4])
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
+    def test_a_link_that_was_dark_beside_another_is_told_when_it_is_dark_alone(self):
+        """It counted as told while the other one was there, and for 70 minutes after that, which no message had said."""
         self.told(swp6="excellent", swp7="good")
-        for turn in range(14):
+        for turn in range(16):
             self.told(swp6="excellent" if turn % 5 else "down", swp7="good")
-        dark = dict(swp6="excellent", swp7="down")
-        self.told(slack=False, **dark)
-        self.assertEqual([self.told(**dark) for _ in range(5)], [["reports a monitored optical link is down (swp7)"], *[[]] * 4])
+        self.assertEqual(self.told(swp6="down", swp7="down"), [])
+        for good in (1, 3, 5):
+            with self.subTest(good=good):
+                self.assertEqual([self.told(swp6="excellent", swp7="good") for _ in range(good)], [[]] * good)
+                self.assertEqual([self.told(swp6="excellent", swp7="down") for _ in range(3)],
+                                 [["reports a monitored optical link is down (swp7)"] if good == 1 else [], [], []])
 
     def test_the_end_of_a_critical_tells_of_the_dark_link_as_well(self):
         """Half an hour after "Critical Cleared; a monitored optical link is still down" the same was a warning of its own, and the

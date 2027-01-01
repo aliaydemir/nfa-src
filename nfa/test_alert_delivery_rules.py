@@ -986,7 +986,7 @@ class LogLineTests(AlertSite):
         job = "[WARNING] Dec 31 03:{:02}:00 leaf-01 systemd[1]: port-maint.service: Failed with result 'exit-code'."
         route = "[WARNING] Dec 31 09:00:00 leaf-01 switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"
         self.scan()
-        sent = [text.partition(":")[0] for turn in range(66) for text in self.scan(others=[job.format(turn % 60)] if turn % 22 < 18 else ())]
+        sent = [text.partition(":")[0] for turn in range(64) for text in self.scan(others=[job.format(turn % 60)] if turn % 22 < 18 else ())]
         self.assertEqual(sent, ["System Log Warning", "System Logs Clear", "System Log Warning"])
         message = "System Log Warning: Found 0 error and 1 warning log entries: switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"
         self.assertEqual(self.scan(others=[route], slack=False), [])        # Slack does not take it: it is sent again

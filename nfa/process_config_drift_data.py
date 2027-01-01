@@ -161,7 +161,8 @@ def _first_change_summary(excerpt):
             text = line[1:].strip()
             if text:
                 sign = line[0]
-                return export_artifacts.without_secrets("%s %s" % (sign, text))[:160]
+                # Cut after the secrets are out, or the end of an address is not seen; a line can have megabytes
+                return export_artifacts.without_secrets("%s %s" % (sign, text[:2000]))[:160]
     return "content changed"
 
 

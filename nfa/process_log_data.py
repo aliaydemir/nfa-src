@@ -1920,17 +1920,18 @@ class LogAnalyzer:
         # ".../readonly-community/NAME" in the requests that NVUE writes down before Cumulus Linux 5.19
         (r"(?i)((?:/|%2F)" + _NVUE_SECRETS + r"(?:/|%2F))(?:(?!%2F|%22)[^/?\s\"])+", r"\1[hidden]"),
         # As a setting: api_key=NAME, {"password": "NAME"}, "readonly-community": {"NAME": ...
-        (r"(?i)((?:" + _NVUE_SECRETS + r"|password|passwd|passphrase|secret|token|api[-_]?key|md5-key|snmp[-_]community)[\"']?\s*[:=]\s*)"
-         r"(?:\{.*|\"(?:\\.|[^\"\\])*\"?|'[^']*'?|[^\s\"',;&}]+)", r"\1[hidden]"),
+        (r"(?i)((?:" + _NVUE_SECRETS + r"|password|passwd(?!:)|passphrase|secret|token|api[-_]?key|md5-key|snmp[-_]community|psk|private[-_]key|pass(?==))\\?[\"']?\s*[:=]\s*)"
+         r"(?:\{.*|\\\".*?(?:\\\"|$)|\"(?:\\.|[^\"\\])*\"?|'[^']*'?|[^\s\"',;&}]+)", r"\1[hidden]"),
         # Commands of FRR, and the hash of a password
         (r"(\b(?:neighbor \S+ password|authentication-key|message-digest-key \S+ md5)\s).*", r"\1[hidden]"),
         (r"\$\w{1,8}\$[^\s\"']+", "[hidden]"),
         # sshd names everybody who is not known, and now and then somebody types the password there
-        (r"(\b[Ii]nvalid user ).*?(?=(?: from)? \S+ port \d|$)", r"\1[hidden]"),
+        (r"(\b(?:[Ii]nvalid|illegal) user ).*?(?=(?: from)? \S+ port \d| from \S+$|$)", r"\1[hidden]"),
+        (r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)\s+)?)[^\s\"',;}]+", r"\1[hidden]"),
         # Of most programs nobody knows which word is one: "snmpwalk -c NAME", "curl -u NAME:PASSWORD"
         (r"(\bENV=).*?(?= ; COMMAND=|$)", r"\1[hidden]"),
         (r"(\bCOMMAND=(?!\S*/(?:nv|systemctl)\s)\S+)\s.*", r"\1 [hidden]"),
-        (r"\bnv [a-z]+ .*", lambda command: export_artifacts.without_secrets(command[0])),
+        (r"\bnv\s.*", lambda command: export_artifacts.without_secrets(command[0])),
     )
 
     @classmethod

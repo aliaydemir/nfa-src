@@ -244,7 +244,7 @@ def _coerce_scalar(value: Any) -> Any:
 
 # What follows one of these words in a command of NVUE is a secret, and the
 # exports need no login
-_SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|passphrase|secret)|read(?:only|write)-community(?:-v6)?"
+_SECRET_RE = re.compile(r"(?i)\b(password|passwd|passphrase|secret|read(?:only|write)-community(?:-v6)?"
                         r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value|certificate \S+ data|config snippet \S+)\s.*")
 
 

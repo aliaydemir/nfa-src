@@ -196,6 +196,8 @@ class AnalyzerTests(unittest.TestCase):
                  # Typed where the name is asked for
                  ("sshd[77]: error: Failed password for invalid user Example 1 from 192.0.2.7 port 22 ssh2", "for invalid user [hidden] from 192.0.2.7 port 22 ssh2"),
                  ("sshd[77]: error: Connection closed by invalid user Example-1 192.0.2.7 port 22 [preauth]", "by invalid user [hidden] 192.0.2.7 port 22 [preauth]"),
+                 ("sshd[77]: error: PAM: Authentication failure for illegal user Example-1 from 192.0.2.7", "for illegal user [hidden] from 192.0.2.7"),
+                 ("passwd[9]: error: pam_unix(passwd:chauthtok): password not changed for ops", "pam_unix(passwd:chauthtok): password not changed for ops"),
                  # The body of a request, and the settings of other programs
                  ('nv-api: ERROR PATCH /nvue_v1/?rev=5 {"readonly-community": {"Example-1": {"access": {}}, "Example-2": {}}}', '"readonly-community": [hidden]'),
                  ('nv-api: ERROR PATCH /nvue_v1/vrf?rev=5 {"password": "a \\"b\\", Example-1", "remote-as": "external"}', '{"password": [hidden], "remote-as": "external"}'),
@@ -203,9 +205,13 @@ class AnalyzerTests(unittest.TestCase):
                   "%2Freadonly-community%2F[hidden]%22%2C%22%2Fqos%22"),
                  ("nvued[3901]: ERROR: usermod -p $6$Example$Example.1/2 ops", "usermod -p [hidden] ops"),
                  ("agent[5]: error: api_key=Example-1 was refused", "api_key=[hidden] was refused"),
+                 ('agent[5]: error: body "{\\"password\\": \\"Example 1\\"}" refused', 'body "{\\"password\\": [hidden]}" refused'),
+                 ("agent[5]: error: headers Authorization: Bearer Example-1", "headers Authorization: Bearer [hidden]"),
                  ("agent[5]: error: cannot read http://192.0.2.9/image.bin?sig=Example-1 (403)", "http://192.0.2.9/image.bin?[hidden] (403)"),
                  ("bgpd[7]: error: vty[3]@(config-router)# neighbor 192.0.2.1 password Example-1", "neighbor 192.0.2.1 password [hidden]"),
                  ("sudo[9]: ops : command not allowed ; USER=root ; ENV=COMMUNITY=Example-1 ; COMMAND=/usr/bin/env", "ENV=[hidden] ; COMMAND=/usr/bin/env"),
+                 ("sudo[9]: ops : 3 incorrect password attempts ; COMMAND=/usr/bin/nv --color=off set system aaa tacacs server 1 secret Example-1",
+                  "nv --color=off set system aaa tacacs server 1 secret [hidden]"),
                  ("sudo[9]: ops : 2 incorrect password attempts ; COMMAND=/usr/bin/systemctl stop lldpd", "COMMAND=/usr/bin/systemctl stop lldpd"))
         export, report = self.analyze(self.sample(*((prefix % (20 + number) + text).encode() for number, (text, _end) in enumerate(cases))))
         shown = sorted(row["message"] for row in export["rows"])

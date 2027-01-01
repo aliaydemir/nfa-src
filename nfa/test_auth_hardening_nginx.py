@@ -249,6 +249,20 @@ class SessionGatedDirectoryTests(SiteFile):
             directive(self.chain("/monitor-results/bgp-analysis.html"), "add_header"),
         )
 
+    def test_no_hidden_name_beside_the_pages_is_given_out(self):
+        # A scan builds all of its reports in such a folder, with the raw logs,
+        # before it takes the place of the published one.
+        for name in (".monitor-results.new.a1B2c3D4e5/log-data/leaf01_logs.txt",
+                     ".monitor-results.new.a1B2c3D4e5/export/log.json",
+                     ".monitor-results.new.a1B2c3D4e5/assets.ini",
+                     ".fabric-tables.publish.a1B2c3/leaf01.json",
+                     ".assets.ini.a1B2c3", ".topology.dot.a1B2c3"):
+            with self.subTest(name=name):
+                self.assertEqual(directive(self.chain("/" + name), "return"), "404")
+        # A certificate that the operator renews over this site
+        self.assertIsNone(
+            directive(self.chain("/.well-known/acme-challenge/token"), "return"))
+
     def test_the_stale_marker_is_asked_for_without_a_log_line(self):
         # The pages poll the marker; 404 means the results are current. That
         # filled the error log (one "open() failed" per request) and the

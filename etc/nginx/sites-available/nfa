@@ -151,9 +151,10 @@ server {
         location ~ ^/(?:topology\.dot|topology_config\.yaml|display-aliases\.json)\.(?:bak|lock)$ {
             return 404;
         }
-        # Same-directory staging is required for atomic rename. Never expose
-        # those hidden temporary/rollback files if a process is interrupted.
-        location ~ ^/\.(?:assets\.ini|device-cache\.json)\. {
+        # Same-directory staging is required for atomic rename, and a scan builds
+        # all of its reports in one such folder. Never expose those hidden
+        # names, which stay when a process is interrupted.
+        location ~ ^/\.(?!well-known/) {
             return 404;
         }
         # Collected device configurations, the LLDP problem archive and the

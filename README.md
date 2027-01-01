@@ -3636,6 +3636,9 @@ above a port without information (`NO INFO`), as on the page.
   after the update on, also the nightly one, which generated file was compared.
 - **The container** keeps the time of the last LLDP report when it starts. The **Wiring** pages
   showed that of the start until the next check.
+- **The web server** gives out no file below a hidden name beside the pages, except
+  `/.well-known/`. A scan puts its reports and the logs of the switches together in such a folder,
+  under a name that nobody can guess, and no login was asked for it.
 
 ## [06] dependency management
 

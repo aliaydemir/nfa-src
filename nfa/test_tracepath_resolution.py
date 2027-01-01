@@ -1557,6 +1557,43 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual(result["candidate_vrfs"], ["blue", "red"])
             self.assertEqual(f.trace("10.7.7.7", "10.1.1.10", "red")["source_device"], "leaf-02")
 
+    def test_the_address_of_a_switch_on_a_vlan_or_a_port_is_on_that_switch(self):
+        """The gateway of a host was "could not be resolved", and the address of a leaf was on the leaf beside it."""
+        with Fabric() as f:
+            on = {"leaf-01": ("10.1.2.251", "vlan20"), "leaf-02": ("10.1.2.252", "vlan20"), "leaf-03": ("10.1.3.253", "swp9")}
+            for name, (ip, interface) in on.items():
+                node = f.read(name)
+                node["addresses"] = [{"ip": LOOPBACKS[name], "interface": "lo", "vrf": "default"}, {"ip": ip, "interface": interface, "vrf": "red"},
+                                     {"ip": "192.0.2.5" + name[-1], "interface": "eth0", "vrf": "mgmt"}]
+                if interface == "vlan20":       # the same VLAN and gateway on two leaves
+                    node["addresses"].append({"ip": "10.1.2.254", "interface": "vlan20-v0", "vrf": "red"})
+                    node["routes"]["red"] = [r for r in node["routes"]["red"] if r["prefix"] != "10.1.2.0/24"] + [
+                        {"prefix": "10.1.2.0/24", "nexthop": "", "interface": "vlan20", "protocol": "kernel", "metric": ""}]
+                    # Each has the address of the other as a neighbor
+                    other = on["leaf-02" if name == "leaf-01" else "leaf-01"][0]
+                    node["arp"].append({"ip": other, "mac": "44:38:39:00:02:5" + other[-1], "interface": "vlan20", "vrf": "red", "state": "REACHABLE"})
+                    node["mac"].append({"mac": "44:38:39:00:02:5" + other[-1], "interface": "vxlan48", "vlan": "20", "remote": True, "remote_vtep": "10.0.0." + other[-1]})
+                f.write(name, node)
+            spines = ["spine-01", "spine-02"]
+            for source, target, between in (
+                    ("10.1.1.10", "10.1.2.251", ["leaf-01"]), ("10.1.1.10", "10.1.2.252", ["leaf-01", spines, "leaf-02"]),
+                    ("10.1.1.10", "10.1.2.254", ["leaf-01"]), ("10.1.2.10", "10.1.2.254", ["leaf-02"]),
+                    ("10.1.1.10", "10.1.3.253", ["leaf-01", spines, "leaf-03"]), ("10.1.3.253", "10.1.1.10", ["leaf-03", spines, "leaf-01"]),
+                    ("10.1.2.252", "10.1.1.10", ["leaf-02", spines, "leaf-01"]), ("10.1.3.10", "10.1.2.254", ["leaf-03", spines, "leaf-02"])):
+                for vrf in ("red", ""):
+                    with self.subTest(source=source, target=target, vrf=vrf):
+                        result = f.trace(source, target, vrf)
+                        self.assertEqual(hop_devices(result), [source, *between, target], result)
+                        self.assertEqual(warning_codes(result), [])
+            # The fabric is no way to the management port, and an address in two VRFs needs one
+            self.assertIn("not found in any device", f.trace("192.0.2.52", "10.1.1.10")["error"])
+            node = f.read("leaf-03")
+            node["addresses"].append({"ip": "10.1.2.252", "interface": "vlan99", "vrf": "blue"})
+            f.write("leaf-03", node)
+            self.assertEqual(f.trace("10.1.2.252", "10.1.1.10")["candidate_vrfs"], ["blue", "red"])
+            self.assertEqual(f.trace("10.1.2.252", "10.1.1.10", "red")["source_device"], "leaf-02")
+            self.assertEqual(f.run("find_ip_vrf", "10.1.2.252")["vrfs"], ["blue", "red"])
+
     def test_a_tenant_host_that_shares_an_address_with_a_loopback_is_found(self):
         # Overlapping address space: 10.0.0.2 is leaf-02's loopback in the
         # default VRF and also a host behind leaf-01 in a tenant VRF.

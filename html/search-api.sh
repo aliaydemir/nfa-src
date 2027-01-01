@@ -1631,11 +1631,16 @@ def read_snapshot():
                 # A neighbor entry on the switch that has its subnet
                 # connected is a host there, whatever else the address is.
                 locally_attached_vrfs.update(device_arp_vrfs & device_connected_vrfs)
-                # So is the address that a switch has on the VRF itself.
+                # So is the address that a switch has on the VRF itself, on a
+                # VLAN of it or on a port.
                 for vrf, addresses in (data.get('vrf_loopbacks') or {}).items():
                     if search_ip in addresses:
                         vrfs_found.add(vrf)
                         locally_attached_vrfs.add(vrf)
+                for row in data.get('addresses') or []:
+                    if row.get('ip') == search_ip and not str(row.get('interface')).startswith(('lo', 'eth')):
+                        vrfs_found.add(row.get('vrf') or 'default')
+                        locally_attached_vrfs.add(row.get('vrf') or 'default')
             except:
                 pass
     return vrfs_found, locally_attached_vrfs, loopback_owned
@@ -2510,6 +2515,16 @@ try:
         return [(hostname, v) for hostname in sorted(all_data)
                 for v, addresses in (all_data[hostname].get('vrf_loopbacks') or {}).items() if ip in addresses]
 
+    def own_addresses(ip):
+        """{VRF: switches} with this address on a VLAN, its virtual gateway or a routed port."""
+        found = {}
+        for hostname in sorted(all_data):
+            for row in all_data[hostname].get('addresses') or []:
+                # The fabric is no way to the management port
+                if row.get('ip') == ip and not str(row.get('interface')).startswith('eth'):
+                    found.setdefault(row.get('vrf') or 'default', set()).add(hostname)
+        return found
+
     # Routes name the address that a switch has on its own interface.
     switch_addresses = {route.get('src') for data in all_data.values()
                         for routes in (data.get('routes') or {}).values() for route in routes}
@@ -2621,7 +2636,9 @@ try:
             # there (overlapping address space), but only a neighbor entry
             # on a switch with the subnet connected in that VRF shows it.
             attached_only = True
-        candidates = [(hostname, v, False, fabric_degree(hostname)) for hostname, v in vrf_loopback_owners(ip)
+        own = own_addresses(ip)
+        candidates = [(hostname, v, False, fabric_degree(hostname))
+                      for hostname, v in {*vrf_loopback_owners(ip), *((name, v) for v, names in own.items() for name in names)}
                       if not (require_vrf and prefer_vrf and v != prefer_vrf)]
         remote_vrfs = set()
         for hostname in sorted(all_data):
@@ -2629,7 +2646,8 @@ try:
             for arp in data.get('arp', []):
                 if arp.get('ip') == ip:
                     v = arp.get('vrf', 'default') or 'default'
-                    if require_vrf and prefer_vrf and v != prefer_vrf:
+                    # The other switches of a VLAN have the address of a switch as a neighbor, like a host's
+                    if v in own or require_vrf and prefer_vrf and v != prefer_vrf:
                         continue
                     location = neighbor_location(data, arp)
                     if location in ('remote', 'invalid'):
@@ -2680,8 +2698,11 @@ try:
                     via = {m.get('ip') or m.get('nexthop')
                            for m in route.get('ecmp_nexthops') or [route]}
             routed = {host for host in local if via.intersection(all_data[host].get('loopbacks') or [])}
-            attached = (list(routed) if len(routed) == 1
-                        else attached_switches(ip, vrf, routed or local))
+            if vrf in own:      # a gateway that they share: the first one on the way answers
+                attached = [routing_from] if routing_from in local else sorted(routed or local)
+            else:
+                attached = (list(routed) if len(routed) == 1
+                            else attached_switches(ip, vrf, routed or local))
             if not attached:
                 add_warning('ambiguous_endpoint', 'Several devices report a local endpoint.',
                             ip=ip, vrf=vrf, devices=sorted(local))
@@ -2872,7 +2893,7 @@ try:
     # Check if dest IP is local to the fabric (in ANY device's ARP, any VRF).
     # Must check BEFORE error handling — external IPs (8.8.8.8) won't be in
     # any device and that's OK.
-    destination_vrfs = {v for _, v in vrf_loopback_owners(dest_ip)}
+    destination_vrfs = {v for _, v in vrf_loopback_owners(dest_ip)} | set(own_addresses(dest_ip))
     remote_destination_vrfs = set()
     connected_destination_vrfs = set()
     destination_is_loopback = bool(loopback_owners(dest_ip))
@@ -3365,6 +3386,12 @@ try:
             """Keep the first-hop constraint paired with its own transit lookup."""
             allowed = physical_exits(start, route)
             vteps = routed_vteps(start, route, vrf)
+            if not vteps and vrf != 'default' and connected_route(route, dest_ip):
+                # In the same VLAN on another switch: bridged, to the tunnel end that has its MAC
+                macs = {str(arp.get('mac')).lower() for arp in all_data[start].get('arp') or []
+                        if arp.get('ip') == dest_ip and (arp.get('vrf') or 'default') == vrf}
+                vteps = {row['remote_vtep'] for row in all_data[start].get('mac') or []
+                         if row.get('remote_vtep') and str(row.get('mac')).lower() in macs}
             if allowed or not vteps:
                 yield allowed, dest_ip, vrf
             # Overlay members use the underlay FIB even in a mixed ECMP group.

@@ -3584,19 +3584,28 @@ EOF
         fi
         echo "===BGP_NEIGHBORS_END==="
         # Which route comes and goes: the table four times, three seconds apart, and
-        # of it what was not there each time, with its version. A look that
-        # failed is none, or every route would be one that was away.
+        # of it what was not there each time, with its version, behind the numbers of
+        # the looks that had it. A look that failed is none, or every route would be
+        # one that was away.
         if [ -n "$STORM_ASKED" ]; then
             for _look in 1 2 3 4; do
                 [ "$_look" = 1 ] || sleep 3
                 for _family in ipv4 ipv6; do
                     _nfa_run_bounded sudo vtysh -c "show bgp vrf all $_family unicast json" 2>/dev/null
-                done | grep -oE "\"network\":\"[^}]*" | cut -c1-400 | sort -u > "$_nfa_snapshot_dir/bgp-look-$_look"
+                done | grep -oE "\"network\":\"[^}]*" | cut -c1-400 | sort -u | sed "s/\$/ @$_look/" > "$_nfa_snapshot_dir/bgp-look-$_look"
                 [ -s "$_nfa_snapshot_dir/bgp-look-$_look" ] || rm -f "$_nfa_snapshot_dir/bgp-look-$_look"
             done
-            _looks=$(ls "$_nfa_snapshot_dir"/bgp-look-* 2>/dev/null | wc -l)
+            _looks=$(ls "$_nfa_snapshot_dir" | sed -n "s/^bgp-look-//p" | tr -d "\n")
             echo "===BGP_CHANGES_START==="
-            [ "$_looks" -lt 2 ] || sort "$_nfa_snapshot_dir"/bgp-look-* | uniq -c | awk -v looks="$_looks" "\$1 < looks { \$1 = \"\"; print }" | head -n 400
+            if [ "${#_looks}" -ge 2 ]; then
+                echo "LOOKS $_looks"
+                sort "$_nfa_snapshot_dir"/bgp-look-* | awk -v looks="$_looks" "
+                    function tell() { if (before != \"\" && length(had) < length(looks)) print had, before }
+                    { look = substr(\$NF, 2); sub(/ @[0-9]+\$/, \"\")
+                      if (\$0 != before) { tell(); before = \$0; had = \"\" }
+                      had = had look }
+                    END { tell() }" | head -n 400
+            fi
             echo "===BGP_CHANGES_END==="
         fi
         fi

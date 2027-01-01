@@ -197,7 +197,75 @@ class SourceTests(unittest.TestCase):
         away, there = table(*self.STILL), table(*self.STILL, path("172.31.79.0/31", 7))
         self.assertEqual(self.source(self.ask(there, "", away, there))["routes"], [["172.31.79.0/31", "leaf-06"]])
         self.assertEqual(self.ask("", "", there, ""), "===BGP_CHANGES_START===\n===BGP_CHANGES_END===\n")
-        self.assertEqual(self.ask(there, there, there, there), "===BGP_CHANGES_START===\n===BGP_CHANGES_END===\n")
+        self.assertEqual(self.ask(there, there, there, there), "===BGP_CHANGES_START===\nLOOKS 1234\n===BGP_CHANGES_END===\n")
+
+    def test_which_looks_had_it(self):
+        away, there = table(*self.STILL), lambda version: table(*self.STILL, path("172.31.79.0/31", version))
+        lines = self.ask(there(7), "", there(8), there(8)).splitlines()
+        self.assertEqual((lines[1], [line.split()[0] for line in lines[2:-1]]), ("LOOKS 134", ["1", "34"]))
+        self.assertEqual([line.split()[0] for line in self.ask(there(7), away, there(7), away).splitlines()[2:-1]], ["13"])
+
+    def storms(self, *scans, rate=60):
+        """What the summary has after each: the texts of ask(), None where no switch was asked."""
+        flooded, found = {"leaf-01": {"swp1": {"storm": "warning", "storm_scans": 2, "storm_rate": rate}}}, []
+        for text in scans:
+            analyzer = BGPAnalyzer(str(self.root))
+            analyzer.current_bgp_stats = {"leaf-01": {"data_status": "current"}, "leaf-06": {"local_as": "4200000006"}}
+            analyzer.flap_baselines = flooded if text != "over" else {}
+            analyzer.storm_changes = {"leaf-01": process_bgp_data.split_bgp_changes(text)[1]} if text not in (None, "over") else {}
+            analyzer.ask_one_of_a_storm()
+            analyzer.save_bgp_history()
+            storm = analyzer.open_storms()
+            (self.root / "summary").mkdir(exist_ok=True)
+            (self.root / "summary/bgp-summary.json").write_text(json.dumps({"update_storms": storm}))
+            found.append(storm and (storm.get("source") or {}).get("count", 0))
+        return found
+
+    def test_a_busy_hour_is_forgotten_everywhere(self):
+        """The messages of the immediate mode, the page and the AI read each sample of a storm."""
+        busy = [self.ask(*(table(*self.STILL, *(path(f"10.20.{20 * step + number}.1/32", 1) for number in range(count))) for count in (3, 5, 5, 9))) for step in range(6)]
+        flaps = self.ask(*(table(*self.STILL, *([path("172.31.79.0/31", look)] if look % 2 else [])) for look in range(4)))
+        for looks, kept in ((busy, [1, 0, 0, 0]), ([flaps] * 6, [1, 2, 3, 4])):
+            with self.subTest(kept):
+                (self.root / "bgp_history.json").unlink(missing_ok=True)
+                received, samples, now = 0, [], time.time() - 9000
+                for step, rate in enumerate((6, 6, 60, 61, 62, 60)):
+                    received += rate * 10
+                    with mock.patch("time.time", lambda: now + step * 600):
+                        analyzer = BGPAnalyzer(str(self.root))
+                        analyzer.current_bgp_stats, analyzer.bgp_history = {"tor-a": {"data_status": "current"}}, {"tor-a": [{"timestamp": time.time()}]}
+                        analyzer.update_bgp_flap_stats("tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now + step * 600)
+                        # The scan after the first of it is the first that looks at the table
+                        analyzer.storm_changes = {"tor-a": process_bgp_data.split_bgp_changes(looks[step])[1]} if step > 2 else {}
+                        analyzer.ask_one_of_a_storm()
+                        analyzer.save_bgp_history()
+                    samples.append(len(json.loads((self.root / "bgp_history.json").read_text())["update_storms"].get("tor-a", ())))
+                self.assertEqual(samples, [0, 0, *kept])
+
+    def test_many_routes_that_change_once_are_no_storm(self):
+        """Two thousand desktops start between half past seven and half past eight, or the machines of a hypervisor move."""
+        def morning(first):
+            """Two looks with the routes of *first* machines, two with six more; the next scan has others."""
+            return self.ask(*(table(*self.STILL, *(path(f"10.20.{first // 200}.{first % 200 + number}/32", 1) for number in range(count))) for count in (3, 5, 5, 9)))
+        moved = self.ask(*(table(*self.STILL, path("10.20.9.9/32", version)) for version in (5, 5, 6, 6)))
+        self.assertEqual(self.storms(morning(0), morning(40), moved, self.ask(*[table(*self.STILL)] * 4), None), [None] * 5)
+        # The same route in two scans, or another one at each look
+        flaps = self.ask(table(*self.STILL), table(*self.STILL, path("172.31.79.0/31", 8)), table(*self.STILL), table(*self.STILL))
+        self.assertEqual(self.storms("over", flaps, flaps, None, morning(0), "over", None), [None, None, 1, 1, None, None, 0])
+        fast = self.ask(*(table(*self.STILL, *([path("172.31.79.0/31", look)] if look % 2 else [])) for look in range(4)))
+        self.assertEqual(self.storms("over", fast, None), [None, 1, 1])
+
+    def test_a_storm_that_the_looks_do_not_show(self):
+        """A MAC address moved back and forth, 400 messages a minute for hours. Each scan one host came up within the ten seconds: "updates are normal again"."""
+        def up(*hosts):
+            return self.ask(table(*self.STILL), table(*self.STILL), *[table(*self.STILL, *(path(f"10.20.0.{host}/32", 1) for host in hosts))] * 2)
+        self.assertEqual(self.storms(up(1), up(2), None, up(3, 4, 5), rate=400), [0] * 4)
+        # Nor is a host the source of it. The route that was seen before is
+        fast = self.ask(*(table(*self.STILL, *([path("172.31.79.0/31", look)] if look % 2 else [])) for look in range(4)))
+        self.assertEqual(self.storms("over", fast, up(1), up(2), rate=400), [None, 1, 1, 1])
+        # As many as make that rate. Near the line the verdict does not change with each scan
+        self.assertEqual(self.storms("over", up(*range(20)), up(*range(20, 40)), rate=400), [None] * 3)
+        self.assertEqual(self.storms("over", up(*range(12)), up(*range(20, 23)), up(*range(30, 42)), up(*range(50, 62)), up(*range(70, 110)), rate=400), [None, None, 0, 0, 0, None])
 
     def test_who_was_not_chosen_is_not_asked(self):
         self.assertEqual(self.ask(asked=""), "")

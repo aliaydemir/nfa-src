@@ -283,6 +283,8 @@ class BGPAnalyzer:
         self.flap_events = {}  # hostname -> [{ts, vrf, neighbor, count, estimated?}]
         self.update_storms = {}  # hostname -> [{ts, vrf, neighbor, rate, severity}]
         self.storm_changes = {}  # the switch that was asked about a storm -> the routes that came and went
+        # {"networks": of these, "once": whether each of them changed once}, as the scan before had it and as this one has it
+        self.storm_seen, self.storm_now = {}, None
         self.cycle_msg_rates = {}  # THIS run only: hostname -> {"vrf|neighbor": msgs/min}
         self.current_evpn_stats = {}  # hostname -> EVPN statistics
         self.thresholds = self.DEFAULT_THRESHOLDS.copy()
@@ -367,6 +369,8 @@ class BGPAnalyzer:
                 for name in ("reached_vnis", "isolated_vnis", "evpn_peers", "bgp_peers"):
                     if isinstance(data.get(name), dict):
                         setattr(self, name, data[name])
+                if isinstance(data.get("storm_seen"), dict):
+                    self.storm_seen = data["storm_seen"]
 
                 # One-time trim of the legacy schema, which embedded the full
                 # neighbor list in every history snapshot: drop it so the next
@@ -396,6 +400,7 @@ class BGPAnalyzer:
                 "isolated_vnis": self.isolated_vnis,
                 "evpn_peers": self.evpn_peers,
                 "bgp_peers": self.bgp_peers,
+                "storm_seen": self.storm_seen if self.storm_now is None else self.storm_now,
                 "last_update": time.time()
             }
             # Atomic write: a mid-write kill must never truncate the history
@@ -2425,6 +2430,9 @@ class BGPAnalyzer:
     def open_storms(self):
         """What the summary says of the sessions that two scans in a row have seen flooded, None without one.
 
+        In a storm the same routes change again and again. On a morning when everybody starts to work, or while the
+        machines of a server move to another one, many routes change, and each of them once: that is none.
+
         {"switches": {name: sessions}, "sessions": all of them, "rate": messages a minute above the quiet rate, the most, "severity"}.
         The counters of the neighbors do not say where it comes from: each passes the same number on.
         """
@@ -2437,31 +2445,41 @@ class BGPAnalyzer:
                 switches[host] = len(flooded)
                 rates += [session.get("storm_rate") or 0 for session in flooded]
                 severities.update(session["storm"] for session in flooded)
+        if not switches:
+            self.storm_now = {}
         source = self.storm_source() if switches else None
+        if (self.storm_seen if self.storm_now is None else self.storm_now).get("once"):
+            return None
         return {"switches": dict(sorted(switches.items(), key=lambda item: (-item[1], item[0]))), "sessions": len(rates), "rate": max(rates),
                 "severity": "critical" if "critical" in severities else "warning", **({"source": source} if source else {})} if switches else None
 
+    def _last_storm_source(self):
+        try:
+            with open(f"{self.data_dir}/summary/bgp-summary.json", encoding="utf-8") as handle:
+                return (json.load(handle).get("update_storms") or {}).get("source")
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def storm_source(self):
         """{"routes": [[network, the switch or AS it comes from]], "count": all that came and went} by the switch that was asked.
-        When none was, or nothing moved while it looked, as the scan before had it."""
-        if not any(text.strip() for text in self.storm_changes.values()):
-            try:
-                with open(f"{self.data_dir}/summary/bgp-summary.json", encoding="utf-8") as handle:
-                    return (json.load(handle).get("update_storms") or {}).get("source")
-            except (OSError, ValueError, AttributeError):
-                return None
+        When none was, or nothing moved while it looked that can make a storm, as the scan before had it."""
+        if not any('"network"' in text for text in self.storm_changes.values()):
+            return self._last_storm_source()
         switches, seen = {}, {}
         for host, stats in self.current_bgp_stats.items():
             number = (stats.get("last_known_stats") or stats).get("local_as")
             if number:
                 switches.setdefault(number, []).append(host)
+        looks, had = "", {}
         for asked, text in self.storm_changes.items():
             for line in text.splitlines():
+                looks = line.split()[1] if line.startswith("LOOKS ") else looks
                 value = dict(re.findall(r'"(network|version|peerId|path|hostname)":"?([^",]*)', line))
                 if not value.get("network"):
                     continue
                 versions, origins = seen.setdefault(value["network"], (set(), Counter()))
                 versions.add(value.get("version"))
+                had.setdefault(value["network"], {}).update(dict.fromkeys(line.split()[0], value.get("version")))
                 number = (value.get("path") or "").split(" ")[-1]
                 names = switches.get(number) or []
                 # An AS can be that of a pair, or of all leaves; a route without a path is of the switch itself or of an iBGP neighbor
@@ -2469,10 +2487,28 @@ class BGPAnalyzer:
                         asked if value.get("peerId") in (None, "(unspec)") else value.get("hostname") or value["peerId"]] += 1
         # The one that moves most stands first
         routes = sorted(seen.items(), key=lambda item: (-len(item[1][0]), item[0]))
-        return {"routes": [[network, origins.most_common(1)[0][0]] for network, (_versions, origins) in routes[:3]], "count": len(routes)} if routes else None
+        if not routes:
+            return None
+        # Again: one that is another one at each of the four looks, or that the scan before saw as well
+        again = len(looks) < 4 or had.keys() & set(self.storm_seen.get("networks") or ()) or any(
+            all(states.get(one) != states.get(other) for one, other in zip(looks, looks[1:])) for states in had.values())
+        # The looks are a sixth of a minute, and a host that comes up is four messages at the most: its MAC address, alone and with
+        # the address of each family, and the one that it takes the place of. More than these routes make are of others that the
+        # looks do not show, as of a MAC address that moves back and forth in EVPN: one host that came up meanwhile is not the storm
+        rate = max((session.get("storm_rate") or 0 for asked in self.storm_changes for session in (self.flap_baselines.get(asked) or {}).values()
+                    if isinstance(session, dict) and session.get("storm")), default=0)
+        # Near that line each scan would say something else: what was a storm in the last one is none only well below it
+        once = not again and rate * (2 if self.storm_seen.get("once") is False else 1) <= 6 * 4 * (len(had) + 3 * len(had) ** 0.5 + 3)
+        self.storm_now = {"networks": sorted(had), "once": once}
+        if not again and not once:
+            return self._last_storm_source()
+        return {"routes": [[network, origins.most_common(1)[0][0]] for network, (_versions, origins) in routes[:3]], "count": len(routes)}
 
     def ask_one_of_a_storm(self):
         """Name one switch of a storm for the next scan, which reads its table some times in a row. Each scan another one: one may not answer."""
+        self.open_storms()      # what this scan has seen of them has to be in the history
+        if (self.storm_seen if self.storm_now is None else self.storm_now).get("once"):
+            self._forget_busy_sessions()
         flooded = sorted(host for host, sessions in self.flap_baselines.items() if any(
             isinstance(session, dict) and session.get("storm") and not session.get("calm") for session in sessions.values())
             and (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") == "current")
@@ -2481,6 +2517,22 @@ class BGPAnalyzer:
             _atomic_write(path, flooded[int(time.time() // 600) % len(flooded)] + "\n")
         elif os.path.exists(path):
             os.unlink(path)
+
+    def _forget_busy_sessions(self):
+        """Take the samples of sessions whose routes changed once each out of the storms of the day: no page, message or report is to speak of them."""
+        for host, sessions in self.flap_baselines.items():
+            if (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") != "current":
+                continue
+            for key, session in sessions.items():
+                if not isinstance(session, dict) or not session.get("storm") or session.get("calm"):
+                    continue
+                # Before the first look at the table nobody could tell
+                count = 1 if self.storm_seen.get("once") else session.get("storm_scans") or 1
+                of_it = [event for event in self.update_storms.get(host) or () if "%s|%s" % (event.get("vrf"), event.get("neighbor")) == key][-count:]
+                if of_it:
+                    self.update_storms[host] = [event for event in self.update_storms[host] if not any(event is one for one in of_it)]
+            if host in self.update_storms and not self.update_storms[host]:
+                del self.update_storms[host]
 
     def set_collection_coverage(
         self,

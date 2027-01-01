@@ -3620,6 +3620,8 @@ above a port without information (`NO INFO`), as on the page.
   somebody tried to log in with when no user has it: now and then that is the password.
 - **Config Drift** says since when a configuration has not changed: `none since` its first
   collection. It said `never`, an hour after the installation as well.
+- **Logs**: what the time service writes when it starts is no error any more. Six lines of it
+  counted as errors of the switch, and were a message in the `immediate` mode, after each start.
 - **Device Configs**: the files in the ZIP have the time at which they were collected. All of them
   had that of the download, also the one of a switch that had not answered for weeks.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two

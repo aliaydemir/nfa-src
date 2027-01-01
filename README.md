@@ -1206,10 +1206,11 @@ also counts as the last part of a name joined with `_` (`ansible_password`,
 `md5-key`. After `_`, `community` is masked only in SNMP names, so
 `bgp_community` keeps its value, and `..._md5` is taken for a checksum and
 left as it is. In JSON the string value of such a key is masked
-(`"password": "..."`); objects, lists and numbers are not, so SNMP community
-names and SNMPv3 keys that `nv ... -o json` prints as object keys stay
-readable. The masking is pattern-based and not a guarantee, so the
-public-data boundary above applies unchanged.
+(`"password": "..."`), and so are the SNMP community names and SNMPv3 keys
+that `nv ... -o json` prints as the names below `readonly-community`,
+`auth-sha` or `encrypt-aes`; other objects, lists and numbers are not. The
+masking is pattern-based and not a guarantee, so the public-data boundary
+above applies unchanged.
 
 ### Ordered row columns
 
@@ -3612,8 +3613,11 @@ above a port without information (`NO INFO`), as on the page.
 - **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
   and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
   54 of 54" said nothing of the 55th.
-- **The export of Logs** shows `[hidden]` in place of a password or another secret in a command
-  that a switch has written down, as the one of Config Drift does since 0.1.87.
+- **Ask-AI**: more forms of a secret are masked in what goes to a cloud provider: the `passphrase`
+  of `nv action`, the password that a program takes as an option (`curl -u`, `sshpass -p`,
+  `ipmitool -P`) in a command that `sudo` wrote down, the SNMP communities and SNMPv3 keys in the
+  JSON of NVUE, where they are names, a password with `@` or `/` in an address, and the name that
+  somebody tried to log in with when no user has it: now and then that is the password.
 - **Config Drift** says since when a configuration has not changed: `none since` its first
   collection. It said `never`, an hour after the installation as well.
 - **Device Configs**: the files in the ZIP have the time at which they were collected. All of them

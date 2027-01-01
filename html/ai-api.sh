@@ -452,8 +452,9 @@ _SNMP_CREATEUSER_RE = re.compile(
     + _SECRET_VALUE_PATTERN + r')?'
 )
 _BEARER_RE = re.compile(r'(?i)\b(authorization\s*:\s*(?:bearer|basic)\s+)(\S+)')
-_URI_CREDENTIAL_RE = re.compile(r'(?i)((?:https?|s?ftp|scp)://[^\s/@:]+:)([^\s/@]+)(@)')
-_URL_KEY_RE = re.compile(r'(?i)([?&](?:key|api[-_]?key|token)=)[^&\s]+')
+# Up to the last "@": a password may have one, or a "/". A number and "/" are a port.
+_URI_CREDENTIAL_RE = re.compile(r'(?i)((?:https?|s?ftp|scp)://[^\s/@:]+:)(?!\d+/)([^\s"\'<>]{1,200}|[^\s/@]+)(@)')
+_URL_KEY_RE = re.compile(r'(?i)([?&](?:key|sig|(?:[\w-]*[-_])?(?:(?:api|access|secret|private|auth)[-_]?key|token|signature|secret|password))=)[^&\s]+')
 _TOOL_TAG_RE = re.compile(
     r'\[(DRYRUN|RUNALL|RUN|AUDIT|PROMQLRANGE|PROMQL|PATH|SEARCH|P2P|IPAM|KB|DIFF|FIX|NEXT|CONSOLE)\s*:',
     re.IGNORECASE,
@@ -603,9 +604,35 @@ def redact_secrets(text):
                   r'\1***REDACTED***', text)
     text = re.sub(r'(?i)\b(?:trapsess|snmp(?:bulk)?(?:walk|get|getnext|set|trap|inform|status|table))[ \t][^\r\n]*',
                   lambda m: re.sub(r'([ \t]-(?:c|A|X)[ \t]*)' + _SECRET_VALUE_PATTERN, r'\1***REDACTED***', m.group(0)), text)
+    # A command of NVUE ("passphrase" by itself is a word of questions, too), and programs that take a
+    # password as an option or from "echo NAME:PASSWORD": sudo writes the whole command down.
+    text = re.sub(r'(?i)(\bnv action [^\r\n]{0,300}?\bpassphrase[ \t]+)' + _SECRET_VALUE_PATTERN, r'\1***REDACTED***', text)
+    # Up to the next program of the line ("curl ... | mkdir -p DIR"), and the option of each: -p is a port of ipmitool.
+    for programs, options in ((r'sshpass|user(?:mod|add)', r'-p[ \t]*'), (r'ipmitool', r'-P[ \t]*'), (r'curl', r'(?:-u|--user)[ \t=]*["\']?[^\s:"\']+:')):
+        text = re.sub(r'\b(?:' + programs + r')[ \t](?:(?!&&)[^\r\n|;])*', lambda m: re.sub(
+            r'([ \t]' + options + r')' + _SECRET_VALUE_PATTERN, r'\1***REDACTED***', m.group(0)), text)
+    text = re.sub(r'(\becho[ \t]+["\']?[^\s:|]+:)[^\r\n|]{1,200}(?=\|[ \t]*(?:sudo[ \t]+)?chpasswd)', r'\1***REDACTED*** ', text)
+    # {"readonly-community": {"NAME": {"access": ...}, "NAME": ...}}: there the names are the secret,
+    # and so they are below "auth-sha" and "encrypt-aes" of an SNMPv3 user.
+    parts, done = [], 0
+    for opened in re.finditer(r'(["\'])(?:read(?:only|write)-community(?:-v6)?|auth-(?:md5|sha)|encrypt-(?:aes|des))\1\s*:\s*\{', text):
+        depth = 1
+        for token in re.compile(r'("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\')(\s*:)?|[{}]').finditer(text, opened.end(), opened.end() + 5000):
+            depth += {'{': 1, '}': -1}.get(token.group(0), 0)
+            if depth == 1 and token.group(2) and token.start() >= done:
+                parts += [text[done:token.start()], '"***REDACTED***"']
+                done = token.end(1)
+            if not depth:
+                break
+    text = ''.join(parts) + text[done:]
     # Before Cumulus Linux 5.19 NVUE writes a community down as a part of the address of a request.
-    text = re.sub(r'(?i)(/(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))/)'
-                  r'[^/?\s"\']+', r'\1***REDACTED***', text)
+    text = re.sub(r'(?i)((?:/|%2F)(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))(?:/|%2F))'
+                  r'(?:(?!%2F|%22)[^/?\s"\'])+', r'\1***REDACTED***', text)
+    # As Python prints it: {'password': 'NAME'}
+    text = re.sub(r"(?i)('(?:[\w-]*[-_])?(?:password|passwd|passphrase|secret|token|api[-_]?key|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des))'\s*:\s*)"
+                  r"'(?:[^'\\\r\n]|\\.)*'", r"\1'***REDACTED***'", text)
+    # Who types the password where the name is asked for has it in the log of sshd
+    text = re.sub(r'(\b(?:[Ii]nvalid|illegal) user )[^\r\n]{0,200}?(?=(?: from)? (?:\d+(?:\.\d+){3}|[\da-fA-F]*:[\da-fA-F:.]+)(?: port \d|[ \t]*$))', r'\1***REDACTED***', text, flags=re.M)
     text = mask_values(added_keys, mask_added_key, text)
     text = named_keys.sub(mask_added_key, text)
     return re.sub(

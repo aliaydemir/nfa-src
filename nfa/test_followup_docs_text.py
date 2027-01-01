@@ -508,16 +508,19 @@ class OtherGuideSentencesTests(unittest.TestCase):
         self.assertIn('After `_`, `community` is masked only in SNMP names, so `bgp_community` '
                       'keeps its value, and `..._md5` is taken for a checksum and left as it '
                       'is.', contract)
-        self.assertIn('In JSON the string value of such a key is masked (`"password": "..."`); '
-                      'objects, lists and numbers are not, so SNMP community names and SNMPv3 '
-                      'keys that `nv ... -o json` prints as object keys stay readable.', contract)
+        self.assertIn('In JSON the string value of such a key is masked (`"password": "..."`), and so '
+                      'are the SNMP community names and SNMPv3 keys that `nv ... -o json` prints as the '
+                      'names below `readonly-community`, `auth-sha` or `encrypt-aes`; other objects, '
+                      'lists and numbers are not.', contract)
         self.assertEqual(redact(f'"password": "{value}"'), f'"password": "{mark}"')
         for line in ('bgp_community: 65000:100', 'file_md5: {}', '"password": 12345',
-                     '"community": {{"string": "65000:100"}}', '"community": ["65000:100"]',
-                     '"readonly-community": {{"{}": {{}}}}',
-                     '"auth-sha": {{"{0}": {{"encrypt-aes": {{"{0}": {{}}}}}}}}'):
+                     '"community": {{"string": "65000:100"}}', '"community": ["65000:100"]'):
             with self.subTest(kept=line):
                 self.assertEqual(redact(line.format(value)), line.format(value))
+        for line in ('"readonly-community": {{"{0}": {{"access": {{}}}}, "{0}": {{}}}}',
+                     '"auth-sha": {{"{0}": {{"encrypt-aes": {{"{0}": {{}}}}}}}}'):
+            with self.subTest(masked=line):
+                self.assertEqual(redact(line.format(value)), line.format(mark))
 
     def test_test_connection_key_check(self):
         # Behaviour: test_ai_fix_gemini_key.py (no connection is attempted).

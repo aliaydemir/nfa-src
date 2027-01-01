@@ -651,7 +651,9 @@ border-01 → spine-1(swp52): Active
             {"check": "vlan-missing", "severity": "critical", "device_a": "alpha", "port_a": "bond1", "value_a": "101",
              "device_b": None, "port_b": None, "value_b": "101-102", "detail": "VLAN 102 of its configuration is not on the port"},
             {"check": "maintenance-mode", "severity": "warning", "device_a": "zulu", "port_a": "all-protocols", "value_a": "enabled",
-             "device_b": None, "port_b": None, "value_b": None, "detail": "in maintenance mode: the other switches route around it, while its sessions stay up"}]})
+             "device_b": None, "port_b": None, "value_b": None, "detail": "in maintenance mode: the other switches route around it, while its sessions stay up"},
+            {"check": "used-twice", "severity": "critical", "device_a": "alpha", "port_a": "router ID", "value_a": "10.0.0.1",
+             "device_b": "zulu", "port_b": "router ID", "value_b": "10.0.0.1", "detail": "router ID 10.0.0.1 on alpha, zulu"}]})
         self.write("export/duplicate.json", {"rows": [
             {"severity": severity, "finding_type": "ip", "address": "192.0.2.7", "vlan": "10", "hosts": "alpha zulu", "note": "two hosts", "stale": stale}
             for severity, stale in (("CRITICAL", False), ("CRITICAL", True), ("OK", False))] + [
@@ -675,6 +677,7 @@ border-01 → spine-1(swp52): Active
   EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
   EVPN Multihoming alpha/zulu bond8: one or more local bonds inactive [warning]
   Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
+  Fabric Check, configurations disagree: router ID 10.0.0.1 on alpha, zulu [critical]
   Fabric Check: alpha bond1, link up: VLAN 102 of its configuration is not on the port [critical]
   Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]
   Fabric Check: zulu in maintenance mode: the other switches route around it, while its sessions stay up [warning]

@@ -2012,7 +2012,8 @@ def _open_problem_lines(limit=15):
             ('evpn-mh', 'status', lambda row: "EVPN Multihoming %s %s: %s" % (
                 '/'.join(filter(None, (row['device_a'], row['device_b']))), row['bond_a'] or row['bond_b'], row['reason'])),
             ('fabric-check', 'severity', lambda row: "Fabric Check: %s %s" % (row['device_a'], row['detail'])
-                if row['check'] == 'maintenance-mode' else "Fabric Check: %s %s, link up: %s" % (
+                if row['check'] == 'maintenance-mode' else "Fabric Check, configurations disagree: " + row['detail']
+                if row['check'] in ('not-the-same', 'used-twice') else "Fabric Check: %s %s, link up: %s" % (
                 row['device_a'], row['port_a'], row['detail']) if row['check'] == 'vlan-missing' else "Fabric Check %s: %s %s has %s, %s" % (
                 row['check'], row['device_a'], row['port_a'], row['value_a'],
                 f"{row['device_b']} {row['port_b']} has {row['value_b']}" if row['device_b']
@@ -2476,7 +2477,8 @@ def build_fabric_summary():
                     ('config_mtu_mismatches', 'ports_config_compared',
                      'config-vs-running MTU'),
                     ('vlans_missing', 'ports_vlan_compared', 'ports without a VLAN of their configuration'),
-                    ('maintenance_modes', None, 'switches in maintenance mode')):
+                    ('maintenance_modes', None, 'switches in maintenance mode'),
+                    ('configs_disagree', None, 'settings or addresses on which the configurations disagree')):
                 count = fabric_check.get(key) or 0
                 if count:
                     mismatch_bits.append("%s %s" % (count, label))

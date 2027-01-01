@@ -4835,7 +4835,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     LINK_FAULTS = (("mtu-mismatch", "MTU mismatch", "MTU mismatches"), ("speed-mismatch", "speed mismatch", "speed mismatches"),
                    ("fec-mismatch", "FEC mismatch", "FEC mismatches"),
-                   ("vlan-missing", "port without a VLAN of its configuration", "ports without a VLAN of their configuration"))
+                   ("vlan-missing", "port without a VLAN of its configuration", "ports without a VLAN of their configuration"),
+                   ("not-the-same", "setting that is not the same everywhere", "settings that are not the same everywhere"),
+                   ("used-twice", "address that is used twice", "addresses that are used twice"))
     LINK_WARNINGS = (("autoneg-mismatch", "autoneg mismatch", "autoneg mismatches"),
                      ("config-mtu-mismatch", "port with another MTU than configured", "ports with another MTU than configured"))
     MAINTENANCE = (("maintenance-mode", "switch in maintenance mode", "switches in maintenance mode"),)
@@ -4856,6 +4858,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             since = {ends[0][0]: at for found, ends, at in stats.get("open_since") or [] if found == kind}
             return [f"{host} since {time.strftime('%H:%M' if time.time() - since.get(host, 0) < 86400 else '%d %b %H:%M', time.localtime(since.get(host, 0)))}"
                     for host in dict.fromkeys(ends[0][0] for found, ends in self._open_links(stats) if found == kind)]
+        if kind in ("not-the-same", "used-twice"):
+            details = {(device.casefold(), name): detail for device, name, detail in stats.get("disagreements") or []}
+            return [details.get(tuple(ends[0]), self._link_text(ends)) for found, ends in self._open_links(stats) if found == kind]
         lacking = stats.get("vlans_lacking") or {}
         vlans = lambda ends: lacking.get(" ".join(ends[0]), "") if kind == "vlan-missing" else ""
         return [self._link_text(ends) + (f" VLAN{'' if vlans(ends).isdigit() else 's'} {vlans(ends)}" if vlans(ends) else "")
@@ -4897,7 +4902,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     or not -300 <= time.time() - sampled <= 2 * 3600):
                 coverage = "stale"
         maintenance = self._links_of(stats, "maintenance-mode")
-        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing") or stats.get("maintenance_modes")
+        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing") or stats.get("maintenance_modes") or stats.get("config_faults")
         if (coverage not in {"current", "partial"}
                 or (coverage != "current" and not findings
                     and "open_checks" not in stats)):
@@ -4918,7 +4923,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         critical_open = any(kind in critical_kinds for kind, _ends in checks)
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
-            title = "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port"
+            title = ("Configurations Disagree" if {kind for kind, _ends in checks} <= {"not-the-same", "used-twice"} and checks else
+                     "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port")
         elif autoneg or config or maintenance:
             severity = "WARNING"
             title = "Fabric Link Warnings" if autoneg or config else "Switch in Maintenance Mode"
@@ -4948,10 +4954,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
             return True
         kinds = (*self.LINK_FAULTS, *self.LINK_WARNINGS, *self.MAINTENANCE)
+        numbers = {"mtu-mismatch": mtu, "speed-mismatch": speed, "fec-mismatch": fec, "autoneg-mismatch": autoneg,
+                   "config-mtu-mismatch": config, "vlan-missing": int(stats.get("vlans_missing") or 0)}
         message = (self._open_links_text(stats, kinds)
                    # A report of before 0.1.84 has the numbers alone
-                   or "; ".join(f"{count} {one if count == 1 else more}" for count, (_kind, one, more)
-                                in zip((mtu, speed, fec, int(stats.get("vlans_missing") or 0), autoneg, config), kinds) if count)
+                   or "; ".join(f"{numbers[kind]} {one if numbers[kind] == 1 else more}" for kind, one, more in kinds if numbers.get(kind))
                    or "No link that is up has a finding of Fabric Check") + ". See the Fabric-Check analysis page."
         if vlans and len(vlans) == len(checks):
             message = (f"{self._names_text(vlans)}: configured, and not on the port{'s'[:len(vlans) > 1]}. " + (

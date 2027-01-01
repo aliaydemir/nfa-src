@@ -270,6 +270,7 @@ class BGPAnalyzer:
         self.reached_vnis = {}  # hostname -> L2 VNIs that have had a remote VTEP
         self.isolated_vnis = {}  # hostname -> {VNI: since when it has none}
         self.evpn_peers = {}  # hostname -> the neighbors of its EVPN sessions
+        self.bgp_peers = {}  # hostname -> the switches that it has a session of any kind with
         self.switches = set()  # the inventory, by the first label of the names
         self.bringing = {}  # (VRF, family, AS) -> the neighbors outside of it that bring prefixes
         # Session-flap tracking (slim: 3 ints per peer, sparse events only).
@@ -358,7 +359,7 @@ class BGPAnalyzer:
                 update_storms = data.get("update_storms")
                 if isinstance(update_storms, dict):
                     self.update_storms = update_storms
-                for name in ("reached_vnis", "isolated_vnis", "evpn_peers"):
+                for name in ("reached_vnis", "isolated_vnis", "evpn_peers", "bgp_peers"):
                     if isinstance(data.get(name), dict):
                         setattr(self, name, data[name])
 
@@ -389,6 +390,7 @@ class BGPAnalyzer:
                 "reached_vnis": self.reached_vnis,
                 "isolated_vnis": self.isolated_vnis,
                 "evpn_peers": self.evpn_peers,
+                "bgp_peers": self.bgp_peers,
                 "last_update": time.time()
             }
             # Atomic write: a mid-write kill must never truncate the history
@@ -2272,9 +2274,17 @@ class BGPAnalyzer:
                                       "kind": kind, "detail": "; ".join(parts)})
 
     def _evpn_fabrics(self):
-        """{switch: a name for all that EVPN sessions connect it with, over any number of switches}
+        """{switch: a name for all that EVPN sessions connect it with, over any number of switches}"""
+        return self._connected(self.evpn_peers)
 
-        The EVPN neighbors of a switch are kept for the time when none of them answers. A neighbor
+    def _bgp_networks(self):
+        """The same for the sessions of any kind between two switches of the inventory; not one without any."""
+        return self._connected(self.bgp_peers)
+
+    def _connected(self, kept):
+        """{switch: a name for all that the sessions in *kept*, {switch: neighbors}, connect it with}, *kept* brought up to date.
+
+        The neighbors of a switch are kept for the time when none of them answers. A neighbor
         that says leaf01 is leaf01.example.com of the inventory, unless there are two of these.
         """
         hosts = set(self.current_bgp_stats) | set(self.current_evpn_stats)
@@ -2284,7 +2294,7 @@ class BGPAnalyzer:
         for host, stats in self.current_bgp_stats.items():
             peers = set()
             for row in stats.get("neighbors") or []:
-                if "evpn" not in str(row.get("address_family")).lower():
+                if kept is self.evpn_peers and "evpn" not in str(row.get("address_family")).lower():
                     continue
                 # A route reflector that does not say its name is known by its address
                 address = str(row.get("neighbor_ip") or "")
@@ -2292,11 +2302,12 @@ class BGPAnalyzer:
                 same = short.get(peer.partition(".")[0], [])
                 if peer in names or len(same) == 1:
                     peers.add(names.get(peer) or same[0])
-                elif peer and not same:
+                elif peer and not same and kept is self.evpn_peers:
                     peers.add(peer)
             if peers:
-                self.evpn_peers[host] = sorted(peers)
-        self.evpn_peers = {host: peers for host, peers in self.evpn_peers.items() if host in hosts}
+                kept[host] = sorted(peers)
+        for host in [host for host in kept if host not in hosts]:
+            del kept[host]
         root = {}
 
         def find(name):
@@ -2304,10 +2315,10 @@ class BGPAnalyzer:
                 name = root[name]
             return name
 
-        for host, peers in self.evpn_peers.items():
+        for host, peers in kept.items():
             for peer in peers:
                 root[find(peer)] = find(host)
-        return {host: find(host) for host in self.evpn_peers}
+        return {host: find(host) for host in kept}
 
     def isolated_vni_table(self):
         rows = self.isolated_vni_rows()
@@ -4920,7 +4931,7 @@ class BGPAnalyzer:
         )
         _atomic_write(
             os.path.join(summary_dir, "evpn-summary.json"),
-            json.dumps({**evpn_summary_payload, "vnis_read": sorted(self.current_evpn_stats)}) + "\n",
+            json.dumps({**evpn_summary_payload, "vnis_read": sorted(self.current_evpn_stats), "fabrics": self._evpn_fabrics(), "peers": self.evpn_peers, "networks": self._bgp_networks()}) + "\n",
         )
 
         # Public machine-readable export: same rows the HTML table embeds

@@ -273,6 +273,13 @@ def segments(results, _lldp):
     return samples, summary.get("generated_at")
 
 
+def disagreements(results, _lldp):
+    """What one switch has configured otherwise than the others, or two have that one alone may have."""
+    summary = _load(results / "summary/fabric-check-summary.json")
+    found = [(device, f"config {name}", "critical", detail) for device, name, detail in summary.get("disagreements") or ()]
+    return (_shared(("config",), found, summary["configs_read"], results / "open-config-disagrees.json"), summary.get("generated_at")) if "configs_read" in summary else ({}, None)
+
+
 LINK = {"mtu-mismatch": "MTU", "speed-mismatch": "speed", "fec-mismatch": "FEC", "autoneg-mismatch": "auto-negotiation"}
 links = _fabric_check(LINK, "open-link-differs.json", lambda row, port, value, device, other, theirs:
                       f"{port} has {LINK[row['check']]} {value}, {device} {other} has {theirs}")
@@ -288,6 +295,7 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("fabric-check", links, ("link-differs", "link-matches"), "the {what} of {port}"),
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("fabric-check", maintenance, ("maintenance-mode", "maintenance-over"), "the maintenance mode"),
+         ("fabric-check", disagreements, ("config-disagrees", "config-agrees"), "{port}"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"),
          ("duplicate", addresses, ("address-twice", "address-once"), "{port}"),

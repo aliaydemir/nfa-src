@@ -296,7 +296,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   is not where the design has it, a link of the design that was up and is down in two
   scans in a row, a port that the switch itself has shut, a link whose
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
-  configuration, a switch in maintenance mode, optics at their limits, and discards; with an
+  configuration, a switch in maintenance mode, configurations that disagree, optics at their
+  limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
   before the first scan began at an unknown time and is not there. An IP address that two
   machines answer for, a MAC address at a server port of two switches, a possible loop and
@@ -364,7 +365,22 @@ is now in the group `www-data`, and a shell that was open before is not.
   maintenance mode of NVUE (`nv set maintenance unit <unit> mode enabled`, Cumulus
   5.13 and later) is a warning once two scans have seen it, with the time since when:
   the other switches route around it while all of its sessions stay up, or its ports are
-  shut, and nothing else says that somebody forgot to switch it off. Drivers that do not
+  shut, and nothing else says that somebody forgot to switch it off. Last, the collected
+  configurations are compared with each other (critical). Every switch of a VNI needs the same
+  gateway address, MAC address of the gateway, subnet and VRF, and every switch of a VRF the same
+  L3VNI: where one leaf has another one, a server reaches nobody behind that leaf and works
+  behind all others (`VNI 100102: gateway 10.1.102.253/24 on leaf-03, 10.1.102.254/24 on 3
+  others`). One switch alone may have a router ID and a VTEP address, and one link a link net
+  (/30, /31, /126, /127), among the switches that BGP sessions connect: one without any session, which
+  stands prepared to take the place of another, has nothing twice. A leaf is compared with those that
+  have a spine in common with it, by their EVPN sessions: two sites or two pods may have gateways and
+  L3VNIs of their own. Leaves without a spine are compared with all that sessions connect, and there
+  one that is alone with its value is a fault. Several leaves with two differences at once, another
+  gateway and another L3VNI, are taken for another site. The name of a VRF may differ where the L3VNI is the same; the shared VTEP
+  address of an MLAG pair, an anycast loopback and a link net of another VRF are no fault. The
+  configurations are collected twice a day: the page has a mistake after the next
+  collection, and a message follows when the one after it has it too, so that a change that
+  goes from switch to switch is none. Drivers that do not
   disclose their active FEC
   ("Not-reported") are skipped instead of fabricating mismatches. A check
   that compared no link shows N/A on its card instead of a clean zero. An
@@ -1831,7 +1847,8 @@ it adds up, and every line leads to its page:
   week at most; and for a day at most a VRF that disappeared, until it is back, and a table of
   50 routes or more that lost more than a fifth of them in one scan, until most are back
 - Fabric check: MTU, speed, FEC and autoneg mismatches, configured against
-  running MTU, ports without a VLAN of their configuration, and switches in maintenance mode
+  running MTU, ports without a VLAN of their configuration, switches in maintenance mode, and
+  configurations that disagree
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
@@ -3978,7 +3995,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, a MAC address at a server port of two switches, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
-- **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, and a switch in maintenance mode (a warning)
+- **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, a switch in maintenance mode (a warning), and configurations that disagree in two collections in a row: a gateway, its MAC, a subnet, VRF or L3VNI that is another one on some switches, a router ID, VTEP address or link net that is used twice
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`), and what the switch itself calls "Not OK" (`nv show system health`) when nothing else here does
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings

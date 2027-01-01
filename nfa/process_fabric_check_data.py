@@ -14,6 +14,10 @@ Link-level consistency checks between connected neighbor ports:
                           the switch gives the port, seen in two scans
     maintenance-mode      somebody put the switch into maintenance mode, seen
                           in two scans
+    not-the-same          the gateway, its MAC, the subnet or the VRF of a VNI, or
+                          the L3VNI of a VRF, is another one on some switches
+    used-twice            a router ID, a VTEP address or a link net that two
+                          switches or links have
 
 Data comes from the LLDP neighbor sidecar (lldp-results/lldp_neighbors.json),
 whose `ports` map carries per-port oper/speed/mtu (sysfs) plus best-effort
@@ -48,10 +52,12 @@ try:
     from lldp_report import matches_lldp_scan, parse_lldp_report
     from topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from parse_devices import get_all_devices, load_devices_yaml
+    import same_everywhere
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.lldp_report import matches_lldp_scan, parse_lldp_report
     from nfa.topology_edges import DeviceNameResolver, disputed_ports, is_eth0
     from nfa.parse_devices import get_all_devices, load_devices_yaml
+    from nfa import same_everywhere
 
 RESULT_DIR = "monitor-results"
 OUTPUT_HTML = "fabric-check-analysis.html"
@@ -75,6 +81,10 @@ UNVERIFIED_MAX_AGE_SEC = 24 * 3600
 # Two scans in a row have to see that a port lacks a VLAN, not two looks at the
 # moment in which its configuration is applied.
 SECOND_LOOK_SEC = 240
+# What the configurations say, which are collected twice a day
+CONFIG_CHECKS = ("not-the-same", "used-twice")
+# A configuration that could not be collected any more is not held against the others
+CONFIG_MAX_AGE_SEC = 26 * 3600
 # What a unit of `nv set maintenance unit` does to the switch
 MAINTENANCE = {"all-interfaces": "all of its ports are shut"}
 ROUTED_AROUND = "the other switches route around it, while its sessions stay up"
@@ -273,6 +283,8 @@ def _neighbor_claims(neighbors, ambiguous, resolver):
 
 def _finding_key(row):
     """A measurement belongs to the same cable regardless of LLDP direction."""
+    if row["check"] in CONFIG_CHECKS:       # the other side is an example, and another one tomorrow
+        return row["check"], ((row["device_a"].casefold(), row["name"]),)
     ends = [(row["device_a"].casefold(), row["port_a"])]
     if row.get("device_b"):
         ends.append((row["device_b"].casefold(), row["port_b"]))
@@ -327,6 +339,8 @@ class FabricCheckAnalyzer:
         self.vlans_lacking = {}     # "host port" of a finding: the VLANs
         self.maintenance_seen = {}  # a switch that one scan has seen in maintenance mode: when that was
         self.maintenance_read = 0   # switches that can be put into it: Cumulus 5.13 and later
+        self.config_looks = {}      # a difference between configurations: when the first and the last of them that had it was collected
+        self.configs_compared = set()
         self.scope_changed = False
         self.links_checked = 0
         self.links_conflicting = 0
@@ -373,10 +387,11 @@ class FabricCheckAnalyzer:
                                for host, port, since in summary.get("vlans_seen") or []}
             self.maintenance_seen = {("maintenance-mode", ((host, unit),)): since
                                      for host, unit, since in summary.get("maintenance_seen") or []}
+            self.config_looks = {(kind, ((host, name),)): looks for kind, host, name, *looks in summary.get("config_looks") or []}
             self.vlans_compared_before = "ports_vlan_compared" in summary
             if "open_checks" in summary:
                 return {(kind, tuple(tuple(end) for end in ends))
-                        for kind, ends in summary["open_checks"]}
+                        for kind, ends in [*summary["open_checks"], *(summary.get("waiting_checks") or [])]}
             # A pre-upgrade summary only contains totals. Its paired export
             # has the devices, ports and metric for each previous mismatch.
             if summary.get("findings_total"):
@@ -401,7 +416,7 @@ class FabricCheckAnalyzer:
             # Its link is down, or the configuration gives it no VLAN any more.
             host, port = ends[0]
             return host in vlan_ports and port not in vlan_ports[host]
-        if kind == "maintenance-mode":
+        if kind in ("maintenance-mode", *CONFIG_CHECKS):
             return False    # over when the switch says so, and a day after the last time that it was read
         if all(host in inventories for host, _port in ends):
             for host, port in ends:
@@ -611,6 +626,7 @@ class FabricCheckAnalyzer:
         # ------------------------------------------------------------------
         config_ports = {}
         dot1x_ports = {}
+        collected = {}      # {device: (when, what its configuration says)}
         config_devices = () if self.wiring_data_stale() else self.devices_covered
         for device in sorted(config_devices, key=str.casefold):
             config_path = os.path.join(self.configs_dir, "%s.txt" % device)
@@ -634,6 +650,9 @@ class FabricCheckAnalyzer:
                                    for port in expand_interface_spec(match[1])}
             if self.configs_oldest is None or written < self.configs_oldest:
                 self.configs_oldest = written
+            # A snippet has lines of its own between the commands
+            if any(s.startswith("nv set ") for s in commands):
+                collected[device] = (int(written), same_everywhere.facts(text, expand_interface_spec))
             ports = ports_map.get(device)
             ports = ports if isinstance(ports, dict) else {}
             for port, attrs in sorted(ports.items()):
@@ -658,6 +677,7 @@ class FabricCheckAnalyzer:
 
         vlan_ports = self._check_vlans(sidecar, config_devices, dot1x_ports)
         self._check_maintenance(sidecar, config_devices)
+        self._check_configurations(collected, current_neighbors)
         if not self.wiring_data_stale():
             self.unverified.difference_update(self.compared)
             peers = (_verified_peers(report, sidecar.get("scan_id"))
@@ -763,6 +783,40 @@ class FabricCheckAnalyzer:
                     "detail": "in maintenance mode: " + MAINTENANCE.get(unit, ROUTED_AROUND),
                 })
 
+    def _check_configurations(self, collected, neighbors):
+        """What one leaf has otherwise than the others, or two switches have that one alone may have.
+
+        The page has it at once. A message waits for the next collection: while a change goes
+        from switch to switch, half of them differ from the other half.
+        """
+        newest = max((written for written, _known in collected.values()), default=0)
+        current = {device: known for device, (written, known) in collected.items() if newest - written <= CONFIG_MAX_AGE_SEC}
+        self.configs_compared = set(current)
+        read = {device.casefold() for device in current}
+        self.compared.update(check for check in self.unverified if check[0] in CONFIG_CHECKS and check[1][0][0] in read)
+        names = {device.casefold(): device for device in current}
+        ends = {(device, port): (names.get(str(peer.get("device")).casefold(), peer.get("device")), peer.get("port"))
+                for device, ports in neighbors.items() for port, peer in ports.items() if isinstance(peer, dict)}
+        try:
+            with open(os.path.join(self.result_dir, "summary", "evpn-summary.json"), encoding="utf-8") as handle:
+                evpn = json.load(handle)
+            fabrics, peers, networks = evpn.get("fabrics") or {}, evpn.get("peers") or {}, evpn.get("networks")
+        except (OSError, ValueError, AttributeError):
+            fabrics, peers, networks = {}, {}, None
+        looks_before, self.config_looks = self.config_looks, {}
+        for finding in same_everywhere.findings(current, ends, fabrics, peers, networks):
+            finding = {"severity": "critical", **finding}
+            check, written = _finding_key(finding), collected[finding["device_a"]][0]
+            self.config_looks[check] = [(looks_before.get(check) or [written])[0], written]
+            self.findings.append(finding)
+        # Of a switch whose configuration was not read this time nobody knows
+        self.config_looks.update((check, looks) for check, looks in looks_before.items() if check[1][0][0] not in read)
+
+    def _waits(self, check):
+        """Whether a difference between configurations was seen in one collection only."""
+        first, last = self.config_looks.get(check) or (0, 1)
+        return check[0] in CONFIG_CHECKS and first == last
+
     # ------------------------------------------------------------------
     # Persistence + report
     # ------------------------------------------------------------------
@@ -786,7 +840,8 @@ class FabricCheckAnalyzer:
     def summary_counts(self):
         by_check = {"mtu-mismatch": 0, "speed-mismatch": 0,
                     "config-mtu-mismatch": 0, "vlan-missing": 0,
-                    "fec-mismatch": 0, "autoneg-mismatch": 0, "maintenance-mode": 0}
+                    "fec-mismatch": 0, "autoneg-mismatch": 0, "maintenance-mode": 0,
+                    **dict.fromkeys(CONFIG_CHECKS, 0)}
         for finding in self.findings:
             by_check[finding["check"]] = by_check.get(finding["check"], 0) + 1
         return {
@@ -810,6 +865,8 @@ class FabricCheckAnalyzer:
             "vlans_missing": by_check["vlan-missing"],
             "maintenance_read": self.maintenance_read,
             "maintenance_modes": by_check["maintenance-mode"],
+            "configs_compared": len(self.configs_compared),
+            "configs_disagree": sum(by_check[check] for check in CONFIG_CHECKS),
             "findings_total": len(self.findings),
         }
 
@@ -849,13 +906,14 @@ class FabricCheckAnalyzer:
             ' data-autoneg-mismatches="%d"'
             ' data-vlans-missing="%d"'
             ' data-maintenance-modes="%d"'
+            ' data-configs-disagree="%d"'
             ' data-findings-total="%d" style="display:none"></div>'
         ) % (
             status, counts["devices_expected"], counts["devices_covered"],
             counts["links_checked"], counts["mtu_mismatches"],
             counts["speed_mismatches"], counts["config_mtu_mismatches"],
             counts["fec_mismatches"], counts["autoneg_mismatches"],
-            counts["vlans_missing"], counts["maintenance_modes"], counts["findings_total"],
+            counts["vlans_missing"], counts["maintenance_modes"], counts["configs_disagree"], counts["findings_total"],
         )
 
         # "created" is the LLDP run's local wall clock, written 21-10-03.
@@ -968,6 +1026,7 @@ class FabricCheckAnalyzer:
                                      counts["devices_expected"]),
              "DEVICES COVERED", ""),
         ]
+        cards.insert(-1, check_card("card-critical", counts["configs_disagree"], counts["configs_compared"], "CONFIGURATIONS DISAGREE", "configs"))
         if counts["maintenance_read"]:      # an older Cumulus has no such mode
             cards.insert(-1, check_card("card-warning", counts["maintenance_modes"], True, "IN MAINTENANCE MODE", "maintenance"))
         cards_html = "".join(
@@ -993,6 +1052,8 @@ class FabricCheckAnalyzer:
                 "config-mtu-mismatch": "Config &ne; running MTU",
                 "vlan-missing": "VLAN missing on the port",
                 "maintenance-mode": "In maintenance mode",
+                "not-the-same": "Not the same everywhere",
+                "used-twice": "Used twice",
             }.get(finding["check"], html.escape(finding["check"]))
             devices_attr = " ".join(
                 sorted({str(finding["device_a"]).lower()} |
@@ -1085,6 +1146,8 @@ class FabricCheckAnalyzer:
         summary_counts = self.summary_counts()
         open_checks = sorted(self.unverified if self.wiring_data_stale() else
                              self.unverified | {_finding_key(row) for row in self.findings})
+        waiting_checks = [check for check in open_checks if self._waits(check)]
+        open_checks = [check for check in open_checks if not self._waits(check)]
         _atomic_write(summary_path, json.dumps({
             "domain": "fabric-check",
             "generated_at": generated_at,
@@ -1092,6 +1155,13 @@ class FabricCheckAnalyzer:
             "wiring_sample_at": self.now - self.sidecar_age if self.sidecar_age is not None else None,
             "wiring_current": self.sidecar_state == "ok" and not self.wiring_data_stale(),
             "open_checks": open_checks,
+            # On the page, and for the messages not before the next collection has it too
+            "waiting_checks": waiting_checks,
+            "config_looks": sorted([kind, *ends[0], *looks] for (kind, ends), looks in self.config_looks.items()),
+            "config_faults": sum(_finding_key(row) in open_checks for row in self.findings if row["check"] in CONFIG_CHECKS),
+            "configs_read": sorted(self.configs_compared),
+            # For the Timeline: the export has no name for them
+            "disagreements": [[row["device_a"], row["name"], row["detail"]] for row in self.findings if row["check"] in CONFIG_CHECKS][:500],
             "open_since": [[*check, self.open_since.get(check, self.now)] for check in open_checks],
             "unverified_checks": len(self.unverified),
             "unverified_since": sorted(
@@ -1271,6 +1341,13 @@ __COVERAGE_BANNER__
       (<code>nv set maintenance unit &lt;unit&gt; mode enabled</code>, Cumulus 5.13 and later): the other switches
       route around it, or its ports are shut, until it is switched off again. Read from
       <code>/etc/cumulus/maintenance.conf</code>; it counts when two scans in a row see it.
+      <b>Not the same everywhere</b> (critical) &mdash; the gateway address of a VNI, the MAC of the gateway, its
+      subnet or its VRF, or the L3VNI of a VRF, is another one on some switches: a server behind them
+      reaches nobody, and works behind all others. <b>Used twice</b> (critical) &mdash; a router ID, a VTEP address
+      or a link net (/30, /31) that one switch or one link alone may have. Both compare the collected configurations
+      of the switches in <code>devices.yaml</code> that BGP sessions connect, so a mistake is seen with the next
+      collection. Two sites or two pods, which have spines of their own, may have gateways and L3VNIs of their own; the
+      shared VTEP address of an MLAG pair and an anycast loopback are no fault either.
       <h4>MTU distribution</h4>
       Informational view of the running MTU across every collected physical port &mdash; a healthy fabric is
       strongly clustered; small islands are worth explaining (host-facing vs fabric MTU is expected,
@@ -1324,15 +1401,15 @@ function showAllRows(){
 function cardFilter(kind, card){
   showAllRows();        // and no device in the search box: the rows are those of all devices
   if(card) card.classList.add('active');
-  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch', vlan:'vlan-missing', maintenance:'maintenance-mode'};
+  var checkMap={mtu:'mtu-mismatch', speed:'speed-mismatch', fec:'fec-mismatch', autoneg:'autoneg-mismatch', config:'config-mtu-mismatch', vlan:'vlan-missing', maintenance:'maintenance-mode', configs:'not-the-same used-twice'};
   var target=checkMap[kind];
   if(!target){ return; }
   Array.prototype.slice.call(document.querySelectorAll('#fct tbody tr')).forEach(function(r){
     if(r.querySelector('.empty')) return;
-    r.style.display = (r.getAttribute('data-check')===target) ? '' : 'none';
+    r.style.display = target.split(' ').indexOf(r.getAttribute('data-check'))>-1 ? '' : 'none';
   });
   document.getElementById('fct').scrollIntoView({behavior:'smooth', block:'start'});
-  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches', vlan:'Ports without their VLAN', maintenance:'Switches in maintenance mode'};
+  var labels={mtu:'MTU mismatches', speed:'Speed mismatches', config:'Config \\u2260 running MTU', fec:'FEC mismatches', autoneg:'Autoneg mismatches', vlan:'Ports without their VLAN', maintenance:'Switches in maintenance mode', configs:'Configurations that disagree'};
   setFilterInfo(labels[kind]);
 }
 function filterByDevice(dev){
@@ -1440,6 +1517,7 @@ def main():
     print("  Config != running MTU: %d" % counts["config_mtu_mismatches"])
     print("  Ports without a VLAN : %d" % counts["vlans_missing"])
     print("  In maintenance mode  : %d" % counts["maintenance_modes"])
+    print("  Configs disagree     : %d" % counts["configs_disagree"])
     print("  Ports seen           : %d" % counts["ports_seen"])
     print("  -> %s" % output_file)
     return 0

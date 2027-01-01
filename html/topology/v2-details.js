@@ -49,7 +49,8 @@
     };
     const LINK_CHECKS = { 'mtu-mismatch': 'MTU mismatch', 'speed-mismatch': 'Speed mismatch', 'fec-mismatch': 'FEC mismatch',
                           'autoneg-mismatch': 'Autonegotiation mismatch', 'config-mtu-mismatch': 'Running MTU is not the configured one',
-                          'vlan-missing': 'VLAN missing', 'maintenance-mode': 'In maintenance mode' };
+                          'vlan-missing': 'VLAN missing', 'maintenance-mode': 'In maintenance mode',
+                          'not-the-same': 'Not as on the other switches', 'used-twice': 'Also of another switch' };
     const few = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
     const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
     const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };
@@ -366,7 +367,7 @@
                 const links = found.links.filter((link) => link.check === check);
                 if (links.length) {
                     add(links.some((link) => link.level === 'crit') ? 'crit' : 'warn', 'fabric',
-                        LINK_CHECKS[check] + (check === 'maintenance-mode' ? ': ' : ' on ') + few(links.map((link) => link.port)));
+                        LINK_CHECKS[check] + (/^(maintenance-mode|not-the-same|used-twice)$/.test(check) ? ': ' : ' on ') + few(links.map((link) => link.port)));
                 }
             });
         }

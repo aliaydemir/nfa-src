@@ -33,6 +33,11 @@ top. How to update is described in [README.md](README.md#05-update).
   Linux 5.13 and later): the others route around it while its sessions stay up, so that no page said why
   a spine carried nothing. It is a warning when two scans in a row see it, and stands in the summary,
   on the Timeline, among the Open Issues and in Device Details.
+- **Fabric Check** compares the collected configurations with each other. A gateway of a VNI typed wrong on
+  one leaf is a fault that travels with the server: behind that leaf it reaches nobody, and every page
+  was green. Critical are a gateway address or its MAC, a subnet, a VRF or an L3VNI that a leaf has
+  otherwise than the others behind the same spines, and a router ID, a VTEP address or a link net that is used twice. The page
+  has it after the next collection, a message follows when the one after it has it too.
 - **BGP**: a session that is up while its BFD is down is a warning, when two scans in a row see it, with
   the neighbor in the message and both ends of the time on the Timeline. Something on the way drops the
   packets of BFD; each page called such a session healthy, and a neighbor that died was noticed after

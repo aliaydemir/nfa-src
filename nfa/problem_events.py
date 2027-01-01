@@ -21,7 +21,7 @@ import lldp_report
 import open_problems
 from not_as_configured import CHECKS as OWN_CHECKS
 from collection_freshness import read_asset_snapshot
-from process_fabric_check_data import get_configs_dir
+from process_fabric_check_data import has_lossless_class
 
 
 def _load(path):
@@ -155,17 +155,6 @@ def optics(results, _lldp):
     return _by_switch(rows, "optic", judge), at
 
 
-def _lossless(device):
-    """Whether the configuration of a switch gives it a lossless class. Without RoCE, and in its lossy modes, a full
-    buffer drops packets as it is meant to. Where no configuration was collected nobody knows, and it is taken for one."""
-    try:
-        text = Path(get_configs_dir(), f"{device}.txt").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return True
-    return ("nv set " not in text or bool(re.search(r"(?m)^nv set qos (?:pfc|link-pause) ", text))
-            or bool(re.search(r"(?m)^nv set qos roce\b", text)) and not re.search(r"(?m)^nv set qos roce (?:mode lossy|enable off|state disabled)", text))
-
-
 def discards(results, _lldp):
     lossless = {}
 
@@ -177,7 +166,7 @@ def discards(results, _lldp):
             return None
         device = row.get("device")
         if lost > 0 and device not in lossless:
-            lossless[device] = _lossless(device)
+            lossless[device] = has_lossless_class(device)
         return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 and lossless[device] else True
 
     rows, at = _export(results, "pfc-ecn")

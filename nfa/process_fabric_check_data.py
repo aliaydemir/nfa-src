@@ -150,6 +150,18 @@ def get_configs_dir():
     return os.path.join(web_root, "configs")
 
 
+def has_lossless_class(device):
+    """Whether the collected configuration of a switch gives it a lossless class. Without RoCE, and in its lossy modes, a
+    full buffer drops packets as it is meant to. Where no configuration was collected nobody knows, and it is taken for one."""
+    try:
+        with open(os.path.join(get_configs_dir(), "%s.txt" % device), encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return True
+    return ("nv set " not in text or bool(re.search(r"(?m)^nv set qos (?:pfc|link-pause) ", text))
+            or bool(re.search(r"(?m)^nv set qos roce\b", text)) and not re.search(r"(?m)^nv set qos roce (?:mode lossy|enable off|state disabled)", text))
+
+
 def load_managed_devices(script_dir):
     config = load_devices_yaml(os.path.join(script_dir, "devices.yaml"))
     return [hostname for _addr, _user, hostname, _role in get_all_devices(config)]

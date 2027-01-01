@@ -43,6 +43,7 @@ from collection_freshness import (
     read_asset_snapshot,
 )
 import export_artifacts
+from process_fabric_check_data import has_lossless_class
 from report_time import local_time
 from worker_pool import ProcessPoolExecutor
 
@@ -472,6 +473,11 @@ def extract_counters(
     return result
 
 
+def _lost(row: Mapping[str, Any]) -> int:
+    """The discards of a lossless class. Any other one drops packets when a buffer is full, as it is meant to."""
+    return 0 if row.get("lossy") else row.get("loss_delta") or row.get("loss_minimum") or 0
+
+
 def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
 
@@ -483,6 +489,7 @@ def build_port_record(
     previous: Optional[Mapping[str, Any]],
     timestamp: float,
     collection_status: str = "ok",
+    lossy: bool = False,
 ) -> Dict[str, Any]:
     previous_counters = previous.get("counters", {}) if isinstance(previous, Mapping) else {}
     previous_timestamp = previous.get("timestamp") if isinstance(previous, Mapping) else None
@@ -585,7 +592,7 @@ def build_port_record(
         # visible and flag the incomplete interval in every output.
         sample_issue = sample_status
         sample_status = "analyzed"
-    if loss_minimum > 0 and collection_status == "ok":
+    if loss_minimum > 0 and collection_status == "ok" and not lossy:
         # A measured discard is independent of an unrelated ECN/PFC reset
         # or gap. Count the loss as an analyzed interval while retaining
         # the other families' missing or reset status in the report.
@@ -623,6 +630,7 @@ def build_port_record(
         "reset_counters": reset_counters,
         "ecn_share_percent": ecn_share,
         "loss_delta": loss_delta,
+        **({"lossy": True} if lossy else {}),
         "loss_minimum": loss_minimum or None,
     }
 
@@ -1090,7 +1098,7 @@ def summarize_records(
             for row in analyzed_records
         ),
         "discard_active_ports": sum(
-            (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0
+            _lost(row) > 0
             for row in analyzed_records
         ),
         "collection_status": collection_status,
@@ -1249,7 +1257,7 @@ def render_report(
             "ecn_active": row_analyzed and (deltas.get("ecn_marked_frames") or 0) > 0,
             "rx_active": row_analyzed and (deltas.get("rx_pause_frames") or 0) > 0,
             "tx_active": row_analyzed and (deltas.get("tx_pause_frames") or 0) > 0,
-            "loss_active": row_analyzed and (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0,
+            "loss_active": row_analyzed and _lost(row) > 0,
             "attention": not row_analyzed or bool(row.get("sample_issue")),
         }
         flag_attrs = " ".join(
@@ -1451,7 +1459,7 @@ tr.detail-row td{{padding:0;white-space:normal;text-align:left;background:#20202
   <div class="guide-modal-box"><div class="guide-modal-head"><h2 id="metricGuideTitle">PFC/ECN Metric Guide</h2><button type="button" class="guide-modal-close" onclick="closeMetricGuide()" title="Close" aria-label="Close metric guide">&times;</button></div>
   <div class="guide-modal-body"><div class="guide-intro">This report compares the latest switch counters with the previous successful collection. It monitors traffic class {lossless_priority} (TC{lossless_priority}) and switch priority {lossless_priority} (SP{lossless_priority}), configurable through <code>PFC_ECN_PRIORITY</code>. Totals are cumulative hardware counters; “since last sample” values show what changed during the comparison window.</div>
   <div class="guide-grid"><div class="guide-card"><h3>TC{lossless_priority} ECN marked</h3>ECN-capable traffic marked by this port's egress queue. An increase is evidence of egress congestion, but it does not mean packets were dropped.</div><div class="guide-card"><h3>SP{lossless_priority} PFC RX — peer paused us</h3>Priority-{lossless_priority} pause frames received from the link partner. An increase means the peer asked this port to pause priority-{lossless_priority} transmission.</div><div class="guide-card"><h3>SP{lossless_priority} PFC TX — we paused the peer</h3>Priority-{lossless_priority} pause frames sent to the link partner. An increase means this switch asked the peer to pause because of local ingress pressure.</div></div>
-  <div class="guide-section"><h3>Table columns</h3><table class="guide-table"><tbody><tr><th>Total</th><td>Current cumulative hardware counter. It can include activity from before the current sample window.</td></tr><tr><th>Δ</th><td>Increase since the previous successful sample: current total minus previous total.</td></tr><tr><th>Rate</th><td>Δ divided by the elapsed sample window. It is an average in frames/s, not an instantaneous rate.</td></tr><tr><th>ECN %</th><td>TC{lossless_priority} ECN Δ divided by TC{lossless_priority} TX Δ for the same window. It is unavailable when TC{lossless_priority} TX Δ is zero or missing.</td></tr><tr><th>PFC RX</th><td>SP{lossless_priority} pause frames received. The peer asked this port to pause priority-{lossless_priority} transmission.</td></tr><tr><th>PFC TX</th><td>SP{lossless_priority} pause frames sent. This switch asked the peer to pause priority-{lossless_priority} transmission because of local ingress pressure.</td></tr><tr><th>TC{lossless_priority} TX Δ</th><td>Traffic-class {lossless_priority} frames transmitted since the previous successful sample; this is the denominator for ECN %.</td></tr><tr><th>Discard Δ</th><td>TC{lossless_priority} unicast-buffer discards plus WRED discards since the previous successful sample. Both counters must be available; a non-zero value is direct drop evidence.</td></tr><tr><th>Sample / Window</th><td>Time of the latest sample and elapsed time since the previous successful sample.</td></tr><tr><th>—</th><td>Data is unavailable; it does not mean zero.</td></tr></tbody></table></div>
+  <div class="guide-section"><h3>Table columns</h3><table class="guide-table"><tbody><tr><th>Total</th><td>Current cumulative hardware counter. It can include activity from before the current sample window.</td></tr><tr><th>Δ</th><td>Increase since the previous successful sample: current total minus previous total.</td></tr><tr><th>Rate</th><td>Δ divided by the elapsed sample window. It is an average in frames/s, not an instantaneous rate.</td></tr><tr><th>ECN %</th><td>TC{lossless_priority} ECN Δ divided by TC{lossless_priority} TX Δ for the same window. It is unavailable when TC{lossless_priority} TX Δ is zero or missing.</td></tr><tr><th>PFC RX</th><td>SP{lossless_priority} pause frames received. The peer asked this port to pause priority-{lossless_priority} transmission.</td></tr><tr><th>PFC TX</th><td>SP{lossless_priority} pause frames sent. This switch asked the peer to pause priority-{lossless_priority} transmission because of local ingress pressure.</td></tr><tr><th>TC{lossless_priority} TX Δ</th><td>Traffic-class {lossless_priority} frames transmitted since the previous successful sample; this is the denominator for ECN %.</td></tr><tr><th>Discard Δ</th><td>TC{lossless_priority} unicast-buffer discards plus WRED discards since the previous successful sample. Both counters must be available; a non-zero value is direct drop evidence. Where the configuration of the switch has no lossless class (no RoCE or one of its lossy modes, no PFC), a full buffer drops packets as it is meant to: the number stands here and is no finding.</td></tr><tr><th>Sample / Window</th><td>Time of the latest sample and elapsed time since the previous successful sample.</td></tr><tr><th>—</th><td>Data is unavailable; it does not mean zero.</td></tr></tbody></table></div>
   <div class="guide-section"><h3>Filtering</h3><p>Click a signal summary card to filter the port table; click the active card again to clear it. Signal cards work together with device, status, and text filters. Devices reporting and Ports checked return the table to all rows.</p></div>
   <div class="guide-section"><h3>Status meanings</h3><ul><li><strong>No ECN/PFC activity:</strong> no new ECN marks or PFC frames were observed; check the Discards column separately.</li><li><strong>ECN marking:</strong> new ECN marks were observed.</li><li><strong>PFC activity:</strong> new PFC RX or TX frames were observed.</li><li><strong>ECN + PFC:</strong> both ECN marking and PFC activity occurred.</li><li><strong>Discards:</strong> new drop counters were observed; this status takes precedence.</li><li><strong>Baseline set:</strong> one more sample is required for deltas and rates.</li><li><strong>Counter reset:</strong> a counter decreased, so no misleading negative delta is shown.</li><li><strong>Data missing / Collection failed:</strong> exact counters were unavailable or the command did not return a usable sample.</li></ul></div>
   <div class="guide-note">There are no arbitrary warning or critical thresholds on this page. ECN and PFC are operational signals that must be interpreted by direction, duration, and affected ports. PFC counters count pause frames, not how long traffic remained paused.</div></div></div>
@@ -2206,6 +2214,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
         for key in baseline_keys_by_host.get(hostname, []):
             if key.split(":", 1)[1] not in physical_ports:
                 del baselines[key]
+        lossy = not has_lossless_class(hostname)
         for interface, entry in sorted(physical_ports.items()):
             key = f"{hostname}:{interface}"
             previous_baseline = baselines.get(key)
@@ -2227,7 +2236,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                 counters = {name: None for name in COUNTER_PATHS}
             record = build_port_record(
                 hostname, interface, counters, previous_baseline, timestamp,
-                str(entry.get("status", "error")),
+                str(entry.get("status", "error")), lossy=lossy,
             )
             records.append(record)
             if entry.get("status") == "ok" and any(value is not None for value in counters.values()):
@@ -2407,7 +2416,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
                 {"device": canonical(row["hostname"]), "interface": row["interface"],
                  "loss_delta": row.get("loss_delta") or row["loss_minimum"]}
                 for row in sorted(records, key=lambda entry: (entry["hostname"], entry["interface"]))
-                if row["sample_status"] == "analyzed" and (row.get("loss_delta") or row.get("loss_minimum") or 0) > 0
+                if row["sample_status"] == "analyzed" and _lost(row) > 0
             ],
         },
     )

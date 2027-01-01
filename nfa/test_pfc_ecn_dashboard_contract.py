@@ -99,6 +99,16 @@ class PfcEcnDashboardContractTests(unittest.TestCase):
         quiet = analyzer.build_port_record("leaf1", "swp1", {**BASE_COUNTERS, "tx_uc_buffer_discards": 0, "wred_discards": 0}, {"timestamp": 1000, "counters": before}, 1010)
         self.assertIsNone(quiet["loss_minimum"])
 
+    def test_a_class_that_is_not_lossless_drops_as_it_is_meant_to(self):
+        """A switch without RoCE, or with one of its lossy modes: the number stands in the row, and nothing is red."""
+        current = {**BASE_COUNTERS, "tx_frames": 1100, "tx_uc_buffer_discards": 12}
+        for lossy, signal, active in ((False, "loss", "1"), (True, "quiet", "0")):
+            record = analyzer.build_port_record("leaf1", "swp1", current, {"timestamp": 1000, "counters": BASE_COUNTERS}, 1010, lossy=lossy)
+            report = analyzer.render_report([record], expected_hosts=1, current_hosts=1)
+            self.assertEqual((record["signal"], record["loss_delta"], summary_metadata(report)["data-discard-active-ports"]), (signal, 8, active))
+            self.assertIn(f'data-loss-active="{active}"', report)
+            self.assertIn("+8", report)
+
     def test_reset_preserves_independent_interval_activity(self):
         current = dict(BASE_COUNTERS)
         current.update({

@@ -59,6 +59,9 @@ top. How to update is described in [README.md](README.md#05-update).
   provider has a hundred updates a minute, now half and now twice as many, and was held against the
   lowest rate it ever had: critical in nearly every scan. A storm is three times the usual rate of
   the session as well, which the analysis learns over a day and a half.
+- **PFC/ECN**: packets that a switch drops in a class that is not lossless are no finding any more. Without
+  RoCE, and in its lossy modes, a full buffer drops packets as it is meant to; the page, the start page
+  and the prediction were red by them. The collected configuration says which it is.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 

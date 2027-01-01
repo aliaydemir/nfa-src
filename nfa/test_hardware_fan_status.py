@@ -181,6 +181,21 @@ PSU2Fan1                  29000      2500       6000                 ok'''
         self.assertEqual(result['grade'], 'EXCELLENT')
         self.assertTrue(result['fans'][1]['optional'])
 
+    def test_a_scan_in_which_nvue_gives_no_answer(self):
+        """The speeds of `sensors` are all there is, and healthy fans turn as slowly as NVIDIA lets them."""
+        limits = {'fan_rpm_critical': 3000, 'fan_rpm_warning': 4000}
+        silent = section('', status='ERROR') + fan_section('', status='ERROR')
+        for name, speeds in (('SN4600C', 'Chassis Fan Drawer-1 Tach 1:  3100 RPM\nChassis Fan Drawer-2 Tach 1:  3100 RPM\n'),
+                             ('SN2700', 'mlxsw-i2c-2-48\nAdapter: i2c-1-mux (chan_id 1)\n' + ''.join(f'fan{number}:  {rpm} RPM\n' for number, rpm in enumerate((6300, 5400) * 4, 1))
+                              + 'dps460-i2c-10-59\nAdapter: i2c-1-mux (chan_id 9)\nfan1:  1830 RPM\n\ndps460-i2c-10-58\nAdapter: i2c-1-mux (chan_id 9)\nfan1:  1830 RPM\n')):
+            with self.subTest(name):
+                result = evaluate_fan_health(silent + speeds, limits)
+                self.assertEqual((result['grade'], result['issues'], result['summary']), (None, [], 'Fan status incomplete or unavailable'))
+        # One that stands still, or that is much slower than the others like it, is a fault all the same
+        for speeds, said in (('Chassis Fan Drawer-1:  0 RPM\nChassis Fan Drawer-2:  5400 RPM\n', 'Chassis Fan Drawer-1: 0 RPM'), ('fan1:  5400 RPM\ndps460-i2c-10-59\nfan1:  0 RPM\n', 'fan1 of dps460-i2c-10-59: 0 RPM'), ('Chassis Fan Drawer-1:  2000 RPM\nChassis Fan Drawer-2:  6400 RPM\nChassis Fan Drawer-3:  6400 RPM\n', 'Chassis Fan Drawer-1: 2000 RPM')):
+            result = evaluate_fan_health(silent + speeds, limits)
+            self.assertEqual((result['grade'], result['summary']), ('CRITICAL', said + ' (state: not reported)'))
+
     def test_an_empty_bay_of_a_supply_has_no_fan(self):
         """As every release prints it: no row calls the bay optional. It was a fan that had failed, critical for good."""
         fans = fan_section('FAN1/1 ok 9000 22000 2200 F2B\nPSU1/FAN ok 9000 22000 2200 F2B\nPSU2/FAN absent N/A N/A N/A N/A')

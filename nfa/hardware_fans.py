@@ -30,7 +30,7 @@ OUT_OF_LIMITS = {"low", "high"}
 
 def _classify_fan(name):
     """Return a coarse cohort key ('psu' or 'system') for a fan by its label."""
-    return "psu" if "psu" in str(name).lower() else "system"
+    return "psu" if re.search(r"psu| of (?:dps460|pmbus)", str(name), re.I) else "system"
 
 
 def grade_fans_relative(fans):
@@ -203,8 +203,15 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
     optional_psus = {p['name'].upper() for p in power['psus'] if p['state'] in ABSENT_STATES | BAD_STATES}
     sensor_rpms = {}
     counts = {}
-    for name, rpm in re.findall(r'^([^\n:]*fan[^\n:]*):[ \t]*(\d+)[ \t]*RPM\b', content, re.I | re.M):
+    chip = ''
+    for alone, name, rpm in re.findall(r'^(?:([a-z][\w.]*-\S+)|([^\n:]*fan[^\n:]*):[ \t]*(\d+)[ \t]*RPM\b.*)$', content, re.I | re.M):
+        if alone:
+            chip = alone
+            continue
         name = name.strip()
+        # An SN2700 calls the fans of its supplies "fan1", as the first of its own, and they turn at a third of the speed
+        if re.fullmatch(r'fan\d+', name) and re.match(r'dps460|pmbus', chip):
+            name += f' of {chip}'
         counts[name] = counts.get(name, 0) + 1
         if counts[name] > 1:
             name += f"#{counts[name]}"
@@ -236,6 +243,9 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
     if not has_states and re.search(r'^__NFA_HARDWARE_SOURCE_STATUS__:SENSORS:(?:ERROR|UNAVAILABLE)', content, re.M):
         complete = False
     complete = complete and not malformed
+    # NVUE has limits for every model. Where it gave no answer this time, the speed alone says nothing: the slowest step
+    # of NVIDIA's own control is 3,100 RPM on an SN4600C and 1,830 on the supplies of an SN2700.
+    no_answer = general_present and not general_ok or detailed_present and not detailed_ok
     for row in rows.values():
         states = row.pop('states')
         known_states = {'ok', 'warn', 'warning'} | OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES
@@ -279,7 +289,7 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
             if ((minimum is not None and rpm < minimum * (1 - FAN_LIMIT_TOLERANCE))
                     or (maximum is not None and rpm > maximum * (1 + FAN_LIMIT_TOLERANCE))):
                 grade = 'CRITICAL'
-            if thresholds is not None and minimum is None:
+            if thresholds is not None and minimum is None and not no_answer:
                 # Configured RPM bands are the fallback for sensors without
                 # platform limits; NVUE's model-specific minimum takes priority.
                 if rpm < thresholds.get('fan_rpm_critical', 3000):

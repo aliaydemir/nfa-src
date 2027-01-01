@@ -1996,6 +1996,9 @@ class TracepathResolutionTests(unittest.TestCase):
             result = f.trace("10.1.6.10", "10.1.2.10", "red", "blue")
             self.assertIn("route_leak_partial", warning_codes(result))
             self.assertFalse(result["data_quality"]["complete"])
+            # The other leaf sends it out at the borders. The one that leaks names leaf-02, which is no exit
+            path = hop_devices(result)
+            self.assertEqual(path[path.index("External Gateway") - 1], ["border-01", "border-02"])
         with Fabric() as f:                              # one border of two leaks
             f.move_leaf_02_to_blue("border-01", "border-02")
             for name in ("border-01", "border-02"):

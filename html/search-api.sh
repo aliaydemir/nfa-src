@@ -3635,9 +3635,11 @@ try:
             nhs.append(source_route.get('nexthop'))
             owners = {owner for nh in nhs if nh for owner in loopback_owners(nh)}
             matching = [b for b in borders if b in owners]
-            if matching or any(leads_out(owner) and (dest_is_external or get_tier(owner) not in (1, 2)) for owner in owners):
+            if matching or any(leads_out(owner) and (dest_is_external or source_route_len == 0 and get_tier(owner) not in (1, 2))
+                               for owner in owners):
                 # The route names its exits itself. One whose firewall LLDP does not show
-                # today is left out above; its own route is looked at below.
+                # today is left out above; its own route is looked at below. A route to a
+                # network of the fabric names the leaf of that network and no exit.
                 borders = sorted(owners)
             elif owners and (dest_is_external and source_route_len > 0 or
                              source_route_len == 0 and

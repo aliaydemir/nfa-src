@@ -817,6 +817,8 @@ SSH_CONTROL="-o ControlMaster=auto -o ControlPath=~/.ssh/cl-%C -o ControlPersist
 SSH_HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
 (( ${#SSH_HOME} <= 41 )) || SSH_CONTROL="-o ControlPath=none"
 SSH_OPTS="-o StrictHostKeyChecking=no $SSH_CONTROL -o BatchMode=yes -o ConnectTimeout=$SSH_TIMEOUT"
+OWN_STATE="$SCRIPT_DIR/own_state.py"        # runs on the switch
+[ -r "$OWN_STATE" ] || OWN_STATE=/dev/null
 
 # Ping command - on Cumulus switches with Docker --privileged, the entrypoint
 # runs every service inside the mgmt VRF, so plain ping works. No ip vrf exec needed.
@@ -984,6 +986,14 @@ execute_commands_optimized() {
             echo '===MAINTENANCE_END==='
         fi
 
+        # What the switch does otherwise than its own files say. The program comes
+        # through the standard input of this connection, which nothing else reads.
+        echo ''
+        echo '===OWN_STATE_START==='
+        sudo -n timeout -k 2 40 python3 -I -B - 2>/dev/null
+        echo ''
+        echo '===OWN_STATE_END==='
+
         # Port link parameters (active FEC + autoneg), carrier-up ports only:
         # both ends of an LLDP link are up by definition, and the carrier
         # gate bounds the per-port ethtool cost. Read-only ethtool queries;
@@ -1020,7 +1030,7 @@ execute_commands_optimized() {
         fi
         echo '===PORT_LINK_END==='
         echo ''
-    " > "$temporary_file" 2>/dev/null &&
+    " > "$temporary_file" 2>/dev/null < "$OWN_STATE" &&
        ! grep -q '__NFA_LLDP_COLLECTION_ERROR__' "$temporary_file" &&
        grep -q '===PORT_STATUS_END===' "$temporary_file"; then
         mv "$temporary_file" "$output_file"

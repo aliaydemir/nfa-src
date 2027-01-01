@@ -296,7 +296,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   is not where the design has it, a link of the design that was up and is down in two
   scans in a row, a port that the switch itself has shut, a link whose
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
-  configuration, a switch in maintenance mode, configurations that disagree, optics at their
+  configuration, a switch in maintenance mode, a switch that does otherwise than its own
+  configuration says, configurations that disagree, optics at their
   limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
   before the first scan began at an unknown time and is not there. An IP address that two
@@ -365,7 +366,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   maintenance mode of NVUE (`nv set maintenance unit <unit> mode enabled`, Cumulus
   5.13 and later) is a warning once two scans have seen it, with the time since when:
   the other switches route around it while all of its sessions stay up, or its ports are
-  shut, and nothing else says that somebody forgot to switch it off. Last, the collected
+  shut, and nothing else says that somebody forgot to switch it off. A switch that does
+  otherwise than its own configuration says is named with what differs, see
+  [below](#a-switch-that-is-not-as-configured). Last, the collected
   configurations are compared with each other (critical). Every switch of a VNI needs the same
   gateway address, MAC address of the gateway, subnet and VRF, and every switch of a VRF the same
   L3VNI: where one leaf has another one, a server reaches nobody behind that leaf and works
@@ -388,6 +391,39 @@ is now in the group `www-data`, and a shell that was open before is not.
   VLAN sub-interfaces (`swp6.100`) are not ports: the LLDP stage leaves them
   out of the per-port status, speed, MTU and FEC/autoneg capture, so they
   appear neither in the checks nor in the MTU distribution.
+
+### A switch that is not as configured
+
+Somebody typed a command on a switch, or a change was applied by half. Its configuration looks
+right, its ports and sessions are well, and the switch does something else. **Fabric Check** names
+what differs, as `NOT AS CONFIGURED`, when two scans in a row have seen it. At each scan every switch
+compares itself with its own files, which takes it a fraction of a second:
+
+| Finding | Severity | What is compared |
+|---|---|---|
+| Address missing on the interface | critical | the `address` lines of `/etc/network/interfaces` with what an interface has that is up |
+| Firewall rule typed by hand | critical when it drops packets, else a warning | the rules of `iptables`, `ip6tables` and `ebtables` with the policy files in `/etc/cumulus/acl/policy.d` |
+| Route typed by hand | critical when it drops packets (`blackhole`), else a warning | the routes that no protocol has added, with `/etc/network/interfaces` and `/etc/rc.local`; not those of the VRF `mgmt` |
+| Kernel setting differs from its file | critical when the switch routes no IPv4 or IPv6 any more, else a warning | `ip_forward`, the forwarding of IPv6 and the two settings that spread the traffic over equal paths, with `/etc/sysctl.d` |
+| FRR runs something else than its file | a warning, critical for a route that drops | what FRR runs with `/etc/frr/frr.conf`, by FRR's own comparison |
+| Own host routed to another switch | a warning | a host at a port of the switch whose address a route of BGP sends to another one, from the tables of the fabric scan |
+| File changed by hand | a warning | the files that NVUE writes with the checksum in their head, and `frr.conf` when `write` in vtysh has replaced it; the change counts when its service or the switch starts again, and the next apply takes it away |
+| Saved configuration differs from the applied one | a warning | `nv config diff startup applied`: the next start of the switch loads the saved one |
+
+- No password, secret or key leaves the switch, and neither does the content of a file. Of FRR the
+  line stands there without it, `neighbor swp1 password [hidden]`. Of a configuration that was not
+  saved, such lines are counted only.
+- FRR does not print what is so without the line, such as a default. What its file has and FRR does not
+  print is a finding when FRR printed it at an earlier scan with the same file; a few lines that it always
+  prints (`advertise`, `route-target`, `network`, `redistribute`, `ip route`) are one at the first scan too.
+  A file that was written in the last five minutes is not compared yet.
+- A firewall rule is found by a port, an address or a number in it that no policy file has. One that
+  names only what a policy names as well is not found. Left out are rules of Docker and of BGP FlowSpec, and
+  those of a port with 802.1X.
+- A file that you have told NVUE to leave alone (`nv set system config apply ignore <file>`) is no finding,
+  and with `nv set system config apply overwrite controlled` no file is.
+- It needs the passwordless sudo of the switch account. A part that could not be read keeps what it
+  said before.
 
 ### PFC/ECN report
 
@@ -1068,7 +1104,7 @@ publish, and while their analysis is switched off; use the index when that state
 | `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held; what may be a secret, and the name of an unknown user at a login, read `[hidden]` |
 | `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts, the first change, a value before and after it, without that of a secret) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
-| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, ports without a VLAN of their configuration, and switches in maintenance mode |
+| `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, ports without a VLAN of their configuration, switches in maintenance mode, and what a switch does otherwise than its own configuration says |
 | `/transceiver/export_json`, `/transceiver/export_csv` | JSON / CSV | Atomic transceiver-scan artifact | Firmware/vendor/part/serial inventory, one row per port (module totals in `counts`) |
 | `/predictive/export_json` | JSON only | Atomic predictive-analysis artifact | Actionable predictive-health rows (severity, risk score, horizon, device, port or sensor, family, top risk signals, recommended action) with totals in `counts` |
 | `/ai/export_json` | JSON only | Verbatim current `analysis.json` | Latest autonomous/manual persisted report; `analysis` is Markdown and must be checked for a non-empty value |
@@ -1847,8 +1883,8 @@ it adds up, and every line leads to its page:
   week at most; and for a day at most a VRF that disappeared, until it is back, and a table of
   50 routes or more that lost more than a fifth of them in one scan, until most are back
 - Fabric check: MTU, speed, FEC and autoneg mismatches, configured against
-  running MTU, ports without a VLAN of their configuration, switches in maintenance mode, and
-  configurations that disagree
+  running MTU, ports without a VLAN of their configuration, switches in maintenance mode,
+  switches that are not as configured, and configurations that disagree
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
@@ -2043,8 +2079,8 @@ it in one place, read from the documents every pipeline run publishes
   page: BGP sessions the BGP analysis flags, hardware
   health, flapping ports, ports with bit errors or optical findings, Ethernet
   segments that are not healthy, a broken MLAG pair, a VRF that lost its routes,
-  links whose ends differ, ports without a VLAN of their configuration and a maintenance mode (Fabric
-  Check), duplicate IP and MAC addresses and possible loops, ports that discard packets,
+  links whose ends differ, ports without a VLAN of their configuration, a maintenance mode and what
+  the switch does otherwise than its configuration says (Fabric Check), duplicate IP and MAC addresses and possible loops, ports that discard packets,
   critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
   lines flag a device as `warning`, because they are history rather than state
@@ -3995,7 +4031,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, a MAC address at a server port of two switches, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
-- **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, a switch in maintenance mode (a warning), and configurations that disagree in two collections in a row: a gateway, its MAC, a subnet, VRF or L3VNI that is another one on some switches, a router ID, VTEP address or link net that is used twice
+- **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, a switch in maintenance mode (a warning), a switch that does otherwise than its own configuration says ([what is compared](#a-switch-that-is-not-as-configured)), and configurations that disagree in two collections in a row: a gateway, its MAC, a subnet, VRF or L3VNI that is another one on some switches, a router ID, VTEP address or link net that is used twice
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`), and what the switch itself calls "Not OK" (`nv show system health`) when nothing else here does
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings

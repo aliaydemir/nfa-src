@@ -646,7 +646,9 @@
             'config ≠ running mtu': found('config-mtu-mismatch'),
             'ports without their vlan': found('vlan-missing'),
             'in maintenance mode': found('maintenance-mode'),
-            'configurations disagree': found('not-the-same') + found('used-twice')
+            'configurations disagree': found('not-the-same') + found('used-twice'),
+            'not as configured': ['address-missing', 'rule-by-hand', 'route-by-hand', 'kernel-setting', 'frr-differs', 'host-elsewhere', 'file-by-hand', 'not-saved']
+                .reduce(function (sum, check) { return sum + found(check); }, 0)
         });
         // "of 82 bridge ports that are up" is the count of the whole fabric
         document.querySelectorAll('.summary-card .metric-sub').forEach(function (note) {

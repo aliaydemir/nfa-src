@@ -1946,6 +1946,23 @@ def _bgp_storms(window=3600):
     return storms
 
 
+def _fabric_check_line(row):
+    device, check = row['device_a'], row['check']
+    if check == 'maintenance-mode':
+        return "Fabric Check: %s %s" % (device, row['detail'])
+    if check in ('not-the-same', 'used-twice'):
+        return "Fabric Check, configurations disagree: " + row['detail']
+    if check == 'vlan-missing':
+        return "Fabric Check: %s %s, link up: %s" % (device, row['port_a'], row['detail'])
+    if check.endswith('-mismatch'):
+        return "Fabric Check %s: %s %s has %s, %s" % (
+            check, device, row['port_a'], row['value_a'], f"{row['device_b']} {row['port_b']} has {row['value_b']}"
+            if row['device_b'] else f"its configuration says {row['value_b']}")
+    # Somebody typed a command on the switch, or a change was applied by half
+    return "Fabric Check, %s is not as configured: %s has %s%s: %s" % (
+        device, row['port_a'], row['value_a'], ', configured ' + row['value_b'] if row['value_b'] else '', row['detail'])
+
+
 def _bgp_storm_lines():
     storms = _bgp_storms()
     if not storms:
@@ -2011,13 +2028,7 @@ def _open_problem_lines(limit=15):
     for domain, field, words in (
             ('evpn-mh', 'status', lambda row: "EVPN Multihoming %s %s: %s" % (
                 '/'.join(filter(None, (row['device_a'], row['device_b']))), row['bond_a'] or row['bond_b'], row['reason'])),
-            ('fabric-check', 'severity', lambda row: "Fabric Check: %s %s" % (row['device_a'], row['detail'])
-                if row['check'] == 'maintenance-mode' else "Fabric Check, configurations disagree: " + row['detail']
-                if row['check'] in ('not-the-same', 'used-twice') else "Fabric Check: %s %s, link up: %s" % (
-                row['device_a'], row['port_a'], row['detail']) if row['check'] == 'vlan-missing' else "Fabric Check %s: %s %s has %s, %s" % (
-                row['check'], row['device_a'], row['port_a'], row['value_a'],
-                f"{row['device_b']} {row['port_b']} has {row['value_b']}" if row['device_b']
-                else f"its configuration says {row['value_b']}")),
+            ('fabric-check', 'severity', _fabric_check_line),
             ('duplicate', 'severity', lambda row: "Duplicate check, %s %s VLAN %s on %s: %s" % (
                 row['finding_type'].upper(), row['address'], row['vlan'] or '-', row['hosts'] or '-', row['note'])),
             ('optical', 'health', lambda row: f"{row['device']} {row['interface']}: optics {row['anomalies']}")):
@@ -2478,7 +2489,8 @@ def build_fabric_summary():
                      'config-vs-running MTU'),
                     ('vlans_missing', 'ports_vlan_compared', 'ports without a VLAN of their configuration'),
                     ('maintenance_modes', None, 'switches in maintenance mode'),
-                    ('configs_disagree', None, 'settings or addresses on which the configurations disagree')):
+                    ('configs_disagree', None, 'settings or addresses on which the configurations disagree'),
+                    ('not_as_configured', None, 'things that switches do otherwise than their own configuration says')):
                 count = fabric_check.get(key) or 0
                 if count:
                     mismatch_bits.append("%s %s" % (count, label))
@@ -4318,7 +4330,7 @@ def _diff_snapshots(prev, cur):
 _PROBLEM_COUNTS = (
     ('hardware', 'critical', 'Hardware, critical devices'),
     ('hardware', 'warning', 'Hardware, devices with a warning'),
-    ('fabric-check', 'findings_total', 'Fabric Check, mismatches'),
+    ('fabric-check', 'findings_total', 'Fabric Check, findings'),
     ('duplicate', 'confirmed_ip_active', 'Duplicate IP addresses'),
     ('duplicate', 'confirmed_mac_total', 'Duplicate MAC addresses'),
     ('duplicate', 'possible_loops', 'Possible loops'),

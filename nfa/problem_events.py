@@ -3,6 +3,7 @@
 
 A broken MLAG pair, a cable in the wrong port, a link that went down, a port that the switch
 itself has shut, the ends of a link that differ, a port without a VLAN of its configuration, a maintenance mode,
+a switch that does otherwise than its configuration says,
 optics at their limits, packets that a port discards, an address that two machines have, a loop
 and a critical segment of EVPN Multihoming. Each stood on its own page as it is
 now; since when, no page could say. This runs when the analyses of a scan are done and
@@ -18,6 +19,7 @@ from pathlib import Path
 import analysis_events
 import lldp_report
 import open_problems
+from not_as_configured import CHECKS as OWN_CHECKS
 from collection_freshness import read_asset_snapshot
 from process_fabric_check_data import get_configs_dir
 
@@ -280,6 +282,23 @@ def disagreements(results, _lldp):
     return (_shared(("config",), found, summary["configs_read"], results / "open-config-disagrees.json"), summary.get("generated_at")) if "configs_read" in summary else ({}, None)
 
 
+def not_as_configured(results, _lldp):
+    """What a switch does otherwise than its own configuration says."""
+    summary = _load(results / "summary/fabric-check-summary.json")
+    if "own_read" not in summary:
+        return {}, None
+    samples, known = {device: ({}, set(), {"own"}, set()) for device in summary["own_read"]}, open_problems.open_parts(results / "open-not-as-configured.json")
+    for check, device, name, severity, text in summary["own_faults"]:
+        if device in samples:
+            samples[device][0][f"own {name}"] = (severity, f"{OWN_CHECKS[check][0]}: {text}")
+    for device in list(samples):
+        samples[device][1].update(known.get(device, {}).keys() - samples[device][0].keys())
+        # Seen once it is on no page yet. In the first look at a switch it may have been there for weeks: the next scan is the first one then
+        if device not in known and any(host == device.casefold() for _check, host, _name, _since in summary["own_seen"]):
+            del samples[device]
+    return samples, summary.get("generated_at"), {tuple(ends[0]): since or summary["generated_at"] for check, ends, since in summary["open_since"] if check in OWN_CHECKS}
+
+
 LINK = {"mtu-mismatch": "MTU", "speed-mismatch": "speed", "fec-mismatch": "FEC", "autoneg-mismatch": "auto-negotiation"}
 links = _fabric_check(LINK, "open-link-differs.json", lambda row, port, value, device, other, theirs:
                       f"{port} has {LINK[row['check']]} {value}, {device} {other} has {theirs}")
@@ -296,6 +315,7 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("fabric-check", maintenance, ("maintenance-mode", "maintenance-over"), "the maintenance mode"),
          ("fabric-check", disagreements, ("config-disagrees", "config-agrees"), "{port}"),
+         ("fabric-check", not_as_configured, ("not-as-configured", "as-configured"), "{port}:"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
          ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"),
          ("duplicate", addresses, ("address-twice", "address-once"), "{port}"),
@@ -303,7 +323,7 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("evpn-mh", segments, ("segment-critical", "segment-recovered"), "the segment of {port}"))
 # A port that drops a packet now and then discards all the time
 CALM = {"discards": 3, "address-twice": 3, "loop-seen": 3}
-OVER = {"link-down": "is up again", "maintenance-mode": "is over", "loop-seen": "is over"}
+OVER = {"link-down": "is up again", "not-as-configured": "the switch is as configured again", "maintenance-mode": "is over", "loop-seen": "is over"}
 TOGETHER = 5
 
 

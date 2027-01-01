@@ -40,6 +40,7 @@ try:
         parse_topology_file,
         port_key,
     )
+    import not_as_configured
 except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
@@ -56,6 +57,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         parse_topology_file,
         port_key,
     )
+    from nfa import not_as_configured
 
 
 def web_topology_directory():
@@ -304,15 +306,16 @@ def _parse_maintenance(content, answered):
 
 def get_own_checks(lldp_dir):
     """What the devices say of themselves, for write_neighbors_sidecar(): {name of the check: {device: its answer}}."""
-    vlans, maintenance = {}, {}
+    vlans, maintenance, state = {}, {}, {}
     for filename in os.listdir(lldp_dir):
         if filename.endswith('_lldp_result.ini'):
             with open(os.path.join(lldp_dir, filename), encoding='utf-8', errors='replace') as handle:
                 content, answered = handle.read(), os.fstat(handle.fileno()).st_mtime
             device = filename[:-len('_lldp_result.ini')]
             vlans[device], maintenance[device] = _parse_bridge_vlans(content), _parse_maintenance(content, answered)
+            state[device] = not_as_configured.parse(content, answered)
     return {name: {device: answer for device, answer in found.items() if answer is not None}
-            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance))}
+            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state))}
 
 
 def parse_lldp_output(filename, known_device_names=(), *, resolver=None):
@@ -421,7 +424,7 @@ def _group_neighbors(neighbors, resolver):
 
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
-                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None):
+                            device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None, own_state=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -437,7 +440,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     ``bridge_vlans`` names the ports of each bridge that were compared with
     their configuration, and the VLANs that are missing on them, and
     ``maintenance`` the switches that can be put into maintenance mode, with
-    the units that are in it and since when.
+    the units that are in it and since when. ``own_state`` has what each
+    switch does otherwise than its own files say.
     Existing ``neighbors`` consumers are unaffected.
     """
     neighbors = {}
@@ -498,6 +502,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         payload['bridge_vlans'] = bridge_vlans
     if maintenance:
         payload['maintenance'] = maintenance
+    if own_state:
+        payload['own_state'] = own_state
     if scan_id:
         payload['scan_id'] = scan_id
     if ambiguous:

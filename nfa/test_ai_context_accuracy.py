@@ -185,7 +185,7 @@ class FabricSummaryTests(unittest.TestCase):
 
     def summary(self):
         ns = load_symbols(
-            "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_bgp_storms", "_bgp_storm_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
+            "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_bgp_storms", "_bgp_storm_lines", "_fabric_check_line", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_ports_in_log_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
@@ -653,7 +653,11 @@ border-01 → spine-1(swp52): Active
             {"check": "maintenance-mode", "severity": "warning", "device_a": "zulu", "port_a": "all-protocols", "value_a": "enabled",
              "device_b": None, "port_b": None, "value_b": None, "detail": "in maintenance mode: the other switches route around it, while its sessions stay up"},
             {"check": "used-twice", "severity": "critical", "device_a": "alpha", "port_a": "router ID", "value_a": "10.0.0.1",
-             "device_b": "zulu", "port_b": "router ID", "value_b": "10.0.0.1", "detail": "router ID 10.0.0.1 on alpha, zulu"}]})
+             "device_b": "zulu", "port_b": "router ID", "value_b": "10.0.0.1", "detail": "router ID 10.0.0.1 on alpha, zulu"},
+            {"check": "address-missing", "severity": "critical", "device_a": "alpha", "port_a": "vlan102", "value_a": "none",
+             "device_b": None, "port_b": None, "value_b": "10.15.50.1/24", "detail": "the interface is up and does not have this address of its configuration"},
+            {"check": "rule-by-hand", "severity": "critical", "device_a": "zulu", "port_a": "swp21", "value_a": "iptables -A INPUT -i swp21 -j DROP",
+             "device_b": None, "port_b": None, "value_b": None, "detail": "no policy file of the switch has this rule"}]})
         self.write("export/duplicate.json", {"rows": [
             {"severity": severity, "finding_type": "ip", "address": "192.0.2.7", "vlan": "10", "hosts": "alpha zulu", "note": "two hosts", "stale": stale}
             for severity, stale in (("CRITICAL", False), ("CRITICAL", True), ("OK", False))] + [
@@ -677,7 +681,9 @@ border-01 → spine-1(swp52): Active
   EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
   EVPN Multihoming alpha/zulu bond8: one or more local bonds inactive [warning]
   Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
+  Fabric Check, alpha is not as configured: vlan102 has none, configured 10.15.50.1/24: the interface is up and does not have this address of its configuration [critical]
   Fabric Check, configurations disagree: router ID 10.0.0.1 on alpha, zulu [critical]
+  Fabric Check, zulu is not as configured: swp21 has iptables -A INPUT -i swp21 -j DROP: no policy file of the switch has this rule [critical]
   Fabric Check: alpha bond1, link up: VLAN 102 of its configuration is not on the port [critical]
   Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]
   Fabric Check: zulu in maintenance mode: the other switches route around it, while its sessions stay up [warning]

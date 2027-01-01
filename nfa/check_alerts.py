@@ -24,7 +24,7 @@ from collections import Counter, namedtuple
 from pathlib import Path
 
 try:
-    from . import bgp_thresholds
+    from . import bgp_thresholds, not_as_configured
     from .hardware_environment import (
         held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
@@ -37,6 +37,7 @@ try:
     )
 except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
+    import not_as_configured
     from hardware_environment import (
         held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
@@ -3693,11 +3694,13 @@ class NFAAlerts:
         storm, storm_severity = self._open_storm()
         if storm:
             (critical_issues if storm_severity == "critical" else warning_issues).append(f"BGP: {storm}")
-        for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
+        for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats)),
+                           ("Fabric Check", self._open_links_text(link_stats, self.OWN, "critical"))):
             if text:
                 critical_issues.append(f"{name}: {text}")
-        if self._open_links_text(link_stats, self.MAINTENANCE):
-            warning_issues.append(f"Fabric Check: {self._open_links_text(link_stats, self.MAINTENANCE)}")
+        for kinds in self.MAINTENANCE, self.OWN:
+            if self._open_links_text(link_stats, kinds, "warning"):
+                warning_issues.append(f"Fabric Check: {self._open_links_text(link_stats, kinds, 'warning')}")
         if bgp_stats.get('stale', 0) > 0:
             warning_issues.append(f"BGP: {bgp_stats['stale']} device collections stale")
         if bgp_stats.get('unknown', 0) > 0:
@@ -3911,7 +3914,7 @@ class NFAAlerts:
         if mlag_open:
             summary_signature += "_mlag_" + hashlib.sha256(mlag_state.encode()).hexdigest()
         # Which VRFs, segments, links, services and sessions, not only how many
-        links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE)}))
+        links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE, *self.OWN)}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""), ("macs", mac_state if macs else ""),
                              ("shut", shut_state if shut else ""), ("discards", bool(losing)), ("storm", storm_severity),
@@ -4841,6 +4844,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     LINK_WARNINGS = (("autoneg-mismatch", "autoneg mismatch", "autoneg mismatches"),
                      ("config-mtu-mismatch", "port with another MTU than configured", "ports with another MTU than configured"))
     MAINTENANCE = (("maintenance-mode", "switch in maintenance mode", "switches in maintenance mode"),)
+    # A switch that does otherwise than its own configuration says; each finding has its own grade
+    OWN = tuple((check, one, more) for check, (_page, one, more) in not_as_configured.CHECKS.items())
 
     @staticmethod
     def _open_links(stats):
@@ -4852,8 +4857,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _link_text(ends):
         return " ↔ ".join(f"{host}/{port}" for host, port in ends)
 
-    def _links_of(self, stats, kind):
-        """The open links of a kind, like "leaf-01/swp1 ↔ spine-01/swp3", "leaf-02/swp21 VLAN 102" or "spine-03 since 00:19"."""
+    def _links_of(self, stats, kind, severity=None):
+        """The open links of a kind, like "leaf-01/swp1 ↔ spine-01/swp3", "leaf-02/swp21 VLAN 102" or "spine-03 since 00:19"; those
+        of one *severity* where each has its own."""
         if kind == "maintenance-mode":
             since = {ends[0][0]: at for found, ends, at in stats.get("open_since") or [] if found == kind}
             return [f"{host} since {time.strftime('%H:%M' if time.time() - since.get(host, 0) < 86400 else '%d %b %H:%M', time.localtime(since.get(host, 0)))}"
@@ -4861,6 +4867,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         if kind in ("not-the-same", "used-twice"):
             details = {(device.casefold(), name): detail for device, name, detail in stats.get("disagreements") or []}
             return [details.get(tuple(ends[0]), self._link_text(ends)) for found, ends in self._open_links(stats) if found == kind]
+        if kind in not_as_configured.CHECKS:
+            told = {(check, device.casefold(), name): (its, f"{device} {text}") for check, device, name, its, text in stats.get("own_faults") or []}
+            rows = [told.get((kind, *ends[0]), ("warning", " ".join(ends[0]))) for found, ends in self._open_links(stats) if found == kind]
+            return [text for its, text in rows if severity in (None, its)]
         lacking = stats.get("vlans_lacking") or {}
         vlans = lambda ends: lacking.get(" ".join(ends[0]), "") if kind == "vlan-missing" else ""
         return [self._link_text(ends) + (f" VLAN{'' if vlans(ends).isdigit() else 's'} {vlans(ends)}" if vlans(ends) else "")
@@ -4869,17 +4879,19 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _graded_links(self, stats, checks):
         """[(check, grade)] for the memory: 2 for a critical one, and one more each time that the VLANs a port lacks have doubled."""
         lacking, critical = stats.get("vlans_lacking") or {}, {kind for kind, *_words in self.LINK_FAULTS}
+        worst = {(check, device.casefold(), name) for check, device, name, severity, _text in stats.get("own_faults") or [] if severity == "critical"}
         def vlans(ends):
             # "102,110-150 (+2 more)"
             text, _, more = str(lacking.get(" ".join(ends[0]), "")).partition(" (+")
             return sum(int(last or first) - int(first) + 1 for first, last in re.findall(r"(\d+)(?:-(\d+))?", text)) + int(more.partition(" ")[0] or 0)
-        return [((kind, ends), 1 + max(1, vlans(ends).bit_length()) if kind == "vlan-missing" else 2 if kind in critical else 1) for kind, ends in checks]
+        return [((kind, ends), 1 + max(1, vlans(ends).bit_length()) if kind == "vlan-missing" else
+                 2 if kind in critical or (kind, *ends[0]) in worst else 1) for kind, ends in checks]
 
-    def _open_links_text(self, stats, kinds=LINK_FAULTS):
+    def _open_links_text(self, stats, kinds=LINK_FAULTS, severity=None):
         """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
         parts = []
         for kind, one, more in kinds:
-            links = self._links_of(stats, kind)
+            links = self._links_of(stats, kind, severity)
             if links:
                 parts.append(f"{len(links)} {more if len(links) > 1 else one} ({self._names_text(links)})")
         return "; ".join(parts)
@@ -4902,7 +4914,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                     or not -300 <= time.time() - sampled <= 2 * 3600):
                 coverage = "stale"
         maintenance = self._links_of(stats, "maintenance-mode")
-        findings = mtu or speed or fec or autoneg or config or stats.get("vlans_missing") or stats.get("maintenance_modes") or stats.get("config_faults")
+        findings = (mtu or speed or fec or autoneg or config or stats.get("vlans_missing") or stats.get("maintenance_modes")
+                    or stats.get("config_faults") or stats.get("not_as_configured"))
         if (coverage not in {"current", "partial"}
                 or (coverage != "current" and not findings
                     and "open_checks" not in stats)):
@@ -4919,15 +4932,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         pending = int(stats.get("unverified_checks") or 0)
         vlans = self._links_of(stats, "vlan-missing")
-        critical_kinds = {kind for kind, *_words in self.LINK_FAULTS}
-        critical_open = any(kind in critical_kinds for kind, _ends in checks)
+        critical_open = any(grade > 1 for _check, grade in self._graded_links(stats, checks))
+        own = bool(checks) and {kind for kind, _ends in checks} <= {*not_as_configured.CHECKS}
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
-            title = ("Configurations Disagree" if {kind for kind, _ends in checks} <= {"not-the-same", "used-twice"} and checks else
+            title = ("Switch Not as Configured" if own else "Configurations Disagree" if {kind for kind, _ends in checks} <= {"not-the-same", "used-twice"} and checks else
                      "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port")
-        elif autoneg or config or maintenance:
+        elif autoneg or config or maintenance or stats.get("not_as_configured"):
             severity = "WARNING"
-            title = "Fabric Link Warnings" if autoneg or config else "Switch in Maintenance Mode"
+            title = ("Fabric Link Warnings" if autoneg or config else "Switch Not as Configured" if own or not maintenance else "Switch in Maintenance Mode")
         else:
             severity = "OK"
             title = ("Fabric Links Consistent" if coverage == "current"
@@ -4953,7 +4966,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
             return True
-        kinds = (*self.LINK_FAULTS, *self.LINK_WARNINGS, *self.MAINTENANCE)
+        kinds = (*self.LINK_FAULTS, *self.OWN, *self.LINK_WARNINGS, *self.MAINTENANCE)
         numbers = {"mtu-mismatch": mtu, "speed-mismatch": speed, "fec-mismatch": fec, "autoneg-mismatch": autoneg,
                    "config-mtu-mismatch": config, "vlan-missing": int(stats.get("vlans_missing") or 0)}
         message = (self._open_links_text(stats, kinds)
@@ -4981,6 +4994,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             hosts = list(dict.fromkeys(ends[0][0] for _kind, ends in told_checks))
             title = "Maintenance Mode Over"
             message = (f"{self._names_text(hosts)} {'are' if len(hosts) > 1 else 'is'} no longer in maintenance mode, "
+                       "and no link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
+        elif told_checks and {kind for kind, _ends in told_checks} <= {*not_as_configured.CHECKS}:
+            hosts = list(dict.fromkeys(ends[0][0] for _kind, ends in told_checks))
+            title = "Switch as Configured Again"
+            message = (f"{self._names_text(hosts)} {'do' if len(hosts) > 1 else 'does'} what {'their' if len(hosts) > 1 else 'its'} own configuration says again, "
                        "and no link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
         if coverage != "current":
             message += self._partial_coverage_note(stats, "devices_covered")

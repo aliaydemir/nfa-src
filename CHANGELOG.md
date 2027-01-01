@@ -5,6 +5,18 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.89 upgrade notes
 
+- **Fabric Check** names a switch that does otherwise than its own configuration says, `NOT AS CONFIGURED`.
+  Somebody typed a command on it, or a change was applied by half: the configuration looked right, every
+  port and session was well, and no page said why. There are eight kinds, and two scans in a row have to
+  see each: an address that is missing on its interface, a route or a firewall rule typed by hand, a
+  kernel setting (a switch that routes nothing any more), a line of FRR that differs from its file, a
+  host at a port of the switch that it routes to another one, a file that was changed after NVUE wrote it, and a
+  configuration that was applied and not saved. What drops packets is critical. They stand in the
+  messages with the rule, the route or the line itself, on the Timeline, among the Open Issues, in Device
+  Details and in what Ask-AI knows. The first summary after this update can name many switches at once: those
+  whose configuration was never saved (`nv config save`). See
+  [README.md](README.md#a-switch-that-is-not-as-configured) for what is compared, and how to
+  leave out a file that is changed by hand on purpose.
 - **Hardware** names more of what makes a switch useless while its ports and sessions look well, as a
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are

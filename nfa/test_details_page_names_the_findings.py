@@ -53,7 +53,8 @@ class ReportTests(unittest.TestCase):
                                                     for check, severity, port in (("mtu-mismatch", "critical", "swp31"), ("mtu-mismatch", "critical", "swp32"),
                                                                                   ("config-mtu-mismatch", "warning", "swp7"), ("vlan-missing", "critical", "bond1"),
                                                                                   ("maintenance-mode", "warning", "all-protocols"), ("not-the-same", "critical", "VNI 100102"),
-                                                                                  ("used-twice", "critical", "router ID"))]})
+                                                                                  ("used-twice", "critical", "router ID"), ("address-missing", "critical", "vlan102"),
+                                                                                  ("rule-by-hand", "critical", "swp21"), ("not-saved", "warning", "startup.yaml"))]})
         write("export/duplicate.json", {"rows": [
             {"finding_type": "ip", "severity": severity, "address": address, "hosts": hosts} for severity, address, hosts in (
                 ("CRITICAL", "10.1.1.7", "leaf-01 leaf-02"), ("WARNING", "10.1.1.8", "leaf-01"), ("CRITICAL", "10.1.1.9", "leaf-011"), ("OK", "10.1.1.10", "leaf-01"), ("CRITICAL", "x", None))]
@@ -119,7 +120,8 @@ class ReportTests(unittest.TestCase):
             ["crit", "Hardware health critical: frr is not running"], ["crit", "MLAG with leaf-02: peer is not alive"],
             ["crit", "MTU mismatch on swp31, swp32"], ["warn", "Running MTU is not the configured one on swp7"],
             ["crit", "VLAN missing on bond1"], ["warn", "In maintenance mode: all-protocols"],
-            ["crit", "Not as on the other switches: VNI 100102"], ["crit", "Also of another switch: router ID"], ["crit", "Duplicate IP 10.1.1.7"],
+            ["crit", "Not as on the other switches: VNI 100102"], ["crit", "Also of another switch: router ID"],
+            ["crit", "Address missing on vlan102"], ["crit", "Firewall rule typed by hand on swp21"], ["warn", "Applied and not saved: startup.yaml"], ["crit", "Duplicate IP 10.1.1.7"],
             ["crit", "Possible loop in VLAN 100 with leaf-02"], ["crit", "1,200,034 packets discarded on swp5, swp8"], ["warn", "2 critical log messages"]]])
 
     def test_the_action_takes_a_name_and_nothing_else(self):

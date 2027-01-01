@@ -135,7 +135,7 @@ class ReportReuseTests(unittest.TestCase):
         for domain, field, name, before, after in (
                 ("hardware", "critical", "Hardware, critical devices", 0, 1),
                 ("hardware", "warning", "Hardware, devices with a warning", "none", "some"),
-                ("fabric-check", "findings_total", "Fabric Check, mismatches", 0, 1),
+                ("fabric-check", "findings_total", "Fabric Check, findings", 0, 1),
                 ("duplicate", "confirmed_ip_active", "Duplicate IP addresses", 0, 1),
                 ("duplicate", "confirmed_mac_total", "Duplicate MAC addresses", 0, 1),
                 ("evpn-mh", "critical_es", "EVPN Multihoming, critical segments", 0, 1),

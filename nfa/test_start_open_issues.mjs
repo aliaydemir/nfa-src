@@ -236,16 +236,18 @@ test('routes that are back are no open issue, and the card stays yellow for the 
 test('every finding of Fabric Check is counted', () => {
     const { context } = shell(), reader = vm.createContext({});
     vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
-    const kinds = ['mtu_mismatches', 'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'vlans_missing', 'maintenance_modes', 'configs_disagree'];
-    const summary = { collection_status: 'current', devices_expected: 10, devices_covered: 10, links_checked: 9, findings_total: 36,
+    const kinds = ['mtu_mismatches', 'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'vlans_missing', 'maintenance_modes', 'configs_disagree', 'not_as_configured_critical'];
+    const summary = { collection_status: 'current', devices_expected: 10, devices_covered: 10, links_checked: 9, findings_total: 46, not_as_configured: 10,
         ...Object.fromEntries(kinds.map((kind, index) => [kind, index + 1])) };
     const issues = context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', summary) })).filter(row => row.count);
     assert.deepEqual(Array.from(issues, row => [row.source, row.count, row.critical]), [['MTU Mismatches', 1, true], ['Speed Mismatches', 2, true], ['FEC Mismatches', 3, true],
-        ['Autoneg Mismatches', 4, false], ['Config vs Running MTU', 5, false], ['Ports without their VLAN', 6, true], ['Maintenance Mode', 7, false], ['Configurations Disagree', 8, true]]);
+        ['Autoneg Mismatches', 4, false], ['Config vs Running MTU', 5, false], ['Ports without their VLAN', 6, true], ['Maintenance Mode', 7, false], ['Configurations Disagree', 8, true],
+        ['Not as Configured Critical', 9, true], ['Not as Configured Warning', 1, false]]);
     assert.ok(issues.every(row => row.page === 'monitor-results/fabric-check-analysis.html'));
-    const ends = [['leaf-1', 'swp1'], ['leaf-2', 'swp2']], open_checks = [...['mtu', 'speed', 'fec', 'autoneg'].map(kind => [kind + '-mismatch', ends]), ['config-mtu-mismatch', [['leaf-3', 'swp3']]], ['maintenance-mode', [['spine-3', 'all-protocols']]]], disagreements = [['leaf-3', 'VNI 100102 gateway', 'VNI 100102: ...']];
-    const named = context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', { ...summary, open_checks, disagreements }) })).filter(row => row.count);
-    assert.deepEqual(Array.from(named, row => row.names.join()), [...Array(4).fill('leaf-1 swp1 ↔ leaf-2 swp2'), 'leaf-3 swp3', '', 'spine-3 all-protocols', 'leaf-3 VNI 100102 gateway']);
+    const ends = [['leaf-1', 'swp1'], ['leaf-2', 'swp2']], open_checks = [...['mtu', 'speed', 'fec', 'autoneg'].map(kind => [kind + '-mismatch', ends]), ['config-mtu-mismatch', [['leaf-3', 'swp3']]], ['maintenance-mode', [['spine-3', 'all-protocols']]]], disagreements = [['leaf-3', 'VNI 100102 gateway', 'VNI 100102: ...']],
+        own_faults = [['address-missing', 'leaf-3', 'vlan102 10.15.50.1/24', 'critical', ''], ['not-saved', 'leaf-4', 'startup.yaml', 'warning', '']];
+    const named = context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', { ...summary, open_checks, disagreements, own_faults }) })).filter(row => row.count);
+    assert.deepEqual(Array.from(named, row => row.names.join()), [...Array(4).fill('leaf-1 swp1 ↔ leaf-2 swp2'), 'leaf-3 swp3', '', 'spine-3 all-protocols', 'leaf-3 VNI 100102 gateway', 'leaf-3 vlan102 10.15.50.1/24', 'leaf-4 startup.yaml']);
 });
 
 test('a port without its VLAN is an issue that names the port', () => {

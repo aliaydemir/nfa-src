@@ -1755,7 +1755,8 @@
                 'vrfs_disappeared_24h'],
             'fabric-check': ['collection_status', 'devices_expected',
                 'devices_covered', 'links_checked', 'mtu_mismatches',
-                'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'findings_total', 'vlans_missing', 'maintenance_modes', 'configs_disagree']
+                'speed_mismatches', 'fec_mismatches', 'autoneg_mismatches', 'config_mtu_mismatches', 'findings_total', 'vlans_missing', 'maintenance_modes', 'configs_disagree', 'not_as_configured',
+                'not_as_configured_critical']
         };
 
         function summaryJsonNumber(value) {
@@ -2082,6 +2083,9 @@
                 summaryData.vlansCompared = number(payload.ports_vlan_compared);
                 summaryData.maintenanceModes = number(payload.maintenance_modes) || 0;
                 summaryData.configsDisagree = number(payload.configs_disagree) || 0;
+                summaryData.notAsConfigured = number(payload.not_as_configured) || 0;
+                summaryData.notAsConfiguredCritical = number(payload.not_as_configured_critical) || 0;
+                summaryData.ownFaults = list('own_faults').map(([, device, name, severity]) => [severity, `${device} ${name}`]);
                 summaryData.disagreements = list('disagreements').map(([device, name]) => `${device} ${name}`);
                 summaryData.openChecks = list('open_checks').map(([kind, ends]) => [kind, ends.map(end => end.join(' ')).join(' ↔ ')]);
                 summaryData.findingsTotal = number(payload.findings_total) || 0;
@@ -2592,6 +2596,7 @@
                                 summaryData.vlansMissing = attrNumber('data-vlans-missing') || 0;
                                 summaryData.maintenanceModes = attrNumber('data-maintenance-modes') || 0;
                                 summaryData.configsDisagree = attrNumber('data-configs-disagree') || 0;
+                                summaryData.notAsConfigured = attrNumber('data-not-as-configured') || 0;
                                 summaryData.findingsTotal = attrNumber('data-findings-total') || 0;
                                 if (summaryData.linksChecked === null) {
                                     summaryData.unavailable = true;
@@ -2631,7 +2636,7 @@
         const ISSUE_REPORTS = [[/^Assets/, 'assets'], [/^LLDP/, 'lldp'], [/^BGP|Isolated VNIs/, 'bgp/evpn'], [/^EVPN-MH/, 'evpn-mh'],
             [/^MLAG/, 'mlag'], [/^Optical/, 'optical'], [/^BER/, 'ber'], [/^PFC/, 'pfc-ecn'], [/^Link Flap/, 'flap'],
             [/^Hardware/, 'hardware'], [/^Log/, 'log'], [/Duplicate|MAC Conflicts|Loops/, 'duplicate'], [/^Route/, 'routes'],
-            [/Mismatches|MTU|their VLAN|^Maintenance|^Configurations/, 'fabric-check'], [/^Ports Shut/, 'timeline']];
+            [/Mismatches|MTU|their VLAN|^Maintenance|^Configurations|^Not as/, 'fabric-check'], [/^Ports Shut/, 'timeline']];
 
         // How many switches a report lacks, null when it does not say or lacks
         // more than whole switches.
@@ -2719,6 +2724,8 @@
                 'Ports without their VLAN': fabricCheckData.vlansMissing || 0,
                 'Maintenance Mode': fabricCheckData.maintenanceModes || 0,
                 'Configurations Disagree': fabricCheckData.configsDisagree || 0,
+                'Not as Configured Critical': fabricCheckData.notAsConfiguredCritical || 0,
+                'Not as Configured Warning': (fabricCheckData.notAsConfigured || 0) - (fabricCheckData.notAsConfiguredCritical || 0),
                 'Partial Analyses': partialDomainNames.length,
                 'Unavailable Analyses': unavailableDomainNames.length,
                 'Pipeline Not Current': pipelineNotCurrent ? 1 : 0
@@ -2731,7 +2738,7 @@
                 'Link Flap Critical',
                 'Hardware Critical', 'Log Critical', 'Active IP Duplicates',
                 'Confirmed MAC Conflicts', 'Possible Loops', 'Switches with Isolated VNIs',
-                'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches', 'FEC Mismatches', 'Ports without their VLAN', 'Configurations Disagree'
+                'Route Anomalies', 'MTU Mismatches', 'Speed Mismatches', 'FEC Mismatches', 'Ports without their VLAN', 'Configurations Disagree', 'Not as Configured Critical'
             ]);
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];
@@ -2746,6 +2753,7 @@
             };
             const pairs = severity => (evpnMhData.mlagOpen || []).filter(pair => pair.severity === severity)
                 .map(pair => pair.switches.join(' / '));
+            const own = severity => (fabricCheckData.ownFaults || []).filter(([its]) => its === severity).map(([, name]) => name);
             const checks = kind => (fabricCheckData.openChecks || []).filter(([name]) => name === kind).map(([, ends]) => ends);
             const named = {
                 'MTU Mismatches': checks('mtu-mismatch'),
@@ -2779,6 +2787,8 @@
                 'Ports without their VLAN': checks('vlan-missing'),
                 'Maintenance Mode': checks('maintenance-mode'),
                 'Configurations Disagree': fabricCheckData.disagreements || [],
+                'Not as Configured Critical': own('critical'),
+                'Not as Configured Warning': own('warning'),
                 'Possible Loops': dupData.loops || [],
                 'Confirmed MAC Conflicts': dupData.macs || [],
                 'Switches with Isolated VNIs': evpnData?.isolatedVnis || [],

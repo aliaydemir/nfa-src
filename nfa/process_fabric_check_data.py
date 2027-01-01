@@ -521,7 +521,12 @@ class FabricCheckAnalyzer:
         ambiguous = {dev: ports for dev, ports in ambiguous.items()
                      if dev in self.devices_covered and isinstance(ports, dict)
                      } if isinstance(ambiguous, dict) else {}
-        self.ports_ambiguous = sum(len(ports) for ports in ambiguous.values())
+        # Two neighbors at the port of a server, such as its BMC, or a phone with a computer behind it,
+        # leave out no link between two switches
+        self.ports_ambiguous = sum(
+            not isinstance(peers, list) or not peers or any(
+                isinstance(peer, dict) and resolver.key(str(peer.get("device") or "")) in device_key for peer in peers)
+            for ports in ambiguous.values() for peers in ports.values())
         claims, blocked = _neighbor_claims(current_neighbors, ambiguous, resolver)
         incomplete = sidecar.get("incomplete_neighbors")
         if isinstance(incomplete, dict):

@@ -895,6 +895,10 @@ class FabricCheckAnalyzerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             disputed = self._run(tmp, data, managed=list(ports))
             self.assertEqual((disputed.links_conflicting, disputed.ports_ambiguous), (1, 1))
+            # A server and its BMC at one port: no link between two switches is left out
+            for more, count in (({"c": {"p": [{"device": "gpu-01", "port": "eth1"}, {"device": "gpu-01-bmc", "port": "eth0"}]}}, 0),
+                                ({"c": {"p": [{"device": "gpu-01", "port": "eth1"}, {"device": "B", "port": "q"}]}}, 1)):
+                self.assertEqual(self._run(tmp, {**data, "ambiguous_neighbors": more}, managed=list(ports)).ports_ambiguous, count)
             self.assertEqual(disputed.links_mtu_compared, 0)
             self.assertFalse(disputed.findings)
             data["neighbors"]["b"] = {"p": {"device": "a", "port": "p"}}

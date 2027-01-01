@@ -662,6 +662,13 @@ class NFAAlerts:
         except (OSError, ValueError, TypeError):
             return False, {}
 
+    @staticmethod
+    def _happened_again(now, known, written, seen_before):
+        """What is back and was *written* ({name: when}) since it was seen last is an event, and no state that comes and goes."""
+        for key, row in known.items():
+            if row[2] == now and written.get(key[0], 0) > seen_before.get(key, now):
+                row[0] = False
+
     def _keep(self, now, path, said, known):
         return self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
 
@@ -693,9 +700,7 @@ class NFAAlerts:
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
         beside, seen_before = self._last_look(path, {name.partition(" ")[0] for name in alone})
         said, known = self._remember(now, path, items, told_before, unread)
-        for key, row in known.items():
-            if row[2] == now and written.get(key[0], 0) > seen_before.get(key, now):
-                row[0] = False
+        self._happened_again(now, known, written, seen_before)
         for name in alone:
             key = name, items[name]
             told, _seen, back = known.get(key, (False, now, 0))
@@ -736,14 +741,17 @@ class NFAAlerts:
         except (OSError, ValueError, IndexError):
             return {}
 
-    def _summary_due(self, items, serious=False):
+    def _summary_due(self, items, serious=False, written={}):
         """(whether the summary has something to tell, "news" when that is new or worse, what notes that it was told, {what comes and goes and is not there: grade or count}) of *items*, {name: grade or count}, of which something is critical (*serious*).
 
         What the last one did not say, and no other of the last hour, is told at once. What comes and
-        goes is told once: that it is over, or less, or there again, has to last for an hour.
+        goes is told once: that it is over, or less, or there again, has to last for an hour. *written*:
+        see _happened_again.
         """
         now, path = time.time(), self._alert_marker_file("network_summary", "last_summary", "known")
+        _beside, seen_before = self._last_look(path, ())
         said, known = self._remember(now, path, items)
+        self._happened_again(now, known, written, seen_before)
         if self.NAMED not in said:       # an older version counted them: what is there now is what it told
             told = {name: grade for count, passing in self.PASSING.items() if said.get(count, 0) > 0
                     for name, grade in items.items() if name.startswith(passing)}
@@ -3511,7 +3519,7 @@ class NFAAlerts:
 
         # Each critical line and each port that flaps by its name, what nobody was told of first:
         # as numbers a second one was told at nine in the morning
-        passing = {}
+        passing, written = {}, {}
 
         def named(texts, often=None, when=None):
             passing.update(dict.fromkeys(texts, 2))
@@ -3534,6 +3542,7 @@ class NFAAlerts:
                         own.setdefault(what, []).append((began[device, kind][1], line))
                     else:
                         lines[f"{device}: {kind}"] = (began[device, kind][0], f"{device}: {line}")
+                        written[self.PASSING["critical log entries"] + f"{device}: {kind}"] = began[device, kind][1]
                         when[f"{device}: {line}"] = began[device, kind][1]
                 for what, down in own.items():
                     together, down = self._at_once(down)
@@ -3865,7 +3874,7 @@ class NFAAlerts:
         quiet = [re.sub("[\u2460-\u2469]", lambda digit: str(ord(digit[0]) - 0x2460), name[len(lines_of):]) for name in said
                  if name.startswith(lines_of) and name not in items and "%ADJCHANGE" not in name
                  and name[len(lines_of):].partition(": ")[0].rpartition(" of ")[2] in read]      # "links" are of several
-        due, told_now, away = self._summary_due(items, serious=bool(critical_issues))
+        due, told_now, away = self._summary_due(items, serious=bool(critical_issues), written=written)
         if away:
             # Without this line the summary would say that they are over, and at this
             # moment nothing else names them. What was critical stands first

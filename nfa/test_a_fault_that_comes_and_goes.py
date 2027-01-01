@@ -116,6 +116,22 @@ class SecondCriticalTests(Site):
                          [None, None, "over", None])
         self.assertEqual(self.told(400, {"leaf-02": [two]}), f"[CRITICAL] Logs: 1 critical log entries (leaf-02: {two})")
 
+    def test_a_line_that_is_written_every_few_hours_is_told_each_time(self):
+        """The kernel killed switchd every 3 h 20 min: of seven times the summary told four, one of them hours later, as something that comes and goes."""
+        self.scan(0)
+        told = []
+        for minute in range(10, 1300, 10):
+            since = (minute - 10) % 200         # the report has it for three hours
+            line = self.told(minute, {"leaf-02": [self.OOM.format(minute)]} if since < 180 else {}, at={"leaf-02": [self.start + 60 * (minute - since) - 30]})
+            if line and line.startswith("[CRITICAL]"):
+                told.append(minute)
+        self.assertEqual(told, [10, 210, 410, 610, 810, 1010, 1210])
+        # One that others pushed out of the report for a scan was not written again
+        self.told(1500, {})
+        disk, at = {"leaf-01": ["smartd[8]: FAILED SMART self-check"]}, {"leaf-01": [self.start + 60 * 1990], "leaf-02": [self.start + 60 * 1990]}
+        self.assertEqual([self.told(2000 + 10 * age, disk if age == 5 else {**disk, "leaf-02": [self.OOM.format(7)]}, at=at) is not None for age in range(9)],
+                         [True] + [False] * 8)
+
     def test_a_line_says_when_it_was_written(self):
         """It is in the report for three hours: "neighbor ... (isp-a) Down" stood in the summary of 23:33, of a session that was up again since 22:45."""
         link, now = "kernel: bond{0}: (slave swp{0}): link status definitely down, disabling slave", int(time.time())

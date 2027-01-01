@@ -3577,10 +3577,11 @@ above a port without information (`NO INFO`), as on the page.
   sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
   switches with a broken part and those that wrote the log lines. Most of them were a number.
   The list opens by keyboard too, and so do the cards above the table of a report.
-- **Messages** of the `immediate` mode: a critical log line that is written again every few hours
-  is told each time; from the third on it was silent. A weak optical module beside a link that
-  comes and goes is told once, not each time that the link is back. A second dark link of a
-  switch is told when it has been dark for an hour; while the first one was, it never was.
+- **Messages**: a critical log line that is written again every few hours is told each time, by the
+  summary as well; from the third on it was silent or late. In the `immediate` mode a weak optical
+  module beside a link that comes and goes is told once, not each time that the link is back, and
+  a second dark link of a switch when it has been dark for an hour; while the first one was, it
+  never was.
 - **Tracepath** finds the address that a switch has on a VLAN or a port, the gateway of a host for
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall

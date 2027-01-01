@@ -81,7 +81,7 @@ HEALTHY_REPORTS = {
 
 def without_ports(message):
     """The text about the optics, without the names of the ports behind it."""
-    return re.sub(r" condition: [^;]*", " condition", message.replace("Processed Optical analysis ", ""))
+    return re.sub(r" condition: [^;]*| \(swp[^()]*(\(\+\d+ more\))?\)$", lambda match: " condition" if match[0][1] == "c" else "", message.replace("Processed Optical analysis ", ""))
 
 
 def proc_net_dev(ports):

@@ -501,7 +501,7 @@ class ComesAndGoesTests(OpticalStateTestCase):
         return [message.replace("Processed Optical analysis ", "") for _severity, _title, message in self.immediate(min_interval=30).delivered]
 
     def test_a_module_at_its_limit_is_told_once(self):
-        for beside, also, end in (({}, "", "is healthy"), ({"swp10": "down"}, "; a monitored optical link is also down",
+        for beside, also, end in (({}, "", "is healthy"), ({"swp10": "down"}, "; a monitored optical link is also down (swp10)",
                                                           "no longer reports a {} condition; a monitored optical link is still down")):
             for grade in ("warning", "critical"):
                 with self.subTest(grade, beside=beside):
@@ -515,7 +515,7 @@ class ComesAndGoesTests(OpticalStateTestCase):
     def test_a_link_that_goes_dark_now_and_then_is_told_once(self):
         self.told(swp6="excellent")
         self.assertEqual([text for turn in range(72) for text in self.told(swp6="excellent" if turn % 2 else "down")],
-                         ["reports a monitored optical link is down"])
+                         ["reports a monitored optical link is down (swp6)"])
 
     def test_a_link_that_comes_and_goes_does_not_hide_another_one(self):
         """With swp6 down for ten minutes in every fifty, swp7 went dark for good and nobody was told."""
@@ -523,8 +523,8 @@ class ComesAndGoesTests(OpticalStateTestCase):
             with self.subTest(condition):
                 self.told(swp6="excellent", swp7="good")
                 sent = [told for turn in range(30) for told in self.told(swp6="excellent" if turn % 5 else condition, swp7="good")]
-                self.assertEqual(sent, [text, "is healthy", text])
-                self.assertEqual([self.told(swp6="excellent", swp7=condition) for _ in range(8)], [[text], *[[]] * 7])
+                self.assertEqual(sent, [f"{text} (swp6)", "is healthy", f"{text} (swp6)"])
+                self.assertEqual([self.told(swp6="excellent", swp7=condition) for _ in range(8)], [[f"{text} (swp7)"], *[[]] * 7])
                 # Beside one that is still dark the state was told, as in every version
                 self.assertEqual([self.told(swp6=condition, swp7=condition) for _ in range(4)], [[]] * 4)
                 for path in (self.root / "alert-states").iterdir():
@@ -537,7 +537,7 @@ class ComesAndGoesTests(OpticalStateTestCase):
             self.told(swp6="excellent" if turn % 5 else "down", swp7="good")
         dark = dict(swp6="excellent", swp7="down")
         self.told(slack=False, **dark)
-        self.assertEqual([self.told(**dark) for _ in range(5)], [["reports a monitored optical link is down"], *[[]] * 4])
+        self.assertEqual([self.told(**dark) for _ in range(5)], [["reports a monitored optical link is down (swp7)"], *[[]] * 4])
 
     def test_the_end_of_a_critical_tells_of_the_dark_link_as_well(self):
         """Half an hour after "Critical Cleared; a monitored optical link is still down" the same was a warning of its own, and the

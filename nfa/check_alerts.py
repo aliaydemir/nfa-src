@@ -1990,6 +1990,9 @@ class NFAAlerts:
             if named:
                 message = message.replace(" condition", " condition: " + self._names_text(
                     [f"{port} {'critical' if items[port] == 2 else 'warning'}" for port in named], 8), 1)
+            if ports and dark and not recovery and severity != "CRITICAL":
+                places = sorted((port for port in ports if f"{beside} {port}" in dark), key=lambda port: f"{beside} {port}" not in news)
+                message += f" ({self._names_text(places, 8)})"
         if recovery and alert_type == "optical_health" and unresolved:
             faults = getattr(self, "_optical_pending_faults", {}).get(device, pending)
             if (pending and was_degraded and not unresolved & faults

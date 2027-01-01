@@ -128,6 +128,8 @@ test('a number says which sessions, pairs, ports, switches or addresses it count
     const named = { ...bgp, critical_names: sessions(8), warning_names: sessions(1) };
     assert.deepEqual(names('bgp', 'bgpData', named, 'BGP Critical'), [8, ...sessions(5), 'and 3 more']);
     assert.deepEqual(names('bgp', 'bgpData', named, 'BGP Warning'), [2, ...sessions(1)]);     // two address families of one session
+    // "and 7 more" stood beside 24: with IPv4 and EVPN a session counts twice, and of 570 leaves the summary names 500
+    assert.deepEqual(names('bgp', 'bgpData', { ...named, critical_neighbors: 24, critical_names: sessions(12) }, 'BGP Critical'), [24, ...sessions(5), 'and more']);
     assert.deepEqual(names('bgp', 'bgpData', bgp, 'BGP Critical'), [8]);                      // written by an earlier version
     const ports = { total_ports: 9, excellent: 8, good: 0, warning: 0, critical: 1, down: 0, unplugged: 0, unknown: 0 };
     for (const [domain, source] of [['optical', 'Optical'], ['ber', 'BER']]) {
@@ -154,6 +156,10 @@ test('a number says which sessions, pairs, ports, switches or addresses it count
     const rows = Object.fromEntries(context.openIssues(reports([], { lldpData, logData })).map(row => [row.source, [row.count, ...row.names]]));
     assert.deepEqual([rows['LLDP Failed Ports'], rows['LLDP Warning Ports']], [[2, 'leaf-1 swp1', 'leaf-2 to x'], [1, 'leaf-1 swp2']]);
     assert.deepEqual([rows['Log Critical'], rows['Log Error'], rows['Log Warning']], [[1, 'leaf-1'], [3, 'leaf-1', 'leaf-2'], [0]]);
+    // A line of many switches does not hide who wrote another one
+    Object.assign(logData, { sharedLines: [{ severity: 'error', devices: 47, message: 'rsyslogd: no server' }], otherWriters: { critical: ['leaf-1'], error: ['leaf-2'], warning: [] } });
+    const names2 = Object.fromEntries(context.openIssues(reports([], { lldpData, logData })).map(row => [row.source, [...row.names]]));
+    assert.deepEqual([names2['Log Critical'], names2['Log Error']], [['leaf-1'], ['47 switches: rsyslogd: no server', 'leaf-2']]);
 });
 
 test('segments of which one switch was not read leave the card its numbers', () => {

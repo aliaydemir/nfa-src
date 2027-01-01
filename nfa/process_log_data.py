@@ -1984,6 +1984,11 @@ class LogAnalyzer:
                        for severity in ("critical", "warning", "error")},
             "shared_lines": [{"severity": severity, "devices": len(devices), "message": text[:200]}
                              for severity, text, devices in shared[:20]],
+            # And who wrote a line beside those
+            "other_writers": {severity: [device for device, categories in sorted(self.log_analysis.items())
+                                         if len(categories.get(severity, [])) > sum(
+                                             devices.get(device, 0) for level, _text, devices in shared if level == severity)][:500]
+                              for severity in ("critical", "error", "warning")},
             "device_counts": dict(self.log_counts),
             "clock_off": clock_off,
             "recent_messages": recent_messages,

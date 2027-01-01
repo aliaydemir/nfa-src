@@ -58,6 +58,8 @@ class SharedLineTests(unittest.TestCase):
         summary = self.summary(logs)
         self.assertEqual((summary["totals"]["error"], summary["issues"]["error"]), (10, 2))
         self.assertEqual((summary["totals"]["critical"], summary["issues"]["critical"]), (1, 1))
+        # And the start page names who wrote something else, which the line of many switches hid
+        self.assertEqual(summary["other_writers"], {"critical": ["Border2"], "error": ["Border2"], "warning": []})
 
     def test_an_address_or_a_port_makes_another_line(self):
         for text in ("the peer 192.0.2.{index} does not answer", "swp{index} failed"):

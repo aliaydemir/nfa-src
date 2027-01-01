@@ -2269,6 +2269,7 @@
                         summaryData.issues = logSummaryData.issues || {};
                         summaryData.sharedLines = Array.isArray(logSummaryData.shared_lines) ? logSummaryData.shared_lines : [];
                         summaryData.deviceCounts = logSummaryData.device_counts || {};
+                        summaryData.otherWriters = logSummaryData.other_writers || {};
                         const coverage = logSummaryData.coverage || {};
                         const coverageCount = value => Array.isArray(value) ? value.length : Number(value);
                         summaryData.coverageExpected = coverageCount(coverage.expected_devices);
@@ -2706,52 +2707,56 @@
             ]);
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];
-            const few = names => names.slice(0, 5).concat(names.length > 5 ? `and ${names.length - 5} more` : []);
+            // The number of the others, where it goes with the number beside: a session has a row there for each address
+            // family, a switch one for each of its lines, and a summary names five hundred at most
+            const few = (names, count) => names.slice(0, 5).concat(names.length <= 5 ? [] : names.length === count ? `and ${count - 5} more` : 'and more');
             const wrote = severity => {
                 const shared = (logData.sharedLines || []).filter(line => line.severity === severity)
                     .map(line => `${line.devices} switches: ${line.message.length > 80 ? line.message.slice(0, 80) + '…' : line.message}`);
-                return few(shared.length ? shared : Object.entries(logData.deviceCounts || {}).filter(([, counts]) => counts[severity]).map(([device]) => device));
+                return shared.length ? shared.concat(logData.otherWriters?.[severity] || [])
+                    : Object.entries(logData.deviceCounts || {}).filter(([, counts]) => counts[severity]).map(([device]) => device);
             };
-            const pairs = severity => few((evpnMhData.mlagOpen || []).filter(pair => pair.severity === severity)
-                .map(pair => pair.switches.join(' / ')));
-            const checks = kind => few((fabricCheckData.openChecks || []).filter(([name]) => name === kind).map(([, ends]) => ends));
+            const pairs = severity => (evpnMhData.mlagOpen || []).filter(pair => pair.severity === severity)
+                .map(pair => pair.switches.join(' / '));
+            const checks = kind => (fabricCheckData.openChecks || []).filter(([name]) => name === kind).map(([, ends]) => ends);
             const named = {
                 'MTU Mismatches': checks('mtu-mismatch'),
                 'Speed Mismatches': checks('speed-mismatch'),
                 'FEC Mismatches': checks('fec-mismatch'),
                 'Autoneg Mismatches': checks('autoneg-mismatch'),
                 'Config vs Running MTU': checks('config-mtu-mismatch'),
-                'BGP Critical': few(bgpData.criticalNames || []),
-                'BGP Warning': few(bgpData.warningNames || []),
+                'BGP Critical': bgpData.criticalNames || [],
+                'BGP Warning': bgpData.warningNames || [],
                 'MLAG Critical': pairs('critical'),
                 'MLAG Warning': pairs('warning'),
-                'Optical Critical': few(opticalData.criticalNames || []),
-                'Optical Warning': few(opticalData.warningNames || []),
-                'BER Critical': few(berData.criticalNames || []),
-                'BER Warning': few(berData.warningNames || []),
-                'Link Flap Critical': few(flapData.criticalNames || []),
-                'Link Flap Warning': few(flapData.warningNames || []),
-                'Hardware Critical': few(hardwareData.criticalNames || []),
-                'Hardware Warning': few(hardwareData.warningNames || []),
-                'Active IP Duplicates': few(dupData.activeIps || []),
+                'Optical Critical': opticalData.criticalNames || [],
+                'Optical Warning': opticalData.warningNames || [],
+                'BER Critical': berData.criticalNames || [],
+                'BER Warning': berData.warningNames || [],
+                'Link Flap Critical': flapData.criticalNames || [],
+                'Link Flap Warning': flapData.warningNames || [],
+                'Hardware Critical': hardwareData.criticalNames || [],
+                'Hardware Warning': hardwareData.warningNames || [],
+                'Active IP Duplicates': dupData.activeIps || [],
                 'Partial Analyses': partialDomainNames,
                 'Unavailable Analyses': unavailableDomainNames,
-                'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
-                'Assets No Information': few(neverSeen),
-                'LLDP Failed Ports': few(lldpData.failedPorts || []),
-                'LLDP Warning Ports': few(lldpData.warningPorts || []),
-                'LLDP No Information': few((lldpData.unread || []).filter(name => !silent.has(name))),
-                'Ports Shut by the Switch': few(lldpData.shutPorts || []),
-                'Route Anomalies': few(routesData.lostRoutes || []),
+                'Assets Failed': [...silent].filter(name => !neverSeen.includes(name)),
+                'Assets No Information': neverSeen,
+                'LLDP Failed Ports': lldpData.failedPorts || [],
+                'LLDP Warning Ports': lldpData.warningPorts || [],
+                'LLDP No Information': (lldpData.unread || []).filter(name => !silent.has(name)),
+                'Ports Shut by the Switch': lldpData.shutPorts || [],
+                'Route Anomalies': routesData.lostRoutes || [],
                 'Ports without their VLAN': checks('vlan-missing'),
-                'Possible Loops': few(dupData.loops || []),
-                'Switches with Isolated VNIs': few(evpnData?.isolatedVnis || []),
+                'Possible Loops': dupData.loops || [],
+                'Switches with Isolated VNIs': evpnData?.isolatedVnis || [],
                 'Log Critical': wrote('critical'),
                 'Log Error': wrote('error'),
                 'Log Warning': wrote('warning')
             };
             return Object.entries(criticalBreakdown).map(([source, count]) => ({
-                source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],
+                source, count, critical: CRITICAL_SOURCES.has(source),
+                names: !(count > 0) ? [] : / Analyses$/.test(source) ? named[source] : few(named[source] || [], count),
                 page: REPORT_PAGES[(ISSUE_REPORTS.find(([words]) => words.test(source)) || [])[1]] || ''
             }));
         }

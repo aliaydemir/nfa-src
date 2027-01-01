@@ -1979,7 +1979,9 @@ def _open_problem_lines(limit=15):
                 row['finding_type'].upper(), row['address'], row['vlan'] or '-', row['hosts'] or '-', row['note'])),
             ('optical', 'health', lambda row: f"{row['device']} {row['interface']}: optics {row['anomalies']}")):
         try:
-            found.append([(str(row[field]).lower(), words(row)) for row in _analysis_file('export', domain)['rows']
+            # A segment with a bond down, or in LACP bypass, has a state of its own and is an issue on the start page
+            found.append([({'inactive': 'warning', 'bypass': 'warning'}.get(row[field], str(row[field]).lower()), words(row))
+                          for row in _analysis_file('export', domain)['rows']
                           if not row.get('stale') and row.get('finding_type') != 'apipa'])
         except Exception:
             pass

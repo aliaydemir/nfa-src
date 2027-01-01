@@ -632,6 +632,8 @@ border-01 → spine-1(swp52): Active
             {"switches": ["border-01", "border-02"], "severity": "critical", "cause": "border-01 does not see its peer alive"}]})
         self.write("export/evpn-mh.json", {"rows": [
             {"status": "healthy", "device_a": "a", "device_b": "b", "bond_a": "bond1", "reason": ""},
+            {"status": "inactive", "device_a": "alpha", "device_b": "zulu", "bond_a": "bond8", "reason": "one or more local bonds inactive"},
+            {"status": "partial_data", "device_a": "alpha", "device_b": "zulu", "bond_a": "bond9", "reason": "partial"},
             {"status": "critical", "device_a": "alpha", "device_b": "zulu", "bond_a": "bond7", "reason": "alpha: Oper Down"}]})
         self.write("export/fabric-check.json", {"rows": [
             {"check": "mtu-mismatch", "severity": "critical", "device_a": "alpha", "port_a": "swp1", "value_a": 9216,
@@ -661,6 +663,7 @@ border-01 → spine-1(swp52): Active
   beta: PFC/ECN counters of some ports could not be read [warning]
   gamma, zulu: PFC/ECN counters of all ports could not be read [warning]
   EVPN Multihoming alpha/zulu bond7: alpha: Oper Down [critical]
+  EVPN Multihoming alpha/zulu bond8: one or more local bonds inactive [warning]
   Fabric Check mtu-mismatch: alpha swp1 has 9216, zulu swp2 has 1500 [critical]
   Fabric Check: alpha bond1, link up: VLAN 102 of its configuration is not on the port [critical]
   Fabric Check config-mtu-mismatch: alpha swp3 has 1500, its configuration says 9216 [warning]

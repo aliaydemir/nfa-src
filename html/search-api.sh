@@ -1029,6 +1029,59 @@ print(json.dumps({
 PYTHON
 }
 
+# Where a server or another neighbor is connected, by its name: what the last LLDP check heard, and
+# the design. Who looks for it at night looks for one that is switched off.
+search_neighbor_names() {
+    python3 - "$1" <<'PYTHON'
+import json
+import os
+import re
+import sys
+
+nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
+sys.path.insert(0, nfa_dir)
+wanted = sys.argv[1].strip().lower().rstrip('.')
+heard, design, ports, checked = {}, {}, {}, None
+try:
+    with open(f'{nfa_dir}/lldp-results/lldp_neighbors.json', encoding='utf-8') as handle:
+        report, checked = json.load(handle), os.fstat(handle.fileno()).st_mtime
+    ports = report.get('ports') or {}
+    for kind in ('incomplete', 'neighbors', 'ambiguous'):
+        for switch, found in (report.get(kind) or {}).items():
+            for port, others in found.items():
+                heard[switch, port] = [(str(other.get('device') or ''), str(other.get('port') or ''))
+                                       for other in (others if isinstance(others, list) else [others])]
+except (OSError, ValueError, AttributeError, TypeError):
+    pass
+try:
+    import lldp_report
+    for row in lldp_report.load_lldp_report(f'{nfa_dir}/lldp-results/lldp_results.ini').rows:
+        if row.expected_device not in ('', 'None', 'N/A'):
+            design[row.local_device, row.local_port] = (row.expected_device, row.expected_port)
+except (ImportError, OSError, ValueError):
+    pass
+
+names = {name for others in heard.values() for name, _port in others} | {name for name, _port in design.values()}
+same = {name for name in names if wanted in (name.lower(), name.lower().partition('.')[0])}
+found = same or {name for name in names if wanted in name.lower()}
+entries = []
+for place in {*heard, *design}:
+    switch, port = place
+    there = heard.get(place) or []
+    for name, theirs in {*there, *([design[place]] if place in design else [])}:
+        if name not in found or (place in design and name == design[place][0] and (name, theirs) != design[place] and design[place] in there):
+            continue
+        entries.append({'name': name, 'name_port': theirs, 'device': switch, 'port': port,
+                        'heard': (name, theirs) in there,
+                        'instead': ', '.join(' '.join(other) for other in there if other[0] != name),
+                        'unread': switch not in ports,
+                        'down': str(((ports.get(switch) or {}).get(port) or {}).get('oper')).upper() == 'DOWN'})
+number = lambda text: [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', text.lower())]
+entries.sort(key=lambda entry: (number(entry['name']), number(entry['name_port']), number(entry['device']), number(entry['port'])))
+print(json.dumps({'success': True, 'entries': entries[:50], 'total': len(entries), 'names': len(found), 'checked': checked}))
+PYTHON
+}
+
 # Get fabric scan status
 get_scan_status() {
     python3 << 'PYTHON'
@@ -4665,6 +4718,9 @@ case "$ACTION" in
         ;;
     "search-cached-routes")
         search_cached_routes "$SEARCH"
+        ;;
+    "search-names")
+        search_neighbor_names "$SEARCH"
         ;;
     "trace-path")
         # Legacy hostname-source tracer, still called by ai-api.sh run_tracepath.

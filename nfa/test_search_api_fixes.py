@@ -34,8 +34,8 @@ def extract_heredoc_function(text, name):
 
 
 def extract_python_heredoc(func_text):
-    """Return the python source inside a 3<<'PYTHON' heredoc."""
-    start = func_text.index("3<<'PYTHON'\n") + len("3<<'PYTHON'\n")
+    """Return the python source inside a <<'PYTHON' heredoc."""
+    start = func_text.index("<<'PYTHON'\n") + len("<<'PYTHON'\n")
     end = func_text.index("\nPYTHON", start)
     return func_text[start:end]
 
@@ -112,6 +112,44 @@ class SearchApiFixesTests(unittest.TestCase):
         for key in ("source_ip", "dest_ip", "vrf", "dst_vrf"):
             self.assertIn(f"$(get_query_param {key})", dispatch)
         self.assertNotIn("grep -oE 'vrf=", dispatch)
+
+    # ── where a server is connected, by its name ──
+
+    def test_a_server_is_found_by_its_name_also_when_it_is_switched_off(self):
+        """"No results found" for a name that LLDP knows; and who looks for one at night looks for one that is off."""
+        rows = [("leaf-01", "swp1", "Pass", ("srv-01", "eth0"), ("srv-01", "eth0"), "UP"), ("leaf-02", "swp1", "Fail", ("srv-01", "eth1"), ("None", "None"), "DOWN"),
+                ("leaf-01", "swp2", "Fail", ("srv-02", "eth0"), ("srv-03", "eth0"), "UP"), ("leaf-03", "swp1", "No-Info", ("srv-02", "eth1"), ("None", "None"), "N/A"),
+                ("leaf-02", "swp2", "No-Info", ("srv-012", "eth0"), ("None", "None"), "UP")]
+        with tempfile.TemporaryDirectory() as folder:
+            results = Path(folder) / "lldp-results"
+            results.mkdir()
+            text = ["Created on 2027-01-01 06-00-00"]
+            for leaf in ("leaf-01", "leaf-02", "leaf-03"):
+                text += [f"======= {leaf} =======", "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status"]
+                text += [" ".join((port, status, *wanted, *seen, state)) for device, port, status, wanted, seen, state in rows if device == leaf]
+            (results / "lldp_results.ini").write_text("\n".join(text) + "\n")
+            (results / "lldp_neighbors.json").write_text(json.dumps({"created": "2027-01-01 06-00-00", "ports": {
+                "leaf-01": {"swp1": {"oper": "UP"}, "swp2": {"oper": "UP"}}, "leaf-02": {"swp1": {"oper": "DOWN"}, "swp2": {"oper": "UP"}}},
+                "neighbors": {"leaf-01": {"swp1": {"device": "srv-01", "port": "eth0"}, "swp2": {"device": "srv-03", "port": "eth0"},
+                                          "swp9": {"device": "visitor.example", "port": "eth7"}}},
+                "ambiguous": {"leaf-02": {"swp7": [{"device": "hub-a", "port": "1"}, {"device": "hub-b", "port": "2"}]}}}))
+            environment = {"PYTHONPATH": str(ROOT / "nfa"), "NFA_DIR": folder}
+
+            def find(name):
+                answer = self._run_mac_parser("", name, "search_neighbor_names", **environment)
+                self.assertTrue(answer["success"] and answer["checked"])
+                return [(row["name"], row["name_port"], row["device"], row["port"], row["heard"], row["instead"], row["down"], row["unread"]) for row in answer["entries"]]
+
+            # The name itself, not every name that it is a part of
+            self.assertEqual(find("SRV-01"), [("srv-01", "eth0", "leaf-01", "swp1", True, "", False, False), ("srv-01", "eth1", "leaf-02", "swp1", False, "", True, False)])
+            self.assertEqual(find("srv-02"), [("srv-02", "eth0", "leaf-01", "swp2", False, "srv-03 eth0", False, False), ("srv-02", "eth1", "leaf-03", "swp1", False, "", False, True)])
+            self.assertEqual([row[0] for row in find("srv-0")], ["srv-01", "srv-01", "srv-02", "srv-02", "srv-03", "srv-012"])
+            # What is not in the design, by its short name, and two neighbors at one port
+            self.assertEqual([row[2:5] for name in ("visitor", "hub-b") for row in find(name)], [("leaf-01", "swp9", True), ("leaf-02", "swp7", True)])
+            self.assertEqual(find("nobody"), [])
+            (results / "lldp_neighbors.json").unlink()
+            self.assertEqual([row[:5] for row in [(row["name"], row["name_port"], row["device"], row["port"], row["heard"]) for row in
+                              self._run_mac_parser("", "srv-012", "search_neighbor_names", **environment)["entries"]]], [("srv-012", "eth0", "leaf-02", "swp2", False)])
 
     # ── live get-mac bond_ports enrichment ──
 

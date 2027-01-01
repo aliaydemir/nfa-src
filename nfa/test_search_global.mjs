@@ -14,7 +14,7 @@ const script = sections.map(([start, end]) =>
     page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)))).join('\n');
 const ip = '10.1.2.10', mac = '00:00:00:00:02:10';
 
-async function search(term, { routes = [], arp = [], locations = [], response = () => ({}) }) {
+async function search(term, { routes = [], arp = [], locations = [], names = [], response = () => ({}) }) {
     const output = { style: {} };
     const fields = { globalSearchInput: { value: term }, globalSearchResults: output };
     const ctx = vm.createContext({
@@ -27,6 +27,7 @@ async function search(term, { routes = [], arp = [], locations = [], response = 
                 return { success: true, complete: true, ...metadata, vrf_routes: routes.length ? { red: routes } : {},
                     route_coverage: { red: { expected_device_count: routes.length } } };
             }
+            if (args.get('action') === 'search-names') return { success: true, entries: names, total: names.length + (names.more || 0), checked: 1798783200, ...metadata };
             const entries = args.get('action') === 'search-cached-arp' ? arp :
                 args.get('search') === mac ? locations : [];
             return { success: true, entries, ...metadata };
@@ -37,6 +38,20 @@ async function search(term, { routes = [], arp = [], locations = [], response = 
     assert.doesNotMatch(output.innerHTML, /Search failed|lookup unavailable/);
     return output.innerHTML.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 }
+
+test('a server is looked up by its name, an address is not', async () => {
+    const place = (device, port, rest) => ({ name: 'srv-01', name_port: 'eth0', device, port, heard: false, instead: '', down: false, unread: false, ...rest });
+    const names = Object.assign([place('leaf-01', 'swp1', { heard: true }), place('leaf-02', 'swp1', { down: true }), place('leaf-03', 'swp1', { unread: true }),
+        place('leaf-04', 'swp1', { instead: '<b>srv-09 eth0' }), place('leaf-05', 'swp1')], { more: 2 });
+    const text = await search('srv-01', { names });
+    assert.match(text, /^ Connected To \(5 of 7\) LLDP of \d{4}-\d\d-\d\d \d\d:\d\d:\d\d srv-01 eth0 → leaf-01 , swp1 srv-01 eth0 → leaf-02 , swp1 in the design; the port is down /);
+    assert.match(text, /leaf-03 , swp1 in the design; leaf-03 was not read .*leaf-04 , swp1 in the design; LLDP hears &lt;b&gt;srv-09 eth0 there .*leaf-05 , swp1 in the design; LLDP hears nothing there/);
+    assert.doesNotMatch(text, /No results found/);
+    assert.match(await search('srv-02', {}), /No results found for "srv-02"/);
+    const asked = [];
+    await search('10.1.2', { response(action) { asked.push(action); return {}; } });
+    assert.deepEqual(asked, ['search-cached-mac', 'search-cached-arp']);
+});
 
 test('a prefix is answered with what can be searched, not with "no results"', async () => {
     let asked = 0;

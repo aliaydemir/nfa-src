@@ -101,8 +101,9 @@ top. How to update is described in [README.md](README.md#05-update).
   ended after two minutes, so that a large bundle never came over a slow line.
 - **The notes of the releases** stand in this file, `CHANGELOG.md`, and no longer in the README. The
   Guide shows them under **Changelog**.
-- **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
-  `44-38-39`.
+- **Search** finds a server by its name and says to which switches and ports it is connected, one
+  that is switched off from the design. The answer was "No results found". It finds a part of a MAC
+  address as other vendors write it, `4d69`, `0a8e.54a6` or `44-38-39`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
   terminal. Eight of the reports said "No results found", and the lists of nine pages were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and

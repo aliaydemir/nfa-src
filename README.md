@@ -424,6 +424,9 @@ access via web UI: `http://<server>/search.html`
 
 ### global search
 - search IP or MAC across **all devices** at once
+- **name of a server**: the switches and ports it is connected to, as LLDP heard it in the last
+  check. One that is switched off is named from the design (`topology.dot`), with what is at that
+  port now: nothing, another device, or a port that is down
 - **switch address**: an address of a switch itself (loopback, SVI, virtual
   gateway, routed port, management) is named first, with switch, interface and VRF
 - **cross-reference**: IP → finds associated MAC, MAC → finds associated IP

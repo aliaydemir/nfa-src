@@ -628,7 +628,7 @@
     <!-- Global Search -->
     <div class="global-search-container">
         <div class="global-search-box">
-            <input type="text" id="globalSearchInput" aria-label="Search IP or MAC across all devices" placeholder="Search IP or MAC across all devices..."
+            <input type="text" id="globalSearchInput" aria-label="Search IP, MAC or the name of a server across all devices" placeholder="Search IP, MAC or the name of a server..."
                    onkeydown="if(event.key==='Enter') globalSearch()">
             <div class="search-buttons">
                 <button type="button" class="btn-search" onclick="globalSearch()">
@@ -1465,11 +1465,14 @@
                 const dottedMac = /^(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}$/i.test(searchTerm);
                 const isSubnetSearch = isIpLike && !isFullIp && !dottedMac;
                 
-                [macData, arpData] = await Promise.all([
+                let named;
+                [macData, arpData, named] = await Promise.all([
                     apiFetchJson('search-api.sh?action=search-cached-mac&search=' + encodeURIComponent(searchTerm)),
-                    apiFetchJson('search-api.sh?action=search-cached-arp&search=' + encodeURIComponent(searchTerm))
+                    apiFetchJson('search-api.sh?action=search-cached-arp&search=' + encodeURIComponent(searchTerm)),
+                    isIpLike ? null : apiFetchJson('search-api.sh?action=search-names&search=' + encodeURIComponent(searchTerm)).catch(e => { if (e.isAuthError) throw e; return null; })
                 ]);
                 if (!isCurrentRequest('global', requestToken)) return;
+                const places = renderNamedPlaces(named);
                 // MAC, ARP and route queries are separate CGI calls. If a
                 // scan was published between them, restart the whole join.
                 const snapshot = arpData.snapshot_id || macData.snapshot_id;
@@ -1514,7 +1517,7 @@
                 const directMatchTotal = macApiTotal + arpApiTotal;
 
                 if (!macData.success && !arpData.success) {
-                    resultsDiv.innerHTML = renderDataWarnings(macData, arpData) +
+                    resultsDiv.innerHTML = renderDataWarnings(macData, arpData) + places +
                         '<div class="error-message">Search data is unavailable. Please check the fabric cache status.</div>';
                     return;
                 }
@@ -1580,7 +1583,7 @@
                     }
                 }
                 
-                let html = renderDataWarnings(macData, arpData, { warnings: crossRefWarnings });
+                let html = renderDataWarnings(macData, arpData, { warnings: crossRefWarnings }) + places;
                 let displayedRows = 0;
 
                 // An address of the switches themselves. A gateway that many
@@ -1942,7 +1945,7 @@
                     }
                 }
                 
-                if (directMatchTotal === 0 && crossRefInfo.length === 0 && !hasRouteBestMatch && owners.length === 0) {
+                if (directMatchTotal === 0 && crossRefInfo.length === 0 && !hasRouteBestMatch && owners.length === 0 && !places) {
                     html += '<div class="status-message">No results found for "' + escapeHtml(searchTerm) + '"</div>';
                 } else if (directMatchTotal > 0 || crossRefInfo.length > 0) {
                     let summaryText = directMatchTotal + ' direct API match' + (directMatchTotal === 1 ? '' : 'es') + ' found';
@@ -1960,6 +1963,20 @@
             }
         }
         
+        // Where a neighbor of that name is connected. One that is switched off stands in the design only
+        function renderNamedPlaces(data) {
+            if (!data || !data.success || !Array.isArray(data.entries) || !data.entries.length) return '';
+            const at = new Date(data.checked * 1000);
+            return '<div style="margin-bottom: 12px; padding: 10px 15px; background: linear-gradient(90deg, #2d4a1c, #1e1e1e); border-left: 3px solid #76b900; border-radius: 4px;">' +
+                '<div style="color: #76b900; font-weight: 600; margin-bottom: 8px;">Connected To' +
+                (data.entries.length < data.total ? ' (' + data.entries.length + ' of ' + data.total + ')' : '') +
+                (!data.checked ? '' : ' <span style="color:#888;font-size:12px;font-weight:400;">LLDP of ' + escapeHtml(at.toLocaleString('sv-SE')) + '</span>') + '</div>' +
+                data.entries.map(entry => '<div style="margin: 3px 0;">' + escapeHtml(entry.name + ' ' + entry.name_port) + ' <span style="color: #888;">→</span> ' +
+                    '<span class="device">' + escapeHtml(entry.device) + '</span>, ' + escapeHtml(entry.port) +
+                    (entry.heard ? '' : ' <span style="color: #f0ad4e;">in the design; ' + (entry.instead ? 'LLDP hears ' + escapeHtml(entry.instead) + ' there'
+                        : entry.unread ? escapeHtml(entry.device) + ' was not read' : entry.down ? 'the port is down' : 'LLDP hears nothing there') + '</span>') + '</div>').join('') + '</div>';
+        }
+
         // ============ ROUTE TABLE ============
         // Store route data for VRF filtering
         let currentRouteData = null;

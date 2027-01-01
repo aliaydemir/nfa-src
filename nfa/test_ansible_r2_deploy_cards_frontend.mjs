@@ -195,7 +195,7 @@ function listPage(listDevicesReply, scanMarks, gitReply, old = [], none = []) {
         fetch: async url => (url.includes('action=list-devices') && typeof listDevicesReply === 'function' ? listDevicesReply()
             : { ok: true, status: 200, json: async () => (url.includes('action=list-devices') ? listDevicesReply : gitReply) }),
         updateCounts() {}, updateLastUpdated() {}, showGitScanError() {}, getSelectedDevices: () => [],
-        refreshGroupVarsBanner: async () => new Set(), escapeHtml, loadDeployedFiles: () => ({}), checkGenerateState: async () => ({ stale_devices: old, missing_devices: none }),
+        refreshGroupVarsBanner: async () => new Set(), escapeHtml, loadDeployedFiles: () => ({}), loadDeployCleared: () => ({}), scanMarksTime: 0, checkGenerateState: async () => ({ stale_devices: old, missing_devices: none }),
     });
     vm.runInContext(`let devices = {}, totalDeviceCount = 0, deviceListError = '';
         let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;

@@ -1199,10 +1199,12 @@
             oldFiles = new Set(state.stale_devices);
             noFiles = new Set(state.missing_devices);
             oldFiles.forEach(host => checkedDevices.delete(host));
-            // Nor is one whose file was generated again with other content and not deployed
-            const deployed = loadDeployedFiles();
+            // Nor is one whose file was generated again with other content and not deployed.
+            // What this browser sent counts until the next scan, which saw what was there then
+            const deployed = loadDeployedFiles(), when = loadDeployCleared();
             for (const [host, file] of Object.entries(state.generated || {})) {
-                if (comparedFiles[host] && file !== comparedFiles[host] && file !== deployed[host]) checkedDevices.delete(host);
+                const sent = file === deployed[host] && when[host] > scanMarksTime;
+                if (comparedFiles[host] && file !== comparedFiles[host] && !sent) checkedDevices.delete(host);
             }
             updateSummaryCards();
         }

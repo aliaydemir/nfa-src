@@ -590,6 +590,10 @@ test('a file that was generated again and not deployed is not synchronized, also
     await scanned.context.scanFabric();
     assert.deepEqual(cards(await open(nightly)), [0, 3, '']);
     assert.deepEqual(scanned.stored(SCAN_CACHE).files, generated);
+
+    // A colleague deployed another file, and a later scan compared that one: what this browser sent once is not on the switch any more
+    const later = { ...nightly, timestamp: NOW + HOUR, files: { ...generated, leaf2: 'b4' } };
+    assert.deepEqual(cards(await open(later)), [0, 2, LEFT]);
 });
 
 test('a Config Scan of this page is stored with its source and still outranks an older server scan', async () => {

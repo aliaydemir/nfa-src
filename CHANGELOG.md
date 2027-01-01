@@ -77,6 +77,25 @@ top. How to update is described in [README.md](README.md#05-update).
   MLAG id on one switch alone, and the minutes after the start of `clagd` are a warning. So is what it
   finds different between the two switches as a whole, `Peerlink MTU mismatch between clag peers` for
   instance: it stood in its answer, and the pair was healthy.
+- **Alarms that a healthy network had for good**, for it was built in another way than the one they were
+  written on, end with this update:
+  - **Routes**: in the VRF of a tenant a route to a single host counts no more. When the last server
+    behind another leaf was switched off, each leaf of the VRF was `without its BGP routes` for a week,
+    and where a third of the servers is shut down each evening the route tables `shrank` each evening.
+    A leaf that lost the hosts that others still reach is critical as before, one scan later. A VRF
+    that was deleted on purpose has not `disappeared`.
+  - **Duplicates**: a leaf with more than 800 VNIs, or with as many addresses that have moved ten times
+    in their life, was `partial collection coverage` for good; a duplicate that is quiet for a week
+    was hidden on the page and counted in each summary.
+  - **EVPN**: a VNI that two sites use, and that the other site never was to reach, was `isolated` when
+    the second leaf of its own site gave it up. A VLAN that one leaf of a multihoming pair has and the
+    other not yet is a warning that says so, `leaf-06 lacks 10030`, and critical after a day; each of
+    their segments was critical at once.
+  - **Fabric Check**: a planned change of the MTU was `another MTU than configured` until the next
+    collection, for up to twelve hours. A server and its BMC at one port made the check `partial`.
+  - **BGP and Duplicates**: a switch for layer 2 on which FRR is switched off was `partial` as well.
+- **Messages** name the server behind a session that flaps, `default/swp5 (gpu-07): 3`, and the session
+  that somebody has shut. A planned port that hears two neighbors has `two neighbors`, not a wrong one.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 - **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.

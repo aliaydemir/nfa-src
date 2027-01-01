@@ -3582,7 +3582,8 @@ above a port without information (`NO INFO`), as on the page.
 - **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
   sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
   switches with a broken part and those that wrote the log lines. Most of them were a number.
-  The list opens by keyboard too, and so do the cards above the table of a report.
+  The list opens by keyboard too (Escape closes it), and so do the cards above the table of a
+  report.
 - **Messages**: a critical log line that is written again every few hours is told each time, by the
   summary as well; from the third on it was silent or late. In the `immediate` mode a weak optical
   module beside a link that comes and goes is told once, not each time that the link is back, and

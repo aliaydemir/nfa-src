@@ -15,7 +15,7 @@ const code = cut('        const REPORT_PAGES = {', '        // Calculate overall
     + cut('        function validLldpCalendarParts(', '        // A rounded 100.0% must never');
 
 function shell() {
-    const box = { open: false, id: 'critical-issues-container', closest: () => null, setAttribute(name, value) { box[name] = value; }, classList: { contains: () => box.open, toggle(name, on) { box.open = on; } }, contains: target => target !== 'elsewhere' && !target.elsewhere };
+    const box = { open: false, id: 'critical-issues-container', closest: () => null, focus() { box.focused = true; }, setAttribute(name, value) { box[name] = value; }, classList: { contains: () => box.open, toggle(name, on) { box.open = on; } }, contains: target => target !== 'elsewhere' && !target.elsewhere };
     const tooltip = { innerHTML: '' }, on = {};
     const context = vm.createContext({ document: {
         getElementById: id => (id === 'critical-tooltip' ? tooltip : box), addEventListener: (name, run) => { on[name] = run; } } });
@@ -303,6 +303,8 @@ test('a click opens the breakdown and leaves it open for its lines', () => {
     press(box, 'Enter'); assert.deepEqual([box.open, box['aria-expanded']], [true, true]);
     press({ id: '' }, 'Enter'); press(box, 'Tab'); assert.equal(box.open, true);
     press(box, ' '); assert.deepEqual([box.open, box['aria-expanded']], [false, false]);
+    press('a line of it', 'Escape'); assert.equal(box.focused, undefined);      // it is closed: the key is for somebody else
+    press(box, 'Enter'); press({ id: '' }, 'Escape'); assert.deepEqual([box.open, box['aria-expanded'], box.focused], [false, false, true]);
 });
 
 test('the list of the open issues has room on its left at every width of the page', () => {

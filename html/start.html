@@ -136,6 +136,8 @@
             border-radius: 6px;
             padding: 12px 15px;
             min-width: min(340px, 100vw - 60px);
+            max-width: 94vw;
+            overflow-wrap: anywhere;
             z-index: 1000;
             box-shadow: 0 4px 12px rgba(0,0,0,0.5);
             margin-top: 8px;
@@ -2786,8 +2788,14 @@
             box.classList.toggle('open', box.contains(event.target) && !box.classList.contains('open'));
             box.setAttribute('aria-expanded', box.classList.contains('open'));
         }
-        // By keyboard as well: Enter on a line of it follows the line
+        // By keyboard as well: Enter on a line of it follows the line, Escape closes it
         document.addEventListener('keydown', event => {
+            const box = document.getElementById('critical-issues-container');
+            if (event.key === 'Escape' && box.classList.contains('open')) {
+                box.classList.toggle('open', false);
+                box.setAttribute('aria-expanded', false);
+                box.focus();
+            }
             if (event.target.id !== 'critical-issues-container' || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
             toggleOpenIssues(event);

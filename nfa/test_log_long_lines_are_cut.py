@@ -183,6 +183,24 @@ class AnalyzerTests(unittest.TestCase):
         self.assertLess(len(export["rows"][0]["message"]), 1100)
         self.assertIn("[+37235 more characters]", report)
 
+    def test_the_export_shows_no_secret_of_a_command(self):
+        """It needs no login, and a switch writes down what somebody types: "nv action upload ... scp://ops:PASSWORD@server"."""
+        prefix = "Dec 08 04:44:5%d leaf01 "
+        cases = (("nv-cli: ERROR ops nv set system snmp-server readonly-community Example-1 access any", "readonly-community [hidden]"),
+                 ("nv-cli: ERROR ops nv action upload system config files startup.yaml scp://ops:Exam@ple-1@192.0.2.9/a.yaml", "scp://[hidden]@192.0.2.9/a.yaml"),
+                 ("nv-cli: ERROR ops nv action decrypt system config files startup.yaml passphrase Example-1", "passphrase [hidden]"),
+                 ('nvued[3901]: ERROR: werkzeug "PATCH /nvue_v1/system/snmp-server/readonly-community/Example-1/access/any?rev=5"', "readonly-community/[hidden]/access/any?rev=5\""),
+                 ("sudo[9]: ops : 1 incorrect password attempt ; COMMAND=/usr/bin/snmpwalk -v2c -c Example-1 192.0.2.1", "COMMAND=/usr/bin/snmpwalk [hidden]"),
+                 ("sudo[9]: ops : 1 incorrect password attempt ; COMMAND=/usr/bin/nv set system aaa tacacs server 1 secret Example-1", "server 1 secret [hidden]"),
+                 ("sshd[77]: error: Failed password for ops from 192.0.2.7 port 22 ssh2", "Failed password for ops from 192.0.2.7 port 22 ssh2"))
+        export, report = self.analyze(self.sample(*((prefix % number + text).encode() for number, (text, _end) in enumerate(cases))))
+        shown = sorted(row["message"] for row in export["rows"])
+        self.assertEqual(len(shown), len(cases))
+        for message, (_text, end) in zip(shown, cases):
+            self.assertTrue(message.endswith(end), message)
+            self.assertNotIn("Exam", message)
+        self.assertIn("Example-1", report)          # the page needs one
+
     def test_a_cut_through_a_character_does_not_stop_the_analysis(self):
         # An awk that counts bytes can cut a character of several in two.
         whole = (HEAD % "Dec 08 04:44:59") + "é" * 600

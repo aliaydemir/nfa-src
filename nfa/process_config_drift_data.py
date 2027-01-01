@@ -57,9 +57,6 @@ HISTORY_RETENTION_SEC = 90 * 86400   # keep drift events for 90 days
 HISTORY_MAX_EVENTS = 5000            # hard cap regardless of age
 EVENT_DIFF_MAX_LINES = 200           # unified-diff excerpt stored per event
 EXPORT_MAX_EVENTS = 1000             # newest events published in the export
-# What follows one of these words in a command of NVUE is a secret
-SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|secret)|read(?:only|write)-community(?:-v6)?"
-                       r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value)\s.*")
 
 # Same filename contract get-configs.sh enforces before publishing.
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]{0,252}$")
@@ -146,16 +143,13 @@ def _diff_stats(previous_lines, current_lines):
     return added, removed, excerpt, truncated
 
 
-def _without_secrets(summary):
-    summary = re.sub(r"//[^\s/@]+@", "//[hidden]@", summary)
-    return SECRET_RE.sub(r"\1 [hidden]", summary)
-
-
 def _public(summary):
     """What the export says of a change. It needs no login, and nobody knows which line of a snippet,
     the file of another program, holds a secret ("rocommunity ...")."""
-    summary = re.sub(r"(\bconfig snippet \S+).*", r"\1 [hidden]", _without_secrets(summary or ""))
-    return re.sub(r"^([+-]) (?!nv (?:set|unset) ).*", r"\1 [a line of a snippet or a message]", summary)
+    summary = summary or ""
+    if len(summary) >= 160:     # an older version cut it first, perhaps in the middle of an address
+        summary = re.sub(r"//\S*$", "//[hidden]", summary)
+    return re.sub(r"^([+-]) (?!nv (?:set|unset) ).*", r"\1 [a line of a snippet or a message]", export_artifacts.without_secrets(summary))
 
 
 def _first_change_summary(excerpt):
@@ -167,7 +161,7 @@ def _first_change_summary(excerpt):
             text = line[1:].strip()
             if text:
                 sign = line[0]
-                return _without_secrets(("%s %s" % (sign, text))[:160])
+                return export_artifacts.without_secrets("%s %s" % (sign, text))[:160]
     return "content changed"
 
 

@@ -136,6 +136,8 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
             ("nv set interface swp1 router ospf authentication md5-key Example-1", "nv set interface swp1 router ospf authentication md5-key [hidden]"),
             ("nv set system ntp key 5 value Example-1", "nv set system ntp key 5 value [hidden]"),
             (bgp + "description http://ops:Example-1@192.0.2.5/x", bgp + "description http://[hidden]@192.0.2.5/x"),
+            # Longer than the summary: it is cut, and the password stands at the end
+            (bgp + "description " + "x" * 60 + " http://ops:Example-1" + "x" * 30 + "@192.0.2.5", bgp + "description " + "x" * 60 + " http://[hidden]@192.0.2.5"),
             # A snippet is the file of another program, and each of its lines stands alone in the configuration
             ("nv set system config snippet snmpd content 'rocommunity Example-1", "nv set system config snippet snmpd [hidden]"),
             *((line, "[a line of a snippet or a message]") for line in (
@@ -159,9 +161,11 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
                 export = Path(tmp) / "monitor-results/export"
                 for name in ("config-drift.json", "config-drift.csv"):
                     self.assertEqual("Example" in (export / name).read_text(), False)
-                # An event that an older version has kept
-                result.events[0]["summary"] = "+ " + line
-                self.assertEqual([row["summary"] for row in result.export_rows()], ["+ " + shown])
+                # An event that an older version has kept, which cut it first
+                result.events[0]["summary"] = ("+ " + line)[:160]
+                kept = result.export_rows()[0]["summary"]
+                self.assertEqual("Example" in kept, False)
+                self.assertEqual(len(line) > 150 or kept == "+ " + shown, True, kept)
 
     def test_the_header_names_the_newest_collection(self):
         # "0 changed (24h)" with every scan says nothing about what was changed

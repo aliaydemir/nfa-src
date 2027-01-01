@@ -242,6 +242,17 @@ def _coerce_scalar(value: Any) -> Any:
     return str(value)
 
 
+# What follows one of these words in a command of NVUE is a secret, and the
+# exports need no login
+_SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|passphrase|secret)|read(?:only|write)-community(?:-v6)?"
+                        r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value|certificate \S+ data|config snippet \S+)\s.*")
+
+
+def without_secrets(command: str) -> str:
+    command = re.sub(r"//\S+@", "//[hidden]@", command)       # a name and a password in an address
+    return _SECRET_RE.sub(r"\1 [hidden]", command)
+
+
 def normalize_rows(
     domain: str, rows: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:

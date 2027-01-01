@@ -1914,6 +1914,17 @@ class LogAnalyzer:
                 off[device] = last if isinstance(last, int) and abs(last - seconds) <= 600 else seconds
         return off
 
+    @staticmethod
+    def _without_secrets(message):
+        """A switch writes down the commands that somebody gives it, and the export needs no login. Before
+        Cumulus Linux 5.19 it also names the community in a request of NVUE, ".../readonly-community/NAME"."""
+        message = re.sub(r"//\S+@", "//[hidden]@", message or "")
+        message = re.sub(r"(/(?:read(?:only|write)-community(?:-v6)?|community-password|auth-(?:md5|sha)|encrypt-(?:aes|des))/)[^/?\s\"]+",
+                         r"\1[hidden]", message)
+        # Of other programs nobody knows which word is one: "snmpwalk -c NAME", "curl -u NAME:PASSWORD"
+        message = re.sub(r"(\bCOMMAND=(?!\S*/nv\s)\S+)\s.*", r"\1 [hidden]", message)
+        return re.sub(r"\bnv (?:set|unset|action) .*", lambda command: export_artifacts.without_secrets(command[0]), message)
+
     def save_summary_data(self):
         """Save summary data for dashboard and AI integration"""
         clock_off = self.clocks_off()
@@ -1984,7 +1995,7 @@ class LogAnalyzer:
                         "age": entry.get("age", "unknown"),
                         "timestamp": entry.get("timestamp"),
                         "section": entry.get("section"),
-                        "message": entry.get("message"),
+                        "message": self._without_secrets(entry.get("message")),
                         "repeats": entry.get("repeats", 0),
                     })
         export_artifacts.write_export(

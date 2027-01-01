@@ -40,6 +40,22 @@ test('the question before a new support bundle goes on, it does not say Delete',
     assert.equal(element('confirm-modal-button').textContent, 'Delete');
 });
 
+test('a file in the zip of all configurations has the day it was collected', async () => {
+    // A switch that had not answered for three weeks had the configuration of today
+    const added = [], done = [], element = { innerHTML: '', click() {} };
+    const context = vm.createContext({ files: ['leaf-01.txt', 'leaf-02.txt', 'leaf-01.yaml'], setTimeout() {}, alert: text => done.push(text),
+        document: { getElementById: () => element, createElement: () => element }, URL: { createObjectURL: () => '' },
+        JSZip: class { file(...args) { added.push(args); } generateAsync() { done.push('zip'); return Promise.resolve({}); } },
+        fetch: async url => ({ ok: true, text: async () => 'nv set system\n',
+            headers: { get: () => url.includes('leaf-01') ? 'Thu, 10 Dec 2026 08:00:00 GMT' : null } }) });
+    vm.runInContext(inlineFunction(read('dev-conf.html'), 'downloadAllConfigs'), context);
+    context.downloadAllConfigs('txt');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(done, ['zip']);
+    assert.deepEqual(added.map(([name, text, options]) => [name, text, options.date && new Date(options.date).toISOString()]), [
+        ['leaf-01.txt', 'nv set system\n', '2026-12-10T08:00:00.000Z'], ['leaf-02.txt', 'nv set system\n', undefined]]);
+});
+
 test('the numbers of ports and links say what they take', () => {
     // 583 ports, 144 links and 439 links are the same cabling
     for (const name of ['lldp.html', 'start.html']) assert.match(read(name), /Total Ports<\/div>\s*<div class="card-sub">switch ports in the plan, two for a cable between switches</);

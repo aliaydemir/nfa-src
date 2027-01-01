@@ -1106,10 +1106,11 @@
                 fetch(`/configs/${filename}`, { cache: 'no-store' })
                     .then(r => {
                         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                        return r.text();
+                        // The day it was collected: a switch that is not read keeps its last configuration
+                        const collected = Date.parse(r.headers.get('Last-Modified'));
+                        return r.text().then(content => zip.file(filename, content, collected ? { date: new Date(collected) } : {}));
                     })
-                    .then(content => {
-                        zip.file(filename, content);
+                    .then(() => {
                         completed++;
                         finalize();
                     })

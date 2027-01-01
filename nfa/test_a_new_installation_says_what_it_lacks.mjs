@@ -83,6 +83,20 @@ test('Predictive does not call a scan well that read no port', async () => {
     assert.equal((await open(502, 0))[2], 'Predictive results could not be read (HTTP 502)');
 });
 
+test('the start page says it where the time of the last scan stands', () => {
+    const page = load(slice(read('start.html'), '        function neverScanned(state) {', '        function reportCollectionState(doc) {'));
+    const shown = state => {
+        page.context.state = { answered: true, manifest: null, manifestValid: false, marker: null, ...state };
+        vm.runInContext('renderLastUpdated(state)', page.context);
+        return page.one('last-updated-time').textContent;
+    };
+    assert.equal(shown({}), 'N/A — no scan yet. Add devices under Assets → Edit Devices');
+    assert.equal(shown({ marker: { status: 'collecting' } }), 'N/A — collection in progress; showing previous report');
+    assert.equal(shown({ marker: { status: 'stale' } }), 'N/A — latest collection failed; showing previous report');
+    assert.equal(shown({ answered: false }), 'N/A');
+    assert.match(read('start.html'), /textContent = neverScanned\(pipelineState\) \? 'N\/A' : criticalIssues;/);
+});
+
 test('Assets says it below its table: a notification would lie on Edit Devices', async () => {
     const open = async error => {
         const told = [], page = load(slice(read('assets.html'), '    async function fetchAndDisplayAssetResults() {', '    function assetWallClock(text) {'), {

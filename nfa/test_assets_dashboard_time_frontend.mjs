@@ -138,7 +138,7 @@ function lastUpdated(state, nowMs) {
     }
     const context = { Date: FixedDate, document: { getElementById: () => target } };
     vm.createContext(context);
-    vm.runInContext(slice(start, '        function renderLastUpdated(state) {',
+    vm.runInContext(slice(start, '        function neverScanned(state) {',
         '        function reportCollectionState(doc) {'), context);
     context.renderLastUpdated(state);
     return target.textContent;

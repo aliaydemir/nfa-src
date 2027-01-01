@@ -1176,13 +1176,18 @@
             if (!stays && dashboardRenderedGeneration) requestDashboardRefresh();
         }
 
+        // A new installation: nothing was published yet, and no scan is running or has failed.
+        function neverScanned(state) {
+            return Boolean(state.answered && !state.manifest && !state.marker);
+        }
+
         // Show the report generation time, not the viewer's current clock.
         function renderLastUpdated(state) {
             const completedAt = state.manifestValid && state.manifest?.completed_at;
             const reportDate = completedAt ? new Date(completedAt) : null;
             let formattedDate = reportDate && !Number.isNaN(reportDate.getTime())
                 ? reportDate.toLocaleString('sv-SE')
-                : 'N/A';
+                : neverScanned(state) ? 'N/A — no scan yet. Add devices under Assets → Edit Devices' : 'N/A';
             // A report past its freshness limit still has a time. "N/A" alone
             // hid both when the last collection finished and why every card
             // went to N/A.
@@ -3149,7 +3154,8 @@
                 : pipelineNotCurrent ? 'Not calculated: ' + whyNotCurrent(pipelineState)
                 : unavailableDomainNames.length ? 'Not calculated: no current report of ' + unavailableDomainNames.join(', ')
                 : 'Not calculated: nothing was measured yet';
-            document.getElementById('critical-issues').textContent = criticalIssues;
+            // The reports that a new installation does not have yet are no issues
+            document.getElementById('critical-issues').textContent = neverScanned(pipelineState) ? 'N/A' : criticalIssues;
             
             // Color code the health percentage
             const healthElement = document.getElementById('overall-health');

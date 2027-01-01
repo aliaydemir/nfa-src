@@ -920,7 +920,7 @@
 
         // A missing coverage list in an old cache proves no device synchronized.
         let checkedDevices = null;
-        let oldFiles = [];          // checked against a generated file that is older than its variables or templates
+        let oldFiles = new Set();   // devices whose generated file is older than its variables or templates
 
         // Cache configuration
         const CACHE_KEY = 'fabricDeploy_scanCache';
@@ -1176,12 +1176,7 @@
                 renderDeviceList();
                 updateSummaryCards();
                 if (!hadCache) updateLastUpdated();
-                // A device that was compared with a file that is old by now is not known to be in step
-                if (checkedDevices?.size) {
-                    const state = await checkGenerateState([...checkedDevices].join(','));
-                    oldFiles = (state?.stale_devices || []).filter(host => checkedDevices.delete(host));
-                    updateSummaryCards();
-                }
+                await findOldFiles();
 
                 // Run git status to detect uncommitted changes in Ansible source
                 // This is fast (seconds) so no caching needed - always fresh data
@@ -1192,6 +1187,16 @@
             }
         }
         
+        // A device that was compared with a file that is old by now is not known to be in step
+        async function findOldFiles() {
+            const hosts = [...listedDevices()].join(',');
+            const state = checkedDevices && hosts ? await checkGenerateState(hosts) : null;
+            if (!state || !checkedDevices) return;
+            oldFiles = new Set(state.stale_devices);
+            oldFiles.forEach(host => checkedDevices.delete(host));
+            updateSummaryCards();
+        }
+
         // Cache management functions
         function saveScanCache(pendingDevices, changedDevices) {
             const cache = {
@@ -1399,7 +1404,7 @@
         function updateSummaryCards() {
             const unlisted = unlistedMarks();
             const pendingCount = modifiedDevices.size - unlisted.length;
-            const listed = new Set(Object.values(devices).flat().map(row => row.hostname || row));
+            const listed = listedDevices();
             const syncedCount = checkedDevices === null ? '-' :
                 [...checkedDevices].filter(host => listed.has(host) && !modifiedDevices.has(host)).length;
             
@@ -1420,15 +1425,23 @@
                     note.style.display = 'none';
                 }
             }
-            const oldNote = document.getElementById('old-files-note');
-            if (oldNote) {
-                const shown = oldFiles.slice(0, 10).join(', ') + (oldFiles.length > 10 ? `, and ${oldFiles.length - 10} more` : '');
-                oldNote.textContent = `Neither pending nor synchronized: ${oldFiles.length} device(s) whose generated files are older than the variables or templates: ` +
-                    `${shown}. Run Generate, then Config Scan.`;
-                oldNote.style.display = oldFiles.length ? '' : 'none';
+            // What the cards leave over
+            const left = checkedDevices === null ? [] : [...listed].filter(host => !checkedDevices.has(host) && !modifiedDevices.has(host));
+            const old = left.filter(host => oldFiles.has(host)).length;
+            const leftNote = document.getElementById('old-files-note');
+            if (leftNote) {
+                const shown = left.slice(0, 10).join(', ') + (left.length > 10 ? `, and ${left.length - 10} more` : '');
+                leftNote.textContent = `Neither pending nor synchronized: ${left.length} device(s): ${shown}. ` + (!old
+                    ? 'The last Config Scan did not compare them, or their files are newer. Run it again.'
+                    : (old === left.length ? 'Their' : `${old} of their`) + ' generated files are older than the variables or templates. Run Generate, then Config Scan.');
+                leftNote.style.display = left.length ? '' : 'none';
             }
         }
         
+        function listedDevices() {
+            return new Set(Object.values(devices).flat().map(row => row.hostname || row));
+        }
+
         // Quick git-based scan (fast - milliseconds)
         // Only detects host_vars changes. For group_vars, shows warning but doesn't mark devices
         // (because group_vars changes require Config Scan to determine which devices are affected)
@@ -2329,6 +2342,7 @@
             
             try {
                 const result = await runAnsibleJob('generate', hosts);
+                await findOldFiles();
 
                 if (result.success) {
                     appendOutput('Generation completed successfully!', 'success');
@@ -2623,7 +2637,7 @@
                     // Update the scan-derived set with real diff results and re-union
                     checkedDevices = outcome.namesComplete
                         ? new Set([...allDevices].filter(host => !unchecked.has(host) && !(state?.stale_devices || []).includes(host))) : null;
-                    oldFiles = state?.stale_devices || [];
+                    oldFiles = new Set(state?.stale_devices);
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     

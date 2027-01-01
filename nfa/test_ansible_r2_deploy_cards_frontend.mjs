@@ -220,15 +220,26 @@ test('a refused device list shows the backend error and no Synchronized count', 
     assert.equal(elements['unlisted-marks-note'].style.display, 'none');
 });
 
-test('devices that are neither pending nor synchronized are named, with the reason', async () => {
-    const list = { success: true, devices: { leaf: [1, 2, 3].map(n => ({ hostname: `leaf0${n}`, ip: `192.0.2.${n}` })) } };
-    for (const [old, count, note] of [[[], 3, ''], [['leaf01', 'leaf03', 'gone'], 1, /^Neither pending nor synchronized: 2 device\(s\) whose generated files are older .*: leaf01, leaf03\. Run Generate/]]) {
-        const { context, elements } = listPage(list, [], { success: true, modified_devices: [] }, old);
+test('what the cards leave over is named, with the reason', async () => {
+    const names = [1, 2, 3, 4].map(n => `leaf0${n}`), list = { success: true, devices: { leaf: names.map(hostname => ({ hostname })) } };
+    const open = async ({ old = [], marks = [], git = [], checked = null }) => {
+        const { context, elements } = listPage(list, marks, { success: true, modified_devices: git }, old);
+        if (checked) vm.runInContext(`applyScanCache = async () => { checkedDevices = new Set(${JSON.stringify(checked)}); rebuildModifiedDevices(); return true; }`, context);
         await context.loadDevices();
-        assert.equal(elements['synced-devices'].textContent, count);
-        assert.equal(elements['old-files-note'].style.display, note ? '' : 'none');
-        if (note) assert.match(elements['old-files-note'].textContent, note);
-    }
+        const note = elements['old-files-note'];
+        return [elements['pending-changes'].textContent, elements['synced-devices'].textContent, note.style.display === 'none' ? '' : note.textContent.replace('Neither pending nor synchronized: ', '')];
+    };
+    const OLD = 'generated files are older than the variables or templates. Run Generate, then Config Scan.';
+    assert.deepEqual(await open({}), [0, 4, '']);
+    assert.deepEqual(await open({ old: ['leaf01', 'leaf03', 'gone'] }), [0, 2, `2 device(s): leaf01, leaf03. Their ${OLD}`]);
+    // Edited and not generated: git names it, so it is pending
+    assert.deepEqual(await open({ old: ['leaf01'], git: ['leaf01'] }), [1, 3, '']);
+    assert.deepEqual(await open({ old: names, marks: ['leaf02'] }), [1, 0, `3 device(s): leaf01, leaf03, leaf04. Their ${OLD}`]);
+    // The scan that this page saved has left them out already
+    assert.deepEqual(await open({ old: ['leaf01'], checked: ['leaf02', 'leaf03', 'leaf04'] }), [0, 3, `1 device(s): leaf01. Their ${OLD}`]);
+    assert.deepEqual(await open({ old: ['leaf01'], checked: ['leaf02', 'leaf03'] }), [0, 2, `2 device(s): leaf01, leaf04. 1 of their ${OLD}`]);
+    assert.deepEqual(await open({ checked: ['leaf02', 'leaf03', 'leaf04', 'gone'] }),
+        [0, 3, '1 device(s): leaf01. The last Config Scan did not compare them, or their files are newer. Run it again.']);
 });
 
 test('the error survives the repaint of the following git scan and is escaped', async () => {

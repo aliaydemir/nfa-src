@@ -2699,9 +2699,10 @@ try:
 
         if vrf in own:
             # It does not move, also when the tables of its switch are old. Of a gateway
-            # that several switches share, the first one on the way answers.
+            # that several switches share, the first one on the way answers; as the
+            # source it is any of them, and the other end says which.
             near = {leaf for (source, _), leaves in attachments.items() if source == source_ip for leaf in leaves}
-            attached = sorted(routing_from and near & own[vrf] or routed_to(own[vrf]) or local or own[vrf])
+            attached = sorted(routing_from and (near & own[vrf] or routed_to(own[vrf]) or local) or own[vrf])
             attachments[ip, vrf] = attached
             return attached[0], vrf
         attached = [selected]

@@ -1674,6 +1674,8 @@ class TracepathResolutionTests(unittest.TestCase):
                 result = f.trace("10.1.1.10", target, "red")
                 self.assertEqual(hop_devices(result), ["10.1.1.10", *between, target])
                 self.assertNotIn("stale_endpoint_conflict", warning_codes(result))
+            # Nor when the gateway is the source: it began at the one that had been read
+            self.assertEqual(hop_devices(f.trace("10.1.2.254", "10.1.1.10", "red")), ["10.1.2.254", "leaf-01", "10.1.1.10"])
             f.write("leaf-01", node)
             # From one switch on, as Ask-AI asks
             for target, way in (("10.1.2.252", ["leaf-01", "leaf-02"]), ("10.1.2.251", ["leaf-01"]), ("10.1.2.254", ["leaf-01"])):

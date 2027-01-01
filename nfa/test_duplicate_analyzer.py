@@ -101,6 +101,13 @@ class DuplicateIpSeverityTests(unittest.TestCase):
         self.assertEqual(1, summary["ip_quiesced"])
         self.assertEqual(2, summary["ip_total"])
 
+        # FRR keeps the mark of one failover test for good. The page hides it after a week, and
+        # the start page and each summary went on with "1 quiesced conflicts"
+        for rec in self.analyzer.ip_dups.values():
+            rec["stale"] = rec["severity"] == "WARNING"
+        summary = self.analyzer.summary()
+        self.assertEqual((1, 0, 1), (summary["ip_active"], summary["ip_quiesced"], summary["ip_total"]))
+
     def test_same_ip_from_two_current_hosts_is_counted_once(self):
         self.add_ip(
             "10.2.240.88",

@@ -482,7 +482,7 @@
         var confirmed = ipRows.filter(function (row) { return row.dataset.kind === 'confirmed'; });
         var values = {
             'active ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '0'; }).length,
-            'quiesced ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '1'; }).length,
+            'quiesced ip duplicates': confirmed.filter(function (row) { return row.dataset.sev === '1' && !row.classList.contains('stale-row'); }).length,
             'claimed now by 2+ macs': ipRows.filter(function (row) { return Number(row.dataset.macCount) >= 2; }).length,
             'single claimant (mobility)': ipRows.filter(function (row) { return Number(row.dataset.macCount) < 2; }).length,
             'confirmed mac conflicts': macRows.filter(function (row) { return row.dataset.kind === 'confirmed'; }).length,

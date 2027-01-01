@@ -2317,7 +2317,8 @@ class DuplicateAnalyzer:
         places = {(str(r["vni"]), r["ip"]): {"switches": sorted(r["local_hosts"] or r.get("authoritative_hosts") or ()),
                                              "ports": sorted(port.replace(":", " ", 1) for port in r["ports"])} for r in confirmed_ips}
         ip_active = len(active_keys)
-        ip_quiesced = sum(1 for r in confirmed_ips if r.get("severity") == "WARNING")
+        # FRR keeps the mark of a failover test until somebody clears it: after a week it is no finding
+        ip_quiesced = sum(1 for r in confirmed_ips if r.get("severity") == "WARNING" and not r.get("stale"))
         # An anycast/VRR gateway address answered by several switch interfaces is
         # intended configuration, so it is counted apart from real observations
         # instead of filling the page with findings nobody can act on.
@@ -3479,8 +3480,9 @@ function cardFilter(kind, card){
     Array.prototype.slice.call(document.querySelectorAll('#ipt tbody tr')).forEach(function(r){
       if(r.querySelector('.empty')) return;
       // The card counts only FRR-confirmed findings; cross-device ARP
-      // observations share the WARNING severity but are a distinct class.
-      var m=(r.getAttribute('data-sev')===sev && r.getAttribute('data-kind')==='confirmed');
+      // observations share the WARNING severity but are a distinct class,
+      // and what has aged counts no more.
+      var m=(r.getAttribute('data-sev')===sev && r.getAttribute('data-kind')==='confirmed' && !r.classList.contains('stale-row'));
       r.style.display = m ? '' : 'none';
       if(m) matched.push(r);
     });

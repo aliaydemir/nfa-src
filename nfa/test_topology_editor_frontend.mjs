@@ -62,6 +62,7 @@ function resultsHarness(reply) {
     let runs = 0;
     const requests = [];
     const timers = [];
+    const leaving = [], questions = [];
     const elements = {
         topologyEditorStatus: { textContent: '' },
         topologyEditorModal: { style: { display: 'flex' } },
@@ -69,6 +70,7 @@ function resultsHarness(reply) {
     const context = {
         editor: { getValue: () => value, setValue: text => { value = text; } },
         document: { getElementById: id => elements[id] },
+        window: { addEventListener: (name, ask) => { leaving.push(ask); }, nfaConfirm: (title, text, yes) => { questions.push({ title, yes }); } },
         runLLDPCheck: () => { runs++; },
         setTimeout: callback => { timers.push(callback); },
         fetch: async (url, options) => { requests.push({ url, options }); return reply; },
@@ -87,6 +89,9 @@ function resultsHarness(reply) {
         save: () => context.saveTopologyOnly(),
         saveAndRun: () => context.saveTopologyAndRun(),
         load: () => context.openTopologyEditor(),
+        close: () => context.closeTopologyEditorModal(), questions,
+        edit(text) { value = text; },
+        leave() { const event = { prevented: false, preventDefault() { this.prevented = true; } }; leaving.forEach(ask => ask(event)); return event.prevented; },
         get value() { return value; },
         get message() { return elements.topologyEditorStatus.textContent; },
         get revision() { return context.getRevision(); },
@@ -192,6 +197,44 @@ test('successful loads still populate both editors and their revisions', async (
     assert.equal(results.value, loaded.content);
     assert.equal(results.revision, loaded.revision);
     assert.match(results.message, /Loaded successfully/);
+});
+
+function devicesHarness(reply) {
+    const page = fs.readFileSync(new URL('../html/assets.html', import.meta.url), 'utf8');
+    const start = page.indexOf('    // ===== Devices Editor Functions =====');
+    const end = page.indexOf('    async function persistDevices(', start), last = page.indexOf('\n    }\n', end) + 7;
+    const element = { style: { display: 'none' }, textContent: '' }, leaving = [], questions = [];
+    let value = '';
+    const context = { assetText: (text, other = '') => text || other, setTimeout() {}, refreshAssets() {},
+        CodeMirror: (box, { value: text }) => { value = text; return { getValue: () => value, setValue: next => { value = next; }, setSize() {} }; },
+        document: { getElementById: id => (id === 'devicesEditorModal' ? element : { style: {} }) }, fetch: async () => reply(),
+        window: { addEventListener: (name, ask) => { leaving.push(ask); }, nfaConfirm: (title, text, yes) => { questions.push({ title, yes }); } } };
+    vm.runInNewContext(page.slice(start, last), context);
+    return { load: () => context.openDevicesEditor(), save: () => context.persistDevices(false), close: () => context.closeDevicesEditorModal(), questions,
+        edit(text) { value = text; }, get value() { return value; }, get visible() { return element.style.display === 'flex'; },
+        leave() { const event = { prevented: false, preventDefault() { this.prevented = true; } }; leaving.forEach(ask => ask(event)); return event.prevented; } };
+}
+
+test('an editor asks before it throws away what somebody has typed', async () => {
+    const answers = () => response({ success: true, content: 'as loaded', revision: 'a'.repeat(64) });
+    for (const [page, open] of [['Edit Topology', () => resultsHarness(answers())], ['Edit Devices', () => devicesHarness(answers)]]) {
+        const h = open();
+        await h.load();
+        assert.equal(h.leave(), false, page);
+        h.edit('24 cables more');
+        assert.equal(h.leave(), true, page);
+        h.close();
+        assert.deepEqual([h.visible, h.value, h.questions.length], [true, '24 cables more', 1], page);
+        await h.save();
+        assert.equal(h.leave(), false, page);
+        h.close();
+        assert.deepEqual([h.visible, h.questions.length], [false, 1], page);
+        await h.load();
+        h.edit('something else');
+        h.close();
+        h.questions[1].yes();
+        assert.deepEqual([h.visible, h.value, h.leave()], [false, 'as loaded', false], page);
+    }
 });
 
 test('every page with an editor says that a file is not saved as UTF-8', async () => {

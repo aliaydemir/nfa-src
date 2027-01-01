@@ -3603,6 +3603,8 @@ above a port without information (`NO INFO`), as on the page.
   the 3D map in red. The panel of v2 says now that one link was not read. The list of problems
   sends nobody to look for the power of a switch that its neighbors still see: what is broken
   there is the way to it. The 3D map offers no device page for a server, which was an empty one.
+  Where one leaf has lost a VLAN on the bond of a server, both maps and **Device Details** say of the
+  other one that it has no backup. They named the first as what backs it up.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
   names none, and it could stand under the one before.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
@@ -3639,6 +3641,8 @@ above a port without information (`NO INFO`), as on the page.
 - **Assets → Edit Devices** and **Setup → Inventory** save `devices.yaml` again after a switch was
   added, renamed or removed on **Provision → Inventory**. From then on every save there ended with
   `Operation not permitted`, until the next update of NFA.
+- **Edit Devices** on Assets and **Edit Topology** on LLDP Results ask before they throw away what
+  somebody has typed: a click beside the window or in the menu did it without a word.
 - **Assets** shows a switch that was added or moved to another address since the last scan as a row
   without information. The whole page was empty until the next one.
 - **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in

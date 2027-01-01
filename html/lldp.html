@@ -2265,6 +2265,18 @@
         // ===== Topology Editor Functions =====
         let topologyEditorCM = null;
         let topologyRevision = null;
+        let topologyEditorSaved = '';    // the text as it was loaded or last saved
+
+        // True while the editor is open with text that is saved nowhere
+        function topologyEditorDirty() {
+            return Boolean(topologyEditorCM) && topologyEditorCM.getValue() !== topologyEditorSaved &&
+                document.getElementById('topologyEditorModal').style.display !== 'none';
+        }
+        window.addEventListener('beforeunload', event => {
+            if (!topologyEditorDirty()) return;
+            event.preventDefault();
+            event.returnValue = '';
+        });
 
         function rememberTopologyRevision(data) {
             if (data && typeof data.revision === 'string' && data.revision.trim()) {
@@ -2326,6 +2338,7 @@
                         } else {
                             topologyEditorCM.setValue(data.content);
                         }
+                        topologyEditorSaved = topologyEditorCM.getValue();
                         document.getElementById('topologyEditorStatus').textContent = data.undecodable || 'Loaded successfully. Edit and save.';
                         resetReplacePanel();
                     } else {
@@ -2414,7 +2427,12 @@
         }
 
         function closeTopologyEditorModal() {
-            document.getElementById('topologyEditorModal').style.display = 'none';
+            const close = () => { document.getElementById('topologyEditorModal').style.display = 'none'; };
+            if (!topologyEditorDirty()) return close();
+            window.nfaConfirm('Discard your changes?', 'The text in the editor has not been saved.', () => {
+                topologyEditorCM.setValue(topologyEditorSaved);
+                close();
+            }, { confirmText: 'Discard', cancelText: 'Keep editing' });
         }
 
         function saveTopologyOnly() {
@@ -2434,6 +2452,7 @@
             .then(readEditorResponse)
             .then(data => {
                 if (data.success) {
+                    topologyEditorSaved = content;
                     rememberTopologyRevision(data);
                     document.getElementById('topologyEditorStatus').textContent = 'Saved successfully!';
                     setTimeout(() => {
@@ -2465,6 +2484,7 @@
             .then(readEditorResponse)
             .then(data => {
                 if (data.success) {
+                    topologyEditorSaved = content;
                     rememberTopologyRevision(data);
                     document.getElementById('topologyEditorStatus').textContent = 'Saved! Running LLDP check...';
                     closeTopologyEditorModal();

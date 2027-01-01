@@ -1480,6 +1480,18 @@
     let devicesEditorRevision = '';
     let devicesEditorSaving = false;
     let devicesEditorLoadGeneration = 0;
+    let devicesEditorSaved = '';    // the text as it was loaded or last saved
+
+    // True while the editor is open with text that is saved nowhere
+    function devicesEditorDirty() {
+        return Boolean(devicesEditor) && devicesEditor.getValue() !== devicesEditorSaved &&
+            document.getElementById('devicesEditorModal').style.display !== 'none';
+    }
+    window.addEventListener('beforeunload', event => {
+        if (!devicesEditorDirty()) return;
+        event.preventDefault();
+        event.returnValue = '';
+    });
 
     function setDevicesEditorActionsEnabled(enabled) {
         const active = Boolean(enabled) && !devicesEditorSaving && Boolean(devicesEditorRevision);
@@ -1519,6 +1531,7 @@
             } else {
                 devicesEditor.setValue(assetText(data.content));
             }
+            devicesEditorSaved = devicesEditor.getValue();
             devicesEditorRevision = data.revision;
             document.getElementById('devicesEditorStatus').textContent = assetText(data.undecodable, 'Loaded successfully. Edit and save.');
             setDevicesEditorActionsEnabled(true);
@@ -1534,8 +1547,18 @@
 
     function closeDevicesEditorModal(force = false) {
         if (devicesEditorSaving && !force) return false;
-        devicesEditorLoadGeneration += 1;
-        document.getElementById('devicesEditorModal').style.display = 'none';
+        const close = () => {
+            devicesEditorLoadGeneration += 1;
+            document.getElementById('devicesEditorModal').style.display = 'none';
+        };
+        if (!force && devicesEditorDirty()) {
+            window.nfaConfirm('Discard your changes?', 'The text in the editor has not been saved.', () => {
+                devicesEditor.setValue(devicesEditorSaved);
+                close();
+            }, { confirmText: 'Discard', cancelText: 'Keep editing' });
+            return false;
+        }
+        close();
         return true;
     }
 
@@ -1566,6 +1589,7 @@
                 throw new Error(assetText(data.error, 'Save failed'));
             }
             devicesEditorRevision = data.revision;
+            devicesEditorSaved = content;
             status.style.color = '#76b900';
             if (runAfterSave) {
                 status.textContent = '✓ Saved! Refreshing Assets...';

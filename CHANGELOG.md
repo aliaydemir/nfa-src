@@ -64,6 +64,8 @@ top. How to update is described in [README.md](README.md#05-update).
   and the prediction were red by them. The collected configuration says which it is.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
+- **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.
+  It refused them for the word, though they only read.
 
 ## NFA 0.1.88 upgrade notes
 

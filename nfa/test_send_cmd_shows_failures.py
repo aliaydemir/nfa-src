@@ -60,11 +60,14 @@ class SendCmdTests(unittest.TestCase):
         """README: "refuses high-impact commands". "nv config apply; nv show system" applied, and "/sbin/reboot" was asked of every switch."""
         refused = ("sudo reboot", "sudo reboot; hostname", "/sbin/reboot", "(reboot)", "uptime&&reboot", "sudo bash -c 'reboot'", "sudo /usr/sbin/shutdown -r now", "sudo poweroff", "sudo init 6", "sudo ztp -R", "sudo /usr/sbin/ztp;id",
                    "nv config apply", "nv config apply; nv show system", "nv config apply&& id", "nv  config  save|cat", "/usr/bin/nv config replace /tmp/x", "echo $(nv config save)", "sudo mlxlink -d x", "sudo /usr/bin/mlxlink -d x", "sudo onie-install -a",
-                   'grep "$(reboot)" /etc/hosts', "grep -c x /etc/hosts; reboot", "grep -E 'a|b' /etc/hosts | sudo shutdown -r now", "bash -c \"grep 'x' /etc/hosts; reboot\"")
+                   'grep "$(reboot)" /etc/hosts', "grep -c x /etc/hosts; reboot", "grep -E 'a|b' /etc/hosts | sudo shutdown -r now", "bash -c \"grep 'x' /etc/hosts; reboot\"",
+                   "last reboot; reboot", "last -x reboot && sudo reboot", "which reboot\nreboot", "nv show system $(reboot)", "nv show system | sudo ztp -R", "systemctl status ztp; sudo ztp -R", "sudo systemctl start ztp", "sudo systemctl stop reboot", "last; (shutdown -r now)")
         runs = ("uptime", "nv show interface", "nv config diff", "nv config history", "grep -c rebooted /var/log/syslog", "sudo grep -i 'reboot' /var/log/syslog", 'grep -c "reboot" /var/log/syslog', "sudo grep -c 'nv config apply' /var/log/syslog", "cat /var/log/ztp.log", "nv show system reboot-reason", "ls /etc/init.d",
                 # What grep looks for, also one of several words
                 'last -x | grep -E "reboot|shutdown"', "grep -iE 'panic|reboot' /var/log/syslog | tail -5", 'zgrep -h "system reboot" /var/log/syslog', "journalctl -b | grep halt", "pgrep -a ztp",
-                'nv config diff | grep -v "nv config apply"')
+                'nv config diff | grep -v "nv config apply"',
+                # What a command that only reads is asked about
+                "last reboot", "last -x reboot | head -5", "sudo /usr/bin/last -n 3 reboot", "which reboot", "systemctl status ztp", "systemctl is-enabled ztp --no-pager", "nv show system reboot", "nv show system reboot reason")
         inventory = self.root / "devices.yaml"
         inventory.write_text("defaults:\n  username: cumulus\ndevices:\n  192.0.2.1: leaf-01 @leaf\n")
         (self.root / "ssh").write_text('#!/bin/bash\necho "${!#}" >> "$CALLS"\n')

@@ -132,11 +132,12 @@ fi
 
 if [[ "${NFA_ALLOW_DANGEROUS_COMMANDS:-false}" != "true" ]]; then
     # Where a command stands: "reboot; hostname", "(reboot)", "/sbin/reboot" and bash -c "reboot" as
-    # well. The file /var/log/ztp.log is none, nor is what grep looks for: grep -E "panic|reboot".
+    # well. The file /var/log/ztp.log is none, nor is what grep looks for: grep -E "panic|reboot", nor
+    # what a command that only reads is asked about: last reboot, systemctl status ztp.
     before=$'(^|[[:space:];|&({`]|bin/|sh[[:space:]]+(-[[:alnum:]]+[[:space:]]+)*-[[:alnum:]]*c[[:space:]]*["\'])' after=$'([[:space:];|&)}`"\'<>]|$)'
     for command in "${commands[@]}"; do
         # "$(reboot)" is one in there as well
-        words=$(sed -E $'s/\\b([pzef]?grep( +-[^ ]+)*) +("[^"$`]*"|\'[^\']*\'|[[:alnum:]_.-]+)/\\1/g' <<< "$command")
+        words=$(sed -E $'s/\\b([pzef]?grep( +-[^ ]+)*) +("[^"$`]*"|\'[^\']*\'|[[:alnum:]_.-]+)/\\1/g; s/\\b(last|which|nv +show|systemctl +(status|is-active|is-enabled|cat))( +[[:alnum:]_.@\\/-]+)+/\\1/g' <<< "$command")
         if [[ "$words" =~ $before(mlxlink|onie-install|reboot|shutdown|poweroff|halt|ztp)$after ]] || \
            [[ "$words" =~ ${before}init[[:space:]]+[06]$after ]] || \
            [[ "$words" =~ ${before}nv[[:space:]]+config[[:space:]]+(apply|replace|save)$after ]]; then

@@ -3400,7 +3400,8 @@ the end with the reason `ssh` gave. A ping that is not answered does not decide.
 `onie-install`, reboot/shutdown/poweroff, ZTP, and NVUE configuration
 apply/replace/save operations by default, also behind `;`, `|`, a path or `bash -c`,
 but not in the quotes of another command (`su -c "reboot"`), and not what a `grep`
-looks for (`last -x | grep -E "reboot|shutdown"`). Put
+looks for (`last -x | grep -E "reboot|shutdown"`) or what a command that only reads
+is asked about (`last reboot`, `systemctl status ztp`, `nv show system reboot`). Put
 `NFA_ALLOW_DANGEROUS_COMMANDS=true` in front of `send-cmd` only for an explicit maintenance window.
 
 A scoped `monitor.sh --only <scope>` run collects and regenerates only the

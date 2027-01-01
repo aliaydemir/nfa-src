@@ -856,7 +856,7 @@ class CommandReferenceTests(unittest.TestCase):
 
     def test_an_established_session_that_flapped_is_not_called_healthy(self):
         self.assertNotIn('BGP state "Established" = healthy.', PYTHON_TEXT)
-        self.assertIn("flapped in the last hour is unstable", PYTHON_TEXT)
+        self.assertIn("flapped in the last hour, or that an update storm names, is unstable", PYTHON_TEXT)
 
 
 class QuestionRoutingTests(unittest.TestCase):

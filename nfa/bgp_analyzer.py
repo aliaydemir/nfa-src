@@ -4715,9 +4715,14 @@ class BGPAnalyzer:
             "isolated_switches": len({row["device"] for row in self.isolated_vni_rows()}),
             "isolated_vnis": self.isolated_vni_rows(),
         }
+        def names(health):
+            # A session is a row for each of its address families
+            return sorted({f"{row['device']} → {row['neighbor']}" + ("" if row["vrf"] == "default" else f" ({row['vrf']})")
+                           for row in row_details.values() if row["health"] == health})[:500]
+
         _atomic_write(
             os.path.join(summary_dir, "bgp-summary.json"),
-            json.dumps(bgp_summary_payload) + "\n",
+            json.dumps({**bgp_summary_payload, "critical_names": names("CRITICAL"), "warning_names": names("WARNING")}) + "\n",
         )
         _atomic_write(
             os.path.join(summary_dir, "evpn-summary.json"),

@@ -115,6 +115,31 @@ test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
     assert.equal(context.openIssues(data).find(row => row.source === 'MLAG Critical').critical, true);
 });
 
+test('a number says which sessions, pairs, ports, switches or addresses it counts', () => {
+    const { context } = shell(), reader = vm.createContext({});
+    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    const current = { collection_status: 'current', coverage_expected: 10, coverage_current: 10 };
+    const names = (domain, key, payload, source) => {
+        const row = context.openIssues(reports([], { [key]: reader.summaryDataFromDomainJson(domain, { ...current, ...payload }) })).find(row => row.source === source);
+        return [row.count, ...row.names];
+    };
+    const sessions = n => Array.from({ length: n }, (_, i) => `leaf-${i + 1} → spine-1(swp${i})`);
+    const bgp = { total_devices: 10, total_neighbors: 90, established_neighbors: 80, problem_neighbors: 10, warning_neighbors: 2, critical_neighbors: 8 };
+    const named = { ...bgp, critical_names: sessions(8), warning_names: sessions(1) };
+    assert.deepEqual(names('bgp', 'bgpData', named, 'BGP Critical'), [8, ...sessions(5), 'and 3 more']);
+    assert.deepEqual(names('bgp', 'bgpData', named, 'BGP Warning'), [2, ...sessions(1)]);     // two address families of one session
+    assert.deepEqual(names('bgp', 'bgpData', bgp, 'BGP Critical'), [8]);                      // written by an earlier version
+    const ports = { total_ports: 9, excellent: 8, good: 0, warning: 0, critical: 1, down: 0, unplugged: 0, unknown: 0 };
+    for (const [domain, source] of [['optical', 'Optical Critical'], ['ber', 'BER Critical']])
+        assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical_names: ['leaf-1 swp3'] }, source), [1, 'leaf-1 swp3']);
+    assert.deepEqual(names('hardware', 'hardwareData', { total_devices: 10, critical: 1, critical_devices: ['leaf-4'] }, 'Hardware Critical'), [1, 'leaf-4']);
+    const segments = { total_es: 1, healthy_es: 1, inactive_es: 0, bypass_es: 0, bypass_issue_es: 0, critical_es: 0, warning_es: 0, inconsistent_es: 0, orphan_es: 0,
+        mlag_critical: 1, mlag_warning: 1, mlag_open: [{ switches: ['leaf-1', 'leaf-2'], severity: 'critical' }, { switches: ['leaf-3', 'leaf-4'], severity: 'warning' }] };
+    assert.deepEqual(names('evpn-mh', 'evpnMhData', segments, 'MLAG Critical'), [1, 'leaf-1 / leaf-2']);
+    assert.deepEqual(names('evpn-mh', 'evpnMhData', segments, 'MLAG Warning'), [1, 'leaf-3 / leaf-4']);
+    assert.deepEqual(names('duplicate', 'dupData', { confirmed_ip_active: 1, active_ips: ['192.0.2.7 in VLAN 10'] }, 'Active IP Duplicates'), [1, '192.0.2.7 in VLAN 10']);
+});
+
 test('segments of which one switch was not read leave the card its numbers', () => {
     const context = vm.createContext({});
     vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), context);

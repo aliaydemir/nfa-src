@@ -1791,6 +1791,9 @@ it adds up, and every line leads to its page:
 - one for every analysis that is partial or unavailable (the list names
   them), and one while the reports are not current
 
+Most lines name the first five of what they count, such as the BGP sessions, the
+critical ports or the switches, and say how many more there are.
+
 A switch that does not answer is one issue. Its ports without information, and
 the reports that are partial because of it alone, are not counted again. A switch
 that answers without its LLDP, because `lldpd` has stopped there, is one as well,

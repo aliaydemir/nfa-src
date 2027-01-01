@@ -9,6 +9,10 @@ top. How to update is described in [README.md](README.md#05-update).
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are
   a disk that became read-only and one that has no room for more files, though `df` says that it has.
+- **Link Error** finds a cable that damages frames before the job starts. On an idle link 2,000 frames
+  pass in ten minutes: a cable that spoils 1 in 1,000 gave two errors a scan, never the ten that a grade
+  needs, and read "Good". Now the scans of an hour count together when each of them is over the critical
+  share of 1 in 10,000.
 - **Hardware** also reads what a switch says of its own health (`nv show system health`, Cumulus Linux 5.10
   and later) and gives the reasons that no other row has, as a warning once two scans in a row see them:
   a service that turns the fans up, reads the sensors or watches the memory, and the ASIC.

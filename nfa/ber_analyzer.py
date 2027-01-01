@@ -624,7 +624,7 @@ class BERAnalyzer:
         if isinstance(delta_errors, int) and delta_errors > 0:
             slim["delta_errors"] = delta_errors
             # Records from before 0.1.84 have errors and no share at all
-            for key in ("frame_error_share", "frame_error_side"):
+            for key in ("frame_error_share", "frame_error_side", "frame_error_count"):
                 if key in record:
                     slim[key] = record[key]
         return slim
@@ -1408,6 +1408,32 @@ class BERAnalyzer:
             return [grade, side, share, now, 0, 0]
         return fault
 
+    def _few_errors_in_a_row(self, port_name, stats, share, side) -> Optional[int]:
+        """The errors within the hour of a cable that damages frames on a link without traffic; None for any other.
+
+        2,000 frames pass in ten minutes before a job starts. One in 1,000 of them is ten times the critical
+        share and two errors a sample, never the ten that one sample needs. So every complete sample in a row
+        has to be over that share, in the same direction, until they have the ten together.
+        """
+        now, critical = stats.get('timestamp') or 0, self.config['frame_error_critical_share']
+        errors, enough = stats.get(f'delta_{side}_errors') or 0, self.config['frame_error_min_count']
+        if (share or 0) < critical or stats.get('sample_status', 'analyzed') != 'analyzed':
+            return None
+        for entry in reversed(self.ber_history.get(port_name, ())):
+            # A sample that waits for more traffic is a part of the next complete one
+            if (entry is stats or not isinstance(entry, dict) or entry.get('timestamp') == now
+                    or entry.get('sample_status') != 'analyzed'):
+                continue
+            found = entry.get('frame_error_count') or entry.get('delta_errors') or 0
+            if (entry.get('frame_error_side') != side or (entry.get('frame_error_share') or 0) < critical
+                    or not 0 <= now - (entry.get('timestamp') or 0) <= 3600
+                    or found >= enough):        # that sample has a grade of its own, which _frame_fault keeps
+                return None
+            errors += found
+            if errors >= enough:
+                return errors
+        return None
+
     def _analyze_port(self, port_name: str,
                       stats: Dict[str, Any]) -> Dict[str, Any]:
         """Combine errored-frame, PHY BER and symbol-delta evidence once."""
@@ -1428,6 +1454,10 @@ class BERAnalyzer:
         symbol_errors = l1_extras.get('symbol_errors')
 
         frame_share, frame_side, observed_frame_grade = self.frame_errors(stats)
+        in_the_hour = self._few_errors_in_a_row(port_name, stats, frame_share, frame_side) if observed_frame_grade == BERGrade.GOOD else None
+        if in_the_hour:
+            observed_frame_grade = BERGrade.CRITICAL
+            stats['grade'] = observed_frame_grade.value
         observed_frame_grade = observed_frame_grade.value
         sample_status = stats.get('sample_status', 'analyzed')
         grades = []
@@ -1469,6 +1499,7 @@ class BERAnalyzer:
                 )
                 reasons.append(
                     f"{qualifier}{one_in(frame_share, frame_side)} with errors"
+                    + (f", {in_the_hour} within the hour" if in_the_hour else "")
                 )
         else:
             frame_grade = BERGrade.UNKNOWN.value
@@ -1689,6 +1720,7 @@ class BERAnalyzer:
                              < self._grade_priority(BERGrade.WARNING.value)),
             'frame_error_share': frame_share,
             'frame_error_side': frame_side,
+            'frame_error_count': stats.get(f'delta_{frame_side}_errors'),       # of that direction; delta_errors has both
             'raw_ber': raw_ber,
             'effective_ber': effective_ber,
             'symbol_errors': symbol_errors,
@@ -2684,7 +2716,7 @@ class BERAnalyzer:
                 </thead>
                 <tbody>
                     <tr><td>Excellent</td><td>Zero new errors</td><td>No new error events in the sample</td></tr>
-                    <tr><td>Frame Errors</td><td>Warning from {one_in(self.config['frame_error_warning_share'])}; Critical from {one_in(self.config['frame_error_critical_share'])}</td><td>Errored frames among all frames of one direction, when there are at least {self.config['frame_error_min_count']} of them in the sample; the grade stays until a tenth of the errors is left</td></tr>
+                    <tr><td>Frame Errors</td><td>Warning from {one_in(self.config['frame_error_warning_share'])}; Critical from {one_in(self.config['frame_error_critical_share'])}</td><td>Errored frames among all frames of one direction, when there are at least {self.config['frame_error_min_count']} of them in the sample, or within an hour where every sample in a row is over the critical share; the grade stays until a tenth of the errors is left</td></tr>
                     <tr><td>Raw PHY BER (pre-FEC)</td><td>Warning &ge; {self.config['raw_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['raw_phy_ber_critical_threshold']:.0e}</td><td>Physical-link quality before FEC correction; a grade ends below half its limit</td></tr>
                     <tr><td>Effective PHY BER (post-FEC)</td><td>Warning &ge; {self.config['effective_phy_ber_warning_threshold']:.0e}; Critical &ge; {self.config['effective_phy_ber_critical_threshold']:.0e}</td><td>Configured by notifications.yaml network.ber_error_rate (critical is 10×); a grade ends below half its limit</td></tr>
                     <tr><td>PHY Symbol Δ</td><td>Warning &ge; {self.config['symbol_error_warning_delta']:,}; Critical &ge; {self.config['symbol_error_critical_delta']:,} per ten minutes</td><td>New symbol errors since the previous L1 sample; a sample longer than ten minutes is Critical by its rate</td></tr>

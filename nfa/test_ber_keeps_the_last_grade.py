@@ -136,14 +136,49 @@ class KeptGradeTests(AlertSiteTestCase):
 
     def test_a_damaged_fault_in_the_history_is_none(self):
         shard = self.results / f"ber-history/{HOST}.json"
-        self.grades((10_000, 12), (10_000, 9))
+        self.grades((10_000, 12), (1_000_000, 9))
         for n, fault in enumerate((3, [], ["x"] * 6, *(["critical", side, share, START + 1200, 0, 0] for side, share in (
                 ("rx", 0), ("rx", "0.1"), ("rx", None), (["rx"], 0.1)))), 3):
             whole = json.loads(shard.read_text())
             for record in whole["history"][f"{HOST}:swp1"]:
                 record["frame_fault"] = fault
             shard.write_text(json.dumps(whole))
-            self.assertEqual(self.scan(10 * n, 10_000 * n, 21 + n), ("GOOD", "analyzed", None), fault)
+            self.assertEqual(self.scan(10 * n, 990_000 + 10_000 * n, 19 + n), ("GOOD", "analyzed", None), fault)
+
+    def test_a_cable_that_damages_few_frames_on_a_link_without_traffic(self):
+        """One in 1,000 where 2,000 frames pass in ten minutes: two errors a scan, and "Good" until the job began."""
+        told = self.grades(*[(2_000, 2)] * 7)
+        self.assertEqual(told, [("GOOD", None)] * 4 + [("CRITICAL", None, "BER Critical")] + [("CRITICAL", None)] * 2)
+        (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+        self.assertEqual(row["severity_reasons"], "1 in 1,001 received frames with errors, 10 within the hour")
+        # Its new cable: 50 clean scans like these would show it, or the first million frames of the job
+        self.assertEqual(self.scan(80, 16_000, 14), ("CRITICAL", "analyzed", 70))
+        self.assertEqual(self.scan(90, 1_016_000, 14)[0], "EXCELLENT")
+        self.assertEqual([title for _severity, title, _message in self.alerts.delivered], ["BER Recovered"])
+
+    def test_few_errors_that_are_none_in_a_row(self):
+        for name, scans in (("one scan without any", [(2_000, 2)] * 4 + [(2_000, 0)] + [(2_000, 2)] * 4), ("under the critical share", [(100_000, 9)] * 8),
+                            ("a good link", [(200_000, 1)] * 20), ("a partial sample is a part of the next one", [(500, 1)] * 7)):
+            with self.subTest(name):
+                self.setUp()
+                self.assertEqual({grade for grade, *_more in self.grades(*scans)} - {"UNKNOWN", "EXCELLENT"}, {"GOOD"})
+
+    def test_few_errors_within_the_hour_and_in_one_direction(self):
+        def scans(*samples):
+            """(minute, new errors received, new errors sent), 2,000 frames each way."""
+            self.setUp()
+            received = sent = 0
+            for n, (minute, rx, tx) in enumerate(((0, 0, 0), *samples)):
+                received, sent = received + rx, sent + tx
+                with mock.patch("time.time", lambda: START + 60 * minute):
+                    self.collect_ber({"swp1": (2_000 * n, 2_000 * n, received, sent)})
+                (row,) = json.loads((self.results / "export/ber.json").read_text())["rows"]
+            return row["status"]
+        self.assertEqual(scans(*[(10 * n, 3, 0) for n in range(1, 5)]), "CRITICAL")
+        self.assertEqual(scans(*[(10 * n, *((3, 0) if n % 2 else (0, 3))) for n in range(1, 9)]), "GOOD")
+        self.assertEqual(scans((10, 3, 0), (40, 3, 0), (70, 3, 0), (100, 3, 0)), "GOOD")       # nine within an hour
+        # With errors both ways those of the worse one count: eight, twelve; sixteen
+        self.assertEqual([scans((10, 4, 3), (20, 4, 3)), scans((10, 4, 3), (20, 4, 3), (30, 4, 3)), scans((10, 8, 7), (20, 8, 7))], ["GOOD", "CRITICAL", "CRITICAL"])
 
     def test_the_other_direction_does_not_end_it(self):
         with mock.patch("time.time", lambda: START):

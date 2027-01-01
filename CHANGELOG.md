@@ -18,6 +18,10 @@ top. How to update is described in [README.md](README.md#05-update).
   ten seconds. The storm stands among the Open Issues as well, and the MAC address on the maps and in
   Device Details. On the **Timeline** there is now when it began and ended, and the same for an IP
   address that two machines answer for, a possible loop and a critical EVPN Multihoming segment.
+- **Duplicates** finds a host whose address stands on the VLAN interface of a switch as well, by one wrong
+  digit for instance. Who was behind that switch reached the switch and not the host, and the page
+  stayed empty: it compared the addresses of hosts with each other. It is an active IP duplicate with the
+  switch, its interface and the port of the host, once two scans in a row have seen it.
 - **Link Error** finds a cable that damages frames before the job starts. On an idle link 2,000 frames
   pass in ten minutes: a cable that spoils 1 in 1,000 gave two errors a scan, never the ten that a grade
   needs, and read "Good". Now the scans of an hour count together when each of them is over the critical

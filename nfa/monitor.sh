@@ -3160,7 +3160,7 @@ EOF
     # hw-management thermal reads add 8 (ASIC) + 4 (CPU) bounds, and the
     # deadline-shared thermal fallback sweeps add 3 more (a 2-bound deadline
     # plus one in-flight read).
-    local BOUNDED_CMD_COUNT=78
+    local BOUNDED_CMD_COUNT=79
     # Umbrella must cover every per-section budget it forwards plus the sum
     # of the per-command bounds and fixed slack, so a wedged-but-reachable
     # device finishes as a bounded slow collection instead of being killed
@@ -3887,6 +3887,13 @@ EOF
         _dup_filter CONFIG "duplicate|max-moves[[:space:]]+[0-9]+|time[[:space:]]+[0-9]+|freeze|warning-only" _nfa_run_bounded sudo vtysh -c "show evpn"
         echo "=== DUP SELF ==="
         _dup_filter SELF "Local Vtep Ip" _nfa_run_bounded sudo vtysh -c "show evpn vni detail"
+        # Its own addresses in the VLANs, for a host that has one of them as well
+        echo "=== DUP ADDR ==="
+        _nfa_run_bounded ip addr show 2>/dev/null | awk "
+            /^[0-9]+: / { split(\$2, name, /[:@]/); mac = \"\"; up = \$3 ~ /[<,]UP[,>]/ }
+            \$1 == \"link/ether\" { mac = \$2; macs[mac] = 1 }
+            \$1 == \"inet\" && up && name[1] ~ /^vlan[0-9]+(-v[0-9]+)?\$/ { print name[1], mac, \$2 }
+            END { for (mac in macs) print \"MAC\", mac }"
         echo "=== DUP ARP ==="
         _dup_run ARP_DUPLICATES _nfa_run_bounded sudo vtysh -c "show evpn arp-cache vni all duplicate"
         echo "=== DUP MAC ==="

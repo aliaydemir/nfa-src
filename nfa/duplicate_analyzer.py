@@ -304,6 +304,8 @@ class DuplicateAnalyzer:
         self.analysis_now = datetime.now(timezone.utc)
         self.collection_meta = {}      # host -> collector timestamp/source status
         self.arrived = {}              # host -> when its sample was written here
+        self.own_addresses = {}        # (VLAN, IP) -> {host: (its interface, the MAC)}
+        self.switch_macs = set()
         self.coverage = {
             "expected": set(), "current": set(), "mac_current": set(),
             "mac_dad_current": set(), "mac_mobility_current": set(),
@@ -447,7 +449,7 @@ class DuplicateAnalyzer:
         cur = None
         buf = []
         for line in text.splitlines():
-            m = re.match(r'^===\s*DUP (VNI MAP|CONFIG|SELF|ARP|MAC|LOG|MACMOB|ARPMOB|IFALIAS)\s*===\s*$', line)
+            m = re.match(r'^===\s*DUP (VNI MAP|CONFIG|SELF|ADDR|ARP|MAC|LOG|MACMOB|ARPMOB|IFALIAS)\s*===\s*$', line)
             if m:
                 if cur is not None:
                     sections[cur] = buf
@@ -467,6 +469,7 @@ class DuplicateAnalyzer:
         self._parse_vni_map(sec.get("VNI MAP", []), host)
         self._parse_config(host, sec.get("CONFIG", []))
         self._parse_self(host, sec.get("SELF", []))
+        self._parse_own_addresses(host, sec.get("ADDR", []))
         # Only the explicit, successful FRR duplicate command is authoritative
         # for the IP-duplicate total.  Do not turn stale/pre-marker/error output
         # into a current duplicate.
@@ -731,6 +734,16 @@ class DuplicateAnalyzer:
         for line in lines:
             for ip in IPV4_RE.findall(line):
                 self.self_vteps.setdefault(host, set()).add(ip)
+
+    def _parse_own_addresses(self, host, lines):
+        """"vlan102 48:b0:2d:00:77:95 10.15.50.251/24" and "MAC 48:b0:2d:00:77:95" for each of its interfaces."""
+        for parts in map(str.split, lines):
+            if len(parts) == 2 and parts[0] == "MAC":
+                self.switch_macs.add(parts[1].lower())
+            elif len(parts) == 3 and parts[0].startswith("vlan"):
+                domain = self._kernel_domain(host, re.match(r"vlan(\d*)", parts[0])[1])
+                if domain:
+                    self.own_addresses.setdefault((domain, parts[2].partition("/")[0]), {})[host] = (parts[0], parts[1].lower())
 
     def _parse_ifalias(self, host, lines):
         """Interface descriptions ('nv set interface swpX description ...' = kernel ifalias),
@@ -1048,6 +1061,41 @@ class DuplicateAnalyzer:
             rec["arp_observed"] = True
             for hosts in mac_hosts.values():
                 rec["arp_hosts"].update(hosts)
+
+    def _merge_own_addresses(self):
+        """An address that a switch has on its VLAN interface and a host behind a port has too, seen in two scans in a row.
+
+        Who is behind that switch reaches the switch and not the host. No neighbor table shows two MACs for
+        it: a switch has no entry for an address of its own. One that several switches have is the gateway of the
+        VLAN, and when a host takes that one no switch notes it down.
+        """
+        before, now = self.prev_state.get("own-address") or {}, self._sampled_at()
+        looks = self.new_state["own-address"] = {}
+        for (vlan, ip), owners in self.own_addresses.items():
+            hosts = {mac for mac in self.arp_pairs.get((vlan, ip), ()) if mac not in self.switch_macs
+                     and self._neigh_binding_is_current(vlan, ip, mac) and self._fdb_places_endpoint(vlan, mac)}
+            if len(owners) != 1 or not hosts:
+                continue
+            (owner, (interface, own_mac)), = owners.items()
+            hosts = {mac for mac in hosts if not all(self._apart(owner, host) for host in self.fdb_local.get((vlan, mac), ()))}
+            if not hosts:
+                continue
+            # Without a VNI two racks can have the same VLAN and the same subnet, and nothing that connects them
+            if self._domain_vni(vlan) == vlan and not any(owner in self.fdb_local.get((vlan, mac), ()) for mac in hosts):
+                continue
+            first, _last = looks[f"{vlan}|{ip}"] = [(before.get(f"{vlan}|{ip}") or [now])[0], now]
+            if now - first < SECOND_LOOK_SEC:
+                continue
+            vni = self._domain_vni(vlan)
+            rec = self.ip_dups.setdefault((vni, ip), self._blank_ip(self._vlan_of(vni), vni, ip))
+            rec["on_switch"] = (owner, interface, sorted(hosts))
+            rec["macs"].add(own_mac)
+            rec["local_hosts"].add(owner)
+            rec["ports"].add(f"{owner}:{interface}")
+
+    def _sampled_at(self):
+        """The time of the newest sample: one collection that is analyzed twice is one look."""
+        return int(max((moment.timestamp() for moment in self.arrived.values()), default=time.time()))
 
     def _fold_current_claims(self, rec):
         """Add every MAC this collection binds to the address to its claim set.
@@ -1730,6 +1778,7 @@ class DuplicateAnalyzer:
         for host, ips in self.self_vteps.items():
             for ip in ips:
                 self.vtep2host[ip] = host
+        self._merge_own_addresses()
 
         for rec in self.ip_dups.values():
             ip = rec["ip"]
@@ -2037,7 +2086,7 @@ class DuplicateAnalyzer:
         # that DAD flag after the conflict settles; presence alone must not make it an active fire.
         active = (rec["recency"] is not None and rec["recency"] <= ACTIVE_WINDOW_SEC) or \
                  (rec["delta"] is not None and rec["delta"] > 0)
-        if active:
+        if active or rec.get("on_switch"):
             return "CRITICAL"
         # An address answered only by routed switch interfaces is an anycast/VRR
         # gateway, not two devices colliding. Keep the row for reference but stop
@@ -2095,7 +2144,7 @@ class DuplicateAnalyzer:
 
         The looks are the times of the samples: one collection that is analyzed twice is one look.
         """
-        now = int(max((moment.timestamp() for moment in self.arrived.values()), default=time.time()))
+        now = self._sampled_at()
         return {key: [(before.get(key) or [now])[0], now] for key in (
             f"{rec['vni']} {rec['mac']}" for rec in self.mac_dups.values() if self._is_confirmed_mac(rec))}
 
@@ -2114,8 +2163,8 @@ class DuplicateAnalyzer:
                 for _places, entry in sorted(found.items())][:500]
 
     def _is_confirmed_ip(self, rec):
-        """Current authoritative FRR rows only; mobility/logs are context."""
-        return bool(rec.get("authoritative_hosts", set()) & self.coverage["current"])
+        """Current authoritative FRR rows, and a host with the address of a switch; mobility/logs are context."""
+        return bool(rec.get("on_switch") or rec.get("authoritative_hosts", set()) & self.coverage["current"])
 
     def _is_arp_observed_ip(self, rec):
         """Cross-device ARP evidence (>=2 MACs for one IP) without a current
@@ -2552,7 +2601,14 @@ class DuplicateAnalyzer:
                 # Its own class, so a gateway address never answers a filter
                 # that counts real duplicates.
                 kind = "gateway"
-            if self._is_endpoint_on_svi_ip(r):
+            if r.get("on_switch"):
+                owner_host, interface, endpoints = r["on_switch"]
+                at = sorted({"%s %s" % place for mac in endpoints for place in self._fdb_located(self._record_domain(r), mac).items()})
+                kind = "confirmed"
+                note = ("Confirmed &mdash; address of %s (%s), and of a host: %s at %s <span class='dim'>(who is behind "
+                        "%s reaches the switch and not the host)</span>" % tuple(map(html.escape, (
+                            owner_host, interface, ", ".join(endpoints), ", ".join(at) or "an unknown port", owner_host))))
+            elif self._is_endpoint_on_svi_ip(r):
                 # One responder is behind an access port, another behind none:
                 # a device is using an address a switch interface owns. The FDB
                 # evidence stands on its own, so do not hedge it as "observed".
@@ -3304,7 +3360,8 @@ __COVERAGE_BANNER__
       them in would answer "who has ever used this address" when the question is who is using it now.
       The column sorts numerically, and the two summary cards filter the table to each side of that split;
       gateway rows belong to neither, since a VRR/anycast address is answered by several switch interfaces
-      by design. An address claimed by &ge; __CLUSTER_MIN__ MACs at once is named in the section header
+      by design. An address that one switch has on its VLAN interface and a host has as well is an active
+      duplicate once two scans in a row have seen it. An address claimed by &ge; __CLUSTER_MIN__ MACs at once is named in the section header
       above the table &mdash; that is a group of devices sharing one address (a factory default left in
       place, or overlapping IPAM), not a pair to reconcile.
       <h4>Owner (local) column (IP table)</h4>

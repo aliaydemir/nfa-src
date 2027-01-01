@@ -54,6 +54,8 @@ top. How to update is described in [README.md](README.md#05-update).
   the neighbor in the message and both ends of the time on the Timeline. Something on the way drops the
   packets of BFD; each page called such a session healthy, and a neighbor that died was noticed after
   the hold time and not at once.
+- **Device Configs** says that no configuration has been collected yet, where it asked to select a
+  device above an empty list.
 
 ## NFA 0.1.88 upgrade notes
 

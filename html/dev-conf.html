@@ -733,6 +733,8 @@
             document.getElementById('deviceCount').textContent = totalDeviceCount > 0
                 ? deviceCountText(devices.length, totalDeviceCount, ansibleOnlyCount)
                 : `${devices.length} devices`;
+            if (!selectedDevice) document.getElementById('contentSubtitle').textContent = devices.length || !totalDeviceCount
+                ? 'Select a device to view configuration' : 'No configuration has been collected yet: press Collect Configs';
             if (document.getElementById('deviceSearch').value) filterDevices();
         }
         

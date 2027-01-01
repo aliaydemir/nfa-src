@@ -23,6 +23,22 @@ test('a host that is only in the Ansible inventory is not a missing device', () 
     }
 });
 
+test('Device Configs says that nothing was collected yet, and not "select a device" over an empty list', () => {
+    const page = read('dev-conf.html'), texts = new Map();
+    const element = () => ({ dataset: {}, style: {}, classList: { add() {}, remove() {} }, children: [], appendChild() {}, querySelectorAll: () => [], value: '' });
+    const context = vm.createContext({ document: { getElementById: id => { if (!texts.has(id)) texts.set(id, element()); return texts.get(id); }, createElement: element },
+        escapeHtml: text => text, toggleGroup() {}, selectDevice() {}, filterDevices() {} });
+    for (const name of ['deviceCountText', 'renderDeviceList']) vm.runInContext(inlineFunction(page, name), context);
+    const shown = (devices, total, selected = null) => {
+        vm.runInContext(`var devices = ${JSON.stringify(devices)}, deviceGroups = { leaf: devices }, groupOrder = ['leaf'], totalDeviceCount = ${total}, ansibleOnlyCount = 0, selectedDevice = ${JSON.stringify(selected)}; renderDeviceList()`, context);
+        return [texts.get('deviceCount').textContent, texts.get('contentSubtitle')?.textContent];
+    };
+    assert.deepEqual(shown([], 55), ['0/55 devices', 'No configuration has been collected yet: press Collect Configs']);
+    assert.deepEqual(shown(['leaf-01'], 55), ['1/55 devices', 'Select a device to view configuration']);
+    texts.get('contentSubtitle').textContent = 'Collected 2027-01-01 12:00:00';
+    assert.deepEqual(shown(['leaf-01'], 55, 'leaf-01')[1], 'Collected 2027-01-01 12:00:00');
+});
+
 test('the question before a new support bundle goes on, it does not say Delete', () => {
     const page = read('device.html'), elements = new Map(), asked = [];
     const element = id => {

@@ -282,6 +282,12 @@
             border-bottom-color: #76b900;
         }
         
+        /* Beside the list of switches a tablet has no room for all of them */
+        @media (max-width: 1100px) {
+            .tab-nav { overflow-x: auto; }
+            .tab-nav .tab-btn { margin-bottom: 0; white-space: nowrap; }
+        }
+        
         /* Tab Content */
         .tab-content {
             display: none;

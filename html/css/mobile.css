@@ -71,19 +71,3 @@
         max-width: calc(100vw - 40px);
     }
 }
-
-/* Beside the list of switches a tablet has no room for all buttons and tabs either */
-@media (max-width: 1100px) {
-    .device-list-page .content-header,
-    .device-list-page .action-buttons {
-        flex-wrap: wrap;
-        gap: 10px;
-    }
-    .device-list-page .tab-nav {
-        overflow-x: auto;
-    }
-    .device-list-page .tab-nav .tab-btn {
-        margin-bottom: 0;
-        white-space: nowrap;
-    }
-}

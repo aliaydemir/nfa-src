@@ -222,6 +222,12 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.analyzer.categorize_log_line("Dec 31 23:10:31 leaf01 zebra[8639]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_a_login_while_the_file_of_logins_is_turned_over_is_no_error(self):
+        for text, severity in (("pam_lastlog(sshd:session): unable to open /var/log/btmp: No such file or directory", "info"),
+                               ("pam_lastlog(sshd:session): unable to open /var/log/btmp: Read-only file system", "error")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Jan 01 00:00:01 leaf01 sshd[2988935]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

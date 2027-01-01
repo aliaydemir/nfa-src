@@ -121,6 +121,8 @@ class LogAnalyzer:
             r"\bkernel: .*: can't mount, would change ro state",
             # zebra files as an error that it heard of the mode in which the switch works on, as at the end of a maintenance
             r'\bfrrcsm: \.+ got start mode ',
+            # A login in the very second in which logrotate turns this file over, on the first of a month at midnight: a scan is one
+            r'\bsshd\b.*\bpam_lastlog\S*: unable to open /var/log/btmp: no such file',
         ]
         
         # Patterns to completely ignore (not even counted as info)

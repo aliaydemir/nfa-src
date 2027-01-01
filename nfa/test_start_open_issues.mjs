@@ -88,6 +88,22 @@ test('the health goes on measuring when a switch does not answer', () => {
     assert.equal(health(reports(silent, { flapData: { coveragePartial: true, critical: 100 } })), 98);
 });
 
+// The list of issues alone told of both: the row of Fabric Check read 0, 0, 0 and was green
+test('a port without its VLAN and a broken MLAG pair have a card', () => {
+    const cards = (fabric, mlag) => {
+        const shown = {}, box = {};
+        const context = vm.createContext({ document: { getElementById: () => box }, fabricCheckData: fabric, evpnMhData: mlag,
+            dashboardMetric: (_data, value) => value, updateDashboardCard: (id, value) => { shown[id] = value ?? 'N/A'; },
+            setDashboardProblemSeverity: (id, _data, critical, warning) => { shown[id] += critical ? ' red' : warning ? ' orange' : ''; } });
+        vm.runInContext(cut('                // Where no switch has a bridge nothing was compared', '                // Calculate overall network statistics')
+            + cut('                // MLAG has its own card where switches run it', "                updateDashboardCard('optical-total',"), context);
+        return [shown['fc-vlans-missing'], box.hidden ? '' : shown['mlag-problems']];
+    };
+    assert.deepEqual(cards({ vlansCompared: 340, vlansMissing: 2 }, { mlagPairs: 1, mlagCritical: 1, mlagWarning: 0 }), ['2 red', '1 red']);
+    assert.deepEqual(cards({ vlansCompared: 340, vlansMissing: 0 }, { mlagPairs: 3, mlagCritical: 0, mlagWarning: 2 }), ['0', '2 orange']);
+    assert.deepEqual(cards({ vlansCompared: 0, vlansMissing: 0 }, { mlagPairs: 0, mlagCritical: 0, mlagWarning: 0 }), ['N/A', '']);
+});
+
 // lldpd of one leaf in the lab was stopped: 24 more open issues, 20 of its ports and the four of the spines
 test('a switch that answers without its LLDP is one issue, with its name', () => {
     const { context } = shell(), head = 'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';

@@ -288,6 +288,8 @@
             transition: all 0.2s ease;
         }
         
+        .summary-card[hidden] { display: none; }
+
         .summary-card:hover {
             background: #2a2d2e;
             transform: translateY(-2px);
@@ -374,7 +376,7 @@
                     <div class="stat-value" id="total-network-devices">--</div>
                     <div class="stat-label">Total Devices</div>
                 </div>
-                <div class="stat-item" onclick="window.location.href='monitor-results/optical-analysis.html'" style="cursor: pointer;">
+                <div class="stat-item" onclick="window.location.href='monitor-results/ber-analysis.html'" style="cursor: pointer;">
                     <div class="stat-value" id="total-interfaces">--</div>
                     <div class="stat-label">Total Interfaces</div>
                 </div>
@@ -742,6 +744,10 @@
                     <div class="card-value status-warning" id="evpn-mh-orphan">--</div>
                     <div class="card-label">Orphan ESI</div>
                 </a>
+                <a class="summary-card card-critical" href="/monitor-results/evpn-mh-analysis.html?view=mlag" id="mlag-card" hidden>
+                    <div class="card-value status-critical" id="mlag-problems">--</div>
+                    <div class="card-label">MLAG Pairs with a Problem</div>
+                </a>
             </div>
             </div>
         </div>
@@ -962,6 +968,10 @@
                 <div class="summary-card card-warning" onclick="window.location.href='monitor-results/fabric-check-analysis.html'">
                     <div class="card-value status-warning" id="fc-config-mismatch">--</div>
                     <div class="card-label">Config &ne; Running MTU</div>
+                </div>
+                <div class="summary-card card-critical" onclick="window.location.href='monitor-results/fabric-check-analysis.html'">
+                    <div class="card-value status-critical" id="fc-vlans-missing">--</div>
+                    <div class="card-label">Ports without their VLAN</div>
                 </div>
             </div>
             </div>
@@ -1924,6 +1934,7 @@
                 summaryData.mlagCritical = number(payload.mlag_critical) || 0;
                 summaryData.mlagWarning = number(payload.mlag_warning) || 0;
                 summaryData.mlagOpen = list('mlag_open');
+                summaryData.mlagPairs = number(payload.mlag_pairs) || 0;
             } else if (dataType === 'optical') {
                 summaryData.totalPorts = number(payload.total_ports);
                 summaryData.excellent = number(payload.excellent);
@@ -2078,6 +2089,7 @@
                 summaryData.fecMismatches = number(payload.fec_mismatches) || 0;
                 summaryData.autonegMismatches = number(payload.autoneg_mismatches) || 0;
                 summaryData.vlansMissing = number(payload.vlans_missing) || 0;
+                summaryData.vlansCompared = number(payload.ports_vlan_compared);
                 summaryData.openChecks = list('open_checks').map(([kind, ends]) => [kind, ends.map(end => end.join(' ')).join(' ↔ ')]);
                 summaryData.findingsTotal = number(payload.findings_total) || 0;
             } else {
@@ -2914,6 +2926,10 @@
                     'evpn-mh-inconsistent', evpnMhData,
                     evpnMhData.inconsistent, 0
                 );
+                // MLAG has its own card where switches run it
+                document.getElementById('mlag-card').hidden = !evpnMhData.mlagPairs;
+                updateDashboardCard('mlag-problems', dashboardMetric(evpnMhData, evpnMhData.mlagCritical + evpnMhData.mlagWarning));
+                setDashboardProblemSeverity('mlag-problems', evpnMhData, evpnMhData.mlagCritical, evpnMhData.mlagWarning);
 
                 updateDashboardCard('optical-total', dashboardMetric(opticalData, opticalData.totalPorts));
                 updateDashboardCard('optical-excellent', dashboardMetric(opticalData, opticalData.excellent));
@@ -3122,6 +3138,11 @@
                     'fc-config-mismatch', fabricCheckData,
                     0, fabricCheckData.configMtuMismatches
                 );
+                // Where no switch has a bridge nothing was compared, which is not "none"
+                updateDashboardCard('fc-vlans-missing', dashboardMetric(
+                    fabricCheckData, fabricCheckData.vlansCompared ? fabricCheckData.vlansMissing : null
+                ));
+                setDashboardProblemSeverity('fc-vlans-missing', fabricCheckData, fabricCheckData.vlansMissing, 0);
 
                 // Calculate overall network statistics
                 const totalDevices = Number.isFinite(Number(assetsData.totalDevices))
@@ -3229,6 +3250,12 @@
             // Update dashboard stats
             document.getElementById('total-network-devices').textContent = totalDevices === null ? 'N/A' : totalDevices;
             document.getElementById('total-interfaces').textContent = totalInterfaces === null ? 'N/A' : totalInterfaces;
+            // To the report that has the number: without optics the one of Optical is empty
+            const countedBy = [['optical', opticalData], ['ber', berData], ['pfc-ecn', pfcData]]
+                .find(([, data]) => interfaceSources.includes(data) && Number(data.totalPorts) === totalInterfaces);
+            document.getElementById('total-interfaces').parentElement.onclick = () => {
+                window.location.href = REPORT_PAGES[countedBy ? countedBy[0] : 'ber'];
+            };
             document.getElementById('overall-health').textContent = overallHealth === null ? 'N/A' : overallHealth + '%';
             document.getElementById('overall-health').parentElement.title = overallHealth !== null ? ''
                 : pipelineNotCurrent ? 'Not calculated: ' + whyNotCurrent(pipelineState)

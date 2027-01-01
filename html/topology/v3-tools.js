@@ -13,6 +13,10 @@
         return facets.rails.filter((r) => present.has(r));
     };
 
+    // A server says nothing itself: with its switch not read, nobody looked at the cable (v2-scene.js, wiring)
+    const unread = (model, nodes, edge) => edge.state === 'missing'
+        && [edge.a, edge.b].every((i) => nodes[i].endpoint || model.nodes.get(nodes[i].name).unreachable);
+
     function view(lay, facets, scope, rail, lldp) {
         const active = new Set(), keep = new Set(), planes = new Set();
         lay.nodes.forEach((n, i) => {
@@ -242,5 +246,5 @@
         return '/tracepath.html#' + query.toString();
     }
 
-    return { rails, view, elsewhere, usableCable, trace, hops, flowPlan, flowSteps, routingURL };
+    return { rails, unread, view, elsewhere, usableCable, trace, hops, flowPlan, flowSteps, routingURL };
 });

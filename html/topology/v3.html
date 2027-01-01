@@ -722,8 +722,11 @@ void main() {
                 if (state !== 'nolldp' || !n.endpoint) bad[i] = worst[i];
             });
             edges.forEach((e) => {
-                const rank = lldp() ? STATE_RANK[e.state] : 0;
-                [e.a, e.b].forEach((i) => { if (rank > worst[i]) worst[i] = rank; if (e.problem && rank > bad[i]) bad[i] = rank; });
+                const rank = lldp() ? STATE_RANK[e.state] : 0, unread = T.unread(S.model, nodes, e);
+                [e.a, e.b].forEach((i) => {
+                    if (rank > worst[i]) worst[i] = rank;
+                    if (e.problem && rank > bad[i] && !(unread && nodes[i].endpoint)) bad[i] = rank;
+                });
             });
             S.worst = worst; S.bad = bad;
             const nd = new Float32Array(nodes.length * NODE_F);

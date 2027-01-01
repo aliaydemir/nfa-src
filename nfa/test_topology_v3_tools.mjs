@@ -8,6 +8,15 @@ const L = require('../html/topology/v2-layout.js');
 const V = require('../html/topology/v3-layout.js');
 const T = require('../html/topology/v3-tools.js');
 
+test('nobody looked at the cable of a server whose switch was not read', () => {
+    // All sixteen servers of a plane were red, and one had a fault
+    const nodes = [{ name: 'gpu-a', endpoint: true }, { name: 'leaf-1' }, { name: 'leaf-2' }, { name: 'gpu-b', endpoint: true }];
+    const model = { nodes: new Map([['leaf-1', { unreachable: true }], ['leaf-2', { unreachable: false }]]) };
+    const unread = (a, b, state = 'missing') => T.unread(model, nodes, { a, b, state });
+    assert.deepEqual([unread(0, 1), unread(1, 0), unread(0, 3)], [true, true, true]);
+    assert.deepEqual([unread(0, 2), unread(1, 2), unread(0, 1, 'unexpected'), unread(0, 1, 'ok')], [false, false, false, false]);
+});
+
 function graph() {
     const nodes = [], links = [];
     return {

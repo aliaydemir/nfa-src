@@ -344,6 +344,7 @@ test('a managed device has labeled icon links, for administrators only, and Cons
     assert.equal(terminal.attrs.target, '_blank');
     assert.equal(terminal.attrs.rel, 'noopener');
     assert.equal(links('gpu', '//example.org').children.length, 0);
+    assert.equal(links('gpu', '/device.html?device=gpu').children.length, 0);      // a server has none
     assert.equal(links('__nfa_host__', '').children.length, 0);
     // Anybody else would only read "Access denied" on both pages.
     S.signedIn = false;

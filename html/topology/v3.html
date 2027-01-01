@@ -1782,7 +1782,7 @@ void main() {
             const box = 'M3 3.5h14q1.5 0 1.5 1.5v10q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5V5Q1.5 3.5 3 3.5Z';
             // Both pages are for administrators: anybody else would only read "Access denied" there.
             if (!S.signedIn || !NFAAuth.isAdmin()) return links;
-            if (/^\/[a-zA-Z0-9._-]/.test(href)) {
+            if (S.managed.has(name) && /^\/[a-zA-Z0-9._-]/.test(href)) {
                 link('Open device page', href, box + ' M2 7h16 M5 10.5h4 M5 13.5h8');
             }
             if (S.managed.has(name) && name !== '__nfa_host__') {

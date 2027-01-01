@@ -509,6 +509,19 @@ class ComesAndGoesTests(OpticalStateTestCase):
         self.assertEqual([text for turn in range(72) for text in self.told(swp6="excellent" if turn % 2 else "down")],
                          ["reports a monitored optical link is down"])
 
+    def test_a_link_that_comes_and_goes_does_not_hide_another_one(self):
+        """With swp6 down for ten minutes in every fifty, swp7 went dark for good and nobody was told."""
+        for condition, text in (("down", "reports a monitored optical link is down"), ("unplugged", "reports an expected optical module is unplugged")):
+            with self.subTest(condition):
+                self.told(swp6="excellent", swp7="good")
+                sent = [told for turn in range(30) for told in self.told(swp6="excellent" if turn % 5 else condition, swp7="good")]
+                self.assertEqual(sent, [text, "is healthy", text])
+                self.assertEqual([self.told(swp6="excellent", swp7=condition) for _ in range(8)], [[text], *[[]] * 7])
+                # Beside one that is still dark the state was told, as in every version
+                self.assertEqual([self.told(swp6=condition, swp7=condition) for _ in range(4)], [[]] * 4)
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
     def test_a_second_module_is_another_fault(self):
         self.told(swp6="critical", swp7="good")
         told = [self.told(swp6="critical", swp7=grade) for grade in ("good", "good", "good", "warning", "critical", "critical", "critical", "critical")]

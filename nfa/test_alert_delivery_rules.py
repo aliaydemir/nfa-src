@@ -885,11 +885,11 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0, errors=0, written=()):
+    def scan(self, *lines, warnings=0, errors=0, written=(), others=()):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
             "recent_at": {HOST: list(written)},
-            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings, "error": errors, "info": 3}},
-            "recent_messages": {HOST: [*lines, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
+            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings + len(others), "error": errors, "info": 3}},
+            "recent_messages": {HOST: [*lines, *others, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
         checker.send_notification = lambda title, message, *_more: texts.append(f"{title}: {message}") or True
         checker.check_log_alerts(HOST)
@@ -980,6 +980,17 @@ class LogLineTests(AlertSite):
         self.assertGreater(len({cut(number)[-9:] for number in (99, 123456)}), 1)
         self.scan()
         self.assertEqual([len(self.scan(cut(number))) for number in (99, 123456, 7, 1234567, 88)], [1, 0, 0, 0, 0])
+
+    def test_a_warning_that_comes_and_goes_does_not_hide_another_one(self):
+        """A job that fails every few hours was known to come and go, and with it every other warning and error."""
+        job = "[WARNING] Dec 31 03:{:02}:00 leaf-01 systemd[1]: port-maint.service: Failed with result 'exit-code'."
+        route = "[WARNING] Dec 31 09:00:00 leaf-01 switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"
+        self.scan()
+        sent = [text.partition(":")[0] for turn in range(66) for text in self.scan(others=[job.format(turn % 60)] if turn % 22 < 18 else ())]
+        self.assertEqual(sent, ["System Log Warning", "System Logs Clear", "System Log Warning"])
+        self.assertEqual(self.scan(others=[route]), ["System Log Warning: Found 0 error and 1 warning log entries: switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"])
+        # The job beside it, alone and back again: all of it was told
+        self.assertEqual([self.scan(others=others) for others in ([route, job.format(1)], [job.format(2)], (), [job.format(3)])], [[]] * 4)
 
     def test_one_that_comes_and_goes_is_told_once(self):
         for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):

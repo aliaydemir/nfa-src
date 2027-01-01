@@ -34,6 +34,7 @@ try:
         inventory_details,
         iter_lldp_neighbors,
         managed_addresses,
+        not_on_map,
         normalize_advertised_port,
         parse_topology_file,
         port_key,
@@ -52,6 +53,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         inventory_details,
         iter_lldp_neighbors,
         managed_addresses,
+        not_on_map,
         normalize_advertised_port,
         parse_topology_file,
         port_key,
@@ -419,6 +421,7 @@ def parse_lldp_results(
     link_id = 0
     reachable_devices = set()
     advertised_ports = {}
+    heard = topology_data["notOnMap"] = {}     # every neighbor, also one that speaks from its eth0; see not_on_map
 
     # First pass: collect ALL port status and speed from all devices
     for filename in os.listdir(directory):
@@ -459,6 +462,9 @@ def parse_lldp_results(
                 data,
                 resolver=resolver):
             interface_name = neighbor.local_port
+            if device_name_from_lldp in reachable_devices and not is_eth0(interface_name):
+                heard.setdefault((device_name_from_lldp, port_key(interface_name)), set()).add(
+                    (neighbor.device or neighbor.said, port_key(neighbor.remote_port)))
             if is_eth0(interface_name) or is_eth0(neighbor.remote_port):
                 continue
             # A partial record or a discovery outside the graph is still an advertisement.
@@ -535,7 +541,8 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
     # Explicit endpoints survive even when no cable is currently visible.
     # The aggregate intentionally omits unplanned external neighbors.
     # Include raw names and the plan so a planned endpoint survives LLDP loss.
-    discovered = apply_host_patterns(host_patterns, raw_names | topology_device_names)
+    # What has a cable in the plan is on the map, whoever lists it as an endpoint.
+    discovered = apply_host_patterns(host_patterns, raw_names | topology_device_names) | topology_device_names
     explicit_hosts, hosts_only_devices = endpoint_inventory(
         device_info, host_names, discovered, topology_device_names, resolver)
 
@@ -646,6 +653,7 @@ def generate_topology_file(output_filename, directory, assets_file_path, devices
         node for node in topology_data["nodes"]
         if resolver.key(node["name"]) in final_nodes_set
     ]
+    topology_data["notOnMap"] = not_on_map(topology_data["notOnMap"], topology_data["nodes"], resolver)
 
     # Natural sort so "...-1-2" comes before "...-1-10" (numeric-aware ordering)
     topology_data["nodes"].sort(key=lambda x: [int(t) if t.isdecimal() else t.lower() for t in re.split(r'(\d+)', x["name"])])

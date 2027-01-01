@@ -25,7 +25,7 @@
         problems: { title: 'Wiring problems', file: 'nfa-wiring-problems' },
         changes: { title: 'Changes', file: 'nfa-topology-changes' },
     };
-    const PROBLEM_KINDS = [['missing', 'Missing'], ['unexpected', 'Unexpected'], ['nolldp', 'No LLDP'], ['unreachable', 'Unreachable']];
+    const PROBLEM_KINDS = [['missing', 'Missing'], ['unexpected', 'Unexpected'], ['nolldp', 'No LLDP'], ['unreachable', 'Unreachable'], ['stranger', 'Not on this map']];
     const CHANGE_KINDS = [['lost', 'Went missing'], ['unexpected', 'Unexpected'], ['returned', 'Returned'], ['added', 'Added'],
         ['removed', 'Removed'], ['quiet', 'LLDP on/off'], ['flapped', 'Came back']];
     const WINDOWS = [['', 'Last scan'], ['86400', 'Last 24 hours'], ['604800', 'Last 7 days']];
@@ -112,7 +112,11 @@
             if (!graph || !source) return { rows: [], counts: {}, kinds: PROBLEM_KINDS };
             if (kind === 'problems') {
                 const rows = T.problems(graph, { placeOf: place, sinceOf: T.sinceIndex(source) });
-                return { rows, counts: T.problemCounts(rows), kinds: PROBLEM_KINDS, of: (row) => row.state };
+                // A list of its own under this one: who looks for a problem does not read through the servers of a plan without servers
+                const others = T.strangers(source, { placeOf: place });
+                if (only === 'stranger' && !others.length) only = '';
+                return { rows: only === 'stranger' ? others : rows, counts: { ...T.problemCounts(rows), stranger: others.length },
+                         kinds: PROBLEM_KINDS, of: (row) => row.state };
             }
             const seconds = Number(period.value), made = Number(source.generatedEpoch) || 0;
             const endpoint = (name) => !!(graph.nodes.get(name) || {}).endpoint;
@@ -142,7 +146,7 @@
             } else {
                 tr.append(nameCell(row.a), nameCell(row.b), el('td', { class: 'name' }, T.clock(row.at)), el('td', null, T.changeNote(row)));
             }
-            tr.addEventListener('click', () => { at = both(row); mark(); pick(row); });
+            tr.addEventListener('click', () => { at = both(row); mark(); pick(row.state === 'stranger' ? { ...row, b: null } : row); });
             tr.__key = both(row);
             return tr;
         };
@@ -162,7 +166,7 @@
             // Drawing the list again must not take the keyboard out of it.
             const active = document.activeElement, chipAt = active && chips.contains(active) ? active.__key : '';
             const rowAt = active && body.contains(active) && active.closest('tr') ? active.closest('tr').__key : '';
-            title.textContent = KINDS[kind].title;
+            title.textContent = only === 'stranger' ? 'Not on this map' : KINDS[kind].title;
             period.hidden = kind !== 'changes';
             chips.textContent = '';
             if (only && !got.counts[only]) only = '';
@@ -225,7 +229,7 @@
         save.addEventListener('click', () => {
             const table = kind === 'problems' ? [T.PROBLEM_COLUMNS, T.problemTable(shownRows)] : [T.CHANGE_COLUMNS, T.changeTable(shownRows)];
             const url = URL.createObjectURL(nfaCSV(T.csv(table[0], table[1])));
-            const link = el('a', { href: url, download: KINDS[kind].file + '-' + T.clock(Date.now() / 1000).replace(' ', '_').replace(':', '-') + '.csv' });
+            const link = el('a', { href: url, download: (only === 'stranger' ? 'nfa-not-on-this-map' : KINDS[kind].file) + '-' + T.clock(Date.now() / 1000).replace(' ', '_').replace(':', '-') + '.csv' });
             document.body.appendChild(link);
             link.click();
             link.remove();

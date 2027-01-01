@@ -168,6 +168,11 @@ def history(before, modified, after, now):
     since = max(oldest, previous if since is None else min(since, now))
 
     fresh = compare(before, after, now)
+    if "notOnMap" not in before:
+        # Made by a version that drew no endpoint of the plan: they were there, and are no news
+        new = {str(node["name"]).casefold() for node in after.get("nodes") or [] if node.get("managed") is False} - _devices(before).keys()
+        fresh = [event for event in fresh if not (event["from"] == "" and new.intersection(
+            str(event.get(end)).casefold() for end in ("device", "a", "b")))]
     fresh.sort(key=lambda event: 0 if "device" in event else _PRIORITY.get(event["to"], 3))
     dropped = max(0, len(fresh) - MAX_EVENTS)
     fresh = fresh[:MAX_EVENTS]

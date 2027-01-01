@@ -99,6 +99,29 @@ test('the problem list names both ends with their place, the switch first, and a
     assert.deepEqual(view.kinds, ['problems', '']);
 });
 
+test('what LLDP hears and the map does not draw is a list of its own, and no problem', () => {
+    const data = { ...fabric(), notOnMap: ['leaf-02\tswp30\tvisitor one\tGi1/0/7', 'leaf-01\tswp31\t<b>x\t'] };
+    const view = open(data);
+    view.lists.open('problems');
+    assert.equal(view.cells().length, 2);
+    assert.deepEqual(view.chips().map(c => c.textContent), ['Missing 1', 'Unexpected 1', 'Not on this map 2']);
+    view.chip('Not on this map').click();
+    assert.equal(view.part('h2')[0].textContent, 'Not on this map');
+    const note = 'Neither the plan nor devices.yaml has this name';
+    assert.deepEqual(view.cells(), [['Not on this map', 'leaf-02 : swp30', 'C04 · U12', '', 'visitor one : Gi1/0/7', '', '', '', note],
+        ['Not on this map', 'leaf-01 : swp31', '', '', '<b>x', '', '', '', note]]);
+    // The switch is shown: the other end is not on the map
+    view.rows()[0].all('button')[0].click();
+    assert.deepEqual(view.picked, [['leaf-02', null]]);
+    view.save().click();
+    assert.match(view.page.links[0].download, /^nfa-not-on-this-map-/);
+    assert.match(view.page.saved[0], /"Not on this map","leaf-02","swp30","C04","12","","visitor one","Gi1\/0\/7"/);
+    // The stranger is unplugged while the list is open: back to the problems
+    view.data = fabric();
+    view.lists.refresh();
+    assert.deepEqual([view.part('h2')[0].textContent, view.cells().length, view.chips().length], ['Wiring problems', 2, 2]);
+});
+
 test('a name from the network is written as text, on the page and in the file', () => {
     const view = open(graph([node(0, 'leaf-01'), node(1, '<img src=x onerror=alert(1)>', 'unknown'), node(2, '=HYPERLINK("x")', 'unknown')], [
         cable('leaf-01', 'swp1', '<img src=x onerror=alert(1)>', 'eth0', 'fail'), cable('leaf-01', 'swp2', '=HYPERLINK("x")', 'eth0', 'fail')]));

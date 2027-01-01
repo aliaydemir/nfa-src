@@ -158,6 +158,14 @@
         return rows.sort((x, y) => rank(x) - rank(y) || L.natural(x.a.device, y.a.device) || L.natural(x.a.port, y.a.port)
             || L.natural(x.b ? x.b.device : '', y.b ? y.b.device : ''));
     };
+    // What LLDP hears and the map does not draw (not_on_map in topology_edges.py). No problem by
+    // itself: a server that is not in the plan stands here as well, so it is counted apart.
+    const strangers = (data, { placeOf } = {}) => ((data && Array.isArray(data.notOnMap) && data.notOnMap) || []).map((line) => {
+        const [device, port, name, its] = String(line).split('\t'), at = (placeOf && placeOf(device)) || {};
+        return { kind: 'stranger', state: 'stranger', label: 'Not on this map', note: 'Neither the plan nor devices.yaml has this name',
+            a: { device: text(device), port: text(port), status: '', rack: text(at.rack), unit: text(at.unit) },
+            b: { device: text(name), port: text(its), status: '', rack: '', unit: '' } };
+    });
     const problemCounts = (rows) => rows.reduce((sum, row) => { sum[row.state] = (sum[row.state] || 0) + 1; return sum; }, {});
 
     const PROBLEM_COLUMNS = ['Problem', 'Device A', 'Port A', 'Rack A', 'Unit A', 'Port status A',
@@ -345,6 +353,6 @@
     };
 
     return { LIMIT, GRACE, STATE, shutText, downText, known, clock, describeAge, writtenAt, serverNow, collection, freshness,
-             problems, problemCounts, PROBLEM_COLUMNS, problemTable, changes, sinceIndex, CHANGE_COLUMNS, changeNote, changeTable, csv,
+             problems, strangers, problemCounts, PROBLEM_COLUMNS, problemTable, changes, sinceIndex, CHANGE_COLUMNS, changeNote, changeTable, csv,
              search, VIEW_KEYS, readLink, writeLink, findDevice, copyText };
 });

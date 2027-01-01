@@ -1910,13 +1910,14 @@ plan) and **No LLDP** (the port is up and its neighbor says nothing). Servers
 and other endpoints often send no LLDP: their silence is counted, but it is
 not a problem.
 
-The maps draw the devices of `devices.yaml` and the endpoints that its
-[`endpoint_hosts`](#endpoint_hosts-optional) names. A server that is only in the
-plan is not on them; **LLDP Results** and **LLDP Problems** judge every cable of
-the plan. Nor is a switch that nobody knows of: where the plan has a cable
-between two devices of the map, the row of the missing one says what is there in
-its place ("border-02 swp10 is cabled to ..."), and for any other port the
-**LLDP** tab of **Fabric Search** lists the neighbors of a switch. With
+The maps draw the devices of `devices.yaml`, the endpoints that its
+[`endpoint_hosts`](#endpoint_hosts-optional) names, and every server that has a
+cable in the plan. What a switch hears beside them, a switch that somebody has
+plugged in for one, stands in a list of its own under **Problems**: **Not on this
+map**, with the switch, the port and the name that LLDP gives for the other end.
+It is no problem by itself and counts as none, because in a fabric whose plan has
+no servers each of them is there. Where the plan has another device at that port,
+the row of the missing cable says so too ("border-02 swp10 is cabled to ..."). With
 `topology: full` in `topology_config.yaml` the maps draw every neighbor that LLDP
 reports, those without a cable in the plan as **Unexpected**: right for a fabric
 whose plan has its servers as well.

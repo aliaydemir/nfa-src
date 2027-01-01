@@ -38,6 +38,10 @@ top. How to update is described in [README.md](README.md#05-update).
   there is the way to it. The 3D map offers no device page for a server, which was an empty one.
   Where one leaf has lost a VLAN on the bond of a server, both maps and **Device Details** say of the
   other one that it has no backup. They named the first as what backs it up.
+  They draw every server that has a cable in the plan. One that `endpoint_hosts` did not name was on
+  no map, and its switch was `ok` while the cable was gone. In a fabric with many servers in the
+  plan the maps grow with this update. What a switch hears and the map does not draw, such as a
+  switch that somebody has plugged in, is a list of its own under **Problems**: **Not on this map**.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
   names none, and it could stand under the one before.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch

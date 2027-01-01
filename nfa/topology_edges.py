@@ -16,7 +16,7 @@ inflating report totals.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -63,6 +63,7 @@ class LLDPNeighbor:
     local_port: str
     device: Optional[str]
     remote_port: Optional[str]
+    said: str = field(default="", compare=False)      # its name as it sent it, or the address of a nameless one
 
 
 @dataclass(frozen=True)
@@ -542,6 +543,20 @@ def add_neighbors_seen(links, advertised_ports, resolver):
                 link[side + "PortSees"] = (right[0] + " as planned, and to " if right else "") + ", ".join(seen)
 
 
+def not_on_map(heard, nodes, resolver):
+    """What the switches hear and the map does not draw: "leaf-07<tab>swp9<tab>visitor<tab>eth0".
+
+    A switch that nobody knows of stood on no page, unless somebody asked just this leaf for its
+    neighbors. A port where a device of the map answers as well has its cable on the map.
+    """
+    drawn = {resolver.key(node["name"]) for node in nodes}
+    rows = [(device, port, name or "a neighbor without a name", its) for (device, port), peers in heard.items()
+            if resolver.key(device) in drawn and not any(resolver.key(name) in drawn for name, _port in peers) for name, its in peers]
+    natural = lambda text: [(0, int(part), "") if part.isdecimal() else (1, 0, part.lower()) for part in re.split(r"(\d+)", text) if part]
+    return ["\t".join(part.replace("\t", " ") for part in row)
+            for row in sorted(rows, key=lambda row: [natural(part) for part in row])]
+
+
 def iter_lldp_neighbors(
     content: str,
     *,
@@ -601,6 +616,7 @@ def _lldp_records(content, resolver, known_device_names):
             local_port=normalize_port_name(interface_match.group(1)),
             device=device or None,
             remote_port=None if "\ufffd" in (remote_port or "") else remote_port,
+            said=raw_device or (re.search(r"ChassisID:\s*\S+\s+(\S+)", section) or ("", ""))[1],
         ), not raw_device and not remote_port
 
 

@@ -3595,6 +3595,7 @@ above a port without information (`NO INFO`), as on the page.
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
+- **Search** finds a part of a MAC address as other vendors write it, `4d69` or `0a8e.54a6`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
   terminal. Eight of the reports said "No results found", and four lists were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and

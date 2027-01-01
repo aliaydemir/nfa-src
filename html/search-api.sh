@@ -4321,6 +4321,9 @@ if re.fullmatch(r'[0-9a-f]{12}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){
     compact = search.replace('.', '').replace('-', '')
     search = ':'.join(compact[i:i+2] for i in range(0, 12, 2))
 exact_mac = table_type == 'mac' and re.fullmatch(r'(?:[\da-f]{2}:){5}[\da-f]{2}', search)
+# A part of one is looked for in both spellings: "4d69", "0a8e.54a6"
+mac_part = (re.sub(r'[.-]', '', search)
+            if re.fullmatch(r'[\da-f.-]{4,13}', search) and re.search('[a-f]', search) else '')
 
 # Detect if search is a full IP (4 octets) → use exact match on IP/ip fields
 try:
@@ -4457,7 +4460,7 @@ def read_snapshot():
                             if search in str(val).lower():
                                 match = True
                                 break
-                        if not match:
+                        if not match and not (mac_part and mac_part in str(entry.get('mac')).lower().replace(':', '')):
                             continue
                 
                 # Skip VRR interfaces for ARP

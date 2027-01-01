@@ -344,6 +344,10 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertFalse(result[0].get("remote"))
                     self.assertEqual([e["remote"] for e in result[1:]], [True, True])
                     self.assertEqual(f.run("search_cached_tables", "arp", query)["returned_total"], 1)
+            # The last digits, as somebody reads them from a label or from another vendor's switch
+            for query, rows in (("aa00", 3), ("aa00.1234", 3), ("00-aa-00", 3), ("aa:00", 3), ("1234", 0), ("12:34", 3), ("aa001235", 0), ("leaf-aa00", 0)):
+                with self.subTest(query=query):
+                    self.assertEqual(f.run("search_cached_tables", "mac", query)["returned_total"], rows)
 
     def test_missing_transit_prefix_prunes_only_that_spine(self):
         with Fabric() as f:

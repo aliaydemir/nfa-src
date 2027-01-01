@@ -95,6 +95,12 @@ test('the list of problems has one row per cable, worst and actionable first', (
     assert.equal(at('unexpected', 'leaf-1').note, 'leaf-1 swp2 is planned to spine-2 swp1');
     assert.equal(at('missing', 'leaf-2').note, 'leaf-2 swp1 is down');
     assert.equal(at('missing', 'leaf-10').note, 'leaf-10 was not read in this scan');
+    // A switch that its neighbors still see has power, and somebody was sent to look for it
+    assert.match(at('unreachable', 'leaf-10').note, /^Not read in the last LLDP scan: check its power, /);
+    const seen = L.buildModel({ nodes: [node('leaf-10', 'switch', { unreachable: true }), node('spine-1')],
+        links: [cable('leaf-10', 'swp1', 'spine-1', 'swp3', 'no', 'N/A', 'UP')] });
+    assert.deepEqual(T.problems(seen).map(row => [row.state, row.note]),
+        [['unreachable', 'Not read in the last LLDP scan, but its neighbors see it: check its management port and its login']]);
     assert.deepEqual([at('missing', 'leaf-1').a.rack, at('missing', 'leaf-1').a.unit, at('missing', 'leaf-1').b.rack], ['C04', '38', 'C01']);
     assert.equal(rows.find(row => row.b && row.b.device === 'gpu-2').b.status, '');     // "N/A" is no port status
     assert.deepEqual(T.problemCounts(rows), { unreachable: 1, missing: 4, unexpected: 3, nolldp: 1 });

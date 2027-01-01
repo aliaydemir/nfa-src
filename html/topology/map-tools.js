@@ -130,7 +130,9 @@
             row.since = sinceOf ? sinceOf(row) || 0 : 0;
             rows.push(row);
         };
+        const heard = new Set();        // what the other end of a cable sees there: it runs, whoever cannot log in to it
         model.edges.forEach((edge) => {
+            if (edge.cables.some((cable) => cable.state === 'ok')) heard.add(edge.a).add(edge.b);
             const access = nodes.get(edge.a).endpoint || nodes.get(edge.b).endpoint;
             edge.cables.forEach((cable) => {
                 if (cable.state === 'ok' || (cable.state === 'nolldp' && access)) return;
@@ -144,7 +146,8 @@
             });
             if (!node.unreachable) return;
             const row = { kind: 'device', state: 'unreachable', label: STATE.unreachable, a: end(node.name, null), b: null,
-                          unread: true, note: 'Not read in the last LLDP scan: check its power, its management port, its login and its LLDP service' };
+                          unread: true, note: heard.has(node.name) ? 'Not read in the last LLDP scan, but its neighbors see it: check its management port and its login'
+                              : 'Not read in the last LLDP scan: check its power, its management port, its login and its LLDP service' };
             row.since = sinceOf ? sinceOf(row) || 0 : 0;
             rows.push(row);
         });

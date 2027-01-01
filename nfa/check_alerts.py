@@ -652,14 +652,15 @@ class NFAAlerts:
         return said, known
 
     @staticmethod
-    def _was_there(path, kinds):
-        """Whether the last look had something with a name behind one of these words, and not one that nobody was told of."""
+    def _last_look(path, kinds):
+        """(whether it had something with a name behind one of these words, and not one that nobody was told of;
+        {(name, grade): when it was seen last})."""
         try:
             last, _said, rows = json.loads(path.read_text())
+            there = [name.partition(" ") for name, _grade, told, seen, _back in rows if told and seen >= last]
+            return any(word in kinds and name for word, _, name in there), {(name, grade): seen for name, grade, _told, seen, _back in rows}
         except (OSError, ValueError, TypeError):
-            return False
-        there = [name.partition(" ") for name, _grade, told, seen, _back in rows if told and seen >= last]
-        return any(word in kinds and name for word, _, name in there)
+            return False, {}
 
     def _keep(self, now, path, said, known):
         return self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
@@ -678,7 +679,7 @@ class NFAAlerts:
         for (name, grade), row in known.items():
             row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping and self._within(row[1], self.SAME_FAULT_SECONDS))
 
-    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=()):
+    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=(), written={}):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
 
         When its end was told, or a message left it out, a fault is news again. One that was gone
@@ -686,11 +687,15 @@ class NFAAlerts:
         a message left it out is news when it has stayed for an hour. *told_before* and *unread*:
         see _remember. *alone*: one of these that begins beside another of its kind, the first word
         of their names, is on the page only and counts as told while it is there. Else it is news
-        until it is told.
+        until it is told. *written*: {name: when}, of what is an event and no state: one that happens
+        again is news.
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
-        beside = self._was_there(path, {name.partition(" ")[0] for name in alone})
+        beside, seen_before = self._last_look(path, {name.partition(" ")[0] for name in alone})
         said, known = self._remember(now, path, items, told_before, unread)
+        for key, row in known.items():
+            if row[2] == now and written.get(key[0], 0) > seen_before.get(key, now):
+                row[0] = False
         for name in alone:
             key = name, items[name]
             told, _seen, back = known.get(key, (False, now, 0))
@@ -2074,6 +2079,8 @@ class NFAAlerts:
         if told_now and state != "OK" and not news and (
                 self._end_waits(device, alert_type) if recovery else items and self._nothing_new(device, alert_type, state, previous_state)):
             return True
+        if told_now and not news and previous_beside and name == previous_degradation == "WARNINGS" and self._end_waits(device, alert_type):
+            return True         # the weak port was told, and the dark one beside it comes and goes
         if not self.should_send_alert(device, alert_type, state, news=bool(news)):
             return True
         return self.send_stateful_notification(
@@ -2531,7 +2538,9 @@ class NFAAlerts:
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
         told = dict.fromkeys(items, rank) if rank and not self._alert_marker_file(device, "system_logs", "known").is_file() else None
-        news, told_now = self._news(device, "system_logs", items, told, alone=warnings)
+        # The same critical line again, after the one before has left the report: it is known to come and go, but it happened
+        written = {kind: began[device, kind][1] for kind in lines} if counts["critical"] > 0 else {}
+        news, told_now = self._news(device, "system_logs", items, told, alone=warnings, written=written)
 
         send_recovery = self.config.get('frequency', {}).get(
             'send_recovery', True

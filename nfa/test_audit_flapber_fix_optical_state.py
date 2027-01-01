@@ -568,6 +568,16 @@ class ComesAndGoesTests(OpticalStateTestCase):
         self.assertEqual([self.told(swp6="excellent", **beside) for _ in range(6)], [[end], *[[]] * 5])
         self.assertEqual(self.told(swp6="critical", **beside), ["reports a critical condition: swp6 critical"])
 
+    def test_a_weak_port_beside_a_link_that_comes_and_goes_is_told_once(self):
+        """Each time the link was back the weak one was a message again, up to 18 in 14 hours."""
+        self.told(swp6="excellent", swp7="good")
+        weak, dark = "reports a warning condition: swp7 warning", "a monitored optical link is {}down (swp6)"
+        sent = [text for turn in range(85) for text in self.told(swp6="excellent" if turn % 5 else "down", swp7="good" if turn < 12 else "warning")]
+        self.assertEqual(sent, ["reports " + dark.format(""), "is healthy", "reports " + dark.format(""), weak])
+        # Another link that goes dark for good, or the weak port worse, is no return of these
+        self.assertEqual([self.told(swp6="excellent", swp7="warning", swp8="down") for _ in range(4)], [[f"{weak}; a monitored optical link is also down (swp8)"], [], [], []])
+        self.assertEqual(self.told(swp6="excellent", swp7="critical", swp8="down"), ["reports a critical condition: swp7 critical"])
+
     def test_a_second_module_is_another_fault(self):
         self.told(swp6="critical", swp7="good")
         told = [self.told(swp6="critical", swp7=grade) for grade in ("good", "good", "good", "warning", "critical", "critical", "critical", "critical")]

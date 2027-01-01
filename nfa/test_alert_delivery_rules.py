@@ -994,6 +994,16 @@ class LogLineTests(AlertSite):
         # The job beside it, alone and back again: all of it was told
         self.assertEqual([self.scan(others=others) for others in ([route, job.format(1)], [job.format(2)], (), [job.format(3)])], [[]] * 4)
 
+    def test_a_critical_line_that_is_written_again_is_told_again(self):
+        """The kernel killed switchd every 3 h 40 min: from the third time on it was something that comes and goes."""
+        def written(age):       # so many scans ago; the report has it for three hours
+            return self.scan(self.OOM.format(4242), written=[time.time() - 600 * age - 60])
+        self.scan()
+        sent = [(turn, text.partition(":")[0]) for turn in range(88) for text in (written(turn % 22) if turn % 22 < 18 else self.scan())]
+        self.assertEqual([turn for turn, title in sent if title == "Critical System Logs"], [0, 22, 44, 66])
+        # One that others pushed out of the report for a scan was not written again
+        self.assertEqual([len(written(age) if age != 5 else self.scan()) for age in range(9)], [1, *[0] * 8])
+
     def test_one_that_comes_and_goes_is_told_once(self):
         for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):
             with self.subTest(title):

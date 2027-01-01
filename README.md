@@ -3600,6 +3600,9 @@ above a port without information (`NO INFO`), as on the page.
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
   A port of a switch that was not read says so in all of them, and no longer "No LLDP Response
   Received".
+- **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
+  and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
+  54 of 54" said nothing of the 55th.
 - **The export of Logs** shows `[hidden]` in place of a password or another secret in a command
   that a switch has written down, as the one of Config Drift does since 0.1.87.
 - **Config Drift** says since when a configuration has not changed: `none since` its first

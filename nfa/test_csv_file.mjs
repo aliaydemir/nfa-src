@@ -6,8 +6,8 @@ import vm from 'node:vm';
 
 const read = (name) => fs.readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
-function file(language, csv) {
-    const window = { navigator: { language }, Blob: class { constructor(parts, options) { this.text = parts.join(''); this.type = options.type; } } };
+function file(language, csv, page) {
+    const window = { ...page, navigator: { language }, Blob: class { constructor(parts, options) { this.text = parts.join(''); this.type = options.type; } } };
     vm.runInNewContext(read('html/css/csv-file.js'), { window });
     const blob = window.nfaCSV(csv);
     assert.equal(blob.type, 'text/csv;charset=utf-8');
@@ -22,6 +22,18 @@ test('commas stay where numbers have a decimal point', () => {
         // Rack units are a day in June for every Excel; a port, a date and a range of three digits are none
         assert.equal(file(language, 'R1,6-7,"1-8",swp1-2,2026-12-29,100-200,5.11.3\n'), 'R1,6-7\u00a0,1-8\u00a0,swp1-2,2026-12-29,100-200,5.11.3\n');
     }
+});
+
+test('a file that begins with notes has what the page says of its switches', () => {
+    // "Rows exported: 54 of 54", of a fabric with 55 switches, 40 of them outside of the scope
+    const banner = (textContent, seen) => ({ textContent, getClientRects: () => seen ? [{}] : [] });
+    const page = { NFALifecycleScope: { label: () => 'NS' }, document: { querySelectorAll: selector => selector === '.coverage-banner'
+        ? [banner('\n  Partial collection:\n  leaf-07 was not read ', true), banner('hidden', false)] : [] } };
+    const csv = '# Rows exported: 14 of 14\nDevice\nleaf-01\n', partial = '# Partial collection: leaf-07 was not read\n';
+    assert.equal(file('en-US', csv, page), '# Analysis Scope: NS\n' + partial + csv);
+    assert.equal(file('en-US', '# Analysis Scope: NS\n' + csv, page), partial + '# Analysis Scope: NS\n' + csv);
+    assert.equal(file('en-US', 'Device\nleaf-01\n', page), 'Device\nleaf-01\n');      // a program may read the first line
+    assert.equal(file('en-US', csv, { document: { querySelectorAll: () => [] } }), csv);
 });
 
 test('a language with a decimal comma gets semicolons and its own numbers', () => {

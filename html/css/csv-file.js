@@ -40,7 +40,20 @@
         });
     }
 
+    // What the page says above its table, in a file that begins with such lines: which
+    // switches were not read, and that an Analysis Scope leaves out the others.
+    function notes(csv) {
+        var lines = [], scope = root.NFALifecycleScope;
+        if (csv.charAt(0) !== '#' || !root.document) return '';
+        if (scope && !/^# Analysis Scope/m.test(csv)) lines.push('Analysis Scope: ' + scope.label());
+        Array.prototype.forEach.call(root.document.querySelectorAll('.coverage-banner'), function (banner) {
+            if (banner.getClientRects().length) lines.push(banner.textContent);
+        });
+        return lines.map(function (line) { return '# ' + line.replace(/\s+/g, ' ').trim() + '\n'; }).join('');
+    }
+
     root.nfaCSV = function (csv) {
+        csv = notes(csv) + csv;
         var comma = (1.1).toLocaleString(root.navigator.language).indexOf(',') > 0;
         csv = comma ? cells(csv, ';', field) : cells(csv, ',', units);
         return new root.Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });

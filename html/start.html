@@ -2060,8 +2060,7 @@
                 summaryData.fecMismatches = number(payload.fec_mismatches) || 0;
                 summaryData.autonegMismatches = number(payload.autoneg_mismatches) || 0;
                 summaryData.vlansMissing = number(payload.vlans_missing) || 0;
-                summaryData.vlanPorts = (Array.isArray(payload.open_checks) ? payload.open_checks : [])
-                    .filter(([kind]) => kind === 'vlan-missing').map(([, ends]) => ends[0].join(' '));
+                summaryData.openChecks = list('open_checks').map(([kind, ends]) => [kind, ends.map(end => end.join(' ')).join(' ↔ ')]);
                 summaryData.findingsTotal = number(payload.findings_total) || 0;
             } else {
                 return null;
@@ -2715,7 +2714,13 @@
             };
             const pairs = severity => few((evpnMhData.mlagOpen || []).filter(pair => pair.severity === severity)
                 .map(pair => pair.switches.join(' / ')));
+            const checks = kind => few((fabricCheckData.openChecks || []).filter(([name]) => name === kind).map(([, ends]) => ends));
             const named = {
+                'MTU Mismatches': checks('mtu-mismatch'),
+                'Speed Mismatches': checks('speed-mismatch'),
+                'FEC Mismatches': checks('fec-mismatch'),
+                'Autoneg Mismatches': checks('autoneg-mismatch'),
+                'Config vs Running MTU': checks('config-mtu-mismatch'),
                 'BGP Critical': few(bgpData.criticalNames || []),
                 'BGP Warning': few(bgpData.warningNames || []),
                 'MLAG Critical': pairs('critical'),
@@ -2738,7 +2743,7 @@
                 'LLDP No Information': few((lldpData.unread || []).filter(name => !silent.has(name))),
                 'Ports Shut by the Switch': few(lldpData.shutPorts || []),
                 'Route Anomalies': few(routesData.lostRoutes || []),
-                'Ports without their VLAN': few(fabricCheckData.vlanPorts || []),
+                'Ports without their VLAN': checks('vlan-missing'),
                 'Possible Loops': few(dupData.loops || []),
                 'Switches with Isolated VNIs': few(evpnData?.isolatedVnis || []),
                 'Log Critical': wrote('critical'),

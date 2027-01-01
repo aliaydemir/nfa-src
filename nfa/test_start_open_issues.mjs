@@ -194,6 +194,9 @@ test('every finding of Fabric Check is counted', () => {
     assert.deepEqual(Array.from(issues, row => [row.source, row.count, row.critical]), [['MTU Mismatches', 1, true], ['Speed Mismatches', 2, true], ['FEC Mismatches', 3, true],
         ['Autoneg Mismatches', 4, false], ['Config vs Running MTU', 5, false], ['Ports without their VLAN', 6, true]]);
     assert.ok(issues.every(row => row.page === 'monitor-results/fabric-check-analysis.html'));
+    const ends = [['leaf-1', 'swp1'], ['leaf-2', 'swp2']], open_checks = [...['mtu', 'speed', 'fec', 'autoneg'].map(kind => [kind + '-mismatch', ends]), ['config-mtu-mismatch', [['leaf-3', 'swp3']]]];
+    const named = context.openIssues(reports([], { fabricCheckData: reader.summaryDataFromDomainJson('fabric-check', { ...summary, open_checks }) })).filter(row => row.count);
+    assert.deepEqual(Array.from(named, row => row.names.join()), [...Array(4).fill('leaf-1 swp1 ↔ leaf-2 swp2'), 'leaf-3 swp3', '']);
 });
 
 test('a port without its VLAN is an issue that names the port', () => {

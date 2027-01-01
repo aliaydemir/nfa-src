@@ -3571,8 +3571,9 @@ above a port without information (`NO INFO`), as on the page.
 ### NFA 0.1.88 upgrade notes
 
 - **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
-  sessions, pairs of MLAG, failed cables, critical and weak ports, switches with a broken part
-  and those that wrote the log lines. Most of them were a number.
+  sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
+  switches with a broken part and those that wrote the log lines. Most of them were a number.
+  The list opens by keyboard too, and so do the cards above the table of a report.
 - **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
   page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
   after the update on, also the nightly one, which generated file was compared.

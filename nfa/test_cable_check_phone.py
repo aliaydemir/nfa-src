@@ -47,5 +47,30 @@ class CableCheckOnAPhoneTests(unittest.TestCase):
                 self.assertEqual(rules[at + 1:].strip(), "")
 
 
+class PagesWithAListBesideThemTests(unittest.TestCase):
+    """A list of 250 to 350 pixels beside the page left nothing of a phone, and the page did not scroll: "Deploy",
+    "Next" in Setup and all of the Command Runner were out of reach."""
+
+    def page(self, name):
+        return (ROOT / "html" / name).read_text(encoding="utf-8")
+
+    def test_the_list_goes_on_top(self):
+        for name in ("dev-conf.html", "device.html", "fabric-config.html", "fabric-deploy.html", "fabric-migration.html"):
+            with self.subTest(name):
+                self.assertIn('\n<body class="device-list-page">\n', self.page(name))
+        for name, parts in (("console.html", ("wrap", "cr-left", "hdr")), ("commands.html", ("cr-container", "cr-left")),
+                            ("setup.html", ("su-wrap", "su-steps", "su-main", "su-panels")), ("search.html", ("global-search-box", "search-buttons"))):
+            for part in parts:
+                with self.subTest(name, part=part):
+                    self.assertIn('class="%s"' % part, self.page(name))
+                    self.assertRegex(STYLE, r"\n {4,8}(?:\.wrap )?\.%s(?:,| \{)\n" % part)
+
+    def test_the_buttons_of_a_narrow_window_go_into_a_second_line(self):
+        for name, part in (("fabric-config.html", "action-buttons"), ("fabric-config.html", "content-header"),
+                           ("fabric-deploy.html", "deploy-actions"), ("fabric-migration.html", "panel-header"), ("dev-conf.html", "action-buttons")):
+            with self.subTest(name, part=part):
+                self.assertRegex(self.page(name), r"\n        \.%s \{[^}]*flex-wrap: wrap;" % part)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,22 +20,65 @@
         min-height: 32px;
     }
 
-    /* A list of switches beside the page took 280 of 390 pixels: it goes on
-       top, and the page scrolls. */
-    .device-list-page {
-        height: auto;
-        overflow: auto;
+    @media (max-width: 600px) {
+        /* A list of switches beside the page took 280 of 390 pixels: it goes on
+           top, and the page scrolls. Half of a screen has room for both. */
+        .device-list-page {
+            height: auto;
+            overflow: auto;
+        }
+        .device-list-page .container {
+            flex-direction: column;
+            height: auto;
+            min-height: 100vh;
+        }
+        .device-list-page .device-panel,
+        .cr-left,
+        .su-steps {
+            width: 100%;
+            max-height: 45vh;
+            border-right: 0;
+            border-bottom: 1px solid #404040;
+        }
+        /* So do the Console, whose terminal keeps the rest of the window, the Command
+           Runner, Setup and Fabric Deploy, which name their parts in their own way */
+        .wrap {
+            flex-direction: column;
+        }
+        .wrap .cr-left {
+            flex: none;
+            max-height: 35vh;
+        }
+        .cr-container,
+        .su-wrap {
+            flex: none;
+            flex-direction: column;
+            height: auto;
+            overflow: visible;
+        }
+        .su-main,
+        .su-panels {
+            overflow: visible;
+        }
+        .device-list-page .main-container {
+            grid-template-columns: 1fr;
+            height: auto;
+        }
+        /* Its lines scroll inside: the last one of a running job stays in sight */
+        .device-list-page .deploy-panel {
+            height: 75vh;
+        }
     }
-    .device-list-page .container {
-        flex-direction: column;
-        height: auto;
-        min-height: 100vh;
+
+    /* The buttons above the terminal of the Console */
+    .wrap .hdr {
+        flex-wrap: wrap;
     }
-    .device-list-page .device-panel {
-        width: 100%;
-        max-height: 45vh;
-        border-right: 0;
-        border-bottom: 1px solid #404040;
+
+    /* The buttons of Search go below its field */
+    .global-search-box,
+    .search-buttons {
+        flex-wrap: wrap;
     }
 
     /* The views of Cable Check are for somebody at the rack: the buttons go

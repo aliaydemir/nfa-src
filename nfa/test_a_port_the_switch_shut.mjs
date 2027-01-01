@@ -42,7 +42,11 @@ test('each map prints it at the end of a cable', () => {
 });
 
 test('Cable Check says it for a port that is down, whatever the spelling of the switch', () => {
-    const source = read('html/lldp.html').match(/ {8}function shutBySwitch\(conn\) \{\n[\s\S]*?\n {8}\}\n/)[0];
+    const source = read('html/wiring-report.js').match(/function shutBySwitch\(connection\) \{\n[\s\S]*?\n\}\n/)[0];
+    for (const page of ['html/lldp.html', 'html/matrix.html']) {
+        assert.match(read(page), /shutPorts = [^;]*shut_ports \|\| \{\};/);
+        assert.match(read(page), /src="\/wiring-report\.js/);
+    }
     const context = vm.createContext({ shutPorts: { 'leaf-01.dc1.example': { swp3: 'BPDU guard' } } });
     vm.runInContext(source, context);
     const row = { localDevice: 'Leaf-01.dc1.example.', localPort: 'swp3', portStatus: 'DOWN' };

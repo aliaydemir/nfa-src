@@ -2,7 +2,10 @@
 import json
 import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from test_export_artifacts import (
     GOLDEN_INI, GOLDEN_ALIASES, WIRING_REPORT, _csv_rows,
@@ -93,6 +96,27 @@ class LocationExportTests(unittest.TestCase):
         resolved = device_locations.resolve_locations(None, dict(locations=[a,b]))
         self.assertEqual(sorted(resolved['locations']), ['gpu-01.lab','gpu-01.other'])
 
+    def test_a_port_that_the_switch_has_shut_says_so_in_the_file(self):
+        """The page and the maps said it. Whoever got the file changed the cable."""
+        with tempfile.TemporaryDirectory() as folder:
+            neighbors = Path(folder) / 'lldp_neighbors.json'
+            neighbors.write_text(json.dumps({'ports': {'LEAF-01.': {
+                'swp3': {'shut_by': 'BPDU guard'}, 'swp4': {'shut_by': 'link flap protection'},
+                'swp2': {'shut_by': 'BPDU guard'}, 'swp5': {}}, 'leaf-02': {'swp4': {'shut_by': 'MLAG'}}}}))
+            with mock.patch.object(lldp_export, 'NEIGHBORS_FILE', neighbors):
+                health = {row[3]: row[14] for row in self.rows()[1:]}
+                self.assertEqual((health['swp3'], health['swp4']), ('Local Port is DOWN, shut by the switch: BPDU guard',
+                                                                    'Local Port is DOWN, shut by the switch: link flap protection'))
+                self.assertEqual(health['swp2'], 'No LLDP Response Received')      # up again since that scan
+                if shutil.which('node'):
+                    self.test_browser_csv_bytes_match_headless_for_each_source_and_alias_mode()
+                # A program that reads the export still finds the words it knew
+                payload = lldp_export.build_payload(self.report)
+                self.assertEqual({row['connection_health'] for row in payload['rows'] if row['port_status'] == 'DOWN'}, {'Local Port is DOWN'})
+            neighbors.write_text('{"ports": []}')
+            with mock.patch.object(lldp_export, 'NEIGHBORS_FILE', neighbors):
+                self.assertEqual({row[3]: row[14] for row in self.rows()[1:]}['swp3'], 'Local Port is DOWN')
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js required for browser parity')
     def test_browser_csv_bytes_match_headless_for_each_source_and_alias_mode(self):
         functions = WIRING_REPORT[WIRING_REPORT.index("function connectionLocationValues(connection)"):]
@@ -107,7 +131,7 @@ class LocationExportTests(unittest.TestCase):
                             actualPort=row.actual_port, renderedStatus=status, renderedHealth=health))
                     script = '''
 const input = JSON.parse(require('fs').readFileSync(0,'utf8'));
-const deviceLocations = input.locations;
+const deviceLocations = input.locations, shutPorts = input.shut;
 const deviceAliasLc = input.aliases.devices, portAliasLc = input.aliases.interfaces;
 const displayValue = v => v == null || ['', 'none', 'n/a'].includes(String(v).trim().toLowerCase()) ? 'N/A' : String(v).trim();
 const aliasedLabel = (v, m) => m[displayValue(v).toLowerCase()] || displayValue(v);
@@ -116,6 +140,7 @@ const activeP2pDesignFor = c => c.localPort === 'swp1' ? input.design : null;
 ''' + functions + '\nprocess.stdout.write(buildLLDPCSV(input.records));'
                     result = subprocess.run(['node', '-e', script], input=json.dumps({
                         'locations': device_locations.resolve_locations(design, LOCATIONS)['locations'],
+                        'shut': device_locations.shut_ports(lldp_export.NEIGHBORS_FILE),
                         'aliases': lldp_export.alias_maps(aliases), 'records': records,
                         'design': design['connections'][0] if design else None,
                     }).encode(), capture_output=True, check=True)

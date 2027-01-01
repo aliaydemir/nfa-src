@@ -40,7 +40,7 @@
     // Same LLDP, P2P port resolution and CSV contract as Results, with no
     // dependency on the table, editor, or its chunked DOM renderer.
     let allConnections = [], p2pDesign = null, p2pIndex = new Map(), p2pDesignStatus = 'loading';
-    let deviceLocations = Object.create(null);
+    let deviceLocations = Object.create(null), shutPorts = {};
     let deviceAliasMap = {}, portAliasMap = {}, deviceAliasLc = {}, portAliasLc = {};
     let deviceAliasRevLc = {}, portAliasRevLc = {};
     let p2pNamesOn = localStorage.getItem('nfa_port_alias_on') !== 'false';
@@ -142,6 +142,7 @@
                     typeof locations.locations === 'object' && !Array.isArray(locations.locations) &&
                     Array.isArray(locations.conflicts) && locations.conflicts.every(c=>locationKey(c?.hostname));
                 deviceLocations = locationsReady ? locations.locations : null;
+                shutPorts = locationsReady && locations.shut_ports || {};
                 locationConflicts.clear();
                 if (locationsReady) for (const conflict of locations.conflicts)
                     locationConflicts.add(locationKey(conflict.hostname));
@@ -177,7 +178,7 @@
                     rack:name=>deviceLocations === null ? false : locationConflicts.has(locationKey(name)) ? null :
                         Object.hasOwn(deviceLocations,locationKey(name)) ? deviceLocations[locationKey(name)].rack : '',
                     open(c) { openWiringPage('results',{devices:[c.localDevice],card:'',focus:[c.localDevice,c.localPort]}); },
-                    map:window.NFAMapLink?.allowed() ? NFAMapLink.open : null,
+                    map:window.NFAMapLink?.allowed() ? NFAMapLink.open : null, shut:shutBySwitch,
                     cable, onDraw:n=>{exportButton.disabled = !ready || !n;}
                 });
                 ready = true;

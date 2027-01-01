@@ -38,6 +38,18 @@ def hostname_key(value):
     return _text(value).lower().removesuffix('.')
 
 
+def shut_ports(path):
+    """{device: {port: why}} of the ports that a switch held down itself in the last scan (lldp_neighbors.json)."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            devices = json.load(handle)['ports']
+        found = {device: {port: entry['shut_by'] for port, entry in ports.items() if entry.get('shut_by')}
+                 for device, ports in devices.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return {hostname_key(device): ports for device, ports in found.items() if ports}
+
+
 def normalize_unit(value):
     """A positive unit or inclusive ascending unit range, without guessing dates."""
     if value is _DATE_CELL:

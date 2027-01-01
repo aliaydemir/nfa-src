@@ -811,6 +811,12 @@ function connectionLocationValues(connection) {
         });
 }
 
+// Why the switch itself holds a port down: BPDU guard, link flap protection ...
+function shutBySwitch(connection) {
+    const ports = shutPorts[String(connection.localDevice).toLowerCase().replace(/\.$/, '')];
+    return connection.portStatus === 'DOWN' && ports ? ports[connection.localPort] || '' : '';
+}
+
 // CSV Download Function
 const CSV_HEADERS = Object.freeze([
     'Local Device', 'Local Rack', 'Local U-Pos', 'Local Port', 'Port Status',
@@ -840,6 +846,7 @@ function canonicalConnectionRow(connection) {
     const status = determineLLDPStatus(connection);
     const design = activeP2pDesignFor(connection);
     const locations = connectionLocationValues(connection);
+    const shut = shutBySwitch(connection);      // a new cable does not help there
     const row = [
         aliasedLabel(connection.localDevice, deviceAliasLc),
         locations[0],
@@ -855,7 +862,7 @@ function canonicalConnectionRow(connection) {
         locations[5],
         aliasedLabel(connection.actualPort, portAliasLc),
         displayValue(status.status),
-        displayValue(status.health)
+        displayValue(status.health) + (shut && ', shut by the switch: ' + shut)
     ];
     return row.concat(design ? [
         design.sheet_name == null ? '' : design.sheet_name,

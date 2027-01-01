@@ -1268,11 +1268,6 @@
                 kvRow('Peer Transceiver', d.peer_transceiver) +
                 '</div>';
         }
-        // Why the switch itself holds a port down: BPDU guard, link flap protection ...
-        function shutBySwitch(conn) {
-            const ports = shutPorts[String(conn.localDevice).toLowerCase().replace(/\.$/, '')];
-            return conn.portStatus === 'DOWN' && ports ? ports[conn.localPort] || '' : '';
-        }
         function actualCardHtml(conn) {
             const st = determineLLDPStatus(conn);
             const xcvr = xcvrInvStatus === 'ready' && lookupByDevicePort(xcvrIndex, conn.localDevice, conn.localPort);

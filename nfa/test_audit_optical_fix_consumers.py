@@ -382,7 +382,7 @@ class CsvGuardTests(unittest.TestCase):
             for row, status, health in lldp_export.classified_rows(report)]
         script = """
 const input = JSON.parse(require('fs').readFileSync(0,'utf8'));
-const deviceLocations = {};
+const deviceLocations = {}, shutPorts = {};
 const deviceAliasLc = {}, portAliasLc = {};
 const displayValue = v => v == null || ['', 'none', 'n/a'].includes(String(v).trim().toLowerCase()) ? 'N/A' : String(v).trim();
 const aliasedLabel = (v, m) => m[displayValue(v).toLowerCase()] || displayValue(v);

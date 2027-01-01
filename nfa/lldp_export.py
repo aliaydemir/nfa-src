@@ -281,6 +281,7 @@ def build_csv(
     p2p_index = _build_p2p_index(p2p_design, report)
     locations = device_locations.resolve_locations(p2p_design, location_design)["locations"]
     maps = alias_maps(aliases)
+    shut = device_locations.shut_ports(NEIGHBORS_FILE)
     lines = [",".join(export_artifacts.csv_field(h) for h in CSV_HEADERS)]
     for row, status, health in items:
         # The design join keys on the report's own names, never the labels:
@@ -301,6 +302,9 @@ def build_csv(
         for hostname in (row.local_device, row.expected_device, row.actual_device):
             location = locations.get(device_locations.hostname_key(hostname), {})
             location_cells.extend((location.get("rack", ""), location.get("unit", "")))
+        if _normalized(row.port_status).upper() == "DOWN":
+            why = shut.get(device_locations.hostname_key(row.local_device), {}).get(row.local_port)
+            health += f", shut by the switch: {why}" if why else ""
         cells = [
             row.local_device, *location_cells[0:2], row.local_port, row.port_status,
             row.expected_device, *location_cells[2:4], row.expected_port,

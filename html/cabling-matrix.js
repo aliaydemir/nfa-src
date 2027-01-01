@@ -470,7 +470,8 @@
                 el(head,'strong','',pair(c.localDevice,c.localPort));
                 el(head,'span','cm-sub',wiring[s][0]);
                 fields(block,[['Expected',pair(c.expectedDevice,c.expectedPort)],
-                    ['Observed',c.ambiguity || pair(c.actualDevice,c.actualPort)],['Port state',c.portStatus]]);
+                    ['Observed',c.ambiguity || pair(c.actualDevice,c.actualPort)],
+                    ['Port state',c.portStatus + (api.shut?.(c) ? ', shut by the switch: ' + api.shut(c) : '')]]);
                 if (layer==='quality' && q) fields(block,[['BER',q.ber],['Link flap',q.flap],...q.details]);
             }
             const path = [['Rack',link.rack],['Peer rack',link.peerRack],['Compute tray',link.compute_tray_id],

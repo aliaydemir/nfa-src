@@ -899,7 +899,7 @@
                         el.textContent = '\u2014';
                     });
                     metaEl.textContent = scanned ? 'The last scan made no report of this analysis. It may be switched off in Setup.'
-                        : missing ? 'No scan yet of the devices under Assets → Edit Devices. The predictions appear after the first one (every 10 minutes by default).'
+                        : missing ? 'No scan yet. Once there are devices under Assets → Edit Devices, the predictions appear after the first scan (every 10 minutes by default).'
                         : 'Predictive results could not be read (' + (err && err.message ? err.message : 'error') + ')';
                     if (missing && !scanned) setTimeout(loadData, 60000);       // until the first scan has ended
                     allRows = [];

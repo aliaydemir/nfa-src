@@ -293,7 +293,7 @@ async function loadEvents(){
       (allEvents.length ? ', what is shown here was read before' : '') + '. This page tries again every 3 minutes.';
   } else if (allEvents.length === 0 && Object.values(domainAvailable).every(function(v){ return !v; })) {
     banner.style.display = 'block';
-    banner.innerHTML = 'No scan yet of the devices under Assets &rarr; Edit Devices. The scans (every 10 minutes by default) fill this page.';
+    banner.innerHTML = 'No scan yet. Once there are devices under Assets &rarr; Edit Devices, the scans (every 10 minutes by default) fill this page.';
   } else {
     banner.style.display = 'none';
   }

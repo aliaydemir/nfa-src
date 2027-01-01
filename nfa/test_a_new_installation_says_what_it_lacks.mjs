@@ -93,7 +93,7 @@ test('Predictive does not call a scan well that read no port', async () => {
     assert.deepEqual((await open(200, 834)).slice(0, 2), ['No predictive warnings or critical risks detected in the latest snapshot.', 'empty-row ok']);
     assert.deepEqual((await open(200, 0)).slice(0, 2), ['The last scan read no port; no risk assessment is available.', 'empty-row']);
     const first = await open(404, 0);
-    assert.match(first[2], /^No scan yet of the devices under Assets/);
+    assert.match(first[2], /^No scan yet\. Once there are devices under Assets/);
     assert.equal(first[0], 'No risk assessment is available.');
     // The page that is open over the first scan finds its report
     assert.deepEqual(again.splice(0), [['loadData', 60000]]);
@@ -112,7 +112,7 @@ test('the start page says it where the time of the last scan stands', () => {
         vm.runInContext('renderLastUpdated(state)', page.context);
         return page.one('last-updated-time').textContent;
     };
-    assert.equal(shown({}), 'N/A — no scan yet of the devices under Assets → Edit Devices');
+    assert.equal(shown({}), 'N/A — no scan yet. It needs devices under Assets → Edit Devices');
     // The first scan, while it runs and when it failed: there is no previous report
     assert.equal(shown({ marker: { status: 'collecting' } }), 'N/A — collection in progress');
     assert.equal(shown({ marker: { status: 'stale' } }), 'N/A — latest collection failed');
@@ -145,7 +145,7 @@ test('Assets says it below its table: a notification would lie on Edit Devices',
         await vm.runInContext('fetchAndDisplayAssetResults()', page.context);
         return [page.one('no-scan-yet').hidden, told];
     };
-    assert.deepEqual(await open('No scan yet of the devices under Edit Devices. The report appears after the first one (every 10 minutes by default).'), [false, []]);
+    assert.deepEqual(await open('No scan yet. Once there are devices under Edit Devices, the report appears after the first scan (every 10 minutes by default).'), [false, []]);
     assert.deepEqual(again.splice(0), [['fetchAndDisplayAssetResults', 60000]]);
     assert.deepEqual(await open('Assets report is unavailable: [Errno 13] Permission denied'), [true, ['Assets Data Unavailable']]);
     assert.deepEqual(again, []);

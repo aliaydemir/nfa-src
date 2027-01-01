@@ -106,7 +106,7 @@ test('the sentence about the first day does not hide the one about a later kind'
 
 test('only an answer that there is none says so', async () => {
     const timeline = await open(refused(404));
-    assert.match(timeline.banner(), /No scan yet of the devices under Assets/);
+    assert.match(timeline.banner(), /No scan yet\. Once there are devices under Assets/);
     const unread = await open(refused(500));
     assert.match(unread.banner(), /could not be read \(HTTP 500\)\. This page tries again/);
 });

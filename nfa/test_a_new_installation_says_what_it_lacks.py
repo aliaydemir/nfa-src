@@ -44,7 +44,7 @@ class NewInstallationTests(unittest.TestCase):
 
     def test_the_first_report_of_assets(self):
         (self.nfa / "devices.yaml").write_text("devices: {}\n")
-        with self.assertRaisesRegex(assets_api.AssetReportError, "^No scan yet of the devices under Edit Devices. The report appears after the first one "):
+        with self.assertRaisesRegex(assets_api.AssetReportError, "^No scan yet. Once there are devices under Edit Devices, the report appears after the first scan "):
             assets_api.load_assets_payload(self.nfa / "assets.ini", self.nfa / "devices.yaml")
         (self.nfa / "assets.ini").mkdir()       # there, and cannot be read
         with self.assertRaisesRegex(assets_api.AssetReportError, "^Assets report is unavailable: "):

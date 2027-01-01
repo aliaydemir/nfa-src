@@ -3843,6 +3843,13 @@ EOF
             if "$@" > "$_dup_tmp" 2>/dev/null; then
                 grep -Ei "$_dup_pattern" "$_dup_tmp" > "$_dup_match_tmp"
                 _dup_grep_status=$?
+                # Of what moved "SEQUENCE VNI ROW", the highest first: one that moves now is soon among
+                # them. The first 800 lines were nothing but headings on a leaf with as many VNIs.
+                case "$_dup_label" in *_MOBILITY)
+                    awk "/^VNI /{ vni = \$2; next } { split(\$NF, seq, \"/\"); print (seq[1] + 0 > seq[2] + 0 ? seq[1] : seq[2]) + 0, vni, \$0 }" "$_dup_match_tmp" \
+                        | sort -s -k1,1nr > "$_dup_tmp"
+                    mv "$_dup_tmp" "$_dup_match_tmp" ;;
+                esac
                 if [ "$_dup_grep_status" -eq 0 ] || [ "$_dup_grep_status" -eq 1 ]; then
                     _dup_matches=$(awk "END { print NR }" "$_dup_match_tmp")
                     case "$_dup_matches" in
@@ -3852,16 +3859,18 @@ EOF
                             ;;
                         *)
                             if [ "$_dup_matches" -gt "$_dup_cap" ]; then
-                                sed -n "1,${_dup_cap}p" "$_dup_match_tmp"
                                 _dup_emitted=$_dup_cap
                                 _dup_truncated=YES
                                 _dup_coverage=TRUNCATED
                             else
-                                cat "$_dup_match_tmp"
                                 _dup_emitted=$_dup_matches
                                 _dup_truncated=NO
                                 _dup_coverage=OK
                             fi
+                            sed -n "1,${_dup_cap}p" "$_dup_match_tmp" | case "$_dup_label" in
+                                *_MOBILITY) awk "{ if (\$2 != vni) print \"VNI\", \$2; vni = \$2; sub(/^[0-9]+ [0-9]+ /, \"\"); print }" ;;
+                                *) cat ;;
+                            esac
                             echo "__NFA_DUP_SAMPLE_META__:${_dup_label}:MATCHES=${_dup_matches}:EMITTED=${_dup_emitted}:CAP=${_dup_cap}:TRUNCATED=${_dup_truncated}"
                             echo "__NFA_DUP_COVERAGE__:${_dup_label}:${_dup_coverage}"
                             ;;

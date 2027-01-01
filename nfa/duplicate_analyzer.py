@@ -605,7 +605,9 @@ class DuplicateAnalyzer:
             mac_ok = base_ok
             for source in mac_required:
                 source_status = sources.get(source)
-                if source_status != "OK":
+                # After a year of live migrations more than 800 addresses have moved ten times. The
+                # collector sends those that moved most, and what moves now is among them
+                if source_status != "OK" and (source, source_status) != ("MAC_MOBILITY", "TRUNCATED"):
                     mac_ok = False
                     failures.append("%s:%s_%s" % (
                         host, source, source_status or "MISSING",

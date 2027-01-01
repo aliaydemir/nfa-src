@@ -104,7 +104,8 @@ top. How to update is described in [README.md](README.md#05-update).
   switch, its end never, and the oldest events of all other sessions went for them. A port that
   lost its VLAN stands at the time of the first scan that missed it; it stood at that of the
   second, behind what had broken after it. The page says now that the order of two events of the
-  same scan is not known.
+  same scan is not known. New on it is a link of the design that goes down and stays down for two
+  scans, and its return: the one of a server left no trace. There is no second message for it.
 - **Inventory → Rack / Unit Mapping** warns of two devices at the same place, as a line that was
   copied and not changed gives them.
 - **Fabric Migration**: of two administrators who change the rack patterns at the same time, the

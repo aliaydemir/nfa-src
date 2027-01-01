@@ -131,6 +131,31 @@ class TimelineTests(unittest.TestCase):
         self.setUp()
         self.assertEqual([self.scan(once=[VLAN]), self.scan(), self.scan()], [[]] * 3)
 
+    def test_a_link_that_goes_down_and_comes_back(self):
+        """The port of a server or of a pair of switches without BGP on it: the Timeline had no trace of it."""
+        gone = {("leaf-01", "swp1"): ("Fail", ("None", "None"), "DOWN")}
+        link = lambda events: [(event[0], *event[1:]) for event in events if event[4].startswith("link-")]
+        # Down in the first scan: nobody knows since when, or no cable was ever there
+        self.assertEqual([self.scan(cables=gone) for _scan in range(3)], [[]] * 3)
+        self.assertEqual(self.scan(), [])
+        # One scan is a server that starts again
+        self.assertEqual([self.scan(cables=gone), self.scan()], [[], []])
+        self.assertEqual(self.scan(cables=gone), [])
+        first = self.minute * 60
+        self.assertEqual(link(self.scan(cables=gone)), [(first, "warning", "leaf-01", "swp1", "link-down", "swp1 is down, the design has spine-01 swp1 there")])
+        # The switch is silent, then it answers and the link is still down
+        silent = {("leaf-01", port): ("No-Info", ("None", "None"), "N/A") for port in ("swp1", "swp2")}
+        self.assertEqual([self.scan(cables=silent), self.scan(cables=gone), self.scan(cables=gone)], [[]] * 3)
+        # With another cable in it the port is up again: that one is an event of its own
+        wrong = {("leaf-01", "swp1"): ("Fail", ("spine-09", "swp1"), "UP")}
+        self.assertEqual([(event[0], event[1], event[4], event[5]) for event in self.scan(cables=wrong)],
+                         [(self.minute * 60, "warning", "cable-wrong", "swp1 goes to spine-09 swp1, the design says spine-01 swp1"),
+                          (self.minute * 60, "info", "link-up", "swp1 is up again")])
+        self.scan()
+        # A port that its switch holds down has its own event, and is not down a second time
+        held = {"cables": gone, "shut": {("leaf-01", "swp1"): "BPDU guard"}}
+        self.assertEqual([[event[4] for event in self.scan(**held)] for _scan in range(3)], [["port-shut"], [], []])
+
     def test_a_vlan_is_missing_since_the_first_look(self):
         """It counts at the second one, and stood ten minutes behind what broke after it. Fabric Check had the right time."""
         self.scan()

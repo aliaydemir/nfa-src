@@ -276,7 +276,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   and ended: a switch that does not answer, a fan, a supply, a temperature, a
   service that is not running, a port with errored frames, a broken MLAG pair, a
   VNI that reaches no other switch, a BGP session without its prefixes, a cable that
-  is not where the design has it, a port that the switch itself has shut, a link whose
+  is not where the design has it, a link of the design that was up and is down in two
+  scans in a row, a port that the switch itself has shut, a link whose
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
   configuration, optics at their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong

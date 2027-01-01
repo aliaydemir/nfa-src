@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Faults that a page shows and the Timeline did not: when each began and when it ended.
 
-A broken MLAG pair, a cable in the wrong port, a port that the switch itself has shut, the
-ends of a link that differ, a port without a VLAN of its configuration, optics at their
-limits and packets that a port discards. Each stood on its own page as it is
+A broken MLAG pair, a cable in the wrong port, a link that went down, a port that the switch
+itself has shut, the ends of a link that differ, a port without a VLAN of its configuration,
+optics at their limits and packets that a port discards. Each stood on its own page as it is
 now; since when, no page could say. This runs when the analyses of a scan are done and
 reads what they have written. What is open is kept by open_problems, one file for each kind.
 """
@@ -69,6 +69,38 @@ def cables(_results, lldp):
         return "warning", f"{port} goes to {place(row.actual_device, row.actual_port)}, the design says {place(row.expected_device, row.expected_port)}"
 
     return _by_switch(((row.local_device, row.local_port, row) for row in report.rows), "cable", judge), report.created_at.timestamp()
+
+
+def lost_links(results, lldp):
+    """A link of the design that was up and is down in two scans. A port that never was up is none of them:
+    nobody has plugged its cable yet. Nor is one that its switch holds down, which has an event of its own."""
+    try:
+        report = lldp_report.load_lldp_report(lldp / "lldp_results.ini")
+    except (OSError, ValueError):
+        return {}, None
+    at, path = report.created_at.timestamp(), results / "open-link-down-since.json"
+    before, since, first = _load(path), {}, {}
+    ports = _load(lldp / "lldp_neighbors.json").get("ports") or {}
+
+    def judge(port, row):
+        device = row.local_device
+        was = (before.get(device) or {}).get(port)        # 0 for a link that was up, else when it was first seen down
+        if row.port_status == "UP":
+            since.setdefault(device, {})[port] = 0
+            return True
+        if was is None:
+            return None
+        down = row.port_status == "DOWN" and not ((ports.get(device) or {}).get(port) or {}).get("shut_by")
+        since.setdefault(device, {})[port] = was or (at if down else 0)
+        if not down or not was:
+            return None
+        first[device.casefold(), port] = was
+        return "warning", f"{port} is down, the design has {row.expected_device} {row.expected_port} there"
+
+    samples = _by_switch(((row.local_device, row.local_port, row) for row in report.rows
+                          if row.expected_device not in ("", "None", "N/A")), "link", judge)
+    analysis_events._atomic_write(path, json.dumps(since, separators=(",", ":")) + "\n")
+    return samples, at, first
 
 
 # These hold ports back after a start of the switch (startup-delay, init-delay): 180 seconds as a rule
@@ -182,6 +214,7 @@ lost_vlans = _fabric_check(("vlan-missing",), "open-vlan-missing.json", lambda r
 KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"),
          ("cables", cables, ("cable-wrong", "cable-right"), "{port}"),
          ("cables", shut_ports, ("port-shut", "port-open"), "{port}"),
+         ("cables", lost_links, ("link-down", "link-up"), "{port}"),
          ("fabric-check", links, ("link-differs", "link-matches"), "the {what} of {port}"),
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
@@ -196,6 +229,8 @@ def _events(device, began, ended, name, at, changed, first=None):
     events, texts = [], {}
     together = {}
     for part, severity, text in changed:
+        if began == "link-down" and not severity:
+            text = text.replace("is all right again", "is up again")
         kind, _, port = part.partition(" ")
         together.setdefault((bool(severity), port), []).append((severity, text if severity else f"{name.format(port=port, what=LINK.get(kind))} {text}"))
     for (_begins, port), rows in together.items():
@@ -213,12 +248,12 @@ def _events(device, began, ended, name, at, changed, first=None):
 def run(results, lldp, expected):
     results, lldp = Path(results), Path(lldp)
     for domain, read, (began, ended), name in KINDS:
-        samples, at = read(results, lldp)
+        samples, at, *first = read(results, lldp)
         if at is None:
             continue    # there is no such report
         # A VLAN is told at the second look, and was missing at the first: the time that Fabric Check gives for it
-        first = {tuple(end): since for kind, ends, since in _load(results / "summary/fabric-check-summary.json").get("open_since") or ()
-                 if kind == began and since for end in ends}
+        first = first[0] if first else {tuple(end): since for kind, ends, since in _load(results / "summary/fabric-check-summary.json").get("open_since") or ()
+                                        if kind == began and since for end in ends}
         events = []
         for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json", CALM.get(began, 1)).items():
             events += _events(device, began, ended, name, at, changed, first)

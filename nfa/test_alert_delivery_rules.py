@@ -70,7 +70,7 @@ class AlertSite(unittest.TestCase):
     def pass_time(self, device, alert_type, minutes):
         """All that is kept of its messages is older by so much."""
         self.age_known(device, alert_type, minutes)
-        for name in ("rearmed", "timestamp"):
+        for name in ("attempt", "rearmed", "timestamp"):
             marker = self.root / "alert-states" / f"{device}_{alert_type}.{name}"
             if marker.is_file():
                 marker.write_text(str(float(marker.read_text()) - 60 * minutes))
@@ -885,13 +885,13 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0, errors=0, written=(), others=()):
+    def scan(self, *lines, warnings=0, errors=0, written=(), others=(), slack=True):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
             "recent_at": {HOST: list(written)},
             "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings + len(others), "error": errors, "info": 3}},
             "recent_messages": {HOST: [*lines, *others, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
-        checker.send_notification = lambda title, message, *_more: texts.append(f"{title}: {message}") or True
+        checker.send_notification = lambda title, message, *_more: slack and (texts.append(f"{title}: {message}") or True)
         checker.check_log_alerts(HOST)
         self.assertFalse(checker.had_error)
         if (self.root / "alert-states" / f"{HOST}_system_logs.known").is_file():
@@ -988,7 +988,9 @@ class LogLineTests(AlertSite):
         self.scan()
         sent = [text.partition(":")[0] for turn in range(66) for text in self.scan(others=[job.format(turn % 60)] if turn % 22 < 18 else ())]
         self.assertEqual(sent, ["System Log Warning", "System Logs Clear", "System Log Warning"])
-        self.assertEqual(self.scan(others=[route]), ["System Log Warning: Found 0 error and 1 warning log entries: switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"])
+        message = "System Log Warning: Found 0 error and 1 warning log entries: switchd[2211]: ERR route add 10.1.7.0/24 failed: No more resources"
+        self.assertEqual(self.scan(others=[route], slack=False), [])        # Slack does not take it: it is sent again
+        self.assertEqual(self.scan(others=[route]), [message])
         # The job beside it, alone and back again: all of it was told
         self.assertEqual([self.scan(others=others) for others in ([route, job.format(1)], [job.format(2)], (), [job.format(3)])], [[]] * 4)
 

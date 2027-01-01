@@ -22,6 +22,8 @@ check_processed_network_alerts. A fake Slack sender records deliveries offline.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -482,7 +484,7 @@ class UnpluggedAndUnreadableTests(OpticalStateTestCase):
 class ComesAndGoesTests(OpticalStateTestCase):
     """A module at its limit sent a warning and its end by turns, up to 72 a day, and never which one it was."""
 
-    def told(self, **ports):
+    def told(self, slack=True, **ports):
         for path in (self.root / "alert-states").glob("*"):      # ten minutes later
             if path.suffix in (".timestamp", ".attempt", ".rearmed"):
                 path.write_text(str(float(path.read_text()) - 600))
@@ -490,6 +492,12 @@ class ComesAndGoesTests(OpticalStateTestCase):
                 last, said, rows = json.loads(path.read_text())
                 path.write_text(json.dumps([last - 600, said, [[*key, at - 600, back and back - 600] for *key, at, back in rows]]))
         self.publish(**ports)
+        if not slack:           # it does not take the message
+            alerts = self.checker(min_interval=30)
+            alerts.send_slack_message = lambda *args: False
+            with contextlib.redirect_stdout(io.StringIO()):
+                alerts.check_processed_network_alerts(HOST)
+            return []
         return [message.replace("Processed Optical analysis ", "") for _severity, _title, message in self.immediate(min_interval=30).delivered]
 
     def test_a_module_at_its_limit_is_told_once(self):
@@ -521,6 +529,26 @@ class ComesAndGoesTests(OpticalStateTestCase):
                 self.assertEqual([self.told(swp6=condition, swp7=condition) for _ in range(4)], [[]] * 4)
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
+
+    def test_a_message_that_slack_does_not_take_is_sent_again(self):
+        """In the next scan the link was one that had been there before, and nobody was told."""
+        self.told(swp6="excellent", swp7="good")
+        for turn in range(14):
+            self.told(swp6="excellent" if turn % 5 else "down", swp7="good")
+        dark = dict(swp6="excellent", swp7="down")
+        self.told(slack=False, **dark)
+        self.assertEqual([self.told(**dark) for _ in range(5)], [["reports a monitored optical link is down"], *[[]] * 4])
+
+    def test_the_end_of_a_critical_tells_of_the_dark_link_as_well(self):
+        """Half an hour after "Critical Cleared; a monitored optical link is still down" the same was a warning of its own, and the
+        critical one that came back was known and no message."""
+        beside = dict(swp7="down")
+        self.told(swp6="excellent", swp7="good")
+        self.assertEqual([self.told(swp6="critical", swp7="good")[:1], *(self.told(swp6="critical", **beside) for _ in range(6))],
+                         [["reports a critical condition: swp6 critical"], *[[]] * 6])
+        end = "no longer reports a critical condition; a monitored optical link is still down"
+        self.assertEqual([self.told(swp6="excellent", **beside) for _ in range(6)], [[end], *[[]] * 5])
+        self.assertEqual(self.told(swp6="critical", **beside), ["reports a critical condition: swp6 critical"])
 
     def test_a_second_module_is_another_fault(self):
         self.told(swp6="critical", swp7="good")

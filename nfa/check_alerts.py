@@ -650,6 +650,15 @@ class NFAAlerts:
                 row[1:] = now, now if row[1] < last else row[2]
         return said, known
 
+    @staticmethod
+    def _was_there(path, kinds):
+        """Whether the last look had something whose name begins with one of these words."""
+        try:
+            last, _said, rows = json.loads(path.read_text())
+            return any(seen >= last and name.partition(" ")[0] in kinds for name, _grade, _told, seen, _back in rows)
+        except (OSError, ValueError, TypeError):
+            return False
+
     def _keep(self, now, path, said, known):
         return self._atomic_write_state(path, json.dumps([now, said, [[*key, *row] for key, row in known.items()]]))
 
@@ -667,16 +676,25 @@ class NFAAlerts:
         for (name, grade), row in known.items():
             row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping and self._within(row[1], self.SAME_FAULT_SECONDS))
 
-    def _news(self, device, alert_type, items, told_before=None, unread=()):
+    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=()):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
 
         When its end was told, or a message left it out, a fault is news again. One that was gone
         in between makes the message about its end wait (_end_waits). One that came and went before
         a message left it out is news when it has stayed for an hour. *told_before* and *unread*:
-        see _remember.
+        see _remember. *alone*: one of these that begins beside another of its kind, the first word
+        of their names, is on the page only and counts as told. Else it is news until it is told.
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
+        beside = self._was_there(path, {name.partition(" ")[0] for name in alone})
         said, known = self._remember(now, path, items, told_before, unread)
+        for name in alone:
+            key = name, items[name]
+            told, _seen, back = known.get(key, (False, now, 0))
+            if key not in known or back == now:         # it begins
+                known[key] = [told or beside, now, back]
+                if beside:
+                    said[name] = items[name]
         news = set()
         for name, grade in items.items():
             told, _seen, back = known.get((name, grade), (False, 0, 0))
@@ -757,14 +775,6 @@ class NFAAlerts:
             # Of what comes and goes it says just that: there for an hour, or gone for one, is something else
             return self._keep(now, path, {**items, **dict.fromkeys(away, -1), self.NAMED: 0}, known)
         return due, told_now, {name: level for name, level in away.items() if not name.startswith("number ")}
-
-    def _was_quiet(self, device, alert_type):
-        """Nothing of it was there at the last look. Its end may still wait (_end_waits)."""
-        try:
-            last, _said, rows = json.loads(self._alert_marker_file(device, alert_type, "known").read_text())
-            return all(seen < last for _name, _grade, _told, seen, _back in rows)
-        except (OSError, ValueError, TypeError):
-            return True
 
     def _nothing_new(self, device, alert_type, state, told):
         """True when what is left of the *told* state is no message: the same, or some of it is well again.
@@ -1961,6 +1971,7 @@ class NFAAlerts:
             unresolved.update(pending - degraded)
         rank = int(self._state_severity_rank(previous_state))
         items, told = ({port: 2 if grade == "critical" else 1 for port, grade in graded.items()} for graded in faults or ({}, {}))
+        dark = {}
         if ports:
             beside = self._optical_base_condition(ports.values())
             # A link that comes and goes must not stand for another one that goes dark after it
@@ -1968,13 +1979,11 @@ class NFAAlerts:
             items = {**{port: 2 if ports[port] == "critical" else 1 for port in degraded}, **({beside: 1} if beside else {}), **dark}
             # Before 0.1.87 a state told of its ports, or of none by name
             told = {name: min(grade, rank) for name, grade in items.items() if name not in degraded or was_degraded is None or name in was_degraded}
-        news, told_now, quiet = set(), None, self._was_quiet(device, alert_type)
+        news, told_now = set(), None
         if ports or faults:
             if not rank or self._alert_marker_file(device, alert_type, "known").is_file():
                 told = None
-            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved)
-            if ports and not quiet:
-                news -= dark.keys()         # beside another one that still is: the state was told
+            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved, () if recovery else dark)
             if severity == "CRITICAL":
                 news &= degraded | set((faults or ({},))[0])       # what else is wrong there can wait
             named = sorted(degraded if ports else items, key=lambda port: (port not in news, -items[port], port))
@@ -2062,7 +2071,7 @@ class NFAAlerts:
         if not self.should_send_alert(device, alert_type, state, news=bool(news)):
             return True
         return self.send_stateful_notification(
-            title, message, severity, device, alert_type, state, after=None if recovery else told_now
+            title, message, severity, device, alert_type, state, after=None if state == "OK" else told_now
         )
 
     def check_processed_network_alerts(self, device):
@@ -2511,14 +2520,12 @@ class NFAAlerts:
         began = {}
         lines = self._log_lines(device, *(("CRITICAL",) if counts["critical"] > 0 else ("WARNING", "ERROR")), began=began)
         lines = {kind: self._clock(began[device, kind][1]) + line for kind, line in lines.items()}
-        items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else {"warnings": 1, **dict.fromkeys(lines, 1)} if current_state == "WARNING" else {}
-        quiet = self._was_quiet(device, "system_logs")
+        warnings = [f"warning {kind}" for kind in lines] if current_state == "WARNING" else []
+        items = dict.fromkeys(lines or [""], 2) if counts["critical"] > 0 else dict.fromkeys(["warning", *warnings], 1) if current_state == "WARNING" else {}
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
         told = dict.fromkeys(items, rank) if rank and not self._alert_marker_file(device, "system_logs", "known").is_file() else None
-        news, told_now = self._news(device, "system_logs", items, told)
-        if current_state == "WARNING" and not quiet:
-            news -= lines.keys()        # beside another one that still is: the state was told
+        news, told_now = self._news(device, "system_logs", items, told, alone=warnings)
 
         send_recovery = self.config.get('frequency', {}).get(
             'send_recovery', True

@@ -5,10 +5,10 @@ account (passwordless sudo) a fixed, documented password at every start.  With
 --network host on a switch that listener is on the switch itself.  Nothing in
 the image connects to it; `docker exec` gives the same shell.
 
-NFA_SSHD=no leaves both out: sshd is not started, the password is not written
-and the account's password is locked, and the start-up and ready lines say so
-instead of advertising the port.  Unset, or yes, is the behaviour of every
-earlier image.  The value is read the way NFA_ENTER_MGMT_VRF is.
+Since 0.1.88 only NFA_SSHD=yes does that.  Otherwise sshd is not started, the
+password is not written and the account's password is locked, and the start-up
+and ready lines say so instead of advertising the port: every other container
+of the host reached the service, with a password that everybody knows.
 
 The three pieces of the entrypoint are run for real with stand-in chpasswd,
 passwd and sshd binaries; nothing here needs Linux, root or a container.
@@ -100,17 +100,24 @@ class SshdSwitchTests(unittest.TestCase):
         self.assertEqual(self.called('sshd'), ['started '])
         self.assertIn('  ✓ sshd (port 2033)\n', result.stdout)
         self.assertIn(ADVERTISED + '\n', result.stdout)
-        self.assertNotIn('disabled', result.stdout)
+        self.assertNotIn('SSH: off', result.stdout)
         self.assertNotIn('not started', result.stdout)
 
-    def test_unset_is_the_behaviour_of_earlier_images(self):
-        result = self.start()
-        self.assert_enabled(result)
-        self.assertEqual(result.stderr, '')
-        # Set but empty is unset, as it is for NFA_ENTER_MGMT_VRF.
-        result = self.start(NFA_SSHD='')
-        self.assert_enabled(result)
-        self.assertEqual(result.stderr, '')
+    def assert_off(self, result):
+        self.assertEqual(self.called('sshd'), [])
+        self.assertEqual(self.called('chpasswd'), [])
+        # The account keeps working for sudo -u, cron and docker exec:
+        # only its password is locked.
+        self.assertEqual(self.called('passwd'), ['-l nfa'])
+        self.assertIn('  sshd: not started (only with NFA_SSHD=yes)\n', result.stdout)
+        self.assertIn("  SSH: off (only with NFA_SSHD=yes); use 'docker exec' for a shell\n", result.stdout)
+        self.assertNotIn('2033', result.stdout)
+
+    def test_nobody_gets_the_service_without_asking_for_it(self):
+        for given in ({}, {'NFA_SSHD': ''}):
+            result = self.start(**given)
+            self.assert_off(result)
+            self.assertEqual(result.stderr, '')
 
     def test_explicit_yes_starts_the_service_without_a_remark(self):
         for value in ('yes', 'true', 'on', '1', 'YES', 'True', 'On'):
@@ -124,28 +131,20 @@ class SshdSwitchTests(unittest.TestCase):
             with self.subTest(value=value):
                 result = self.start(NFA_SSHD=value)
                 self.assertEqual(result.stderr, '')
-                self.assertEqual(self.called('sshd'), [])
-                self.assertEqual(self.called('chpasswd'), [])
-                # The account keeps working for sudo -u, cron and docker exec:
-                # only its password is locked.
-                self.assertEqual(self.called('passwd'), ['-l nfa'])
-                self.assertIn(f'  sshd: not started (NFA_SSHD={value})\n', result.stdout)
-                self.assertIn(f"  SSH: disabled (NFA_SSHD={value}); use 'docker exec' "
-                              'for a shell\n', result.stdout)
-                self.assertNotIn('2033', result.stdout)
+                self.assert_off(result)
 
-    def test_value_that_is_not_understood_is_reported_and_the_service_started(self):
-        for value in ('nope', 'disabled', ' no', 'n o', 'none'):
+    def test_value_that_is_not_understood_is_reported_and_leaves_the_service_off(self):
+        for value in ('nope', 'enabled', ' yes', 'y e s', 'none'):
             with self.subTest(value=value):
                 result = self.start(NFA_SSHD=value)
                 self.assertEqual(
                     result.stderr,
                     f'⚠ NFA_SSHD={value} is not understood (use yes or no); '
-                    'starting the SSH service\n')
-                self.assert_enabled(result)
+                    'the SSH service stays off\n')
+                self.assert_off(result)
 
     def test_failed_sshd_start_is_still_reported_and_not_fatal(self):
-        result = self.start(FAKE_SSHD_RC='1')
+        result = self.start(NFA_SSHD='yes', FAKE_SSHD_RC='1')
         self.assertEqual(self.called('sshd'), ['started '])
         self.assertIn('  ⚠ sshd failed to start\n', result.stdout)
         self.assertNotIn('✓ sshd', result.stdout)
@@ -156,7 +155,7 @@ class SshdSwitchTests(unittest.TestCase):
                          '⚠ the password of the nfa account could not be locked\n')
         self.assertEqual(self.called('sshd'), [])
         self.assertEqual(self.called('chpasswd'), [])
-        self.assertIn('  SSH: disabled (NFA_SSHD=no)', result.stdout)
+        self.assertIn('  SSH: off (only with NFA_SSHD=yes)', result.stdout)
 
 
 class SshdContractTests(unittest.TestCase):
@@ -171,12 +170,12 @@ class SshdContractTests(unittest.TestCase):
         for block in (SETUP_BLOCK, START_BLOCK, READY_BLOCK):
             self.assertEqual(block.count('if [ "$SSHD_ENABLED" = true ]; then'), 1)
         # The switch is read before anything is started.
-        self.assertLess(ENTRYPOINT.index('SSHD_ENABLED=true'),
+        self.assertLess(ENTRYPOINT.index('SSHD_ENABLED=false'),
                         ENTRYPOINT.index('service cron start'))
 
     def test_value_is_read_like_the_management_vrf_switch(self):
-        for name, block in (('NFA_SSHD', SETUP_BLOCK), ('NFA_ENTER_MGMT_VRF', ENTRYPOINT)):
-            self.assertIn('"${%s:-yes}" | tr \'[:upper:]\' \'[:lower:]\')' % name, block)
+        for name, block, unset in (('NFA_SSHD', SETUP_BLOCK, 'no'), ('NFA_ENTER_MGMT_VRF', ENTRYPOINT, 'yes')):
+            self.assertIn('"${%s:-%s}" | tr \'[:upper:]\' \'[:lower:]\')' % (name, unset), block)
             self.assertIn(f'{name}=${name} is not understood (use yes or no);', block)
         for choices in ('no|false|off|0)', 'yes|true|on|1)'):
             self.assertIn(choices, SETUP_BLOCK)
@@ -184,7 +183,7 @@ class SshdContractTests(unittest.TestCase):
 
     def test_image_ships_the_account_without_a_password(self):
         # useradd without -p leaves the password locked in /etc/shadow, so a
-        # container that starts with NFA_SSHD=no never had a usable one.
+        # container that starts without NFA_SSHD=yes never had a usable one.
         created = re.findall(r'(?m)^RUN useradd .*\bnfa\b.*$', DOCKERFILE)
         self.assertEqual(len(created), 1)
         self.assertNotRegex(created[0], r'\s(-p|--password)\b')
@@ -196,8 +195,8 @@ class SshdContractTests(unittest.TestCase):
         # Same form as NFA_ENTER_MGMT_VRF: a commented example in the service's
         # environment.  The stock files do not pass shell variables through.
         self.assertIn('      # NFA_ENTER_MGMT_VRF: "no"\n', PROVISIONING_COMPOSE)
-        self.assertIn('      # NFA_SSHD: "no"\n', PROVISIONING_COMPOSE)
-        self.assertIn('      # - NFA_SSHD=no\n', COMPOSE)
+        self.assertIn('      # NFA_SSHD: "yes"\n', PROVISIONING_COMPOSE)
+        self.assertIn('      # - NFA_SSHD=yes\n', COMPOSE)
         for name, text in (('docker-compose.yml', COMPOSE),
                            ('docker-compose.provisioning.yml', PROVISIONING_COMPOSE)):
             environment = text[text.index('    environment:'):text.index('\nvolumes:')]

@@ -52,9 +52,10 @@ services:
       # Host with a "mgmt" VRF whose DHCP/ONIE clients are in-band: keep the
       # services in the default VRF (see "Management VRF" in DOCKER.md).
       # NFA_ENTER_MGMT_VRF: "no"
-      # Keep the container's SSH service off. With host networking it listens
-      # on TCP/2033 of the host itself; "docker exec" still gives a shell.
-      # NFA_SSHD: "no"
+      # The container's SSH service is off; "docker exec" gives a shell. With
+      # "yes" it listens on TCP/2033 of the host itself, with a password that
+      # everybody knows.
+      # NFA_SSHD: "yes"
       # Serve the web UI over HTTPS as well, on this TCP port of the host (it
       # must be free). Port 80 stays plain HTTP for ONIE/ZTP clients. Your own
       # certificate: mount a directory holding tls.crt and tls.key (PEM) at

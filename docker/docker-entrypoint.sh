@@ -2501,14 +2501,14 @@ else
 fi
 
 # ─── SSH Server Setup ───
-# NFA_SSHD=no: no SSH service on TCP/2033 and no known password on the nfa
-# account (`docker exec` still gives a shell). Unset or yes: both as before.
-SSHD_ENABLED=true
-case "$(printf '%s' "${NFA_SSHD:-yes}" | tr '[:upper:]' '[:lower:]')" in
-    no|false|off|0) SSHD_ENABLED=false ;;
-    yes|true|on|1) ;;
+# Only NFA_SSHD=yes starts an SSH service on TCP/2033 and gives the nfa account
+# its password, which everybody knows. `docker exec` gives a shell without it.
+SSHD_ENABLED=false
+case "$(printf '%s' "${NFA_SSHD:-no}" | tr '[:upper:]' '[:lower:]')" in
+    yes|true|on|1) SSHD_ENABLED=true ;;
+    no|false|off|0) ;;
     *)
-        echo "⚠ NFA_SSHD=$NFA_SSHD is not understood (use yes or no); starting the SSH service" >&2
+        echo "⚠ NFA_SSHD=$NFA_SSHD is not understood (use yes or no); the SSH service stays off" >&2
         ;;
 esac
 if [ "$SSHD_ENABLED" = true ]; then
@@ -2635,7 +2635,7 @@ echo "  ✓ fcgiwrap ($NFA_FCGI_WORKERS workers)"
 if [ "$SSHD_ENABLED" = true ]; then
     /usr/sbin/sshd 2>/dev/null && echo "  ✓ sshd (port 2033)" || echo "  ⚠ sshd failed to start"
 else
-    echo "  sshd: not started (NFA_SSHD=$NFA_SSHD)"
+    echo "  sshd: not started (only with NFA_SSHD=yes)"
 fi
 
 # Console bridge lifecycle helpers. The supervisor owns and reaps each bridge
@@ -3124,7 +3124,7 @@ esac
 if [ "$SSHD_ENABLED" = true ]; then
     echo "  SSH: container port 2033 (reachable only if published or with host networking)"
 else
-    echo "  SSH: disabled (NFA_SSHD=$NFA_SSHD); use 'docker exec' for a shell"
+    echo "  SSH: off (only with NFA_SSHD=yes); use 'docker exec' for a shell"
 fi
 # The VRF line is printed first thing; repeat it where the log is usually read.
 [ -z "$MGMT_VRF_STATUS" ] || echo "  $MGMT_VRF_STATUS"

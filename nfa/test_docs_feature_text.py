@@ -217,27 +217,26 @@ class DockerGuideMatchesTheImageTests(unittest.TestCase):
 
     def test_ssh_switch(self):
         cumulus_run = re.search(r'### On a Cumulus switch.*?```bash\n(.*?)```', DOCKER_DOC, re.S)
-        self.assertIn('  -e NFA_SSHD=no \\\n', cumulus_run.group(1))
+        # Nothing to add for a container without the service: it is off.
+        self.assertNotIn('NFA_SSHD', cumulus_run.group(1))
+        self.assertNotIn('NFA_SSHD=no', DOCKER_DOC)
         boundary = flat(section(DOCKER_DOC, '> **Critical security boundary:**',
                                 'The commands above run NFA in'))
-        self.assertIn('`NFA_SSHD=no` turns that service off: nothing listens on TCP/2033, the '
-                      'known password is not set and the account\'s password is locked.', boundary)
-        self.assertIn('on a switch, start the container with `-e NFA_SSHD=no` as shown above',
-                      boundary)
+        self.assertIn('An SSH service of its own (TCP/2033) is off since NFA 0.1.88 and starts only '
+                      'with `NFA_SSHD=yes`', boundary)
+        self.assertIn('Use `docker exec` for a shell in it.', boundary)
         # The values the entrypoint accepts, and the two forms for Compose.
-        self.assertIn('    no|false|off|0) SSHD_ENABLED=false ;;\n    yes|true|on|1) ;;\n',
+        self.assertIn('    yes|true|on|1) SSHD_ENABLED=true ;;\n    no|false|off|0) ;;\n',
                       ENTRYPOINT)
-        self.assertIn('`no`, `false`, `off` or `0` (in any case) keep the SSH service off; '
-                      'unset, empty, `yes`, `true`, `on` or `1` start it as before', boundary)
+        self.assertIn('`yes`, `true`, `on` or `1` (in any case) start the SSH service; without the '
+                      'variable, with it empty or with `no`, `false`, `off` or `0` it is off', boundary)
         self.assertIn('passwd -l nfa', ENTRYPOINT)
-        self.assertIn('      # NFA_SSHD: "no"\n', read('docker/docker-compose.provisioning.yml'))
-        self.assertIn('      # - NFA_SSHD=no\n', read('docker/docker-compose.yml'))
+        self.assertIn('      # NFA_SSHD: "yes"\n', read('docker/docker-compose.provisioning.yml'))
+        self.assertIn('      # - NFA_SSHD=yes\n', read('docker/docker-compose.yml'))
         self.assertIn('uncomment the `NFA_SSHD` line under `environment:`', boundary)
-        self.assertIn('uncommenting `NFA_SSHD: "no"`', DOCKER_DOC)
         for line in (
-                self.quoted('  sshd: not started (NFA_SSHD=$NFA_SSHD)', NFA_SSHD='no'),
-                self.quoted("  SSH: disabled (NFA_SSHD=$NFA_SSHD); use 'docker exec' "
-                            'for a shell', NFA_SSHD='no')):
+                self.quoted('  sshd: not started (only with NFA_SSHD=yes)'),
+                self.quoted("  SSH: off (only with NFA_SSHD=yes); use 'docker exec' for a shell")):
             self.assertIn(line + '\n', DOCKER_DOC)
 
     def test_empty_inventory(self):

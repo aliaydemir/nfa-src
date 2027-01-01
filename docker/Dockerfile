@@ -44,8 +44,8 @@ COPY docker/dotf/UTC /etc/localtime
 COPY etc/tmux.conf /etc/tmux.conf
 RUN chmod 755 /usr/bin/exa && chmod 644 /etc/nanorc /etc/bash.bashrc /etc/tmux.conf && echo "UTC" > /etc/timezone
 
-# SSH server (port 2033 for container access). The entrypoint starts it unless
-# the container runs with NFA_SSHD=no.
+# SSH server (port 2033 for container access). The entrypoint starts it only
+# where the container runs with NFA_SSHD=yes.
 RUN mkdir -p /run/sshd && \
     sed -i 's/^#Port 22/Port 2033/' /etc/ssh/sshd_config && \
     sed -i 's/^#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \

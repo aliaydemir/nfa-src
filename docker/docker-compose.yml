@@ -95,9 +95,9 @@ services:
       - DHCP_AUTOSTART=false
       # Uncomment if mounting Ansible directory:
       # - ANSIBLE_DIR=/home/nfa/ansible
-      # Uncomment to keep the container's SSH service (TCP/2033) off;
-      # "docker exec" still gives a shell:
-      # - NFA_SSHD=no
+      # The container's SSH service (TCP/2033) is off; "docker exec" gives a
+      # shell. Uncomment to have it, with a password that everybody knows:
+      # - NFA_SSHD=yes
       # Uncomment to serve the web UI over HTTPS as well, on this container
       # port (publish it under "ports" above). Port 80 stays plain HTTP:
       # - NFA_HTTPS_PORT=8443

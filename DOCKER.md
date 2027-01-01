@@ -308,7 +308,6 @@ sudo docker run -d --name nfa \
   -e CONSOLE_PTY_PORT=18765 \
   -e NFA_DHCP_MODE=disabled \
   -e DHCP_AUTOSTART=false \
-  -e NFA_SSHD=no \
   nfa:latest
 ```
 
@@ -343,14 +342,11 @@ sudo docker run -d --name nfa \
   -e CONSOLE_PTY_PORT=18765 \
   -e NFA_DHCP_MODE=disabled \
   -e DHCP_AUTOSTART=false \
-  -e NFA_SSHD=no \
   nfa:latest
 ```
 
 The web UI is now on the switch's own **TCP/80**, not 8080, and that host port
-must be free. `NFA_SSHD=no` keeps the container's SSH service off; without it
-that service takes TCP/2033 of the switch as well (see the security note
-below). Confirm the start before looking for the page, because the entrypoint
+must be free. Confirm the start before looking for the page, because the entrypoint
 runs for some seconds before nginx is the last service to come up:
 
 ```bash
@@ -507,18 +503,14 @@ NFA's physical-L2 DHCP/ONIE service. Use the dedicated Linux provisioning mode
 below for that workflow. See Docker's
 [host-network driver documentation](https://docs.docker.com/engine/network/drivers/host/).
 
-> **Critical security boundary:** the image runs with `--privileged`. It also
-> starts an internal SSH service whose `nfa` user has passwordless sudo, and
-> the current entrypoint resets that user's password to the known value
-> `nfa` on every start. `NFA_SSHD=no` turns that service off:
-> nothing listens on TCP/2033, the known password is not set and the account's
-> password is locked. The bridge command deliberately does not publish
-> TCP/2033, but every other container on the same bridge reaches it, as all do
-> that are started without a `--network`: add `-e NFA_SSHD=no` where the host
-> runs others. Host networking exposes it by definition: on a switch, start
-> the container with `-e NFA_SSHD=no` as shown above, permit only the web
-> port in the control-plane ACL and never add a rule for 2033.
-> Prefer `docker exec` for shell access. The web defaults are `admin/admin` and `operator/operator`; change
+> **Critical security boundary:** the image runs with `--privileged`. Use
+> `docker exec` for a shell in it. An SSH service of its own (TCP/2033) is off
+> since NFA 0.1.88 and starts only with `NFA_SSHD=yes`: its `nfa` user has passwordless sudo and
+> gets the password `nfa`, which everybody knows, with every start. Every other
+> container on the same bridge reaches it, also when the port is not published, and
+> with host networking the whole network does. On a switch permit only the web
+> port in the control-plane ACL.
+> The web defaults are `admin/admin` and `operator/operator`; change
 > both immediately from **User Management**. The login page also offers
 > **Cable Check**: the LLDP, Matrix, Link Flap, BER and Hardware views and the LLDP
 > check, without a login, to anyone who reaches the page; where that is not
@@ -534,16 +526,16 @@ below for that workflow. See Docker's
 > publish to loopback and use the SSH tunnel, or serve the UI over
 > [HTTPS](#https), or put NFA behind a TLS reverse proxy.
 
-`NFA_SSHD` is read when the container is created. `no`, `false`, `off` or
-`0` (in any case) keep the SSH service off; unset, empty, `yes`, `true`, `on`
-or `1` start it as before, and any other value does so with a one-line `⚠`
-warning. With `docker run` pass `-e NFA_SSHD=no`. With Compose, uncomment
+`NFA_SSHD` is read when the container is created. `yes`, `true`, `on` or `1`
+(in any case) start the SSH service; without the variable, with it empty or
+with `no`, `false`, `off` or `0` it is off, and any other value leaves it off with a one-line `⚠`
+warning. With `docker run` pass `-e NFA_SSHD=yes`. With Compose, uncomment
 the `NFA_SSHD` line under `environment:` in the Compose file; the stock
-files do not take this variable from the shell. The start-up log confirms it:
+files do not take this variable from the shell. The start-up log says which:
 
 ```text
-  sshd: not started (NFA_SSHD=no)
-  SSH: disabled (NFA_SSHD=no); use 'docker exec' for a shell
+  sshd: not started (only with NFA_SSHD=yes)
+  SSH: off (only with NFA_SSHD=yes); use 'docker exec' for a shell
 ```
 
 `docker exec`, including `-u nfa`, and the container's own cron jobs work
@@ -596,10 +588,9 @@ directory as the configuration source of truth.
 
 Use this only with Linux Docker Engine, when direct host-network reachability
 is required and the host firewall/ACL restricts access. `network_mode: host`
-exposes the NFA web service on host TCP/80 and the container SSH service on
-TCP/2033; there is no Docker port-publishing boundary, and both host ports must
-be free. Adding `NFA_SSHD: "no"` to the service's `environment:` keeps the
-SSH service off and TCP/2033 unused. This monitoring example explicitly keeps
+exposes the NFA web service on host TCP/80; there is no Docker port-publishing
+boundary, and the host port must be free. With `NFA_SSHD: "yes"` the container's
+SSH service takes TCP/2033 of the host as well. This monitoring example explicitly keeps
 DHCP disabled—use the dedicated provisioning Compose file for physical-L2
 DHCP/ONIE.
 
@@ -1151,12 +1142,11 @@ add any further range to the Discovery Range field by hand. See
 shape and the save-time validation.
 
 > **Host-network warning:** provisioning mode also exposes the container's
-> plaintext web service on TCP/80 and its internal SSH service on TCP/2033.
-> Restrict both at the host/network boundary to the exact provisioning and
+> plaintext web service on TCP/80, and with `NFA_SSHD: "yes"` its SSH service on TCP/2033.
+> Restrict them at the host/network boundary to the exact provisioning and
 > administration source ranges required. Never expose TCP/2033 publicly, and
 > use a TLS-protected management path for web administration. In
-> `docker/docker-compose.provisioning.yml`, uncommenting `NFA_SSHD: "no"`
-> keeps the SSH service off, and `NFA_HTTPS_PORT` adds an
+> `docker/docker-compose.provisioning.yml`, `NFA_HTTPS_PORT` adds an
 > [HTTPS](#https) listener; ONIE/ZTP clients keep using plain HTTP on port 80.
 
 
@@ -1582,7 +1572,6 @@ sudo docker load < nfa-amd64.tar.gz &&
     -e CONSOLE_PTY_PORT=18765 \
     -e NFA_DHCP_MODE=disabled \
     -e DHCP_AUTOSTART=false \
-    -e NFA_SSHD=no \
     nfa:latest
 ```
 
@@ -1842,10 +1831,8 @@ warn_mgmt_rule() {
 # deployment-specific -e/-v/-p/--network/--restart option to extra_args below.
 # If Ansible was a host bind mount, remove the Ansible named-volume entry
 # from persistent_args and put that bind mount in extra_args instead.
-# The defaults below are intentionally bridge-mode monitoring and do not expose
-# the image's internal SSH service. On a Cumulus switch replace the -p line
-# with --network host and -e CONSOLE_PTY_PORT=18765, and add -e NFA_SSHD=no
-# to keep that SSH service off the switch's own TCP/2033.
+# The defaults below are intentionally bridge-mode monitoring. On a Cumulus
+# switch replace the -p line with --network host and -e CONSOLE_PTY_PORT=18765.
 cat "$backup/container-options.txt"
 extra_args=(
   --privileged

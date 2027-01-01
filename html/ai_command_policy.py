@@ -152,8 +152,8 @@ def _allow_journalctl(tokens: List[str]) -> bool:
     if not tokens or tokens[0] != "journalctl":
         return False
     flags = {
-        "-k", "--dmesg", "--no-pager", "--utc", "--reverse", "--quiet",
-        "--merge", "-b", "--boot", "-x", "--catalog", "--all",
+        "-k", "--dmesg", "--no-pager", "--utc", "-r", "--reverse", "-q", "--quiet",
+        "--merge", "-b", "--boot", "-x", "--catalog", "-a", "--all",
     }
     value_options = {
         "-n", "--lines", "-u", "--unit", "-p", "--priority", "-o",

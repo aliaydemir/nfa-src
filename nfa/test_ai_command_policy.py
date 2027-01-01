@@ -94,6 +94,8 @@ class ReadOnlyPolicyTest(unittest.TestCase):
         )
         # Whole words only: neighbouring diagnostics are unaffected.
         self.assert_allowed("journalctl --no-pager -n 100 -g rebooted")
+        # With --since, -n gives the oldest lines of that time; the prompt says to add -r
+        self.assert_allowed("journalctl --no-pager -n 200 -r --since '1 hour ago' -u frr")
         # The reboot reason and history are read, not done.
         self.assert_allowed("nv show system reboot reason")
         self.assert_allowed("nv show system")

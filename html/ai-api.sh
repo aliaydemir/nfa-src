@@ -6168,6 +6168,7 @@ symptom (replace <dev>/<port> with real names from the fabric):
     [RUN: <dev> nv show interface <port> link]
     [RUN: <neighbor-dev> nv show interface <far-port> link]
     [RUN: <dev> journalctl --no-pager -n 200 -u switchd]
+  With --since add -r to journalctl: without it -n keeps the OLDEST lines of that time.
 - Reachability ("can A reach B"):
     [PATH: <source-device-or-ip> <dest-ip>]
 
@@ -6312,7 +6313,8 @@ def _policy_block_hint(command, error):
     lowered_err = str(error or '').lower()
     if 'journalctl' in lowered_err and 'no-pager' in lowered_err:
         return ("retry as: journalctl --no-pager -n 200 "
-                "(add filters like -u frr after the line cap)")
+                "(add filters like -u frr after the line cap; with --since also -r, "
+                "or the cap keeps the oldest lines)")
     if not any(marker in lowered_err for marker in (
             'policy', 'not allowed', 'redirection', 'rejected')):
         return ''

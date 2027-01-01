@@ -851,8 +851,8 @@ execute_commands_optimized() {
         echo '=========================================${hostname}========================================='
         echo ''
         
-        # LLDP data
-        sudo lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__'
+        # LLDP data. An lldpd that hangs held every scan for the three minutes of ssh
+        timeout -k 2 30 sudo lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__'
         
         # Port status
         echo ''

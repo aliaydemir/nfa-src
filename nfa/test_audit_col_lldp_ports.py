@@ -162,6 +162,7 @@ class LldpPortSectionTests(unittest.TestCase):
         )
         assert collected.returncode == 0, collected.stderr
         cls.stdout = collected.stdout
+        cls.remote, cls.bin_root = remote, bin_root
 
     def names(self, name):
         return [line.split()[0] for line in section(self.stdout, name)]
@@ -187,6 +188,17 @@ class LldpPortSectionTests(unittest.TestCase):
 
     def test_collection_stays_complete(self):
         self.assertNotIn("__NFA_LLDP_COLLECTION_ERROR__", self.stdout)
+
+    def test_an_lldpd_that_hangs_does_not_cost_the_state_of_the_ports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "sudo").write_text("#!/bin/sh\nexec sleep 20\n")
+            (Path(folder) / "sudo").chmod(0o755)
+            self.assertEqual(self.remote.count("timeout -k 2 30 sudo lldpctl"), 1)
+            collected = subprocess.run(
+                ["/bin/sh"], input=self.remote.replace("timeout -k 2 30", "timeout -k 2 1"), capture_output=True, text=True, timeout=15,
+                env={"PATH": f"{folder}:{self.bin_root}:/usr/bin:/bin", "NFA_ETHTOOL_CALLS": f"{folder}/calls"})
+        self.assertIn("__NFA_LLDP_COLLECTION_ERROR__", collected.stdout)
+        self.assertEqual(section(collected.stdout, "PORT_STATUS"), section(self.stdout, "PORT_STATUS"))
         self.assertIn("===PORT_STATUS_END===", self.stdout)
 
 

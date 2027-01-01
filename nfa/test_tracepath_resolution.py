@@ -1354,6 +1354,9 @@ class TracepathResolutionTests(unittest.TestCase):
                             self.assertEqual(
                                 [w["message"] for w in f.trace(source, target, "red")["warnings"]],
                                 [f"An endpoint is behind a port with a problem: 10.1.2.10 on leaf-02, {text}."] if told and now else [])
+                        # Nobody writes the file any more when its analysis is switched off
+                        os.utime(results / (store + ".json"), (1_790_000_000, 1_790_000_000))
+                        self.assertEqual(f.trace("10.1.1.10", "10.1.2.10", "red")["warnings"], [])
                 (results / (store + ".json")).write_text('{"hosts": []}')
             self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.10", "red")), [])
 

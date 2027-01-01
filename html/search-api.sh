@@ -3813,8 +3813,12 @@ try:
     # nothing. The neighbor entry and the routes stay for a while, and the path looked whole.
     troubles = {}
     for store in ('open-port-shut', 'open-vlan-missing'):
+        path_of_store = f"{nfa_dir}/monitor-results/{store}.json"
         try:
-            with open(f"{nfa_dir}/monitor-results/{store}.json", encoding='utf-8') as handle:
+            # Every scan writes it. An old one is of an analysis that was switched off since
+            if datetime.now().timestamp() - os.path.getmtime(path_of_store) > max_age_seconds('SCAN'):
+                continue
+            with open(path_of_store, encoding='utf-8') as handle:
                 open_ports = json.load(handle)['hosts']
             for (ip, v), leaves in attachments.items():
                 for leaf in leaves:

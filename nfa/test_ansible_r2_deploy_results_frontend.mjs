@@ -582,6 +582,19 @@ test('a file that was generated again and not deployed is not synchronized, also
     again.context.resumeDeployJob();
     assert.deepEqual(cards(again), [0, 3, '']);
 
+    // Sent although it is older than its variables: what it lacks is still to come
+    generated.leaf3 = 'c9';
+    const anyway = await open(nightly);
+    anyway.context.checkGenerateState = async () => ({ stale_devices: ['leaf3'], missing_devices: [], generated: { ...generated } });
+    anyway.context.getSelectedDevices = () => ['leaf3'];
+    await anyway.context.findOldFiles();
+    const before = cards(anyway);
+    assert.deepEqual(before.slice(0, 2), [0, 2]);
+    anyway.context.ansibleApiCall = async () => ({ success: true, output: deployLog({ deployed: 1 }, [recap('leaf3')]) });
+    await anyway.context.runDeploy();
+    assert.deepEqual(cards(anyway), before);
+    generated.leaf3 = 'c1';
+
     // And a Config Scan of this page says what it compared
     generated.leaf3 = 'c2';
     const scanned = await open(nightly);

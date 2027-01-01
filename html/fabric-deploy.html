@@ -1277,10 +1277,10 @@
             try { return JSON.parse(localStorage.getItem(DEPLOYED_FILES_KEY)) || {}; } catch (e) { return {}; }
         }
 
-        // What was sent is what the device has
+        // What was sent is what the device has. Sent "anyway", it is still older than its variables
         function recordDeployedFiles(hosts) {
             const sent = hosts.filter(host => sentFiles[host]);
-            sent.forEach(host => checkedDevices?.add(host));
+            sent.forEach(host => { if (!oldFiles.has(host)) checkedDevices?.add(host); });
             try {
                 localStorage.setItem(DEPLOYED_FILES_KEY, JSON.stringify(
                     { ...loadDeployedFiles(), ...Object.fromEntries(sent.map(host => [host, sentFiles[host]])) }));

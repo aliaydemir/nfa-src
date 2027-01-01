@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "html"))
 import analysis_sidecar
 import export_artifacts
 import lldp_export
-from lldp_report import parse_lldp_report
+from lldp_report import LLDPRow, parse_lldp_report
 
 MONITOR = SCRIPT_DIR / "monitor.sh"
 CONFIG_HELPER = ROOT / "bin" / "nfa-config"
@@ -388,6 +388,10 @@ class LLDPExportGoldenTests(unittest.TestCase):
 
     def test_csv_matches_download_csv_semantics(self):
         self.assertEqual(lldp_export.build_csv(self.report), GOLDEN_CSV)
+        # A switch that was not read has a row for each port of the plan, and none has a state
+        for status, health in (("N/A", "Not read: the switch did not answer, or has no such port"), ("UP", "No LLDP Response Received")):
+            row = LLDPRow("leaf-01", "swp2", "No-Info", "spine-01", "swp11", "None", "None", status)
+            self.assertEqual(lldp_export.classify(row), ("NO INFO", health))
 
     def test_absent_design_keeps_blank_p2p_columns(self):
         rows = _csv_rows(lldp_export.build_csv(self.report))

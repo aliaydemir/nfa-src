@@ -42,6 +42,13 @@ test('Results and Matrix pass the selected port once through the correct shell',
     }
 });
 
+test('a port of a switch that was not read is not one without LLDP', () => {
+    const health = portStatus => status({ lldpStatus: 'No-Info', localPort: 'swp1', expectedDevice: 'spine-1', expectedPort: 'swp1', portStatus }).health;
+    for (const missing of ['N/A', '', undefined]) assert.equal(health(missing), 'Not read: the switch did not answer, or has no such port');
+    assert.equal(health('UP'), 'No LLDP Response Received');
+    assert.equal(health('DOWN'), 'Local Port is DOWN');
+});
+
 const header = 'Created on 2026-12-14 00-00-00\n=== leaf-a ===\n' +
     'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';
 test('Results and Matrix share the same report, physical design index and CSV formatting', () => {

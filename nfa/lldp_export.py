@@ -102,6 +102,8 @@ def classify(row: LLDPRow) -> tuple[str, str]:
     if lldp_status == "no-info":
         if port_status == "DOWN":
             return "NO INFO", "Local Port is DOWN"
+        if _missing(row.port_status):
+            return "NO INFO", "Not read: the switch did not answer, or has no such port"
         return "NO INFO", "No LLDP Response Received"
     if lldp_status == "fail":
         if port_status == "DOWN":

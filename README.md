@@ -3587,7 +3587,8 @@ above a port without information (`NO INFO`), as on the page.
   LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
 - **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical. The
   panel says now that one link was not read. The list of problems sends nobody to look for the
-  power of a switch that its neighbors still see: what is broken there is the way to it.
+  power of a switch that its neighbors still see: what is broken there is the way to it. The 3D
+  map offers no device page for a server, which was an empty one.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
   names none, and it could stand under the one before.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
@@ -3597,7 +3598,7 @@ above a port without information (`NO INFO`), as on the page.
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69` or `0a8e.54a6`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
-  terminal. Eight of the reports said "No results found", and four lists were empty.
+  terminal. Eight of the reports said "No results found", and the lists of six pages were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and
   the last one, `601-604`, and a profile with 100 and 4001 was `100-4001`.
 - **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the
@@ -3605,6 +3606,8 @@ above a port without information (`NO INFO`), as on the page.
 - **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
   page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
   after the update on, also the nightly one, which generated file was compared.
+- **The container** keeps the time of the last LLDP report when it starts. The **Wiring** pages
+  showed that of the start until the next check.
 
 ## [06] dependency management
 

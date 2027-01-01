@@ -3289,7 +3289,7 @@ class OpticalAnalyzer:
         .dashboard-section {{ background: #2d2d2d; border-radius: 8px; margin-bottom: 20px; overflow: hidden; }}
         .section-header {{ padding: 12px 16px; background: #333; font-weight: 600; font-size: 14px; color: #76b900; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #404040; }}
         .section-content {{ padding: 16px; }}
-        .section-content-table {{ padding: 0; }}
+        .section-content-table {{ padding: 0; overflow-x: auto; }}
         .summary-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }}
         .summary-card {{ background: #252526; padding: 15px; border-radius: 6px; border-left: 3px solid #76b900; cursor: pointer; transition: all 0.2s ease; }}
         .summary-card:hover {{ background: #2d2d2d; transform: translateY(-1px); }}

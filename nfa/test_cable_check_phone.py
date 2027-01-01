@@ -65,6 +65,12 @@ class PagesWithAListBesideThemTests(unittest.TestCase):
                     self.assertIn('class="%s"' % part, self.page(name))
                     self.assertRegex(STYLE, r"\n {4,8}(?:\.wrap )?\.%s(?:,| \{)\n" % part)
 
+    def test_a_table_that_is_wider_than_the_window_can_be_moved(self):
+        """Half of a screen cut the last seven columns of Transceivers off, and a phone six of Optical."""
+        for name, part in (("html/transceiver.html", "table-container"), ("nfa/optical_analyzer.py", "section-content-table")):
+            with self.subTest(name):
+                self.assertRegex((ROOT / name).read_text(encoding="utf-8"), r"\n {8}\.%s \{[^}]*overflow-x: auto;" % part)
+
     def test_the_buttons_of_a_narrow_window_go_into_a_second_line(self):
         for name, part in (("fabric-config.html", "action-buttons"), ("fabric-config.html", "content-header"),
                            ("fabric-deploy.html", "deploy-actions"), ("fabric-migration.html", "panel-header"), ("dev-conf.html", "action-buttons")):

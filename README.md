@@ -3591,7 +3591,7 @@ above a port without information (`NO INFO`), as on the page.
   module beside a link that comes and goes is told once, not each time that the link is back, and
   a second dark link of a switch, or one beside a critical module, when it has been dark for an
   hour. A module that is pulled beside a dark link is told at once. None of them was. The message
-  names all that is wrong with the optics of the switch.
+  names the dark, the pulled and the bad modules of the switch together.
 - **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
   answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
   cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.
@@ -3607,9 +3607,9 @@ above a port without information (`NO INFO`), as on the page.
   names none, and it could stand under the one before.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
   has shut a port itself (`Local Port is DOWN, shut by the switch: BPDU guard`), and so does the
-  matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
-  A port of a switch that was not read, or whose `lldpd` gave no answer, says so in all of them,
-  and no longer "No LLDP Response Received".
+  matrix. The page and the maps did; whoever got the file changed the cable. A port of a switch
+  that was not read, or whose `lldpd` gave no answer, says so in all of them, and no longer "No
+  LLDP Response Received": the one change in the JSON, in its `connection_health`.
 - **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
   and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
   54 of 54" said nothing of the 55th.
@@ -3628,7 +3628,8 @@ above a port without information (`NO INFO`), as on the page.
   had that of the download, also the one of a switch that had not answered for weeks.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
-- **Search** finds a part of a MAC address as other vendors write it, `4d69` or `0a8e.54a6`.
+- **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
+  `44-38-39`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
   terminal. Eight of the reports said "No results found", and the lists of nine pages were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and

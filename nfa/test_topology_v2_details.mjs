@@ -59,6 +59,19 @@ const sources = (extra = {}) => Object.assign({
     locations: { success: true, locations: { 'LEAF-1': { rack: 'C04', unit: '38' } } },
 }, extra);
 
+test('a switch whose bond has lost a VLAN is no backup for the other one', () => {
+    // leaf-2 was to be taken down for the night: "ok", and "EVPN-MH with leaf-1" as what backs it up
+    const index = D.index(sources({ fabric: { generated_at: 1005, rows: [{ check: 'vlan-missing', severity: 'critical', device_a: 'leaf-1', port_a: 'bond1' }] } }));
+    const segments = (name) => index.devices.get(name).mh.find((segment) => segment.bond === 'bond1');
+    assert.equal(segments('leaf-2').reason, 'bond1 has no backup: leaf-1 lacks a VLAN on bond1');
+    assert.equal(segments('leaf-2').level, 'warn');
+    assert.equal(segments('leaf-1').level, 'ok');           // leaf-2 still has all of them, and leaf-1 has the finding itself
+    const note = (name, known) => D.bonds({ bonds: { bond1: ['swp1'] } }, known.devices.get(name).mh, new Map()).find((bond) => bond.bond === 'bond1').note;
+    assert.equal(note('leaf-2', index), 'EVPN-MH, no backup: leaf-1 lacks a VLAN on bond1');
+    assert.equal(note('leaf-1', index), 'EVPN-MH with leaf-2');
+    assert.equal(note('leaf-2', D.index(sources())), 'EVPN-MH with leaf-1');
+});
+
 test('two address families to one neighbour are one session', () => {
     const detail = D.device(D.index(sources()), 'leaf-1', {});
     assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, down: 1 });

@@ -87,6 +87,15 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(answer["wiring"], {"problems": 2, "missing": True})
         self.assertEqual(self.ask("LEAF-02")["reports"]["bgp"]["rows"][0]["device"], "LEAF-02")
 
+    def test_a_bond_without_a_backup_is_told_on_the_switch_that_is_left(self):
+        (self.results / "export/evpn-mh.json").write_text(json.dumps({"rows": [
+            {"esi": 1, "device_a": "leaf-02", "bond_a": "bond7", "device_b": "LEAF-01", "bond_b": "bond1", "status": "healthy"},
+            {"esi": 2, "device_a": "leaf-03", "bond_a": "bond1", "device_b": "leaf-04", "bond_b": "bond1", "status": "healthy"}]}))
+        lacking = lambda device: [(row["device_a"], row["port_a"]) for row in self.ask(device)["reports"]["fabric"]["rows"] if row["check"] == "vlan-missing"]
+        self.assertEqual(lacking("leaf-02"), [("Leaf-01", "bond1")])
+        self.assertEqual(lacking("leaf-01"), [("Leaf-01", "bond1")])        # its own finding, once
+        self.assertEqual(lacking("leaf-03"), [])
+
     def test_a_wrong_cable_is_none_that_is_missing(self):
         self.cables("Pass spine-03 swp1 spine-03 swp1 UP")
         self.assertEqual(device_reports.wiring(self.root / "nfa/lldp-results/lldp_results.ini", "leaf-01"), {"problems": 1, "missing": False})

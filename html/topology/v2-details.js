@@ -218,6 +218,14 @@
                 if (device) (device.links || (device.links = [])).push({ check: text(row.check), port: text(row['port_' + side]), level: levelOf(row.severity) || 'warn' });
             });
         });
+        // Two switches back each other up only where both have the VLANs of the segment on their bond
+        devices.forEach((device) => (device.mh || []).forEach((segment) => {
+            const bond = segment.peerBond || segment.bond, other = segment.peer && devices.get(lower.get(segment.peer.toLowerCase()));
+            if (!other || !(other.links || []).some((link) => link.check === 'vlan-missing' && link.port === bond)) return;
+            segment.alone = 'no backup: ' + segment.peer + ' lacks a VLAN on ' + bond;
+            segment.level = worse(segment.level, 'warn');
+            segment.reason = segment.bond + ' has ' + segment.alone;
+        }));
         // The export has MACs and hosts without DHCP as well (nfa/device_reports.py)
         rowsOf(src.duplicate).filter((row) => row.finding_type === 'ip').forEach((row) => {
             text(row.hosts).split(/\s+/).forEach((name) => {
@@ -440,6 +448,7 @@
             const ports = Array.isArray(members[bond]) ? members[bond].map(text).filter(Boolean) : [];
             const segment = bySegment.get(bond);
             if (segment) {
+                if (segment.alone) return { bond, ports, kind: '', peer: '', level: segment.level, note: 'EVPN-MH, ' + segment.alone };
                 return { bond, ports, kind: 'es', peer: segment.peer, level: segment.level,
                          note: segment.peer ? 'EVPN-MH with ' + segment.peer : 'EVPN-MH, no peer seen' };
             }

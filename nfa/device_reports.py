@@ -38,6 +38,13 @@ def reports(results, device):
             isolated = ((document.get("extra") or {}).get("evpn") or {}).get("isolated_vnis")
             if isolated:
                 found[name]["extra"] = {"evpn": {"isolated_vnis": [row for row in isolated if is_it(row)]}}
+    # What the switches at the other end of its segments lack is missing as a backup here
+    pairs = {(str(row.get(f"device_{b}") or "").lower(), row.get(f"bond_{b}")) for row in (found.get("mh") or {}).get("rows") or ()
+             for a, b in ("ab", "ba") if str(row.get(f"device_{a}") or "").lower() == wanted}
+    fabric = _load(results / "export/fabric-check.json") or {}
+    if "fabric" in found:
+        found["fabric"]["rows"] += [row for row in fabric.get("rows") or () if row.get("check") == "vlan-missing" and not is_it(row)
+                                    and (str(row.get("device_a") or "").lower(), row.get("port_a")) in pairs]
     summary = _load(results / "summary/evpn-mh-summary.json")
     if summary is not None:
         found["mlag"] = {"generated_at": summary.get("generated_at"),

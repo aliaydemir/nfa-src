@@ -3478,6 +3478,8 @@ above a port without information (`NO INFO`), as on the page.
   said only "The selected VTEP does not own the endpoint".
 - **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
   it. For a module without light it said "clean", with high confidence.
+  Ask-AI and the hourly report are told of a BGP update storm, and by name of a port that its
+  switch has shut, a loop and a VNI that reaches no other switch.
   Each tab of the browser keeps its own conversation. A suggested command leads to a page
   that takes it: Commands for one that reads, the Console for one that changes something.
 - **Search**: the time above a table is that of its rows, and a line says that a newer scan is

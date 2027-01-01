@@ -185,7 +185,7 @@ class FabricSummaryTests(unittest.TestCase):
 
     def summary(self):
         ns = load_symbols(
-            "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
+            "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_bgp_storms", "_bgp_storm_lines", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
             "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_ports_in_log_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
@@ -683,6 +683,36 @@ border-01 → spine-1(swp52): Active
         text = self.summary()
         self.assertNotRegex(text, "MLAG|EVPN Multihoming|mlag_|ROUTES")
         self.assertIn("Fabric Check mtu-mismatch", text)
+
+    def test_what_has_no_state_of_its_own_is_named_as_well(self):
+        """An update storm reached the model not at all, the others as a number without a switch."""
+        now = time.time()
+        def storm(device, sessions, ago=600, **more):
+            return {device: [{"ts": now - ago, "vrf": "default", "neighbor": f"10.0.0.{n}", "rate": 66.0, "above_quiet": 60.0, "quiet": 6.0,
+                              "severity": "warning", **more} for n in range(1, sessions + 1)]}
+        def bgp(**storms):
+            self.write("bgp_history.json", {"update_storms": storms, "current_bgp_stats": {
+                name: {"total_neighbors": 1, "neighbors": [self.neighbor("swp1")]} for name in ("alpha", "zulu")}})
+            return self.summary()
+        self.assertNotIn("OPEN PROBLEMS", bgp(**storm("alpha", 4, ago=3700), **storm("gone", 4)))      # over, and no device of this fabric
+        seen = time.strftime("%H:%M", time.gmtime(now - 600))
+        rest = "a minute above the quiet rate. These sessions stay Established; a route behind them comes and goes all the time"
+        self.assertIn(f"  BGP update storm, last seen at {seen} UTC: 8 sessions of alpha, zulu: up to 60 messages {rest} [warning]\n",
+                      bgp(**storm("alpha", 4), **storm("zulu", 4)) + "\n")
+        self.assertIn(f"  BGP update storm, last seen at {seen} UTC: alpha → 10.0.0.1 in VRF red, zulu → 10.0.0.1: up to 150 messages {rest} [critical]\n",
+                      bgp(**storm("alpha", 1, vrf="red"), **storm("zulu", 1, above_quiet=150.0, severity="critical")) + "\n")
+        self.write("open-port-shut.json", {"version": 1, "kinds": ["port"], "hosts": {"alpha": {
+            "port swp5": {"severity": "critical", "text": "swp5 was shut by the switch: BPDU guard", "now": "critical"},
+            "port swp6": {"severity": "critical", "text": "swp6 was shut by the switch: BPDU guard", "now": None}}, "zulu": {}}})
+        self.write("summary/evpn-summary.json", {"isolated_switches": 1, "isolated_vnis": [
+            {"device": "zulu", "vnis": [100101, 100102], "vlans": ["101", "102"], "others": ["alpha"], "others_total": 1}]})
+        self.write("summary/duplicate-summary.json", {"possible_loops": 1, "open_loops": [
+            {"switches": ["alpha", "zulu"], "vlans": ["VLAN 101"], "macs": 31, "frozen": 0}]})
+        text = self.summary()
+        for line in ("alpha: swp5 was shut by the switch: BPDU guard", "zulu: VNI 100101, 100102 reaches no other switch, alpha has it too",
+                     "Loop: 31 MACs of VLAN 101 move between alpha, zulu"):
+            self.assertIn(f"\n  {line} [critical]\n", text)
+        self.assertNotIn("swp6", text)
 
 
 class EvidenceCoverageTests(unittest.TestCase):

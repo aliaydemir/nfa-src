@@ -1622,6 +1622,11 @@ class TracepathResolutionTests(unittest.TestCase):
                     node["arp"].append({"ip": other, "mac": "44:38:39:00:02:5" + other[-1], "interface": "vlan20", "vrf": "red", "state": "REACHABLE"})
                     node["mac"].append({"mac": "44:38:39:00:02:5" + other[-1], "interface": "vxlan48", "vlan": "20", "remote": True, "remote_vtep": "10.0.0." + other[-1]})
                 f.write(name, node)
+            # A third switch shares the gateway, and its VRF has lost the network: no matter for a host behind another one
+            node = f.read("border-02")
+            node["addresses"] = [{"ip": "10.1.2.254", "interface": "vlan20-v0", "vrf": "red"}]
+            node["routes"]["red"] = [r for r in node["routes"]["red"] if r["prefix"] not in ("10.1.2.0/24", "0.0.0.0/0")]
+            f.write("border-02", node)
             spines = ["spine-01", "spine-02"]
             for source, target, between in (
                     ("10.1.1.10", "10.1.2.251", ["leaf-01"]), ("10.1.1.10", "10.1.2.252", ["leaf-01", spines, "leaf-02"]),

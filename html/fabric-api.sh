@@ -3023,7 +3023,7 @@ if not devices and devices_yaml and os.path.isfile(devices_yaml):
     try:
         import yaml
         with open(devices_yaml, 'r') as f:
-            config = yaml.safe_load(f)
+            config = yaml.safe_load(f) or {}
         devs = config.get('devices', {})
         if devs:
             for ip_addr, device_config in devs.items():

@@ -34,7 +34,7 @@ class NewInstallationTests(unittest.TestCase):
 
     def test_no_device_is_no_broken_list(self):
         for page in ("fabric-api.sh", "search-api.sh"):
-            for text in ("devices: {}\n", "defaults:\n  username: cumulus\ndevices:\n"):
+            for text in ("devices: {}\n", "defaults:\n  username: cumulus\ndevices:\n", "", "# none yet\n"):
                 with self.subTest(page=page, text=text):
                     self.assertEqual(self.devices(text, page), {"success": False, "no_devices": True, "error": NONE})
             broken = self.devices("devices: [1\n", page)

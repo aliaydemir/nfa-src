@@ -30,6 +30,35 @@ class SyslogPriorityFieldTests(unittest.TestCase):
     def setUp(self):
         self.analyzer = analyzer()
 
+    def test_lines_of_a_healthy_switch(self):
+        """Every leaf with bonds was critical after each start, and every switch with NTP had an error a day."""
+        head = "Jan  2 03:04:05 leaf01 "
+        for line, severity in (
+                ("kernel: bond1: (slave swp1): Enslaving as a backup interface with a down link", "info"),
+                ("kernel: bond1: (slave swp1): Enslaving as an active interface with an up link", "info"),
+                ("kernel: bond1: (slave swp1): link status definitely down, disabling slave", "critical"),
+                ("kernel: sxd_kernel: [0000:01:00.0] reset-flow: set bridge link DOWN", "info"),
+                ("kernel: ata3: SATA link down (SStatus 0 SControl 300)", "info"),
+                ("kernel: ata1: SATA link down (SStatus 1 SControl 300)", "critical"),      # the disk
+                ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): expired less than 5 days ago", "info"),
+                ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): will expire in less than 20 days", "info"),
+                ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): stat failed: No such file or directory", "error"),
+                ("ptp4l[812]: [1184.123] port 12 (swp12): link down", "info"),
+                ("ptp4l[812]: [1184.123] port 12: link down", "info"),
+                ("sshd[4711]: fatal: Timeout before authentication for 192.0.2.5 port 41234", "info"),
+                ("sshd[4711]: error: kex_exchange_identification: Connection closed by remote host", "info"),
+                ("sshd[4711]: fatal: Cannot bind any address.", "critical"),
+                ("sudo[4711]:     snmp : command not allowed ; TTY=unknown ; PWD=/ ; USER=root ; COMMAND=/usr/cumulus/bin/poectl -j -a", "info"),
+                ("sudo[4711]:  cumulus : command not allowed ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/vtysh", "error"),
+                ("smond[900]: [2027-01-02T03:04:05.123456] ERROR: ServicesStatus initial state is BAD: Failed services: frr, nvued", "info"),
+                ("smond[900]: [2027-01-02T03:04:05.123456] ERROR: ServicesStatus state changed from OK to BAD: Failed services: frr", "error"),
+                ("rsyslogd[700]: create UDP socket bound to device failed: No such device [v8.2302.0]", "info"),
+                ("rsyslogd[700]: No UDP socket could successfully be initialized, some functionality may be disabled. [v8.2302.0]", "info"),
+                ("kernel: mlxsw_minimal 2-0048: Reg cmd access failed (reg_id=900a(mtmp),type=query)", "info"),
+                ("kernel: mlxsw_minimal 2-0048: Reg cmd access failed (reg_id=1002(mgir),type=query)", "error")):
+            with self.subTest(line):
+                self.assertEqual(self.analyzer.categorize_log_line(head + line, "JOURNALCTL_PRIORITY_LOGS" if severity != "critical" else None), severity)
+
     def test_message_text_is_not_read_as_a_priority_field(self):
         for line in (
             "frr[1]: local-priority: 1 route installed ok",

@@ -130,6 +130,26 @@ class LogAnalyzer:
             r'\bntpd\b.*: statistics directory \S+ does not exist or is unwriteable, error no such file',
             # A process that ended while somebody's pidof looked at it
             r"\bpidof\b.*: can't read from \d+/stat",
+            # Each member of a bond, at every start of a switch and when NVUE makes the bond: a port
+            # has to be down before it is put in, and its link is looked at a moment after that
+            r'\benslaving as an? (?:active|backup) interface with an? (?:up|down) link',
+            # A start: the driver of a Spectrum-4 resets the chip by its PCI link, and a SATA port without a disk is "down" (0 and 4: no device there)
+            r'\bsxd_kernel: .*\breset-flow: set bridge link down',
+            r'\bata\d+: sata link down \(sstatus [04] ',
+            # Once a day: the leap seconds that an image came with have a date, and no new one is planned
+            r'\bntpd\b.*: clock: leapsecond file \(.*\): (?:expired|will expire) ',
+            # A server that restarts. The kernel says the same of the port itself
+            r'\bptp4l\b.*\bport \d+(?: \(\S+\))?: link down\s*$',
+            # Who only looks whether port 22 is open: a monitoring system, a scanner
+            r'\bsshd\b.*: (?:fatal: timeout before authentication for |error: kex_exchange_identification: )',
+            # A switch without PoE that is asked by SNMP, every five minutes: 5.0 to 5.9.1 (known issue 3895042)
+            r'\bsudo\b.*\bsnmp : command not allowed .*command=/usr/cumulus/bin/poectl\b',
+            # At a start, before the others are there: smond counts the services, and rsyslog has no VRF yet
+            # (known issue 3915878, "no functional impact")
+            r'\bsmond\b.*\bservicesstatus initial state is bad: ',
+            r'\brsyslogd\b.*: (?:create udp socket bound to device failed: no such device|no udp socket could successfully be initialized)',
+            # A cl-support of a Spectrum-4 (known issue 4139511: "You can safely ignore this issue")
+            r'\bmlxsw_minimal \S+: (?:could not acquire lock|reg cmd access failed \(reg_id=900a\(mtmp\),type=query\))',
         ]
         
         # Patterns to completely ignore (not even counted as info)

@@ -1556,8 +1556,8 @@ image the container was created from. The container has to be created again,
 as the steps below do. Afterwards
 `sudo docker exec nfa cat /var/www/html/VERSION` prints the new version.
 NFA starts at 0.1.0. For existing LLDPq deployments, the
-[LLDPq 4.2.x](README.md#lldpq-42x-upgrade-notes) and
-[LLDPq 4.3.1](README.md#lldpq-431-upgrade-notes) notes explain changes
+[LLDPq 4.2.x](CHANGELOG.md#lldpq-42x-upgrade-notes) and
+[LLDPq 4.3.1](CHANGELOG.md#lldpq-431-upgrade-notes) notes explain changes
 to previously saved configuration and monitoring history.
 
 ### Cumulus switch with host networking

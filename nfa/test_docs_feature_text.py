@@ -30,6 +30,7 @@ def read(relative):
 
 DOCKER_DOC = read('DOCKER.md')
 README = read('README.md')
+CHANGELOG = read('CHANGELOG.md')
 INDEX = read('html/index.html')
 SETUP = read('html/setup.html')
 ENTRYPOINT = read('docker/docker-entrypoint.sh')
@@ -656,7 +657,7 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('`stored as a hash`, still `in clear text`', ztp)
         self.assertIn('one literal cumulus password is required', api)
         self.assertIn('`one literal cumulus password is required`', ztp)
-        update =section(README, '\n### LLDPq 4.2.x upgrade notes\n', '\n## [06]')
+        update = CHANGELOG[CHANGELOG.index('\n## LLDPq 4.2.x upgrade notes\n'):]
         self.assertIn('press **Save** once', update)
 
     def test_telemetry_pending_change_stop(self):

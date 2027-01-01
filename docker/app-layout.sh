@@ -202,6 +202,7 @@ recipe() {
     copy VERSION /var/www/html/
     copy README.md /var/www/html/guide/
     copy DOCKER.md /var/www/html/guide/
+    copy CHANGELOG.md /var/www/html/guide/
     carry /var/www/html/monaco
     copy nfa/ /home/nfa/nfa/
     copy bin/ /usr/local/bin/

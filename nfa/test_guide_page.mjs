@@ -1,8 +1,8 @@
-// The Guide (html/guide.html) is README.md and DOCKER.md as they are: the page
-// turns the two files into chapters, a table of contents and a search, and
+// The Guide (html/guide.html) is README.md, DOCKER.md and CHANGELOG.md as they are:
+// the page turns the files into chapters, a table of contents and a search, and
 // html/guide/map.json says which part belongs to which task and to which page
 // of NFA. Nothing of the documents is written a second time, so the tests run
-// the page's own code on the two files of this checkout: a heading that is
+// the page's own code on the files of this checkout: a heading that is
 // renamed, or a link that leads nowhere, fails here and not in front of a
 // reader.
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ const E = context.GuideEngine;
 const marked = context.marked;
 
 const books = Array.from(E.BOOKS, book => E.buildBook(book, file(book.file)));
-const [readme, docker] = books;
+const [readme, docker, changelog] = books;
 const map = JSON.parse(file('html/guide/map.json'));
 const at = hash => E.locate(books, E.parseRoute(hash));
 const numbers = book => Array.from(book.chapters, chapter => chapter.number).filter(Boolean);
@@ -31,7 +31,7 @@ const chapter = (book, number) => book.chapters.find(item => item.number === num
 test('the engine is the block of the page between its two marks', () => {
     assert.ok(engine.length > 5000);
     assert.equal(typeof E.buildBook, 'function');
-    assert.deepEqual(Array.from(E.BOOKS, book => [book.key, book.file]), [['readme', 'README.md'], ['docker', 'DOCKER.md']]);
+    assert.deepEqual(Array.from(E.BOOKS, book => [book.key, book.file]), [['readme', 'README.md'], ['docker', 'DOCKER.md'], ['changelog', 'CHANGELOG.md']]);
     // Nothing in it touches the page: it runs here without one.
     assert.doesNotMatch(engine, /\bdocument\.|\bwindow\.|\blocation\.|\bfetch\(/);
 });
@@ -44,7 +44,7 @@ test('each document becomes chapters, its own list of contents left out', () => 
         assert.equal(book.chapters[0].name, 'Overview', book.key);
         assert.ok(!book.chapters.some(item => /^contents$/i.test(item.name)), book.key);
         // A link to the list leads to where the document begins.
-        assert.equal(E.resolve(book, 'contents').chapter, book.chapters[0]);
+        if (book !== changelog) assert.equal(E.resolve(book, 'contents').chapter, book.chapters[0]);
     }
     // Every numbered chapter of the README, in its order.
     const written = Array.from(file('README.md').matchAll(/^## \[([0-9]+[a-z]?)\] /gm), found => found[1]);
@@ -52,6 +52,21 @@ test('each document becomes chapters, its own list of contents left out', () => 
     assert.deepEqual(numbers(readme), written);
     // What follows the last "## " of the Docker guide is its last chapter.
     assert.equal(docker.chapters[docker.chapters.length - 1].name, 'Useful Docker commands');
+});
+
+test('the changelog has a chapter for each release, the newest on top', () => {
+    assert.equal(changelog.docTitle, 'Changelog');
+    const releases = Array.from(changelog.chapters.slice(1), item => /^(NFA|LLDPq) (\d+)\.(\d+)\.(\d+|x) upgrade notes$/.exec(item.name));
+    assert.ok(releases.length >= 7 && releases.every(Boolean));
+    const rank = ([, product, ...parts]) => parts.reduce((sum, part) => sum * 1000 + (Number(part) || 0), product === 'NFA' ? 1 : 0);
+    assert.deepEqual(releases.map(rank), releases.map(rank).sort((a, b) => b - a));
+    // The one that this checkout is, or is going to be, has its notes
+    const [major, minor, patch] = file('VERSION').trim().split('.').map(Number), newest = releases[0].slice(2).map(Number);
+    assert.deepEqual(newest.slice(0, 2), [major, minor]);
+    assert.ok(newest[2] >= patch, `no notes of ${file('VERSION').trim()}`);
+    assert.match(E.renderChapter(changelog, changelog.chapters[0]), /href="#readme\/05-update"/);       // a link to the manual stays in the guide
+    assert.equal(at('#changelog/nfa-0184-upgrade-notes').chapter.name, 'NFA 0.1.84 upgrade notes');
+    assert.doesNotMatch(file('README.md'), /^#+ .*upgrade notes$/m);
 });
 
 test('a chapter is called what the list of contents of its document calls it', () => {
@@ -180,6 +195,7 @@ test('a link of a document is followed inside the guide', () => {
     assert.deepEqual(target('#updating', 'docker'), { kind: 'guide', hash: '#docker/updating' });
     assert.deepEqual(target('DOCKER.md#management-vrf', 'readme'), { kind: 'guide', hash: '#docker/management-vrf' });
     assert.deepEqual(target('README.md', 'docker'), { kind: 'guide', hash: '#readme' });
+    assert.deepEqual(target('CHANGELOG.md#lldpq-431-upgrade-notes', 'readme'), { kind: 'guide', hash: '#changelog/lldpq-431-upgrade-notes' });
     assert.deepEqual(target('https://example.com/a', 'readme'), { kind: 'external', href: 'https://example.com/a' });
     for (const href of ['javascript:alert(1)', ' JaVaScRiPt:alert(1)', 'data:text/html,x', '/setup-api.sh?action=x',
         'LICENSE', '//example.com/x', 'vbscript:x', '']) {

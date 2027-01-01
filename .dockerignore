@@ -4,6 +4,7 @@
 *.md
 !README.md
 !DOCKER.md
+!CHANGELOG.md
 LICENSE
 assets/
 presentation/

@@ -364,7 +364,7 @@ class LayoutTest(unittest.TestCase):
     def test_the_guide_has_the_two_documents_of_the_release(self):
         # html/guide.html shows them; they are the files of the release, not
         # copies kept under html/, and the web server reads them like a page.
-        for name in ('README.md', 'DOCKER.md'):
+        for name in ('README.md', 'DOCKER.md', 'CHANGELOG.md'):
             self.assertEqual((self.stage / 'var/www/html/guide' / name).read_bytes(),
                              (ROOT / name).read_bytes(), name)
             self.assertEqual(self.mode(f'var/www/html/guide/{name}'), 0o664, name)
@@ -412,6 +412,7 @@ class RefusalTest(unittest.TestCase):
         (source / 'VERSION').write_text('9.9.9\n')
         (source / 'README.md').write_text('# NFA\n')
         (source / 'DOCKER.md').write_text('# Docker deployment guide\n')
+        (source / 'CHANGELOG.md').write_text('# Changelog\n')
         (source / 'install.sh').write_text('#!/bin/bash\n')
         (source / 'html/index.html').write_text('<html></html>\n')
         (source / 'html/setup_safety.py').write_text('# safety\n')

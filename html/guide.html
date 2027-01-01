@@ -908,18 +908,19 @@
 
     <script>
         /* ── guide engine: begin ──────────────────────────────────────────
-           The guide is README.md and DOCKER.md as they are: install.sh and
-           the image copy the two files beside this page, and this page turns
-           them into chapters, a table of contents and a search. Nothing is
-           written twice. Everything in this block works on text alone, so
-           nfa/test_guide_page.mjs runs it on the two documents as they are. */
+           The guide is README.md, DOCKER.md and CHANGELOG.md as they are:
+           install.sh and the image copy them beside this page, and this page
+           turns them into chapters, a table of contents and a search. Nothing
+           is written twice. Everything in this block works on text alone, so
+           nfa/test_guide_page.mjs runs it on the documents as they are. */
         var GuideEngine = (function () {
             'use strict';
 
             // The documents of the guide, in the order they are shown.
             const BOOKS = [
                 { key: 'readme', file: 'README.md', title: 'NFA' },
-                { key: 'docker', file: 'DOCKER.md', title: 'Docker' }
+                { key: 'docker', file: 'DOCKER.md', title: 'Docker' },
+                { key: 'changelog', file: 'CHANGELOG.md', title: 'Changelog' }
             ];
             const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
 
@@ -1136,11 +1137,8 @@
             function linkTarget(href, bookKey) {
                 const link = String(href || '').trim();
                 if (link.charAt(0) === '#') return { kind: 'guide', hash: '#' + bookKey + (link.length > 1 ? '/' + link.slice(1) : '') };
-                const doc = /^(?:\.\/)?(README|DOCKER)\.md(?:#(.*))?$/i.exec(link);
-                if (doc) {
-                    const key = doc[1].toLowerCase() === 'readme' ? 'readme' : 'docker';
-                    return { kind: 'guide', hash: '#' + key + (doc[2] ? '/' + doc[2] : '') };
-                }
+                const doc = /^(?:\.\/)?(README|DOCKER|CHANGELOG)\.md(?:#(.*))?$/i.exec(link);
+                if (doc) return { kind: 'guide', hash: '#' + doc[1].toLowerCase() + (doc[2] ? '/' + doc[2] : '') };
                 if (/^(?:https?:\/\/|mailto:)/i.test(link)) return { kind: 'external', href: link };
                 return { kind: 'none' };
             }
@@ -1400,7 +1398,7 @@
                 const version = document.getElementById('version').textContent;
                 view.textContent = '';
                 view.append(el('h1', { text: 'NFA Guide' }));
-                view.append(el('p', { class: 'lead', text: 'How to install NFA, set it up and work with it. This is the README and the Docker guide of the NFA you are looking at' +
+                view.append(el('p', { class: 'lead', text: 'How to install NFA, set it up and work with it. This is the README, the Docker guide and the changelog of the NFA you are looking at' +
                     (version ? ' (' + version + ')' : '') + ', so it describes what is installed here.' }));
                 if (state.offer) {
                     const offer = state.offer;
@@ -1804,8 +1802,8 @@
                 const version = String(loaded[2]).trim();
                 if (/^[0-9][0-9A-Za-z.-]{0,20}$/.test(version)) document.getElementById('version').textContent = 'NFA ' + version;
                 if (!state.books.length) {
-                    return missing('The guide is the README.md and DOCKER.md of NFA. An install, an update and a new image copy them to guide/ in the web root; ' +
-                        'on this NFA they are not there. Run install.sh of the NFA source again, or read the two files in the source tree.');
+                    return missing('The guide is the README.md, DOCKER.md and CHANGELOG.md of NFA. An install, an update and a new image copy them to guide/ in the web root; ' +
+                        'on this NFA they are not there. Run install.sh of the NFA source again, or read the files in the source tree.');
                 }
                 show();
             }

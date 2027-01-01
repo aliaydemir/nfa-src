@@ -1,0 +1,548 @@
+# Changelog
+
+What each release of NFA changed, and what to look at before an update. The newest release stands on
+top. How to update is described in [README.md](README.md#05-update).
+
+## NFA 0.1.88 upgrade notes
+
+- **ZTP** provisions a switch that comes with Cumulus Linux 5.0 to 5.8. The `awk` of these releases
+  could not read a pattern of the script: it refused every `serial-mapping.txt`, and said "Serial
+  mapping validation or download failed; refusing provisioning". An update keeps the script of your
+  server: open the **ZTP** tab, press **Apply to Script** and **Save**. What you have added stays.
+  Only when the page asks whether to replace a script of an older form, copy your lines first.
+- **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
+  sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
+  switches with a broken part and those that wrote the log lines. Most of them were a number.
+  The list opens by keyboard too (Escape closes it), and so do the cards above the table of a
+  report.
+- **Messages**: a critical log line that is written again every few hours is told each time, by the
+  summary as well; from the third on it was silent or late. In the `immediate` mode a weak optical
+  module beside a link that comes and goes is told once, not each time that the link is back, and
+  a second dark link of a switch, or one beside a critical module, when it has been dark for an
+  hour. A module that is pulled beside a dark link is told at once. None of them was. The message
+  names the dark, the pulled and the bad modules of the switch together.
+- **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
+  answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
+  cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.
+- **Tracepath** finds the address that a switch has on a VLAN or a port, the gateway of a host for
+  one. It had no answer for most of them, and named a switch beside the right one for the others.
+  The way out of the fabric has all borders that the default route names, also one whose firewall
+  LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
+- **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical, and
+  the 3D map in red. The panel of v2 says now that one link was not read. The list of problems
+  sends nobody to look for the power of a switch that its neighbors still see: what is broken
+  there is the way to it. The 3D map offers no device page for a server, which was an empty one.
+  Where one leaf has lost a VLAN on the bond of a server, both maps and **Device Details** say of the
+  other one that it has no backup. They named the first as what backs it up.
+- **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
+  names none, and it could stand under the one before.
+- **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
+  has shut a port itself (`Local Port is DOWN, shut by the switch: BPDU guard`), and so does the
+  matrix. The page and the maps did; whoever got the file changed the cable. A port of a switch
+  that was not read, or whose `lldpd` gave no answer, says so in all of them, and no longer "No
+  LLDP Response Received": the one change in the JSON, in its `connection_health`.
+- **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
+  and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
+  54 of 54" said nothing of the 55th.
+- **Ask-AI**: more forms of a secret are masked in what goes to a cloud provider: the `passphrase`
+  of `nv action`, the password that a program takes as an option (`curl -u`, `sshpass -p`,
+  `ipmitool -P`) in a command that `sudo` wrote down, the SNMP communities and SNMPv3 keys in the
+  JSON of NVUE, where they are names, a password with `@` or `/` in an address, and the name that
+  somebody tried to log in with when no user has it: now and then that is the password.
+- **Config Drift** says since when a configuration has not changed: `none since` its first
+  collection. It said `never`, an hour after the installation as well.
+- **The messages to Slack** that quote a line of the log show `[hidden]` in place of a password or
+  another secret in it, as the exports do since 0.1.87. The page **Logs** has the line as it is.
+- **Logs**: what the time service writes when it starts is no error any more. Six lines of it
+  counted as errors of the switch, and were a message in the `immediate` mode, after each start.
+  Nor is `pidof: can't read from 12345/stat`, a process that ended while somebody looked for it.
+- **Device Configs**: the files in the ZIP have the time at which they were collected. All of them
+  had that of the download, also the one of a switch that had not answered for weeks.
+- **On a phone, a tablet and in half of a screen** every button can be reached. Beside their list
+  Device Configs, Device Details, the Command Runner, the Console, Setup, Fabric Config, Fabric
+  Deploy and Fabric Migration cut some of them off, `Deploy` for one, and did not scroll there. So
+  did three tabs of Search. On a phone the list stands above the page now. **Setup** opens each
+  step at its title: after a long one that somebody had scrolled it stood in its middle.
+- **Provision**: an OS image can be uploaded where `/tmp` is small, as on Ubuntu 26.04, which gives
+  it half of the memory: the upload put two copies there, and two on the disk. It takes three now,
+  all on the disk. For an image of 2 GB or more the page says where to copy it by hand; it said
+  `Unexpected token '<'` after the upload. Who leaves the page during an upload is asked first.
+- **Assets → Edit Devices** and **Setup → Inventory** save `devices.yaml` again after a switch was
+  added, renamed or removed on **Provision → Inventory**. From then on every save there ended with
+  `Operation not permitted`, until the next update of NFA.
+- **Edit Devices** on Assets and **Edit Topology** on LLDP Results ask before they throw away what
+  somebody has typed: a click beside the window or in the menu did it without a word.
+- **Timeline**: a BGP update storm is a line when it begins, when it gets critical and when it is
+  over. Each of its sessions wrote one with every scan, 1,152 a day for the eight neighbors of one
+  switch, its end never, and the oldest events of all other sessions went for them.
+- **Assets** shows a switch that was added or moved to another address since the last scan as a row
+  without information. The whole page was empty until the next one.
+- **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in
+  `devices.yaml` and not yet in the Ansible inventory. With a project they showed only those of it.
+- **All pages** say why no answer came: the work took longer than the web server waits, NFA is being
+  updated, a file is too large. They showed `Unexpected token '<', "<html>"... is not valid JSON`.
+- **cl-support** and captures: a download from a switch goes on as long as something arrives. It
+  ended after two minutes, so that a large bundle never came over a slow line.
+- **The notes of the releases** stand in this file, `CHANGELOG.md`, and no longer in the README. The
+  Guide shows them under **Changelog**.
+- **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
+  `44-38-39`.
+- **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
+  terminal. Eight of the reports said "No results found", and the lists of nine pages were empty.
+- **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and
+  the last one, `601-604`, and a profile with 100 and 4001 was `100-4001`.
+- **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the
+  fabric unrated. Now only its own.
+- **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
+  page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
+  after the update on, also the nightly one, which generated file was compared.
+- **The container** keeps the time of the last LLDP report when it starts. The **Wiring** pages
+  showed that of the start until the next check.
+- **The web server** gives out no file below a hidden name beside the pages, except
+  `/.well-known/`. A scan puts its reports and the logs of the switches together in such a folder,
+  under a name that nobody can guess, and no login was asked for it.
+
+## NFA 0.1.87 upgrade notes
+
+- **The exports of Config Drift and Logs** showed secrets, and by default they can be read without
+  a login. That of Config Drift names the first changed line of a configuration: when it set an
+  SNMP community, a password or another secret, the value stood in it, for up to 90 days. That of
+  Logs has what a switch wrote down in the last three hours: commands, as `nv action upload ...
+  scp://name:password@server/...`, and the names that somebody tried to log in with, which is the
+  password now and then. They read `[hidden]` now, and a line of a snippet is not shown at all, in
+  the changes that are older than this update as well. If the exports of your server are open and
+  such a value was set, changed or typed while NFA was running, take a new one.
+  [Close the exports](README.md#close-the-exports) if nobody reads them: a mask knows the usual forms of a
+  secret, not all.
+- **Ask-AI**: what goes to a cloud provider, and the report in `/ai/export_json`, no longer have the
+  password in an address of `scp://`, `sftp://` or `ftp://`, nor the community in the lines
+  `trap2sink`, `com2sec` and `trapsess` of a snippet for `snmpd`. Those with `https://` and
+  `rocommunity` were masked.
+- **Timeline**: a link whose ends differ in MTU, speed, FEC or autoneg, and a port without a
+  VLAN of its configuration, are events when they begin and when they end. Routes that were lost
+  and a VRF that disappeared have an end as well. It says when no scan has completed for a while,
+  and since when NFA has recorded events: an empty chart read as a quiet time. A change of a
+  configuration says between which two collections it was made, and three faults of the hardware
+  on three switches are no longer one row.
+- **Topology maps**: the panel of a switch asks Fabric Check, Duplicate and PFC/ECN as well; it
+  said "ok" for a port without its VLAN. Without the endpoints, v2 counts the cables to them
+  too. The row of a missing cable says what its port is cabled to. The CSV of the lists on v1
+  works.
+- **Column filters**: a value that comes with a refresh is shown when only a few were
+  unticked. On an open Timeline without "Logs" it hid every new kind of event.
+- **A switch that answers ping** is asked twice for Assets. One lost connection was a critical
+  "Device Unreachable", and a switch less in every report of that scan.
+- **Fewer messages**: a BGP session that flaps about three times an hour is told once, not each
+  time that the last hour has a third one. In `immediate` mode so are an update storm, a port
+  that flaps, one with bit errors, an optical module at its limit and log lines; a second port
+  is told, that one gets worse, and another critical line, and the messages about bit errors and
+  optics name the ports, those about logs the lines. The cables of a switch that one scan does
+  not read are no warning any more; two in a row are. Those of a switch that is unreachable come
+  with the message about it. The summary has one line for a switch that no report has, not one
+  for each report. What is about the whole fabric has the device `Fabric`, no longer `_fabric`.
+- **The default summary** names critical log lines, with their time, and the ports that flap,
+  lose frames or have a bad optic, when that is critical, and a new one sends it again and
+  stands first. Only none or some of them counted, and a second one waited for nine o'clock. The
+  line that is there once stands before the ten that followed from it: "Out of memory: Killed
+  process (switchd)" before its links. The links of all servers that reboot are one line with
+  their number, and a switch that loses several servers at once, because a rack went dark, has a
+  line of its own.
+- **Fabric Config**: a device with a file of its own that has its VLANs from a group can get a
+  DHCP relay, and the dialog offers the VRFs of its groups. A host that the inventory names in a
+  range (`leaf[01:04]`) can get its VRFs. With a comment behind a header of the inventory
+  (`[leafs] # hall 2`) NFA did not know the groups of any device, and one that is not UTF-8
+  closed the page. A VRF deleted everywhere is no longer called "deleted" without a word when a
+  file of a group still defines it.
+- **Fabric Deploy**: the box of a group goes for its devices in all of their groups. One that
+  stood in a second group as well was deployed although its group had been unticked. A Deploy
+  says when somebody has generated again since your Diff, and **Config Scan** calls no device
+  synchronized whose generated file is old: a line below the cards names the devices that are
+  neither pending nor synchronized, and what to run.
+- **Fabric Migration** gives no first profile to a port that has become a bond member or a
+  routed port meanwhile, and does not offer one with sub-interfaces. Rollback says what it
+  writes, a loaded plan which of its ports are on another profile by now, and the last line of
+  a Deploy its devices. Generate and Diff may take longer than five minutes.
+- **VLAN Report** and **VRF Report** say where the profiles are when the project keeps them in
+  a file that NFA does not read, `vlan_profiles.yml` for one. They said that there are none.
+- **Commands** and the Command Runner of Details: a `grep` that finds nothing is no failure any
+  more; both wait while the switch answers another command, and show what came before a
+  deadline. A byte that is no UTF-8 no longer costs the whole answer. `grep -c` is allowed.
+- **Details**: its tabs wait for each other. Two of them, opened in a second, ended in
+  "Another command is already running on this device". A live capture that could not begin
+  no longer ends in "Capture complete", and leaving a running one asks first. A port that
+  discards is named also when one of its two counters is unknown.
+- **Logs**: a text search opens the lines that have the text, for the first ten switches, and
+  the file has these alone. It chose the switches, and showed all of their lines.
+  What a switch writes because a program reads its state through NVUE ("Unable to parse vtysh
+  output", "Can't mount, would change RO state") is information, not a warning on each switch.
+- **Tracepath** writes its warnings under the result, with the switches and the age they are
+  about. They were in a tooltip, and a tablet has none. A leaf that has the host at a port of
+  its own and still sends its traffic on to another leaf is named, and that one too; the page
+  said only "The selected VTEP does not own the endpoint".
+- **Ask-AI**: its audit of the optics says that the module list of a switch has no alarms in
+  it. For a module without light it said "clean", with high confidence.
+  Ask-AI and the hourly report are told of a BGP update storm, and by name of a port that its
+  switch has shut, a loop and a VNI that reaches no other switch.
+  Each tab of the browser keeps its own conversation. A suggested command leads to a page
+  that takes it: Commands for one that reads, the Console for one that changes something.
+- **Search**: the time above a table is that of its rows, and a line says that a newer scan is
+  there. A tab that stayed open showed the new time above the old rows.
+- **cl-support**: the old bundle stays on the switch until the new one is there, and the page
+  says why none was made.
+- **Files that Ansible does not read**: with a folder `host_vars/<device>/` or a second file
+  beside its own, a device gets or loses no bond, port, relay, VLAN, VRF or leaked subnet any
+  more in the file that Ansible ignores; the page names the one that it reads. It said "saved",
+  and nothing came to the switch. A profile that a file with broken YAML names is not deleted.
+- **Reading commands**: `journalctl -n` takes a number only. Options behind it could delete the
+  logs of a switch; Commands and the Command Runner are open to administrators only.
+- **Predictive**: a warning has 48 hours at least, as its card says.
+- **A comment behind a value** of `/etc/nfa.conf` is no part of it any more. With
+  `PUBLIC_EXPORTS=false # ticket 4711` the exports stood open, with `CABLE_CHECK=false # ...`
+  Cable Check, and Setup showed both as on; optics were collected with
+  `SKIP_OPTICAL=true # ...`. Of these two switches only `true`, `1`, `yes`, `y`, `on` and an
+  empty value are on.
+- **`send-cmd`** refuses `nv config apply; nv show system` and `/sbin/reboot` as it does
+  `nv config apply` and `reboot`.
+- **The start page** counts a port that its switch has shut and that is not in the plan as an
+  open issue. It was on the Timeline only.
+- **A new installation** says that there is no scan, or no device, yet, on most pages also
+  where to add one. LLDP Results, the maps, Predictive and Assets had "HTTP 404" or the path of a
+  missing file there, Fabric Config went on "Loading devices...".
+- **The reports**: Link Flap shows the ports of a switch that did not answer as not read. They
+  were OK, and counted as stable; the export still has them as `ok`, and their number as
+  `unread_ports`. A card there, on EVPN-MH and on MLAG says how many there are. **Show All**
+  takes back the filter of a column as well. A loss of routes that is over is no red card any
+  more and says since when. Packets that are discarded after a reboot count. A file saved from a
+  report page begins with one line more and has the day of its time, also after midnight;
+  Hardware has a last column **Reported** with the reason, Config Drift no **Diff**. The exports
+  are as before, but that of Logs says `partial` when a switch did not answer.
+- **Inventory** reads an address plan that has a sheet for each network. It had said of every
+  switch of such a plan that it has no management address, and made no `devices.yaml`. A merged
+  name, role or VRF counts for all of its rows, two tables beside each other are two,
+  `65001.100` and `AS65101` are AS numbers, a role `TBD` is none, and what is not read is named.
+  **Validate** checks the addresses, see
+  [Inventory & Bootstrap](README.md#03a-inventory--bootstrap-admin-only). The preview of `topology.dot`
+  says which cables are left out because the address plan does not call their ends switches: in
+  one plan with roles `T0` and `Spine` those were 192 of 224, without a word. NFA keeps what it
+  has read and not the workbook: upload an address plan once more and look at what it says now.
+  The plan in use stays as it is until you choose the new one. Ask-AI finds the addresses of
+  links, and an address written with its mask.
+- **Telemetry**: Enable and Disable say on how many of the chosen switches they had an effect. A
+  request that was refused, because a colleague saved something, read "Telemetry Disabled". The
+  card, the chart and the table count the same drops, the charts take the highest switches and
+  not the first twenty by name, go up to now, and show a day with a twelfth of the points: a
+  large fabric cost the server half a gigabyte of memory for each chart. Enabled with a new
+  collector address, a switch no longer sends to the old one as well. An address that was given
+  up before this update is not known: write it behind the present one
+  (`TELEMETRY_COLLECTOR_IP=NEW,OLD:4317` in `/etc/nfa.conf`), then enable the switches again.
+  **Remove Stack** closes the page only when the stack is gone. The collector forgets a switch
+  that is silent for 90 seconds, and not after five minutes: a pause was drawn as an outage and
+  a burst. The alert `HighPacketDrops` can fire on Cumulus Linux 5.12, and `HighCrcOrFcsErrors`
+  on 5.10 and 5.11: they added a counter that these releases do not have, and never fired there.
+  `NoSwitchTelemetry` fired all the time where every switch is older than 5.13.
+  The update brings the new settings and alerts unless you changed `otel-config.yaml` or
+  `alert_rules.yaml`; beside a container they are taken over
+  [by hand](DOCKER.md#streaming-telemetry). **Transceivers** says when the next scan can begin.
+- **The container**: `TZ` works. Both Compose files passed it on, and the image had no time zone
+  data: the summaries of 09:00 and 17:00 came at these hours in UTC. It needs the new image; NFA
+  put into an old container from inside stays in UTC and says so in its log. An editor that
+  holds `/etc/nfa.conf` open under its lock keeps nobody out any more; until it is closed the
+  exports need a login and Cable Check is off.
+
+## NFA 0.1.86 upgrade notes
+
+What reports and messages say differently on a network that has not changed:
+
+- **EVPN**: an L2 VNI that has no remote VTEP on a switch, while other switches carry
+  it, is critical: the hosts behind that switch are cut off from the others. The BGP
+  page lists it, the start page counts the switch, and a message goes out in both
+  modes. It can name one that has been there for long.
+- **Hardware**: a service that starts with the switch and does not run is named, `frr`
+  and `switchd` as critical, `nvued`, `lldpd` and `clagd` as a warning. The export has
+  a column `services` at its end. The summary names the switches with a critical part.
+- **Routes**: a VRF that lost its BGP routes stops being an open issue when they are
+  back, not a day later. The summary names such VRFs, ends of a link with different
+  MTUs and critical EVPN Multihoming segments; it counted none of them.
+- **Fabric check**: a port on which the bridge lacks a VLAN of its configuration is
+  critical once two scans in a row see it.
+- **BGP**: another neighbor that is lost while the switch is already critical sends a
+  message of its own, and the summary names those that are lost. An established session
+  that brings no prefixes any more is a warning, with the number it brought before.
+- **Fewer messages**: none for a few PHY symbol errors, and no summary because one more
+  port or sensor stands near its limit. What comes and goes is told once, and that it is
+  over when it has stayed away for an hour; the immediate mode does not do that yet for
+  optics, BER, link flaps and logs. Critical values are told as before.
+- **Duplicate**: ten or more MACs of a VLAN that move between the same switches are one
+  open issue and one message, a loop. They were red rows on that page only. Where
+  duplicates are frozen, the loop stays open while FRR holds its addresses.
+- **Open issues**: a log line that more than five switches wrote is one, not one each.
+  FEC and autoneg mismatches of Fabric Check count now.
+- **Predictive**: pause frames count from 100 a second on. Below that they are what a
+  healthy lossless fabric has.
+- **Timeline**: a broken MLAG pair, a cable in the wrong port, a port that the switch has
+  shut, an optic that got worse and discards are events, when they begin and when they
+  end. More than five ports of one switch are one event. What was wrong before the
+  update began at a time nobody knows and has none.
+- **Details**: what the reports say about the switch stands above its tabs.
+- **Analysis Scope** takes a part of the switch name, or of its display name. Timeline, Routes, Config-Drift,
+  Fabric-Check and LLDP Problems follow the scope now, with their files.
+
+After a save the Ansible pages told to run **Deploy**,
+which sends the file that **Generate** has written: without Generate the old one went
+out, and the page said "Deploy Complete". Deploy asks now. If changes of the last
+months were deployed that way, run **Generate** and **Diff** for all devices once:
+what Diff shows has not reached the switches.
+
+**Validate** compares a chosen device with all others. Until now devices were compared
+only when none was chosen: it can name a loopback that two switches share for the
+first time.
+
+A save is refused in more cases than before, see
+[From a save to the switch](README.md#from-a-save-to-the-switch). What the inventory holds
+already stays as it is. Look once at the devices that have VRFs or VLANs from
+`group_vars`: the first one that a page gave to such a device put a list of its own into
+`host_vars`, which hides that of the group.
+
+Look once at BGP profiles whose peer group got another name in **VRF Report**: until now
+the group was written anew from what the form shows. Its password, `multihop_ttl`,
+`bfd` profile and policies, and the settings of its peers, were gone without a word.
+
+Look once at leaked subnets that one device should not have: until now every save of
+such a VLAN, also of its description alone, wrote the subnet into the prefix-list of
+each device with that list. **Leak To** in VLAN Report says how many are without it. On
+the page of such a device in Fabric Config the box **Add Subnet to Leaking** is not
+ticked; ticked, it gives the leak to this device alone.
+
+A device with a folder `host_vars/<device>/` never got the VRFs and VLANs that a page
+gave it: they are in `host_vars/<device>.yaml`, which Ansible does not read beside the
+folder. The pages refuse that now and name the folder.
+
+**Provision**: Inventory saves beside a `dhcpd.conf` that somebody changed by hand,
+as long as its subnets and ranges can be read. A row without a MAC has a **DHCP** box:
+cleared, a switch with a fixed address is monitored from that save on. **ZTP →
+Generated Configs** has a **Del** for each file. The case of a serial number no longer
+makes another switch. A switch that gets another name keeps its BMC mappings.
+
+A cl-support bundle or a capture that somebody downloaded from a switch lay under
+`/downloads/`, open to everybody with its address until the next download. It needs a
+session now and is removed an hour later.
+
+If you closed the public exports in `/etc/nginx/sites-available/nfa`: this update
+writes that file again and keeps yours as `nfa.before-update`. Setup has a box for it
+now, see [close the exports](README.md#close-the-exports), which later updates keep.
+
+A page of another address, such as a portal, can no longer show NFA in a frame.
+
+**Upload & restore** in Setup asks first, with what it is about to replace, and keeps
+what was there on the server, in `nfa-before-restore-<date>.tar.gz`. That file
+holds the private key of the collector.
+
+A cabling plan can have more cables, or fewer, after it is uploaded once more: more
+words for its columns are read, merged cells count for all of their rows, hidden
+sheets are left out, and what is not read is named. The plan in use stays as it is.
+In `/lldp_results/export_json` and `export_csv` a wrong cable (`WARNING`) stands
+above a port without information (`NO INFO`), as on the page.
+
+## NFA 0.1.85 upgrade notes
+
+What reports and messages say differently on a network that has not changed:
+
+- **Optical**: a Warning or Critical grade ends when the reading that gave it is
+  0.5 dB, 3 °C, 0.03 V or 3 % of the bias current inside its limit. A module at a
+  limit passed it both ways all day, each time with a message. A module that is
+  just inside its limit during the update can send one more "Recovered" and
+  "Warning".
+- **Hardware**: the same for a temperature, the memory, a disk and the efficiency
+  of a supply, 3 °C or 3 % inside the limit, and for the CPU load, a tenth of
+  the limit. One switch at a limit could send a new summary every half hour.
+- **BER**: a port with a Warning or Critical bit error rate keeps that grade, with
+  the time of its reading, in a scan that could not read it, for up to a day. It
+  was **Not Graded** in between.
+- **Predictive**: a bit error rate that climbs for hours counts also when NFA
+  scans every ten minutes, from about three hours after the update on. The
+  history held too short a time for it. **Raw Status** of a port with ECN marks
+  and pause frames is a warning, as on the PFC/ECN page, and no longer critical.
+- **Tracepath**: a path is **Inferred** and no longer **Partial** when the only
+  reason was a port without a neighbor somewhere in the fabric.
+- **Logs** and **Timeline**: the switches with the worst log lines stand first. A
+  flapping port is a critical event from the limit of the Link Flap page on, twenty
+  flaps in an hour; five in one collection were.
+- **Download CSV**: a name that Excel would take for a formula gets an apostrophe
+  in front, on every page. The file of the Timeline names every device of a group,
+  the MAC and ARP files of Search have every address.
+- **Duplicate**: a loop on a link is called **Possible loop** also when FRR has
+  already flagged the addresses in it. It was a list of single conflicts.
+- **Slack**: a mode written as `Summary` or `change-only` and a summary time without
+  quotation marks, `17:00`, count in `notifications.yaml`. A server that ignored
+  them starts to send.
+- **Ask-AI**: the hourly report is told by name which switch, cable, neighbor or
+  module is in trouble. In a fabric with much RoCE traffic it hears of real
+  events again: ECN marks and pause frames had filled its timeline. It is
+  written anew less often, because an event that is a day old is no change. On a
+  network where nothing happens the old text can stay for six hours after the
+  update.
+- **Transceivers**: a model that Setup, step 8, was told to skip as `SN2410`
+  counts now, not only as `2410`. Its switch is no longer read.
+
+A save of `devices.yaml` on the Setup page is refused for a line the wrong way
+round (`leaf-01: 192.0.2.1`), for a switch that stands beside `devices:` and not
+under it, and for keys that NFA never read, such as `user:` or `Role:`. So is a save
+of `devices.yaml`, `topology.dot` or `topology_config.yaml`, on every page, while the
+text has a `�` in it: a character that could not be read, because the file is not
+saved as UTF-8. A file that is in use goes on being read. `send-cmd` and `pping` do
+nothing when they do not know an argument; they ran against all switches.
+
+If you changed `/etc/nginx/sites-available/nfa`, to close the public exports or to
+add TLS: every update until now wrote that file again and did not say so. Look
+whether your lines are still there. From this version on an update keeps a file
+that you changed as `nfa.before-update` beside the new one and names it at the end.
+
+If you stopped the DHCP server of a container on the **Provision** page: every
+version until now answered "dhcpd did not stop" and did not record it, so the server
+runs again after this update. Press **Stop** once more.
+
+If you had reserved an address in `/etc/dhcp/dhcpd.hosts` by hand, for a console
+server for example: a change of any switch in **Inventory** deleted it until now.
+Look whether it is still there. From this version on it stays.
+
+Predictive reads the histories of a large fabric with up to eight processors of
+the server. With 570 switches and RoCE traffic that part of a scan took seven
+minutes, with four processors it takes three.
+
+## NFA 0.1.84 upgrade notes
+
+Update soon: this version closes a hole that all earlier ones have. The name
+that a server sends with LLDP stood in the BER page as it came, and the host
+name of a BGP neighbor in the page of a switch. A name made for that purpose
+could run a script in the browser of the administrator who opened the page, with
+everything an administrator may do. Names are text on every page now. Also, the
+session of a deleted account could stay open when the account had signed in with
+its name in another spelling.
+
+What the reports say differently after the first scan, on a network that has not changed:
+
+- **BER**: a port is graded by the share of its frames that had errors: a
+  warning from 1 in 1,000,000 on, critical from 1 in 10,000, both from 10
+  errored frames on. Before, a port had to lose several frames in a hundred, so
+  one with bad frames can be a warning for the first time. On Cumulus Linux
+  5.11 and earlier the bit error rate itself is read since 0.1.83. A port near
+  a limit no longer changes with every scan: its grade stays until a tenth of
+  the errored frames is left, or the bit error rate is below half its limit. A port
+  with little traffic keeps its last grade for up to a day, so fewer ports are
+  **Not Graded**.
+- **Hardware**: a switch is a warning when its clock is not synchronized or
+  when `/` or `/var` is 90 % full, critical from 95 %. Where the switches
+  reach no time server, all of them are a warning until they do.
+- **Optical and PFC/ECN**: a switch with Cumulus Linux 5.11.0 to 5.11.4 is left
+  out, because reading a module there can stop the switch. Both pages and
+  **Transceivers** name it.
+- **Open Issues** on the dashboard is lower: a switch that does not answer is
+  one issue, a changed configuration none. An MLAG pair that is broken or has
+  a warning counts.
+- **Routes**: a VRF that lost all its BGP routes stays critical until some are
+  back, for a week at most.
+- **Alerts**: the same alert on more than five switches in one scan is one
+  message, and so is its end.
+- **Download CSV**: in a browser whose language writes a decimal comma the
+  files have semicolons and decimal commas. The CSV addresses for programs are
+  unchanged.
+- **ZTP**: an update keeps the ZTP script of the server. The one of earlier
+  versions fails on a new switch that comes with Cumulus Linux 5.7 or older:
+  open **Provision → ZTP**, press **Apply to Script** and **Save** once.
+
+## LLDPq 4.3.1 upgrade notes
+
+Operators upgrading existing LLDPq history from 4.3.1 or earlier saw these changes on the first collection runs. A fresh NFA 0.1.0 installation starts with the updated analyzers.
+
+- **Optical grading**: ports whose module prints a valid limit table are
+  graded by the module's own limits (see
+  [Optical module limits](README.md#optical-module-limits)), so the Warning, Critical
+  and Good counts shift once. An optic at 60-70 °C, a TX power above 3 dBm or
+  a long-reach RX below -14 dBm is no longer Warning or Critical when the
+  module's limits allow it, and a lane beyond the module's own limits now is.
+  On CMIS modules a bias alarm flag that is On while the measured bias is
+  inside the module's limit is Warning instead of Critical.
+- **Link margin**: for modules that print a valid RX table, `link_margin_db`
+  changes once because it is now counted from the module's RX low alarm
+  instead of -14 dBm. The stored history is restated to the new level, so
+  trend views such as the Ask-AI timeline see no step.
+- **Optical rows**: active optical cables appear as new optical ports. Copper
+  cables and copper SFPs that were listed as Unknown disappear. A link-up
+  port is never Down: a link-up breakout sub-port whose own receive lanes are
+  dark is Critical, and a power side the module does not monitor shows N/A
+  instead of a Critical -40 dBm (TX) or a Down row (RX). A link-up port that
+  delivered diagnostics before and whose module stopped answering is an
+  Unknown row (see [Optical port states](README.md#optical-port-states)).
+- **Optical export**: six columns are appended (`rx_lane_ids`, `tx_lane_ids`,
+  `bias_lane_ids`, `rx_power_lane`, `tx_power_lane`, `bias_current_lane`),
+  and `counts` gains `critical_findings`, `warning_findings` and
+  `unplugged_modules`. In the CSV a lane-list cell that begins with a minus
+  sign is no longer prefixed with `'`, and a semicolon inside an `anomalies`
+  message is written as a comma.
+- **Link Flap**: the page can list fewer ports than before. Rows of VLAN
+  sub-interfaces disappear at the first complete collection of each switch,
+  rows of ports that an earlier breakout change removed at the second one,
+  and Total Ports and Stability Ratio change accordingly. Link-flap events
+  that were already published for sub-interfaces stay on the Timeline until
+  they age out (30 days, or earlier once the 500-event cap is reached).
+- **BER**: rows of VLAN sub-interfaces disappear and the port total drops.
+  The **Awaiting Sample** card is now **Not Graded** and shows how many of
+  its ports are awaiting a sample and how many are idle; unused or down ports
+  carry the badge `IDLE`. The export gains the `sample_status` value `idle`
+  and the count `idle`.
+- **Alerts**: summary mode sends one extra summary because the format of the
+  stored change signature changed. BER ports awaiting a traffic sample no
+  longer turn the summary into a warning, and unplugged optics read
+  `N ports with an expected module unplugged`. Immediate mode sends one
+  `BER Recovered` for each switch that idle ports had held in `BER Warning`,
+  and one `Optical Warning` for each switch where a warning sits next to a
+  link-down, unplugged or unreadable port.
+- **Transceiver**: **Total Modules**, the firmware distribution and the
+  coverage badges count each physical module once, so on a fabric with
+  breakout ports the numbers drop (a cage split 4x was 4 and is 1). The page
+  and the Ask-AI summary re-total an existing inventory at once; the public
+  export shows the new totals and the `module` column after the next
+  transceiver scan.
+- **Duplicate**: a MAC seen through an inter-switch link is no longer a
+  **Confirmed MAC conflict**, so that counter can drop. MACs whose ports
+  cannot be shown to be edge ports are listed as WARNING under the new
+  **MAC seen on several switches** card. The rule reads
+  `lldp-results/lldp_neighbors.json`: while that file is missing or older
+  than 24 hours, a real duplicate MAC on two host ports is reported in this
+  WARNING class instead of CRITICAL. Trunk ports disappear from
+  **Owner (local)** of duplicate-IP rows, and a gateway address that an L2
+  switch learns on its uplinks stays an expected gateway row (see
+  [02e]).
+- **Design vs Actual and generated topology**: on the LLDP **Results** page a
+  neighbor on a different breakout leg than the design names is now a
+  `Mismatch`, and a leg without a design row shows `Design Unresolved`.
+  **Generate topology.dot** on the Inventory page can produce other sub-port
+  names than before for switches that mix breakout widths and for unsplit
+  ports written `X/1/1`, and **Validate** can report
+  `breakout-width-ambiguous` and `breakout-mixed-width` (see [03a]).
+- **Device lists**: a device whose inline role contains `-` or `.`
+  (`@border-leaf`) is listed under its hostname and grouped by its role; the
+  device pickers could list it ungrouped with the tag in its name. Roles are
+  shown in lower case. The LLDP tab of the Search page lists ports in natural
+  order.
+- **Setup**: the optical margin field accepts 0 to 30 dB. A
+  `notifications.yaml` that holds a value outside that range cannot be saved
+  from the Notifications form, or restored from a bundle, until the value is
+  corrected; the optical analysis ignores a negative value, keeps 3 dB and
+  now says so in its output.
+- **Fabric check**: VLAN sub-interfaces are no longer part of the per-port
+  data, so they drop out of the MTU distribution.
+
+## LLDPq 4.2.x upgrade notes
+
+These notes describe existing LLDPq installations that were upgraded from 4.2.x or earlier. NFA 0.1.0 includes the later behavior from its first installation.
+
+- **ZTP script**: a script saved by 4.2.x still carries the `cumulus` password
+  in clear text. Open **Provision → ZTP** and press **Save** once to store it
+  as a hash (see [ZTP Tab](README.md#ztp-tab)).
+- **Ask-AI with Ollama**: the report published at `/ai/export_json` stays as
+  the earlier version wrote it, unmasked, until the next saved analysis. Run
+  **Analyze** once.
+- **Ask-AI job files**: job files created by older LLDPq releases could retain the admin's session cookie for 24 hours. Logging out invalidates the session.
+- **Scripts that read `/configs/`, `/hstr/` or `/monitor-results/`** without
+  a login now get HTTP 401; see [authentication](README.md#10-authentication).

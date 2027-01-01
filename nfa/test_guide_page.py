@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Guide, html/guide.html: README.md and DOCKER.md inside NFA.
+"""The Guide, html/guide.html: README.md, DOCKER.md and CHANGELOG.md inside NFA.
 
 The page shows the two documents as they are. An install, the image and an
 update made from inside a container copy them from the source to guide/
@@ -37,7 +37,7 @@ INSTALL = read("install.sh")
 DOCKERFILE = read("docker/Dockerfile")
 LAYOUT = read("docker/app-layout.sh")
 README = read("README.md")
-DOCUMENTS = ("README.md", "DOCKER.md")
+DOCUMENTS = ("README.md", "DOCKER.md", "CHANGELOG.md")
 
 
 def flat(text):
@@ -46,9 +46,10 @@ def flat(text):
 
 
 class OneSourceTests(unittest.TestCase):
-    def test_the_page_reads_the_two_documents_from_beside_it(self):
+    def test_the_page_reads_the_documents_from_beside_it(self):
         self.assertIn("{ key: 'readme', file: 'README.md', title: 'NFA' }", PAGE)
         self.assertIn("{ key: 'docker', file: 'DOCKER.md', title: 'Docker' }", PAGE)
+        self.assertIn("{ key: 'changelog', file: 'CHANGELOG.md', title: 'Changelog' }", PAGE)
         # Everything the page asks of the NFA that serves it.
         asked = set(re.findall(r"\bread\(\s*('[^']*'(?:\s*\+\s*[\w.]+)?)\s*\)", PAGE))
         self.assertEqual(asked, {"'/guide/' + book.file", "'/guide/map.json'", "'/VERSION'"})
@@ -72,11 +73,13 @@ class OneSourceTests(unittest.TestCase):
         pages = INSTALL.index('sudo cp -r html/* "$WEB_ROOT/"\n')
         first = INSTALL.index('sudo cp README.md "$WEB_ROOT/guide/README.md"\n')
         second = INSTALL.index('    sudo cp DOCKER.md "$WEB_ROOT/guide/DOCKER.md"\n')
+        third = INSTALL.index('    sudo cp CHANGELOG.md "$WEB_ROOT/guide/CHANGELOG.md"\n')
         owner = INSTALL.index('sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/"\n')
         self.assertLess(pages, first)
         self.assertLess(first, second)
         # The web root is given to the service account after they are there.
-        self.assertLess(second, owner)
+        self.assertLess(second, third)
+        self.assertLess(third, owner)
         self.assertIn('sudo mkdir -p "$WEB_ROOT/guide"\n', INSTALL[pages:first])
         # README.md is part of every source tree install.sh takes.
         self.assertIn('"README.md",', INSTALL)
@@ -88,7 +91,7 @@ class OneSourceTests(unittest.TestCase):
         dirs = uninstall[uninstall.index("WEB_DIRS=("):]
         dirs = dirs[:dirs.index(")\n")]
         self.assertIn('"$WEB_ROOT/guide.html"', targets)
-        # The directory with the two documents and the map, as a whole.
+        # The directory with the documents and the map, as a whole.
         self.assertIn('"$WEB_ROOT/guide"', dirs)
 
     def test_native_rollback_restores_the_documents_and_map_together(self):
@@ -119,10 +122,11 @@ class OneSourceTests(unittest.TestCase):
     def test_the_image_copies_them(self):
         self.assertIn("COPY html/ /var/www/html/\n"
                       "COPY VERSION /var/www/html/\n"
-                      "# The Guide (guide.html) shows the two documents of this release.\n"
+                      "# The Guide (guide.html) shows the documents of this release.\n"
                       "COPY README.md /var/www/html/guide/\n"
-                      "COPY DOCKER.md /var/www/html/guide/\n", DOCKERFILE)
-        # *.md is kept out of the build context; the two documents are let in
+                      "COPY DOCKER.md /var/www/html/guide/\n"
+                      "COPY CHANGELOG.md /var/www/html/guide/\n", DOCKERFILE)
+        # *.md is kept out of the build context; the documents are let in
         # again, and nothing after that takes them out.
         ignore = read(".dockerignore").splitlines()
         self.assertIn("*.md", ignore)
@@ -135,10 +139,9 @@ class OneSourceTests(unittest.TestCase):
         recipe = re.search(r"(?m)^recipe\(\) \{\n(.*?)^\}\n", LAYOUT, re.S).group(1).split("\n")
         lines = [line.strip() for line in recipe]
         version = lines.index("copy VERSION /var/www/html/")
-        self.assertEqual(lines[version + 1:version + 3],
-                         ["copy README.md /var/www/html/guide/", "copy DOCKER.md /var/www/html/guide/"])
+        self.assertEqual(lines[version + 1:version + 4], [f"copy {name} /var/www/html/guide/" for name in DOCUMENTS])
         # Before the step that sets the modes of the web root.
-        self.assertLess(version + 2, lines.index("step web_permissions"))
+        self.assertLess(version + 3, lines.index("step web_permissions"))
 
 
 class SelfContainedTests(unittest.TestCase):
@@ -179,7 +182,7 @@ class SelfContainedTests(unittest.TestCase):
         # text/plain is among what the server compresses.
         self.assertRegex(SITE, r"gzip_types text/plain ")
         served = re.compile(r"^/guide/[A-Za-z0-9_-]+\.(?:md|json)$")
-        for path in ("/guide/README.md", "/guide/DOCKER.md", "/guide/map.json"):
+        for path in ("/guide/README.md", "/guide/DOCKER.md", "/guide/CHANGELOG.md", "/guide/map.json"):
             self.assertTrue(served.match(path), path)
         for path in ("/guide.html", "/guide/x.sh", "/guide/../devices.md", "/guide/sub/x.md", "/README.md"):
             self.assertFalse(served.match(path), path)

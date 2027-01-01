@@ -42,6 +42,7 @@
       "group": "Keep NFA running",
       "cards": [
         { "title": "Update NFA", "text": "Online, or from an archive on a host without internet.", "to": "readme/05-update" },
+        { "title": "What each release changed", "text": "The notes of every release, the newest on top: read them before an update.", "to": "changelog" },
         { "title": "Update a container", "text": "From inside the container, or with a new image on the host.", "to": "docker/updating" },
         { "title": "Backup & Restore", "text": "Take the settings of this NFA to another one.", "to": "readme/backup--restore-step-9" },
         { "title": "When something is wrong", "text": "Where to look first: cron, the pipeline, the logs.", "to": "readme/13-troubleshooting" },

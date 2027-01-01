@@ -3666,11 +3666,11 @@ snapshot_managed_tree() {
         else
             find "$source_root" \( -type f -o -type l \) -print0
         fi
-        # The installer also copies these two files from the release root.
+        # The installer also copies these files from the release root.
         # Include their web paths in the same manifest both recovery paths
         # read, unless a local copy under html/ already put them there.
         if [[ "$label" == web ]]; then
-            for guide in README.md DOCKER.md; do
+            for guide in README.md DOCKER.md CHANGELOG.md; do
                 if [[ -f "$source_root/../$guide" && ! -e "$source_root/guide/$guide" &&
                       ! -L "$source_root/guide/$guide" ]]; then
                     printf '%s\0' "$source_root/guide/$guide"
@@ -6161,15 +6161,18 @@ echo "  - Copying html/* to $WEB_ROOT/"
 sudo mkdir -p "$WEB_ROOT"
 sudo cp -r html/* "$WEB_ROOT/"
 
-# The Guide (guide.html) shows README.md and DOCKER.md of this source tree, so
-# that it says what this release says and nothing is written twice. README.md
-# is part of every tree install.sh accepts; DOCKER.md is copied where the tree
-# has it, and the Guide shows what is there.
-echo "  - Copying README.md and DOCKER.md to $WEB_ROOT/guide/"
+# The Guide (guide.html) shows README.md, DOCKER.md and CHANGELOG.md of this
+# source tree, so that it says what this release says and nothing is written
+# twice. README.md is part of every tree install.sh accepts; the others are
+# copied where the tree has them, and the Guide shows what is there.
+echo "  - Copying README.md, DOCKER.md and CHANGELOG.md to $WEB_ROOT/guide/"
 sudo mkdir -p "$WEB_ROOT/guide"
 sudo cp README.md "$WEB_ROOT/guide/README.md"
 if [[ -f DOCKER.md ]]; then
     sudo cp DOCKER.md "$WEB_ROOT/guide/DOCKER.md"
+fi
+if [[ -f CHANGELOG.md ]]; then
+    sudo cp CHANGELOG.md "$WEB_ROOT/guide/CHANGELOG.md"
 fi
 
 # A development tree can carry compiled bytecode in html/__pycache__; never

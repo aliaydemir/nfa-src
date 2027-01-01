@@ -78,6 +78,7 @@ class Tree:
     def keep_all(self):
         for name in SERVED:
             (self.kept / name).write_text(f"kept {name}\n", encoding="utf-8")
+            os.utime(self.kept / name, (1_798_700_000, 1_798_700_000))
 
     def served(self, name):
         return self.web / SERVED[name]
@@ -108,6 +109,8 @@ class RestoredAtStartTests(unittest.TestCase):
                 served = tree.served(name)
                 self.assertEqual(served.read_text(encoding="utf-8"), f"kept {name}\n")
                 self.assertEqual(stat.S_IMODE(served.stat().st_mode), 0o664)
+                # A report of last night had the time of the start of the container
+                self.assertEqual(served.stat().st_mtime, 1_798_700_000)
                 self.assertTrue((tree.kept / name).exists(), "the kept copy stays for the next update")
         self.assertEqual(said, [
             "✓ Restored the last LLDP publication into the web root: "

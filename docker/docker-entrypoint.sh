@@ -890,7 +890,8 @@ done
 # which an update and a new container both replace. Until the next check the
 # LLDP page and the topology would be empty, and a deployment whose collection
 # schedule is off stays that way. Put back what the last check kept; a file
-# that is being served is never touched.
+# that is being served is never touched. With its own time: the pages show that
+# of the file as the time of the scan.
 _restore_lldp_publication() {
     local kept="$1" served="$2" staged
     if [ -L "$kept" ] || [ ! -f "$kept" ] || [ ! -s "$kept" ]; then
@@ -900,7 +901,7 @@ _restore_lldp_publication() {
         return 1
     fi
     staged=$(mktemp "$(dirname "$served")/.nfa-restore.XXXXXXXXXX") || return 1
-    if cp -- "$kept" "$staged" && chown nfa:www-data "$staged" &&
+    if cp --preserve=timestamps -- "$kept" "$staged" && chown nfa:www-data "$staged" &&
        chmod 664 "$staged" && mv -fT -- "$staged" "$served"; then
         return 0
     fi

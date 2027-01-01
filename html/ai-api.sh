@@ -1944,9 +1944,10 @@ def _open_problem_lines(limit=15):
     for rows in (
             lambda: [('critical', f"{host}: {port['text']}") for host, ports in _load_json_file(_mr_path('open-port-shut.json'))['hosts'].items()
                      for port in ports.values() if port.get('now')],
-            lambda: [('critical', f"{row['device']}: VNI {', '.join(map(str, row['vnis']))} reaches no other switch, {row['others'][0]} has it too")
+            lambda: [('critical', f"{row['device']}: VNI {_names(map(str, row['vnis']), 8)} reaches no other switch, {row['others'][0]} has it too")
                      for row in _analysis_file('summary', 'evpn')['isolated_vnis']],
-            lambda: [('critical', f"Loop: {loop['macs']} MACs of {', '.join(loop['vlans'])} move between {_names(loop['switches'])}")
+            lambda: [('critical', f"Loop: {loop['macs']} MACs of {_names(loop['vlans'], 8)} " + (
+                         'moved and are frozen as duplicates, on ' if loop.get('frozen', 0) >= loop['macs'] else 'move between ') + _names(loop['switches']))
                      for loop in _analysis_file('summary', 'duplicate')['open_loops']],
             _bgp_storm_lines):
         try:
@@ -1979,10 +1980,11 @@ def _open_problem_lines(limit=15):
                 row['finding_type'].upper(), row['address'], row['vlan'] or '-', row['hosts'] or '-', row['note'])),
             ('optical', 'health', lambda row: f"{row['device']} {row['interface']}: optics {row['anomalies']}")):
         try:
-            # A segment with a bond down, or in LACP bypass, has a state of its own and is an issue on the start page
-            found.append([({'inactive': 'warning', 'bypass': 'warning'}.get(row[field], str(row[field]).lower()), words(row))
-                          for row in _analysis_file('export', domain)['rows']
-                          if not row.get('stale') and row.get('finding_type') != 'apipa'])
+            rows = [(str(row[field]).lower(), words(row)) for row in _analysis_file('export', domain)['rows']
+                    if not row.get('stale') and row.get('finding_type') != 'apipa']
+            # A segment with a bond down, or in LACP bypass, has a state of its own and is an issue on the start page.
+            # In a list of its own: servers that are switched off must not take the places of the others
+            found += [rows, [('warning', text) for state, text in rows if state in ('inactive', 'bypass')]]
         except Exception:
             pass
     lines = []

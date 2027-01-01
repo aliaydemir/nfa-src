@@ -716,6 +716,23 @@ border-01 → spine-1(swp52): Active
                      "Loop: 31 MACs of VLAN 101 move between alpha, zulu"):
             self.assertIn(f"\n  {line} [critical]\n", text)
         self.assertNotIn("swp6", text)
+        # A VXLAN interface that is down takes every VNI of its switch, a loop goes through every VLAN of a trunk: the
+        # line was cut before it said what is wrong. And servers that are switched off took the place of a real fault.
+        self.write("summary/evpn-summary.json", {"isolated_switches": 1, "isolated_vnis": [
+            {"device": "zulu", "vnis": list(range(100101, 100161)), "vlans": [], "others": ["alpha"], "others_total": 1}]})
+        self.write("summary/duplicate-summary.json", {"possible_loops": 1, "open_loops": [
+            {"switches": ["alpha", "zulu"], "vlans": [f"VLAN {vlan}" for vlan in range(101, 161)], "macs": 1800, "frozen": 1800}]})
+        (self.results / "export").mkdir()
+        self.write("export/evpn-mh.json", {"rows": [
+            *({"status": "inactive", "device_a": "alpha", "device_b": "zulu", "bond_a": f"bond{n:02}", "reason": "local bonds inactive"} for n in range(1, 41)),
+            {"status": "warning", "device_a": "yankee", "device_b": "zulu", "bond_a": "bond05", "reason": "VNI membership mismatch"}]})
+        text = self.summary()
+        self.assertIn(f"\n  zulu: VNI {', '.join(map(str, range(100101, 100109)))} and 52 more reaches no other switch, alpha has it too [critical]\n", text)
+        self.assertIn(f"\n  Loop: 1800 MACs of {', '.join(f'VLAN {vlan}' for vlan in range(101, 109))} and 52 more "
+                      "moved and are frozen as duplicates, on alpha, zulu [critical]\n", text)
+        self.assertIn("\n  EVPN Multihoming yankee/zulu bond05: VNI membership mismatch [warning]\n"
+                      "  EVPN Multihoming alpha/zulu bond01: local bonds inactive [warning]\n", text)
+        self.assertIn("bond15: local bonds inactive [warning]\n  ... and 25 more of this kind", text)
 
 
 class EvidenceCoverageTests(unittest.TestCase):

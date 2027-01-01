@@ -1629,6 +1629,10 @@ class TracepathResolutionTests(unittest.TestCase):
                         result = f.trace(source, target, vrf)
                         self.assertEqual(hop_devices(result), [source, *between, target], result)
                         self.assertEqual(warning_codes(result), [])
+            # From one switch on, as Ask-AI asks
+            for target, way in (("10.1.2.252", ["leaf-01", "leaf-02"]), ("10.1.2.251", ["leaf-01"]), ("10.1.2.254", ["leaf-01"])):
+                result = f.run("trace_path", target, "red", "leaf-01")
+                self.assertEqual((hop_devices(result), result["path"][-1].get("is_destination")), (way, True), result)
             # The fabric is no way to the management port, and an address in two VRFs needs one
             self.assertIn("not found in any device", f.trace("192.0.2.52", "10.1.1.10")["error"])
             node = f.read("leaf-03")

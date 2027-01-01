@@ -4203,6 +4203,14 @@ try:
         forwarded = (prefix_len > 0 and
                      best_route.get('nexthop') not in (None, '', '-', 'connected', dest_ip))
         if not forwarded and is_destination_local(dest_ip, device_data, vrf):
+            # The address of another switch on this VLAN: bridged to it
+            owners = sorted(name for name, data in all_data.items() for row in data.get('addresses') or []
+                            if row.get('ip') == dest_ip and (row.get('vrf') or 'default') == vrf)
+            if owners and current_device not in owners and best_route:
+                path.append(dict(device=current_device, vrf=vrf, prefix=best_route.get('prefix', ''), nexthop=dest_ip,
+                                 interface=best_route.get('interface', ''), protocol='connected'))
+                current_device = owners[0]
+                continue
             hop = {
                 "device": current_device,
                 "vrf": vrf,

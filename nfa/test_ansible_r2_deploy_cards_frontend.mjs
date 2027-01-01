@@ -183,7 +183,7 @@ test('the page carries the two notes under the captions of the cards', () => {
 const REFUSAL = 'Runtime configuration is missing or unreadable; run install.sh to repair this installation.';
 
 // loadDevices with the list renderer and the cards; list-devices and the git scan are answered by the stub.
-function listPage(listDevicesReply, scanMarks, gitReply, old = []) {
+function listPage(listDevicesReply, scanMarks, gitReply, old = [], none = []) {
     const elements = {};
     for (const id of ['device-list', 'total-devices', 'pending-changes', 'synced-devices', 'unlisted-marks-note', 'old-files-note']) {
         elements[id] = { textContent: '-', innerHTML: 'Loading devices...', style: {} };
@@ -195,7 +195,7 @@ function listPage(listDevicesReply, scanMarks, gitReply, old = []) {
         fetch: async url => (url.includes('action=list-devices') && typeof listDevicesReply === 'function' ? listDevicesReply()
             : { ok: true, status: 200, json: async () => (url.includes('action=list-devices') ? listDevicesReply : gitReply) }),
         updateCounts() {}, updateLastUpdated() {}, showGitScanError() {}, getSelectedDevices: () => [],
-        refreshGroupVarsBanner: async () => new Set(), escapeHtml, checkGenerateState: async () => ({ stale_devices: old }),
+        refreshGroupVarsBanner: async () => new Set(), escapeHtml, checkGenerateState: async () => ({ stale_devices: old, missing_devices: none }),
     });
     vm.runInContext(`let devices = {}, totalDeviceCount = 0, deviceListError = '';
         let scanModifiedDevices = new Set(${JSON.stringify(scanMarks)}), gitModifiedDevices = new Set(), modifiedDevices = new Set(), gitAnswered = false;
@@ -222,8 +222,8 @@ test('a refused device list shows the backend error and no Synchronized count', 
 
 test('what the cards leave over is named, with the reason', async () => {
     const names = [1, 2, 3, 4].map(n => `leaf0${n}`), list = { success: true, devices: { leaf: names.map(hostname => ({ hostname })) } };
-    const open = async ({ old = [], marks = [], git = [], checked = null }) => {
-        const { context, elements } = listPage(list, marks, { success: true, modified_devices: git }, old);
+    const open = async ({ old = [], none = [], marks = [], git = [], checked = null }) => {
+        const { context, elements } = listPage(list, marks, { success: true, modified_devices: git }, old, none);
         if (checked) vm.runInContext(`applyScanCache = async () => { checkedDevices = new Set(${JSON.stringify(checked)}); rebuildModifiedDevices(); return true; }`, context);
         await context.loadDevices();
         const note = elements['old-files-note'];
@@ -240,6 +240,11 @@ test('what the cards leave over is named, with the reason', async () => {
     assert.deepEqual(await open({ old: ['leaf01'], checked: ['leaf02', 'leaf03'] }), [0, 2, `2 device(s): leaf01, leaf04. 1 of their ${OLD}`]);
     assert.deepEqual(await open({ checked: ['leaf02', 'leaf03', 'leaf04', 'gone'] }),
         [0, 3, '1 device(s): leaf01. The last Config Scan did not compare them, or their files are newer. Run it again.']);
+    // A firewall of the inventory has no generated file: another Config Scan does not compare it either
+    const NONE = 'No generated file to compare with. For a new switch, run Generate.';
+    assert.deepEqual(await open({ none: ['leaf04'], checked: ['leaf01', 'leaf02', 'leaf03'] }), [0, 3, `1 device(s): leaf04. ${NONE}`]);
+    assert.deepEqual(await open({ old: ['leaf02'], none: ['leaf04'], checked: ['leaf01', 'leaf02', 'leaf03'] }),
+        [0, 2, `1 device(s): leaf02. Their ${OLD} 1 device(s): leaf04. ${NONE}`]);
 });
 
 test('the error survives the repaint of the following git scan and is escaped', async () => {

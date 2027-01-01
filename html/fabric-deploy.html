@@ -921,6 +921,7 @@
         // A missing coverage list in an old cache proves no device synchronized.
         let checkedDevices = null;
         let oldFiles = new Set();   // devices whose generated file is older than its variables or templates
+        let noFiles = new Set();    // and those without one: a firewall of the inventory, or a new switch
 
         // Cache configuration
         const CACHE_KEY = 'fabricDeploy_scanCache';
@@ -1193,6 +1194,7 @@
             const state = checkedDevices && hosts ? await checkGenerateState(hosts) : null;
             if (!state || !checkedDevices) return;
             oldFiles = new Set(state.stale_devices);
+            noFiles = new Set(state.missing_devices);
             oldFiles.forEach(host => checkedDevices.delete(host));
             updateSummaryCards();
         }
@@ -1426,15 +1428,18 @@
                 }
             }
             // What the cards leave over
-            const left = checkedDevices === null ? [] : [...listed].filter(host => !checkedDevices.has(host) && !modifiedDevices.has(host));
+            const over = checkedDevices === null ? [] : [...listed].filter(host => !checkedDevices.has(host) && !modifiedDevices.has(host));
+            const left = over.filter(host => !noFiles.has(host)), none = over.filter(host => noFiles.has(host));
             const old = left.filter(host => oldFiles.has(host)).length;
             const leftNote = document.getElementById('old-files-note');
             if (leftNote) {
-                const shown = left.slice(0, 10).join(', ') + (left.length > 10 ? `, and ${left.length - 10} more` : '');
-                leftNote.textContent = `Neither pending nor synchronized: ${left.length} device(s): ${shown}. ` + (!old
+                const names = (list, why) => !list.length ? '' :
+                    ` ${list.length} device(s): ${list.slice(0, 10).join(', ')}${list.length > 10 ? `, and ${list.length - 10} more` : ''}. ${why}`;
+                leftNote.textContent = 'Neither pending nor synchronized:' + names(left, !old
                     ? 'The last Config Scan did not compare them, or their files are newer. Run it again.'
-                    : (old === left.length ? 'Their' : `${old} of their`) + ' generated files are older than the variables or templates. Run Generate, then Config Scan.');
-                leftNote.style.display = left.length ? '' : 'none';
+                    : (old === left.length ? 'Their' : `${old} of their`) + ' generated files are older than the variables or templates. Run Generate, then Config Scan.')
+                    + names(none, 'No generated file to compare with. For a new switch, run Generate.');
+                leftNote.style.display = over.length ? '' : 'none';
             }
         }
         
@@ -2638,6 +2643,7 @@
                     checkedDevices = outcome.namesComplete
                         ? new Set([...allDevices].filter(host => !unchecked.has(host) && !(state?.stale_devices || []).includes(host))) : null;
                     oldFiles = new Set(state?.stale_devices);
+                    noFiles = new Set(state?.missing_devices);
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     

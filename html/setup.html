@@ -160,6 +160,7 @@
         </div>
         <div class="su-sub">First-run wizard &mdash; prepare inventory, distribute SSH keys and define the topology. You can also come back here anytime to edit and download these files.</div>
         <div class="note danger-note" id="volatile-note" style="display:none; margin:12px 0 0;"></div>
+        <div class="note danger-note" id="shipped-passwords" style="margin:12px 0 0;" hidden></div>
     </div>
 
     <div class="su-wrap">
@@ -911,6 +912,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const ok = await NFAAuth.check();
     if (!ok) return;
     checkContainerStorage();
+    NFAAuth.noteShippedPasswords(document.getElementById('shipped-passwords'));
     if (!NFAAuth.isAdmin()) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Setup is admin only.</div>';
         return;

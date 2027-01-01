@@ -186,6 +186,19 @@ class UnreadableUsersTests(StateDirectory):
             self.assertEqual((check["authenticated"], check["role"]), (True, "admin"))
         self.assertEqual(self.auth("list-users", cookie=cookie)[1], {"success": True, "users": [{"username": "admin", "role": "admin"}]})
 
+    def test_the_list_marks_the_two_accounts_that_still_have_the_password_they_came_with(self):
+        def users(**passwords):
+            (self.state / "users.conf").write_text("".join(
+                f"{name}:{hashlib.sha256(password.encode()).hexdigest()}:{'admin' if name == 'admin' else 'operator'}\n"
+                for name, password in passwords.items()), encoding="utf-8")
+            self.session("admin", token="ab" * 32)
+            answer = self.auth("list-users", cookie=CABLE_COOKIE.split("=")[0] + "=" + "ab" * 32)[1]
+            return [user["username"] for user in answer["users"] if user.get("shipped_password")]
+
+        self.assertEqual(users(admin="admin", operator="operator", noc="noc"), ["admin", "operator"])
+        self.assertEqual(users(admin="Admin", operator="operator"), ["operator"])
+        self.assertEqual(users(admin="operator", operator="admin"), [])
+
 
 class CableSessionTests(StateDirectory):
     def open(self, **environment):

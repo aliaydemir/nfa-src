@@ -105,6 +105,8 @@ top. How to update is described in [README.md](README.md#05-update).
   the reports any more. `configs`, `hstr`, `monitor-results`, `generated_config_folder` and
   `downloads` below `/var/www/html` belong to NFA's account and the group `www-data`. A backup
   script that reads them with another account needs that group: `sudo usermod -aG www-data <account>`.
+- **The start page** and **Setup** tell administrators which account still has the password NFA was
+  shipped with, `admin` or `operator`, and lead to the dialog that changes it.
 - **The container** starts no SSH service of its own any more (TCP/2033), and its `nfa` account gets
   no password. It had passwordless sudo and the password `nfa`, which everybody knows, and every other
   container of the host reached it. Use `docker exec` for a shell. Who needs the service creates

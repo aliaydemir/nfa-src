@@ -604,7 +604,12 @@ case "$ACTION" in
                 fi
                 username_json=$(printf '%s' "$username" | json_escape)
                 role_json=$(printf '%s' "${role%$'\r'}" | json_escape)
-                USERS_JSON="$USERS_JSON{\"username\":$username_json,\"role\":$role_json}"
+                # admin / admin and operator / operator come with every installation
+                shipped=
+                if [[ "$username" == admin || "$username" == operator ]] && [ "$hash" = "$(hash_password "$username")" ]; then
+                    shipped=',"shipped_password":true'
+                fi
+                USERS_JSON="$USERS_JSON{\"username\":$username_json,\"role\":$role_json$shipped}"
             fi
         done < "$USERS_FILE"
         USERS_JSON="$USERS_JSON]"

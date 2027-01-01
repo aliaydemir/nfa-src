@@ -288,15 +288,45 @@ const NFAAuth = {
         }
     },
     
-    // Show password change modal
-    showPasswordModal() {
+    // Show password change modal; target: the account it is opened for
+    showPasswordModal(target) {
         const modal = document.getElementById('password-modal');
         if (modal) {
             modal.style.display = 'flex';
             document.getElementById(this.isAdmin() ? 'pw-target-user' : 'pw-current-password').focus();
         }
-        if (this.isAdmin()) this.loadUserList();
-        this.toggleMenu(); // Close dropdown
+        if (this.isAdmin()) this.loadUserList().then(() => {
+            if (target) document.getElementById('pw-target-user').value = target;
+        });
+        document.getElementById('user-dropdown')?.classList.remove('show');
+    },
+
+    // A line for administrators: the accounts that NFA came with and whose password nobody has changed
+    async noteShippedPasswords(box) {
+        if (!box || !this.isAdmin()) return;
+        if (!box.dataset.watching) {
+            box.dataset.watching = 'yes';
+            window.addEventListener('storage', event => { if (event.key === 'nfa_password_changed') this.noteShippedPasswords(box); });
+        }
+        let names = [];
+        try {
+            const data = await (await fetch('/auth-api?action=list-users')).json();
+            names = (data.users || []).filter(user => user.shipped_password).map(user => user.username);
+        } catch (e) { /* no answer: say nothing rather than warn wrongly */ }
+        box.hidden = !names.length;
+        if (!names.length) return;
+        box.replaceChildren(`Still with the password NFA was shipped with: ${names.join(', ')}. Whoever reaches this page can sign in with it. `);
+        const shell = this.getTopWindow();      // has the dialog; a page opened in a tab of its own has none
+        if (!shell.NFAAuth || !shell.document.getElementById('password-modal')) return;
+        const change = document.createElement('a');
+        change.href = '#';
+        change.style.cssText = 'color:#76b900;white-space:nowrap';
+        change.textContent = 'Change it';
+        change.onclick = event => {
+            event.preventDefault();
+            shell.NFAAuth.showPasswordModal(names[0]);
+        };
+        box.append(change);
     },
     
     // Hide password modal
@@ -329,6 +359,8 @@ const NFAAuth = {
             });
             
             const data = await response.json();
+            // The pages in the other frames and tabs hear of it (noteShippedPasswords)
+            if (data.success) try { localStorage.setItem('nfa_password_changed', String(Date.now())); } catch (e) {}
             return data;
         } catch (e) {
             return { success: false, error: 'Connection error' };

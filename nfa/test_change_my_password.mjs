@@ -14,7 +14,7 @@ function signedIn(role, answer = { success: true }) {
     const context = vm.createContext({
         URLSearchParams, setTimeout: run => later.push(run), console,
         window: { location: { pathname: '/' }, addEventListener() {} },
-        document: { getElementById: id => fields[id] || null, addEventListener: (type, run) => { if (type === 'keydown') keys.push(run); }, querySelector: () => page.question },
+        document: { getElementById: id => fields[id] || null, addEventListener: (type, run) => { if (type === 'keydown') keys.push(run); }, querySelector: () => page.question, createElement: () => ({ style: {} }) },
         fetch: async (address, options) => { sent.push([address, options?.body]); return { json: async () => answer }; },
     });
     context.window.top = context.window.parent = context.window;
@@ -139,4 +139,38 @@ test('the shell gives every account the dialog, and only an admin the list of us
     const shell = read('index.html');
     const at = shell.indexOf('NFAAuth.createPasswordModal()'), admins = shell.indexOf('if (NFAAuth.isAdmin()) {', at);
     assert.ok(at > 0 && admins > at && shell.indexOf('NFAAuth.createUserManagementModal()') > admins);
+});
+
+test('an administrator reads which accounts still have the password NFA was shipped with', async () => {
+    const box = () => ({ hidden: true, dataset: {}, parts: [], replaceChildren(...parts) { this.parts = parts; }, append(part) { this.parts.push(part); } });
+    const users = { success: true, users: [{ username: 'admin', role: 'admin' }, { username: 'operator', role: 'operator', shipped_password: true }] };
+    const { auth } = signedIn('admin', users), note = box();
+    const shell = { NFAAuth: auth, document: { getElementById: id => id === 'password-modal' ? {} : null } };
+    auth.getTopWindow = () => shell;
+    await auth.noteShippedPasswords(note);
+    assert.equal(note.hidden, false);
+    assert.match(note.parts[0], /^Still with the password NFA was shipped with: operator\. /);
+    // The link opens the dialog of the shell for that account, and leaves the menu closed
+    const opened = [];
+    auth.showPasswordModal = name => opened.push(name);
+    note.parts[1].onclick({ preventDefault() {} });
+    assert.deepEqual(opened, ['operator']);
+    // A page in a tab of its own has no dialog: no link that does nothing
+    shell.document.getElementById = () => null;
+    await auth.noteShippedPasswords(note);
+    assert.deepEqual([note.hidden, note.parts.length], [false, 1]);
+    delete users.users[1].shipped_password;
+    await auth.noteShippedPasswords(note);
+    assert.equal(note.hidden, true);
+    // An operator is not told, and nobody is asked
+    const other = signedIn('operator', users), unseen = box();
+    await other.auth.noteShippedPasswords(unseen);
+    assert.deepEqual([unseen.hidden, other.sent.length], [true, 0]);
+});
+
+test('both pages have a place for that line', () => {
+    for (const name of ['start.html', 'setup.html']) {
+        assert.match(read(name), /id="shipped-passwords"[^>]* hidden>/);
+        assert.match(read(name), /NFAAuth\.noteShippedPasswords\(document\.getElementById\('shipped-passwords'\)\)/);
+    }
 });

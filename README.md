@@ -3699,6 +3699,9 @@ admin / admin         # full access (includes Ansible Config Editor if configure
 operator / operator   # limited access
 ```
 
+Change both after the installation. While an account still has the password it was shipped
+with, the start page and **Setup** say so to administrators, with a link to the dialog.
+
 ### features:
 - **session-based login**: login page with 8-hour session timeout
 - **remember me option**: stay logged in for 7 days

@@ -5,6 +5,11 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.88 upgrade notes
 
+Five of these ask for a look before or after the update: **ZTP** (one click when switches come with
+Cumulus Linux 5.0 to 5.8), **The container** (no SSH service of its own any more), **Other accounts of
+the server** (a backup script may need a group), **`send-cmd` and `pping`** (status 1 when a switch was
+not reached) and **Overall Health** (the figure can fall).
+
 - **ZTP** provisions a switch that comes with Cumulus Linux 5.0 to 5.8. The `awk` of these releases
   could not read a pattern of the script: it refused every `serial-mapping.txt`, and said "Serial
   mapping validation or download failed; refusing provisioning". An update keeps the script of your
@@ -25,22 +30,22 @@ top. How to update is described in [README.md](README.md#05-update).
   a second dark link of a switch, or one beside a critical module, when it has been dark for an
   hour. A module that is pulled beside a dark link is told at once. None of them was. The message
   names the dark, the pulled and the bad modules of the switch together.
-- **Logs**: lines that a healthy switch writes are no fault any more. Each member of a bond writes `Enslaving
-  as a backup interface with a down link` at a start, and when NVUE makes the bond: every leaf with
-  bonds was critical then, with a message. `ntpd` says once a day that the leap second file of the image
-  has expired, which was an error on every switch with NTP. The same goes for a look at port 22 by a
-  monitoring system, `ptp4l` when a server restarts, SNMP on a switch without PoE, and what `smond` and
-  `rsyslog` say before the other services are up.
-- **Hardware**: a switch with an empty bay for a power supply was critical for good, by the fan of the
-  supply that is not there, and sent a message at once. The amber light of the switch stays a warning
-  and names the supply: `SYSTEM LED: amber (PSU2 absent)`. Cumulus Linux 5.0 to 5.5 list no supplies:
-  there the absent fan is the warning. A supply without mains is critical as before, but told once, as
-  the supply, and not as a broken fan too. When NVUE gave no answer in one scan, the messages held the
-  speeds of `sensors` against 3,000 and 4,000 RPM, where healthy fans turn slower on several models
-  (SN2201, SN2700, SN3800, SN4600C, SN5600).
-- **Optical**: a port with a QSFP28 or SFP module that was shut and opened again was critical in the next
-  scan, `Laser bias ... module flag is On`, beside a healthy value. These modules keep a flag until
-  somebody reads it. The measured value decides now where the module gives its limits.
+- **Logs**: lines that a healthy switch writes are no fault any more. Each member of a bond writes
+  `Enslaving as a backup interface with a down link` at a start, and when NVUE makes the bond: every
+  leaf with bonds was critical then, with a message. `ntpd` says once a day that the leap second
+  file of the image has expired, which was an error on every switch with NTP. The same goes for a
+  look at port 22 by a monitoring system, `ptp4l` when a server restarts, SNMP on a switch without
+  PoE, and what `smond` and `rsyslog` say before the other services are up.
+- **Hardware**: a switch with an empty bay for a power supply was critical for good, by the fan of
+  the supply that is not there, and sent a message at once. The amber light of the switch stays a
+  warning and names the supply: `SYSTEM LED: amber (PSU2 absent)`. Cumulus Linux 5.0 to 5.5 list no
+  supplies: there the absent fan is the warning. A supply without mains is critical as before, but
+  told once, as the supply, and not as a broken fan too. When NVUE gave no answer in one scan, the
+  messages held the speeds of `sensors` against 3,000 and 4,000 RPM, where healthy fans turn slower
+  on several models (SN2201, SN2700, SN3800, SN4600C, SN5600).
+- **Optical**: a port with a QSFP28 or SFP module that was shut and opened again was critical in the
+  next scan, `Laser bias ... module flag is On`, beside a healthy value. These modules keep a flag
+  until somebody reads it. The measured value decides now where the module gives its limits.
 - **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
   answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
   cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.

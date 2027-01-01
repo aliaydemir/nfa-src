@@ -634,7 +634,7 @@
         
         async function fetchDeviceGroups() {
             try {
-                const response = await fetch('/fabric-api.sh?action=list-devices');
+                const response = await fetch('/fabric-api.sh?action=list-devices&all=1');
                 const data = await response.json();
                 
                 if (data.success && data.devices) {

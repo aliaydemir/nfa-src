@@ -2463,7 +2463,7 @@
             
             try {
                 // Fetch devices
-                const devicesResp = await fetch('/fabric-api.sh?action=list-devices');
+                const devicesResp = await fetch('/fabric-api.sh?action=list-devices&all=1');
                 const devicesData = await devicesResp.json();
                 
                 // Store devices by group

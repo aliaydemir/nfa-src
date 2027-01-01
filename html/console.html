@@ -237,7 +237,7 @@
     async function loadDevices() {
         inventoryLoadedSuccessfully = false;
         try {
-            const r = await fetch('/fabric-api.sh?action=list-devices', { cache: 'no-store' });
+            const r = await fetch('/fabric-api.sh?action=list-devices&all=1', { cache: 'no-store' });
             const data = await r.json();
             if (!data.success || !data.devices) throw new Error(data.error || 'Failed to load devices');
             devicesByGroup = {}; groupOrder = Object.keys(data.devices); allTargets = [];

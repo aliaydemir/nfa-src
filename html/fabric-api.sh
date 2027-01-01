@@ -3000,9 +3000,10 @@ if hosts_file and os.path.isfile(hosts_file):
         devices = {group: [{'hostname': name, 'ip': address} for name, address in members.items()]
                    for group, members in groups.items() if group not in skip_groups and members}
         try:
-            known = {name: ip for ip, _, name, _ in load_provision_devices(devices_yaml)[1]}
+            own = load_provision_devices(devices_yaml)[1]
         except (OSError, ValueError):
-            known = {}
+            own = []
+        known = {name: ip for ip, _, name, _ in own}
         # A firewall in the inventory, for one: NFA collects nothing from it
         addresses = set(known.values())
         ansible_only = sorted({device['hostname'] for members in devices.values() for device in members
@@ -3010,6 +3011,12 @@ if hosts_file and os.path.isfile(hosts_file):
         # An inventory may leave its addresses to host_vars: NFA's own list has them
         for device in (device for members in devices.values() for device in members if not device['ip']):
             device['ip'] = known.get(device['hostname'])
+        # For the pages that ask a switch: NFA watches a new one before Ansible knows it
+        if 'all=1' in os.environ.get('QUERY_STRING', '').split('&'):
+            listed = {device[key] for members in devices.values() for device in members for key in ('hostname', 'ip')}
+            for ip, _, name, role in own:
+                if name not in listed and ip not in listed:
+                    devices.setdefault(role or 'all', []).append({'hostname': name, 'ip': ip})
     except (ValueError, OverflowError) as exc:
         print(json.dumps({'success': False, 'error': f'Cannot expand Ansible inventory: {exc}'}))
         sys.exit(0)

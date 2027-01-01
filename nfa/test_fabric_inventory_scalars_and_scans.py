@@ -879,6 +879,17 @@ class ListDevicesTest(_Inventory):
                                 INVENTORY_FILE=str(ini), DEVICES_YAML=listed)
             self.assertEqual(result["ansible_only"], expected)
 
+    def test_a_page_that_asks_a_switch_gets_those_that_only_nfa_has_as_well(self):
+        # Two new leaves in devices.yaml and not in Ansible yet: the Console said "leaf-03 is not in the list"
+        ini, own = self.inventory / "inventory.ini", self.inventory / "devices.yaml"
+        ini.write_text("[leaf]\nleaf-01 ansible_host=192.0.2.1\nleaf-02 ansible_host=192.0.2.2\n")
+        own.write_text("devices:\n  192.0.2.1: leaf-01 @leaf\n  192.0.2.2: second-leaf @leaf\n  192.0.2.3: leaf-03 @leaf\n  192.0.2.4: spine-09\n")
+        names = lambda query: {group: [device["hostname"] for device in members] for group, members in run_action(
+            _body("list_devices() {", QUOTED), None, self.ansible_dir, INVENTORY_FILE=str(ini), DEVICES_YAML=str(own),
+            QUERY_STRING=query)["devices"].items()}
+        self.assertEqual(names("action=list-devices"), {"leaf": ["leaf-01", "leaf-02"]})
+        self.assertEqual(names("action=list-devices&all=1"), {"leaf": ["leaf-01", "leaf-02", "leaf-03"], "all": ["spine-09"]})
+
     def test_expanded_ini_hosts_can_be_selected_for_diff(self):
         ini = self.inventory / "inventory.ini"
         ini.write_text("[leaf]\nleaf[1:3]\nleaf2\nspine[01:03:2]:2222\n[a:c]-leaf\n")

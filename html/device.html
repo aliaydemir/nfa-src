@@ -1750,7 +1750,7 @@
             try {
                 // Load device list and reachability status in parallel
                 const [devResponse, assetsResponse] = await Promise.all([
-                    fetch('/fabric-api.sh?action=list-devices'),
+                    fetch('/fabric-api.sh?action=list-devices&all=1'),
                     fetch('/assets-api', { cache: 'no-store' })
                         .then(r => r.ok ? r.json() : { success: false, rows: [] })
                         .catch(() => ({ success: false, rows: [] }))

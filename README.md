@@ -3639,6 +3639,10 @@ above a port without information (`NO INFO`), as on the page.
 - **Assets → Edit Devices** and **Setup → Inventory** save `devices.yaml` again after a switch was
   added, renamed or removed on **Provision → Inventory**. From then on every save there ended with
   `Operation not permitted`, until the next update of NFA.
+- **Assets** shows a switch that was added or moved to another address since the last scan as a row
+  without information. The whole page was empty until the next one.
+- **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in
+  `devices.yaml` and not yet in the Ansible inventory. With a project they showed only those of it.
 - **All pages** say why no answer came: the work took longer than the web server waits, NFA is being
   updated, a file is too large. They showed `Unexpected token '<', "<html>"... is not valid JSON`.
 - **cl-support** and captures: a download from a switch goes on as long as something arrives. It

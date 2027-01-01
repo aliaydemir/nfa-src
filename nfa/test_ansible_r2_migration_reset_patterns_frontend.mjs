@@ -58,7 +58,20 @@ test('a pattern that is no regular expression is not saved', async () => {
     assert.match(page.alerts[0][1], /^Not saved: \^A\(\{rack\}-\n\nInvalid regular expression/);
     page.box.value = '^R{rack2}-';
     await page.context.savePatterns();
-    assert.deepEqual(page.posts, [['/fabric-api.sh?action=save-selection-patterns', {patterns: ['^R{rack2}-']}]]);
+    assert.deepEqual(page.posts, [['/fabric-api.sh?action=save-selection-patterns', {patterns: ['^R{rack2}-'], expected: CUSTOM}]]);
+});
+
+test('a list that somebody else changed meanwhile is not overwritten', async () => {
+    const theirs = [...CUSTOM, '^THEIRS{rack}-'];
+    const page = modal({server: CUSTOM, reply: {success: false, conflict: true, patterns: theirs, error: 'x'}});
+    page.box.value += '\n^MINE{rack}-';
+    await page.context.savePatterns();
+    assert.equal(page.alerts.length, 1);
+    assert.match(page.alerts[0][1], /^Not saved: somebody else has changed.*\n\n\^CUSTOM\{rack\}-\n\^THEIRS\{rack\}-\n\nYour text is still in the box/);
+    assert.equal(page.box.value, '^CUSTOM{rack}-\n^MINE{rack}-');
+    // Save again is a decision then: it goes with the list that the message showed
+    await page.context.savePatterns();
+    assert.deepEqual(page.posts[1][1].expected, theirs);
 });
 
 test('a reset the server refuses is reported and changes nothing', async () => {

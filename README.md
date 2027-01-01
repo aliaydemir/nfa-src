@@ -281,7 +281,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   before the first scan began at an unknown time and is not there. Duplicate addresses,
   loops and EVPN Multihoming segments have no event: their pages say what is wrong now.
   A BGP drop stands at the time FRR gives for it, beside its log lines; most other
-  events have the time of the scan that saw them. Analyzers publish
+  events have the time of the first scan that saw them, so which of two in the same
+  scan came first is not known. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
   events of each kind / 30 days; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail
@@ -2302,7 +2303,8 @@ UTF-8 (in Excel: **CSV UTF-8**).
 `U-Pos` accepts a single positive unit (`6`) or an ascending range (`6-7`). In
 Excel, format that column as **Text** before entering ranges so that Excel does
 not turn them into dates. A blank or invalid location, or two places for one hostname, refuses
-the whole file; the message names the first such row.
+the whole file; the message names the first such row. Two devices at one place are a
+warning only: half-width switches share a unit.
 
 Uploading stores a recoverable version and opens a **Preview**; it does not
 activate the mapping. Review the matched and unmatched hostnames and any
@@ -4845,7 +4847,9 @@ example, does not count for a VLAN; a port profile or a peer group that a file i
 is still in use. The page of a device in Fabric Config names the file that its
 VRFs, VLANs, DHCP relays, ports and bonds come from when that is one of a group; they are
 changed in that file, in Fabric Editor. VRF Report counts the devices that have a VRF in
-their own file.
+their own file. It counts as infrastructure what the list `infra_vrfs` in
+`group_vars/all/bgp_profiles.yaml` names, `default` alone without one, and every other VRF as
+a tenant.
 
 Comments, anchors and merge keys (`<<`) stay in the files. A port that is written as
 another one (`*server`) is written out when it is edited alone.
@@ -4934,7 +4938,8 @@ files.
 Definitions in other files can leave uplinks unprotected. Plans are saved for
 audit/rollback; rollback uses drift guards and reverses both migrations and
 first-time assignments. Selection patterns are stored server-side and shared
-by project administrators.
+by project administrators; a list that another one has changed meanwhile is not
+overwritten.
 
 An optional post-deploy bounce performs `ifdown`, waits seven seconds, then
 performs `ifup` only on the ports in the applied plan, and only on switches

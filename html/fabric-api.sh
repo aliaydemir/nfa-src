@@ -8795,7 +8795,8 @@ PYTHON
 save_selection_patterns() {
     acquire_lock
     read_post_body
-    export POST_DATA
+    CURRENT_PATTERNS=$(get_selection_patterns)
+    export POST_DATA CURRENT_PATTERNS
     python3 << 'PYTHON'
 import json
 import os
@@ -8829,6 +8830,12 @@ for p in patterns:
     clean.append(p)
 if len(clean) > 100:
     fail('too many patterns (max 100)')
+# What the page had loaded: of two who add a line, the second took the first one's away
+current = json.loads(os.environ['CURRENT_PATTERNS'])['patterns'] or None
+if 'expected' in data and (data['expected'] or None) != current:
+    print(json.dumps({'success': False, 'conflict': True, 'patterns': current,
+                      'error': 'the patterns were changed since this page loaded them'}))
+    sys.exit(0)
 
 ansible_dir = os.environ.get('ANSIBLE_DIR', os.path.expanduser('~/ansible'))
 mig_dir = os.path.join(ansible_dir, '.migrations')

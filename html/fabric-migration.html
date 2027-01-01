@@ -1619,7 +1619,7 @@
             try { legacy = JSON.parse(localStorage.getItem(PATTERNS_KEY)); } catch (e) { /* ignore */ }
             if (Array.isArray(legacy) && legacy.length) {
                 const save = await fetch('/fabric-api.sh?action=save-selection-patterns', {
-                    method: 'POST', body: JSON.stringify({ patterns: legacy })
+                    method: 'POST', body: JSON.stringify({ patterns: legacy, expected: null })
                 });
                 const saved = await save.json();
                 if (saved.success) {
@@ -2750,9 +2750,15 @@
         }
         try {
             const resp = await fetch('/fabric-api.sh?action=save-selection-patterns', {
-                method: 'POST', body: JSON.stringify({ patterns: lines })
+                method: 'POST', body: JSON.stringify({ patterns: lines, expected: serverPatterns })
             });
             const data = await resp.json();
+            if (data.conflict) {
+                serverPatterns = data.patterns;
+                showAlert('Not saved: somebody else has changed the patterns since this page loaded them. They are now:\n\n'
+                    + (data.patterns || ['(the built-in defaults)']).join('\n') + '\n\nYour text is still in the box. Take over what you need, then press Save again.', 'Rack Patterns');
+                return;
+            }
             if (!data.success) { showAlert('Failed to save patterns: ' + (data.error || 'unknown'), 'Error'); return; }
             serverPatterns = data.patterns; // null after an empty save = defaults
             localStorage.removeItem(PATTERNS_KEY); // server is authoritative now

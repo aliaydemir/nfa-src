@@ -52,6 +52,14 @@ class LocationParsingTests(unittest.TestCase):
         self.assertEqual(len(parsed['locations']), 1)
         self.assertIn('duplicate', parsed['warnings'][0])
 
+    def test_two_devices_at_one_place_are_a_warning(self):
+        """A line that was copied and not changed: "0 conflicts". Half-width switches do share a unit."""
+        parsed = locations.parse_upload(b'Hostname,Rack,U-Pos\nleaf01,C1,6-7\nleaf02,c1,7\nleaf03,C1,8\nleaf04,C2,7\n', 'rack.csv')
+        self.assertEqual(parsed['warnings'], ['C1 / U6-7: leaf01 and leaf02 have the same place'])
+        self.assertEqual(len(parsed['locations']), 4)
+        # The stored list is read again with its notes: each is said once
+        self.assertEqual(locations.validate_design(parsed)['warnings'], parsed['warnings'])
+
     def test_conflicting_duplicates_rejected_with_row(self):
         with self.assertRaisesRegex(ValueError, r'CSV row 3: conflicting locations'):
             locations.parse_upload(b'Hostname,Rack,Unit\nleaf01,C1,6\nLEAF01,C2,6\n', 'rack.csv')

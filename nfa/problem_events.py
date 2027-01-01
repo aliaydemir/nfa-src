@@ -191,8 +191,8 @@ CALM = {"discards": 3}
 TOGETHER = 5
 
 
-def _events(device, began, ended, name, at, changed):
-    """One event for each part, and one for all of a switch when they are more than five."""
+def _events(device, began, ended, name, at, changed, first=None):
+    """One event for each part, and one for all of a switch when they are more than five. *first*: when a port was seen so, if earlier."""
     events, texts = [], {}
     together = {}
     for part, severity, text in changed:
@@ -201,9 +201,11 @@ def _events(device, began, ended, name, at, changed):
     for (_begins, port), rows in together.items():
         texts.setdefault(min(severity for severity, _text in rows), []).append((port, "; ".join(text for _severity, text in rows)))
     for severity, parts in texts.items():
+        seen = {port: first.get((device.casefold(), port), at) if severity and first else at for port, _text in parts}
         if len(parts) > TOGETHER:
             parts = [(f"{len(parts)} ports", "; ".join(text for _port, text in parts[:3]) + f" (+{len(parts) - 3} more)")]
-        events += [{"ts": int(at), "severity": severity or "info", "device": device, "object": port,
+            seen = {parts[0][0]: min(seen.values())}
+        events += [{"ts": int(seen[port]), "severity": severity or "info", "device": device, "object": port,
                     "kind": began if severity else ended, "detail": text} for port, text in parts]
     return events
 
@@ -214,9 +216,12 @@ def run(results, lldp, expected):
         samples, at = read(results, lldp)
         if at is None:
             continue    # there is no such report
+        # A VLAN is told at the second look, and was missing at the first: the time that Fabric Check gives for it
+        first = {tuple(end): since for kind, ends, since in _load(results / "summary/fabric-check-summary.json").get("open_since") or ()
+                 if kind == began and since for end in ends}
         events = []
         for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json", CALM.get(began, 1)).items():
-            events += _events(device, began, ended, name, at, changed)
+            events += _events(device, began, ended, name, at, changed, first)
         analysis_events.publish_events(results, domain, events)
 
 

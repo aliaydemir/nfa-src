@@ -938,13 +938,14 @@
             document.getElementById('tenant-vrfs').textContent = tenantCount;
             
             // Update tooltips
-            document.getElementById('infra-tooltip').innerHTML = infraCount > 0
+            const from = text => `<div style="color: #888; font-size: 12px;">${text} infra_vrfs in group_vars/all/bgp_profiles.yaml</div>`;
+            document.getElementById('infra-tooltip').innerHTML = (infraCount > 0
                 ? `<ul>${infraVrfs.map(v => `<li>${escapeHtml(v)}</li>`).join('')}</ul>`
-                : '<div style="color: #888; font-size: 12px;">No infra VRFs</div>';
+                : '<div style="color: #888; font-size: 12px;">No infra VRFs</div>') + from('Named by');
 
-            document.getElementById('tenant-tooltip').innerHTML = tenantCount > 0
+            document.getElementById('tenant-tooltip').innerHTML = (tenantCount > 0
                 ? `<ul>${tenantVrfs.map(v => `<li>${escapeHtml(v)}</li>`).join('')}</ul>`
-                : '<div style="color: #888; font-size: 12px;">No tenant VRFs</div>';
+                : '<div style="color: #888; font-size: 12px;">No tenant VRFs</div>') + from('Not named by');
         }
         
         // The L3VNI VLAN is set per device, so each value is shown with the

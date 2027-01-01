@@ -38,7 +38,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=(), least=None):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=(), least=None, since=None):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -66,6 +66,7 @@ class TimelineTests(unittest.TestCase):
         write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0), "loss_minimum": (least or {}).get(leaf)} for leaf in read]})
         ends = lambda row: sorted([row[f"device_{end}"].casefold(), row[f"port_{end}"]] for end in "ab" if row.get(f"device_{end}"))
         write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)],
+                                                                   "open_since": [[row["check"], ends(row), (since or {}).get(row["port_a"], now)] for row in (*links, *waiting)],
                                                                    "vlans_seen": [[*ends(row)[0], now] for row in once]})
         write(self.results / "export/fabric-check.json", {"rows": list(links)})
         before = self.events()
@@ -129,6 +130,18 @@ class TimelineTests(unittest.TestCase):
         # What was missing in the first scan alone is on no page: it has no end either
         self.setUp()
         self.assertEqual([self.scan(once=[VLAN]), self.scan(), self.scan()], [[]] * 3)
+
+    def test_a_vlan_is_missing_since_the_first_look(self):
+        """It counts at the second one, and stood ten minutes behind what broke after it. Fabric Check had the right time."""
+        self.scan()
+        self.scan(once=[VLAN])
+        first = self.minute * 60
+        self.assertEqual([(event[0], event[4]) for event in self.scan(links=[VLAN], since={"swp1": self.start + first})], [(first, "vlan-missing")])
+        self.assertEqual([(event[0], event[4]) for event in self.scan()], [(self.minute * 60, "vlan-back")])
+        # Seven ports are one event: of the earliest. One that an older version found has no time
+        several = [{**VLAN, "port_a": f"bond{number}"} for number in range(7)]
+        when = {"bond3": self.start + first + 1200, **{f"bond{number}": 0 for number in (1, 2)}}
+        self.assertEqual([(event[0], event[3]) for event in self.scan(links=several, since=when)], [(first + 1200, "7 ports")])
 
     def test_a_switch_or_a_port_without_a_reading_ends_nothing(self):
         self.scan()

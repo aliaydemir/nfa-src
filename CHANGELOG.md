@@ -77,7 +77,16 @@ top. How to update is described in [README.md](README.md#05-update).
   somebody has typed: a click beside the window or in the menu did it without a word.
 - **Timeline**: a BGP update storm is a line when it begins, when it gets critical and when it is
   over. Each of its sessions wrote one with every scan, 1,152 a day for the eight neighbors of one
-  switch, its end never, and the oldest events of all other sessions went for them.
+  switch, its end never, and the oldest events of all other sessions went for them. A port that
+  lost its VLAN stands at the time of the first scan that missed it; it stood at that of the
+  second, behind what had broken after it. The page says now that the order of two events of the
+  same scan is not known.
+- **Inventory → Rack / Unit Mapping** warns of two devices at the same place, as a line that was
+  copied and not changed gives them.
+- **Fabric Migration**: of two administrators who change the rack patterns at the same time, the
+  second reads what the first has changed and saves again. The line of the first was gone.
+- **VRF Report** names the list that decides what it counts as infrastructure, `infra_vrfs` in
+  `group_vars/all/bgp_profiles.yaml`. Neither the page nor the manual did.
 - **Assets** shows a switch that was added or moved to another address since the last scan as a row
   without information. The whole page was empty until the next one.
 - **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in

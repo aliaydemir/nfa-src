@@ -100,6 +100,16 @@ def _collect(records, warnings=None, filename=''):
         by_host[key] = record
     if not by_host:
         raise ValueError('No device locations found; include Hostname, Rack and U-Pos columns')
+    # Two half-width switches can share a unit; a line that was copied and not changed looks the same
+    places = {}
+    for record in by_host.values():
+        first, _, last = record['unit'].partition('-')
+        for unit in range(int(first), min(int(last or first), int(first) + 60) + 1):
+            places.setdefault((record['rack'].lower(), unit), []).append(record)
+    shared = {tuple(record['hostname'] for record in there): there[0] for there in places.values() if len(there) > 1}
+    for names, record in list(shared.items())[:20]:
+        note = '%s / U%s: %s have the same place' % (record['rack'], record['unit'], ' and '.join(names))
+        warnings += [note] * (note not in warnings)
     return {'format': FORMAT, 'source_file': os.path.basename(filename),
             'generated_at': int(time.time()), 'locations': list(by_host.values()),
             'warnings': warnings}

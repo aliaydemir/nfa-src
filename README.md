@@ -3579,6 +3579,7 @@ above a port without information (`NO INFO`), as on the page.
   could not read a pattern of the script: it refused every `serial-mapping.txt`, and said "Serial
   mapping validation or download failed; refusing provisioning". An update keeps the script of your
   server: open the **ZTP** tab, press **Apply to Script** and **Save**. What you have added stays.
+  Only when the page asks whether to replace a script of an older form, copy your lines first.
 - **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
   sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
   switches with a broken part and those that wrote the log lines. Most of them were a number.

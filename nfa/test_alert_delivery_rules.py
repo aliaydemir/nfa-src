@@ -1004,6 +1004,21 @@ class LogLineTests(AlertSite):
         # One that others pushed out of the report for a scan was not written again
         self.assertEqual([len(written(age) if age != 5 else self.scan()) for age in range(9)], [1, *[0] * 8])
 
+    def test_a_line_that_is_written_again_while_the_switch_is_not_read_is_told(self):
+        """The last look had it and so has this one: for NFA it had never been away."""
+        for hours, told in ((2, 0), (4, 1)):      # the report keeps a line for three
+            with self.subTest(hours=hours):
+                self.scan()
+                written = [time.time() - 60]
+                self.assertEqual([len(self.scan(self.OOM.format(4242), written=written)) for _ in range(3)], [1, 0, 0])
+                self.pass_time(HOST, "system_logs", 60 * hours)
+                self.assertEqual([len(self.scan(self.OOM.format(77), written=[time.time() - 600])) for _ in range(3)], [told, 0, 0])
+                # Read again after another four hours without a new line, which another one has kept in the report
+                self.pass_time(HOST, "system_logs", 240)
+                self.assertEqual(self.scan(self.OOM.format(77), written=[time.time() - 60 * 300]), [])
+                for state in (self.root / "alert-states").iterdir():
+                    state.unlink()
+
     def test_one_that_comes_and_goes_is_told_once(self):
         for lines, warnings, title in (([self.OOM.format(1)], 0, "Critical System Logs"), ([], 1, "System Log Warning")):
             with self.subTest(title):

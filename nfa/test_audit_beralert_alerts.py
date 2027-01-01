@@ -81,7 +81,7 @@ HEALTHY_REPORTS = {
 
 def without_ports(message):
     """The text about the optics, without the names of the ports behind it."""
-    return re.sub(r" condition: [^;]*| \(swp[^()]*(\(\+\d+ more\))?\)$", lambda match: " condition" if match[0][1] == "c" else "", message.replace("Processed Optical analysis ", ""))
+    return re.sub(r" condition: [^;]*| \(swp[^()]*(\(\+\d+ more\))?\)(?=;|$)", lambda match: " condition" if match[0][1] == "c" else "", message.replace("Processed Optical analysis ", ""))
 
 
 def proc_net_dev(ports):
@@ -640,6 +640,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
         "reports a warning condition; a monitored optical link is also down",
     )
     CRITICAL = ("CRITICAL", "Optical Critical", "reports a critical condition")
+    CRITICAL_AND_DOWN = (*CRITICAL[:2], CRITICAL[2] + "; a monitored optical link is also down")
     WARNING_CLEARED = (
         "RECOVERED", "Optical Warning Cleared",
         "no longer reports a warning condition; "
@@ -653,7 +654,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
             ("down", "DOWN", [self.LINK_DOWN]),
             ("warnings+down", warning, [self.WARNING_AND_DOWN]),
             ("warnings+down", warning, []),
-            ("critical", critical, [self.CRITICAL]),
+            ("critical", critical, [self.CRITICAL_AND_DOWN]),
             ("warnings+down", warning, [self.WARNING_AND_DOWN]),
             ("down", "DOWN", [self.WARNING_CLEARED]),
         ])
@@ -679,7 +680,8 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
         self.assertEqual(alerts.get_device_optical_status(HOST), "critical")
         self.assertEqual(alerts.delivered, [(
             "CRITICAL", "Optical Critical",
-            "Processed Optical analysis reports a critical condition: swp1 critical, swp2 warning",
+            "Processed Optical analysis reports a critical condition: swp1 critical, swp2 warning; a monitored optical "
+            "link is also down (swp3); an expected optical module is also unplugged (swp4)",
         )])
         # The state names the worst other condition next to the critical
         # port and records the degraded and the otherwise impaired ports.
@@ -705,7 +707,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
         self.assertEqual(observed, [
             ("down", "DOWN", [self.LINK_DOWN]),
             ("critical", self.state("CRITICAL+DOWN", ["swp6s0"], ["swp10"]),
-             [self.CRITICAL]),
+             [self.CRITICAL_AND_DOWN]),
             ("down", "DOWN", [(
                 "RECOVERED", "Optical Critical Cleared",
                 "no longer reports a critical condition; "
@@ -719,7 +721,7 @@ class OpticalDeviceStateTests(AlertSiteTestCase):
                 for state in (self.root / "alert-states").glob("*"):
                     state.unlink()
                 observed = self.run_sequence(("critical", "down"), **other_ports)
-                self.assertEqual(observed[0][2], [self.CRITICAL])
+                self.assertEqual(observed[0][2], [self.CRITICAL_AND_DOWN if other_ports else self.CRITICAL])
                 self.assertEqual(observed[1], ("down", "DOWN", [self.LINK_DOWN]))
 
     def test_links_changing_under_a_critical_stay_silent(self):

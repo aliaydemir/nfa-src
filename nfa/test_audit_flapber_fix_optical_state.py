@@ -44,6 +44,11 @@ UNREADABLE = ("WARNING", "Optical Warning",
 CRITICAL = ("CRITICAL", "Optical Critical", "reports a critical condition")
 
 
+def beside(message, condition):
+    """A module that is pulled is named with the link that is dark."""
+    return (*message[:2], message[2] + "; an expected optical module is also unplugged") if condition == "unplugged" else message
+
+
 class OpticalStateTestCase(AlertSiteTestCase):
     def setUp(self):
         super().setUp()
@@ -107,7 +112,7 @@ class DegradedPortThatDidNotRecoverTests(OpticalStateTestCase):
                 state, deliveries = self.run_once(
                     swp6s0=afterwards, swp6s1=afterwards, swp10="down"
                 )
-                self.assertEqual((state, deliveries), ("DOWN", [LINK_DOWN]))
+                self.assertEqual((state, deliveries), ("DOWN", [beside(LINK_DOWN, afterwards)]))
                 # ... and nothing follows while the picture stays the same.
                 self.assertEqual(
                     self.run_once(swp6s0=afterwards, swp6s1=afterwards,
@@ -207,7 +212,7 @@ class NothingElseGotWorseTests(OpticalStateTestCase):
                 state, deliveries = self.run_once(
                     swp1="excellent", swp2="down", swp3=failure
                 )
-                self.assertEqual((state, deliveries), ("DOWN", [LINK_DOWN]))
+                self.assertEqual((state, deliveries), ("DOWN", [beside(LINK_DOWN, failure)]))
 
     def test_port_that_was_already_impaired_does_not_block_the_recovery(self):
         self.run_once(swp1="warning", swp2="down", swp3="unplugged",
@@ -222,7 +227,7 @@ class NothingElseGotWorseTests(OpticalStateTestCase):
         self.assertEqual(deliveries, [(
             "RECOVERED", "Optical Warning Cleared",
             "no longer reports a warning condition; "
-            "a monitored optical link is still down",
+            "a monitored optical link is still down; an expected optical module is still unplugged",
         )])
 
     def test_other_condition_changing_kind_is_not_a_recovery(self):
@@ -437,7 +442,7 @@ class UnpluggedAndUnreadableTests(OpticalStateTestCase):
                 state, deliveries = self.run_once(swp1="critical", swp2=health)
                 self.assertEqual(
                     (state, deliveries),
-                    (f"CRITICAL+{health.upper()}", [CRITICAL]),
+                    (f"CRITICAL+{health.upper()}", [(*CRITICAL[:2], CRITICAL[2] + "; " + text.format("also "))]),
                 )
                 self.assertEqual(self.run_once(swp1="excellent", swp2=health), (
                     plain, [(
@@ -503,12 +508,12 @@ class ComesAndGoesTests(OpticalStateTestCase):
 
     def test_a_module_at_its_limit_is_told_once(self):
         for beside, also, end in (({}, "", "is healthy"), ({"swp10": "down"}, "; a monitored optical link is also down (swp10)",
-                                                          "no longer reports a {} condition; a monitored optical link is still down")):
+                                                          "no longer reports a {} condition; a monitored optical link is still down (swp10)")):
             for grade in ("warning", "critical"):
                 with self.subTest(grade, beside=beside):
                     self.told(swp6="excellent", **beside)
                     sent = [text for turn in range(72) for text in self.told(swp6="excellent" if turn % 2 else grade, **beside)]
-                    self.assertEqual(sent, [f"reports a {grade} condition: swp6 {grade}" + (also if grade == "warning" else "")])
+                    self.assertEqual(sent, [f"reports a {grade} condition: swp6 {grade}{also}"])
                     self.assertEqual([text for _ in range(8) for text in self.told(swp6="excellent", **beside)], [end.format(grade)])
                     for path in (self.root / "alert-states").iterdir():
                         path.unlink()
@@ -587,9 +592,33 @@ class ComesAndGoesTests(OpticalStateTestCase):
         self.told(swp6="excellent", swp7="good")
         self.assertEqual([self.told(swp6="critical", swp7="good")[:1], *(self.told(swp6="critical", **beside) for _ in range(6))],
                          [["reports a critical condition: swp6 critical"], *[[]] * 6])
-        end = "no longer reports a critical condition; a monitored optical link is still down"
+        end = "no longer reports a critical condition; a monitored optical link is still down (swp7)"
         self.assertEqual([self.told(swp6="excellent", **beside) for _ in range(6)], [[end], *[[]] * 5])
-        self.assertEqual(self.told(swp6="critical", **beside), ["reports a critical condition: swp6 critical"])
+        self.assertEqual(self.told(swp6="critical", **beside), ["reports a critical condition: swp6 critical; a monitored optical link is also down (swp7)"])
+
+    def test_what_is_wrong_beside_a_critical_module_is_told_when_it_has_been_there_for_an_hour(self):
+        """A module at its limit stays for weeks, and nobody was told of the link that went dark beside it."""
+        critical = "reports a critical condition: {}swp6 critical; a monitored optical link is also down (swp7)"
+        good = dict(swp6="critical", swp7="good", swp8="good")
+        self.assertEqual([self.told(**good) for _ in range(3)], [["reports a critical condition: swp6 critical"], [], []])
+        dark = {**good, "swp7": "down"}
+        self.assertEqual([self.told(**dark) for _ in range(9)], [*[[]] * 6, [critical.format("")], [], []])
+        # It is back, and dark again beside a second critical module: that message names it, and it is told
+        self.assertEqual([self.told(**good) for _ in range(9)], [[]] * 9)
+        self.assertEqual([self.told(**dark) for _ in range(3)], [[]] * 3)
+        self.assertEqual([self.told(**{**dark, "swp8": "critical"}) for _ in range(9)], [[critical.format("swp8 critical, ")], *[[]] * 8])
+
+    def test_a_module_that_is_pulled_beside_a_dark_link_is_told(self):
+        """A switch nearly always has a dark link, and the state was told."""
+        down, pulled = "reports a monitored optical link is down (swp6)", "an expected optical module is {}unplugged (swp7)"
+        self.assertEqual([self.told(swp6="down", swp7="good") for _ in range(3)], [[down], [], []])
+        self.assertEqual([self.told(swp6="down", swp7="unplugged") for _ in range(9)], [[f"{down}; {pulled.format('also ')}"], *[[]] * 8])
+        # The link is back: what is left was told, and its end is
+        self.assertEqual([self.told(swp6="good", swp7="unplugged") for _ in range(4)], [[]] * 4)
+        self.assertEqual(self.told(swp6="good", swp7="good"), ["is healthy"])
+        # And a link that goes dark beside a pulled module
+        self.assertEqual([self.told(swp6="good", swp7="unplugged") for _ in range(8)], [["reports " + pulled.format("")], *[[]] * 7])
+        self.assertEqual([self.told(swp6="down", swp7="unplugged") for _ in range(3)], [[f"{down}; {pulled.format('also ')}"], [], []])
 
     def test_a_weak_port_beside_a_link_that_comes_and_goes_is_told_once(self):
         """Each time the link was back the weak one was a message again, up to 18 in 14 hours."""
@@ -599,7 +628,7 @@ class ComesAndGoesTests(OpticalStateTestCase):
         self.assertEqual(sent, ["reports " + dark.format(""), "is healthy", "reports " + dark.format(""), weak])
         # Another link that goes dark for good, or the weak port worse, is no return of these
         self.assertEqual([self.told(swp6="excellent", swp7="warning", swp8="down") for _ in range(4)], [[f"{weak}; a monitored optical link is also down (swp8)"], [], [], []])
-        self.assertEqual(self.told(swp6="excellent", swp7="critical", swp8="down"), ["reports a critical condition: swp7 critical"])
+        self.assertEqual(self.told(swp6="excellent", swp7="critical", swp8="down"), ["reports a critical condition: swp7 critical; a monitored optical link is also down (swp8)"])
 
     def test_a_second_module_is_another_fault(self):
         self.told(swp6="critical", swp7="good")

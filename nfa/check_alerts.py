@@ -653,20 +653,23 @@ class NFAAlerts:
 
     @staticmethod
     def _last_look(path, kinds):
-        """(whether it had something with a name behind one of these words, and not one that nobody was told of;
+        """(those of these words behind which it had something with a name, and not one that nobody was told of;
         {(name, grade): when it was seen last})."""
         try:
             last, _said, rows = json.loads(path.read_text())
             there = [name.partition(" ") for name, _grade, told, seen, _back in rows if told and seen >= last]
-            return any(word in kinds and name for word, _, name in there), {(name, grade): seen for name, grade, _told, seen, _back in rows}
+            return {word for word, _, name in there if word in kinds and name}, {(name, grade): seen for name, grade, _told, seen, _back in rows}
         except (OSError, ValueError, TypeError):
-            return False, {}
+            return set(), {}
 
-    @staticmethod
-    def _happened_again(now, known, written, seen_before):
-        """What is back and was *written* ({name: when}) since it was seen last is an event, and no state that comes and goes."""
+    REPORT_SECONDS = 3 * 3600       # so long the log report keeps a line
+
+    def _happened_again(self, now, known, written, seen_before):
+        """What was *written* ({name: when}) since it was seen last is an event, and no state that comes and goes: when it is
+        back, or nobody has looked for as long as the report keeps a line."""
         for key, row in known.items():
-            if row[2] == now and written.get(key[0], 0) > seen_before.get(key, now):
+            seen = seen_before.get(key, now)
+            if written.get(key[0], 0) > seen and (row[2] == now or not self._within(seen, self.REPORT_SECONDS)):
                 row[0] = False
 
     def _keep(self, now, path, said, known):
@@ -686,7 +689,7 @@ class NFAAlerts:
         for (name, grade), row in known.items():
             row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping and self._within(row[1], self.SAME_FAULT_SECONDS))
 
-    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=(), lasting=False, written={}):
+    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=(), lasting=False, written={}, waits=False):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
 
         When its end was told, or a message left it out, a fault is news again. One that was gone
@@ -694,15 +697,16 @@ class NFAAlerts:
         a message left it out is news when it has stayed for an hour. *told_before* and *unread*:
         see _remember. *alone*: one of these that begins beside another of its kind, the first word
         of their names, is on the page only and counts as told while it is there, for an hour when it
-        is a state (*lasting*). Else it is news until it is told. *written*: {name: when}, of what is
-        an event and no state: one that happens again is news.
+        is a state (*lasting*). Else it is news until it is told. *waits*: so does each of them, beside
+        something worse. *written*: {name: when}, of what is an event and no state: one that happens
+        again is news.
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
-        beside, seen_before = self._last_look(path, {name.partition(" ")[0] for name in alone})
+        there, seen_before = self._last_look(path, {name.partition(" ")[0] for name in alone})
         said, known = self._remember(now, path, items, told_before, unread)
         self._happened_again(now, known, written, seen_before)
         for name in alone:
-            key = name, items[name]
+            key, beside = (name, items[name]), waits or name.partition(" ")[0] in there
             told, _seen, back = known.get(key, (False, now, 0))
             if key not in known or back == now:         # it begins
                 known[key] = [told or beside and now, now, back]
@@ -1895,8 +1899,8 @@ class NFAAlerts:
         # the condition is reported next to a degradation.
         conditions = {
             "down": "a monitored optical link is {}down",
-            "unplugged": "an expected optical module is {}unplugged",
             "unknown": "current diagnostics are {}incomplete or unknown",
+            "unplugged": "an expected optical module is {}unplugged",
         }
         degradation, _, beside = normalized.partition("+")
         if normalized == "critical":
@@ -1992,25 +1996,34 @@ class NFAAlerts:
         dark = {}
         if ports:
             beside = self._optical_base_condition(ports.values())
-            # A link that comes and goes must not stand for another one that goes dark after it
-            dark = {f"{beside} {port}": 1 for port, health in ports.items() if beside and health == beside}
-            items = {**{port: 2 if ports[port] == "critical" else 1 for port in degraded}, **({beside: 1} if beside else {}), **dark}
+            # A link that comes and goes must not stand for another one that goes dark after it, nor for a pulled module
+            dark = {f"{health} {port}": 1 for port, health in ports.items() if beside and health in (beside, "down", "unplugged")}
+            items = {**{port: 2 if ports[port] == "critical" else 1 for port in degraded}, **dark}
             # Before 0.1.87 a state told of its ports, or of none by name
             told = {name: min(grade, rank) for name, grade in items.items() if name not in degraded or was_degraded is None or name in was_degraded}
         news, told_now = set(), None
+
+        def there(word, said=None):
+            """The links that are dark and the modules that are pulled or unreadable, what nobody was told of first."""
+            text = ""
+            for condition in conditions:
+                places = sorted((port for port in ports if f"{condition} {port}" in dark), key=lambda port: f"{condition} {port}" not in news)
+                if places:
+                    text += ("" if condition == said else "; " + conditions[condition].format(word)) + f" ({self._names_text(places, 8)})"
+            return text
+
         if ports or faults:
             if not rank or self._alert_marker_file(device, alert_type, "known").is_file():
                 told = None
-            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved, () if recovery else dark, lasting=True)
-            if severity == "CRITICAL":
-                news &= degraded | set((faults or ({},))[0])       # what else is wrong there can wait
+            # What else is wrong beside a critical module can wait for an hour
+            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved, () if recovery else dark,
+                                        lasting=True, waits=severity == "CRITICAL")
             named = sorted(degraded if ports else items, key=lambda port: (port not in news, -items[port], port))
             if named:
                 message = message.replace(" condition", " condition: " + self._names_text(
                     [f"{port} {'critical' if items[port] == 2 else 'warning'}" for port in named], 8), 1)
-            if ports and dark and not recovery and severity != "CRITICAL":
-                places = sorted((port for port in ports if f"{beside} {port}" in dark), key=lambda port: f"{beside} {port}" not in news)
-                message += f" ({self._names_text(places, 8)})"
+            if not recovery:
+                message += there("also ", None if severity == "CRITICAL" else beside)
         if recovery and alert_type == "optical_health" and unresolved:
             faults = getattr(self, "_optical_pending_faults", {}).get(device, pending)
             if (pending and was_degraded and not unresolved & faults
@@ -2081,7 +2094,7 @@ class NFAAlerts:
             title = f"{label} {cleared.title()} Cleared"
             message = (
                 f"Processed {label} analysis no longer reports a {cleared} "
-                "condition; " + conditions[normalized].format("still ")
+                "condition; " + conditions[normalized].format("still ") + there("still ", normalized)
             )
         if recovery and not self.config.get('frequency', {}).get(
                 'send_recovery', True):

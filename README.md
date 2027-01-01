@@ -5223,9 +5223,10 @@ the configuration of a switch from them, **Diff** compares it with the running o
 **Deploy** sends it. Fabric Config and Fabric Deploy ask before a Deploy whose
 generated file is older than the variables or the templates, and **Diff**,
 **Validate** and **Config Scan** say it with their result. A scan calls no device
-synchronized whose file is old. When somebody has generated again since your Diff,
-the question before the Deploy names the devices, also when the Diff was on another
-of these pages in the same browser tab.
+synchronized whose file is old, and the page none whose file was generated again
+since the scan, with other content, and not deployed from this browser. When somebody
+has generated again since your Diff, the question before the Deploy names the devices,
+also when the Diff was on another of these pages in the same browser tab.
 
 A VLAN or a port profile belongs to the fabric: a change of it reaches every device
 that has it. The page names these devices, and each of them needs Generate and Deploy.

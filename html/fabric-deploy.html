@@ -922,6 +922,8 @@
         let checkedDevices = null;
         let oldFiles = new Set();   // devices whose generated file is older than its variables or templates
         let noFiles = new Set();    // and those without one: a firewall of the inventory, or a new switch
+        let comparedFiles = {};     // device -> the generated file that the last Config Scan compared; an older scan does not say it
+        let sentFiles = {};         // and the one that the running Deploy sends
 
         // Cache configuration
         const CACHE_KEY = 'fabricDeploy_scanCache';
@@ -929,6 +931,7 @@
         // { hostname: ms } - when a deploy applied the host. Kept apart from
         // the scan cache so a deploy never changes what the last scan was.
         const DEPLOY_CLEARED_KEY = 'fabricDeploy_deployCleared';
+        const DEPLOYED_FILES_KEY = 'fabricDeploy_deployedFiles';
 
         // Active background deploy job (survives tab close / reload)
         const DEPLOY_JOB_KEY = 'fabricDeploy_activeJob';
@@ -1196,6 +1199,11 @@
             oldFiles = new Set(state.stale_devices);
             noFiles = new Set(state.missing_devices);
             oldFiles.forEach(host => checkedDevices.delete(host));
+            // Nor is one whose file was generated again with other content and not deployed
+            const deployed = loadDeployedFiles();
+            for (const [host, file] of Object.entries(state.generated || {})) {
+                if (comparedFiles[host] && file !== comparedFiles[host] && file !== deployed[host]) checkedDevices.delete(host);
+            }
             updateSummaryCards();
         }
 
@@ -1205,6 +1213,7 @@
                 timestamp: Date.now(),
                 pendingDevices: Array.from(pendingDevices),
                 checkedDevices: checkedDevices === null ? null : [...checkedDevices],
+                files: comparedFiles,
                 totalDevices: totalDeviceCount,
                 // Tells a Config Scan result from the record an earlier page
                 // version leaves in the same key (see loadScanMarks)
@@ -1262,6 +1271,20 @@
             saveDeployCleared(map);
         }
 
+        function loadDeployedFiles() {
+            try { return JSON.parse(localStorage.getItem(DEPLOYED_FILES_KEY)) || {}; } catch (e) { return {}; }
+        }
+
+        // What was sent is what the device has
+        function recordDeployedFiles(hosts) {
+            const sent = hosts.filter(host => sentFiles[host]);
+            sent.forEach(host => checkedDevices?.add(host));
+            try {
+                localStorage.setItem(DEPLOYED_FILES_KEY, JSON.stringify(
+                    { ...loadDeployedFiles(), ...Object.fromEntries(sent.map(host => [host, sentFiles[host]])) }));
+            } catch (e) {}
+        }
+
         // Take the scan marks from the most recent scan result (newer of server
         // cron cache and local cache). Returns that cache, or null when there
         // is none or the marks are not newer than newerThan.
@@ -1294,6 +1317,7 @@
 
             scanModifiedDevices = new Set(cache.pendingDevices);
             checkedDevices = Array.isArray(cache.checkedDevices) ? new Set(cache.checkedDevices) : null;
+            comparedFiles = cache.files || {};
             scanMarksTime = marksTime;
             // A deploy outranks the scan for the hosts it applied only when
             // the scan is older than that deploy; a later scan is the newer truth.
@@ -2644,6 +2668,7 @@
                         ? new Set([...allDevices].filter(host => !unchecked.has(host) && !(state?.stale_devices || []).includes(host))) : null;
                     oldFiles = new Set(state?.stale_devices);
                     noFiles = new Set(state?.missing_devices);
+                    comparedFiles = state?.generated || {};
                     scanModifiedDevices = pendingDevices;
                     rebuildModifiedDevices();
                     
@@ -2835,6 +2860,7 @@
                 for (const hostname of outcome.applied) {
                     scanModifiedDevices.delete(hostname);
                 }
+                recordDeployedFiles(outcome.applied);
             }
             if (!unknownStart) recordDeployCleared(outcome.applied, startedAt);
 
@@ -2967,6 +2993,7 @@
             if (!saved || !saved.job_id) return;
 
             const selected = Array.isArray(saved.hosts) ? saved.hosts : [];
+            sentFiles = saved.files || {};
             showLoading(true, 'Resuming deploy...');
             clearOutput();
             appendOutput(`=== DEPLOY (resumed): job ${saved.job_id} ===`, 'warning');
@@ -3024,6 +3051,7 @@
             appendOutput(`Devices: ${hosts}\n`);
 
             const startedAt = Date.now();
+            sentFiles = files;
             try {
                 const result = await ansibleApiCall('deploy', hosts);
 
@@ -3036,7 +3064,7 @@
 
                 // Asynchronous background job (current contract): poll deploy-status
                 if (result && result.started && result.job_id) {
-                    localStorage.setItem(DEPLOY_JOB_KEY, JSON.stringify({ job_id: result.job_id, hosts: selected, started: startedAt }));
+                    localStorage.setItem(DEPLOY_JOB_KEY, JSON.stringify({ job_id: result.job_id, hosts: selected, started: startedAt, files }));
                     appendOutput(`Deploy started (job ${result.job_id}). Streaming log...`, 'info');
                     await pollDeployStatus(result.job_id, selected, startedAt);
                     return;

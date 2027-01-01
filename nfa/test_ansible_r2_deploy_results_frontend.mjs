@@ -11,6 +11,7 @@ const HOUR = 3600 * 1000;
 const NOW = Date.parse('2026-01-05T10:00:00Z');
 const SCAN_CACHE = 'fabricDeploy_scanCache';
 const DEPLOY_CLEARED = 'fabricDeploy_deployCleared';
+const DEPLOY_JOB = 'fabricDeploy_activeJob';
 
 // Runs the whole inline script of the Deploy page in a vm with stub elements,
 // a fake clock and an in-memory localStorage (the harness of
@@ -540,6 +541,57 @@ test('the marks of the earlier version\'s record are as new as that record for a
     assert.deepEqual(afterDeploy.marks().scan, []);
 });
 
+test('a file that was generated again and not deployed is not synchronized, also after a reload', async () => {
+    const hosts = ['leaf1', 'leaf2', 'leaf3'], generated = { leaf1: 'a1', leaf2: 'b1', leaf3: 'c1' }, store = {};
+    const nightly = { timestamp: NOW - 7 * HOUR, pendingDevices: [], checkedDevices: hosts, files: { ...generated } };
+    const open = async serverCache => {
+        const page = loadPage({ serverCache, store });
+        Object.assign(page.context, { checkGenerateState: async () => ({ stale_devices: [], missing_devices: [], generated: { ...generated } }),
+            getSelectedDevices: () => ['leaf2'], getHiddenSelectedDevices: () => [], confirmAsync: async () => true });
+        page.context.setDevices(hosts);
+        await page.context.applyScanCache();
+        page.context.updateSummaryCards();
+        await page.context.findOldFiles();
+        return page;
+    };
+    const cards = page => [page.elements['pending-changes'].textContent, page.elements['synced-devices'].textContent,
+        page.elements['old-files-note'].style.display === 'none' ? '' : page.elements['old-files-note'].textContent];
+    const LEFT = 'Neither pending nor synchronized: 1 device(s): leaf2. The last Config Scan did not compare them, or their files are newer. Run it again.';
+    assert.deepEqual(cards(await open(nightly)), [0, 3, '']);
+    generated.leaf2 = 'b2';
+    const page = await open(nightly);
+    assert.deepEqual(cards(page), [0, 2, LEFT]);
+    // A scan of an earlier version does not say what it compared
+    assert.deepEqual(cards(await open({ ...nightly, files: undefined })), [0, 3, '']);
+
+    // A Deploy that failed there sends nothing; one that was applied makes it what the device has
+    page.context.ansibleApiCall = async () => ({ success: false, output: deployLog({ deployed: 0, unreachable: ['leaf2'] }, [recap('leaf2', { ok: 0, unreachable: 1 })]) });
+    await page.context.runDeploy();
+    assert.deepEqual(cards(page), [0, 2, LEFT]);
+    page.context.ansibleApiCall = async () => ({ success: true, output: deployLog({ deployed: 1 }, [recap('leaf2')]) });
+    await page.context.runDeploy();
+    assert.deepEqual(cards(page), [0, 3, '']);
+    assert.deepEqual(cards(await open(nightly)), [0, 3, '']);
+    generated.leaf2 = 'b3';
+    const again = await open(nightly);
+    assert.deepEqual(cards(again), [0, 2, LEFT]);
+
+    // The same for a Deploy that goes on after a reload of the page
+    store[DEPLOY_JOB] = JSON.stringify({ job_id: 'j1', hosts: ['leaf2'], started: NOW - HOUR, files: { leaf2: 'b3' } });
+    again.context.pollDeployStatus = (_job, selected, started) => again.context.applyDeployOutcome(selected, deployLog({ deployed: 1 }, [recap('leaf2')]), started, true);
+    again.context.resumeDeployJob();
+    assert.deepEqual(cards(again), [0, 3, '']);
+
+    // And a Config Scan of this page says what it compared
+    generated.leaf3 = 'c2';
+    const scanned = await open(nightly);
+    assert.deepEqual(cards(scanned), [0, 2, LEFT.replace('leaf2', 'leaf3')]);
+    scanned.context.runAnsibleJob = async () => ({ success: true, output: diffLog({ inSync: 3, ran: hosts }) });
+    await scanned.context.scanFabric();
+    assert.deepEqual(cards(await open(nightly)), [0, 3, '']);
+    assert.deepEqual(scanned.stored(SCAN_CACHE).files, generated);
+});
+
 test('a Config Scan of this page is stored with its source and still outranks an older server scan', async () => {
     const hosts = ['leaf1', 'leaf2', 'leaf3'];
     const serverCache = { timestamp: NOW - 7 * HOUR, pendingDevices: ['leaf1'] };
@@ -549,7 +601,7 @@ test('a Config Scan of this page is stored with its source and still outranks an
     assert.deepEqual(page.marks().scan, ['leaf1']);
     page.context.runAnsibleJob = async () => ({ success: true, output: diffLog({ inSync: 3, ran: hosts }) });
     await page.context.scanFabric();
-    assert.deepEqual(page.stored(SCAN_CACHE), { timestamp: NOW, pendingDevices: [], checkedDevices: hosts, totalDevices: 3, source: 'fabric-scan' });
+    assert.deepEqual(page.stored(SCAN_CACHE), { timestamp: NOW, pendingDevices: [], checkedDevices: hosts, files: {}, totalDevices: 3, source: 'fabric-scan' });
     assert.deepEqual(page.marks().scan, []);
 
     const reloaded = loadPage({ serverCache, store: page.store, now: NOW + 60 * 1000 });

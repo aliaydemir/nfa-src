@@ -1,6 +1,7 @@
 """The nightly scan keeps the pending mark of devices it could not check."""
 
 import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -183,9 +184,21 @@ class FabricScanCronUncheckedTests(unittest.TestCase):
                 self.assertIn("2 device(s) could not be checked (unreachable or no diff result); "
                               "kept 2 earlier pending mark(s)", result.stderr)
                 cache = json.loads(self.cache.read_text())
-                self.assertEqual(sorted(cache), ["checkedDevices", "pendingDevices", "timestamp"])
+                self.assertEqual(sorted(cache), ["checkedDevices", "files", "pendingDevices", "timestamp"])
                 self.assertEqual(cache["checkedDevices"], ["leaf1", "leaf2"])
                 self.assertGreater(cache["timestamp"], 1700000000000)
+
+    def test_it_says_which_generated_file_was_compared(self):
+        """As html/edit-config.sh names it: a file generated afterwards, with other content, was not compared."""
+        folder = self.root / "repo" / "files" / "generated_config_folder"
+        folder.mkdir(parents=True)
+        for name, text in (("leaf1.yaml", "a"), ("leaf1.yml", "not this one"), ("leaf2.yml", "b"), ("tor1.yaml", "c")):
+            (folder / name).write_text(text)
+        result = self.run_cron(diff_output(changed=["leaf1"], unreachable=["tor1"], in_sync=2))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.cache.read_text())["files"], {
+            host: hashlib.sha256(text).hexdigest()[:16] for host, text in (("leaf1", b"a"), ("leaf2", b"b"))})
+        self.assertIn("hashlib.sha256(handle.read()).hexdigest()[:16]", (ROOT / "html" / "edit-config.sh").read_text())
 
     def test_unreachable_device_without_an_earlier_mark_is_not_added(self):
         self.previous_cache(["leaf2"])

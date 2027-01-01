@@ -1,6 +1,7 @@
 """Read the project inventory and nightly Fabric Deploy scan results."""
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -207,9 +208,23 @@ def pending_devices(output, cache):
     return pending, sorted(checked)
 
 
+def compared_files(hosts):
+    """The generated file of each device, as html/edit-config.sh names it: one that differs later was not compared."""
+    files = {}
+    for host in hosts:
+        for ending in (".yaml", ".yml"):
+            try:
+                files[host] = hashlib.sha256(Path("files/generated_config_folder", host + ending).read_bytes()).hexdigest()[:16]
+                break
+            except OSError:
+                pass
+    return files
+
+
 if __name__ == "__main__":
     try:
         pending, checked = pending_devices(sys.stdin.buffer.read().decode("utf-8"), Path(sys.argv[1]))
     except (OSError, ValueError) as exc:
         sys.exit(f"fabric-scan-cron: {exc}, keeping existing cache")
-    print(json.dumps({"timestamp": int(time.time() * 1000), "pendingDevices": pending, "checkedDevices": checked}))
+    print(json.dumps({"timestamp": int(time.time() * 1000), "pendingDevices": pending, "checkedDevices": checked,
+                      "files": compared_files(checked)}))

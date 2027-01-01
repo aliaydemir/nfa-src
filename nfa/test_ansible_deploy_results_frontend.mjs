@@ -647,7 +647,7 @@ test('a deploy is recorded with the time the job started', async () => {
         ansibleApiCall: async () => ({ success: true, started: true, job_id: 'deploy-1' }),
     });
     await page.context.runDeploy();
-    assert.deepEqual(savedJob, { job_id: 'deploy-1', hosts, started: NOW });
+    assert.deepEqual(savedJob, { job_id: 'deploy-1', hosts, started: NOW, files: {} });
     assert.equal(page.stored(DEPLOY_JOB), undefined);
     assert.deepEqual(page.marks().scan, []);
     assert.deepEqual(page.stored(DEPLOY_CLEARED), { leaf1: NOW, leaf2: NOW });

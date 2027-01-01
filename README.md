@@ -474,13 +474,14 @@ One row per MLAG pair, the primary first:
 - **Healthy** — both switches see the peer alive, the backup link is active,
   the peerlink is up and every MLAG interface is dual connected
 - **Warning** — inactive or missing backup link, a single-connected or down
-  MLAG interface, LACP not fully synchronized, an LACP rate that differs
-  between the two switches, or a peer switch that is not in the inventory
+  MLAG interface, a conflict that `clagd` names (it keeps the bond up), bonds that
+  it holds down after its start (`init-delay`), LACP not fully synchronized, an LACP
+  rate that differs between the two switches, or a peer switch that is not in the inventory
 - **Partial data** — the peer switch was not read in this scan, and the other
   one sees it and has no finding
 - **Critical** — the peer is not alive, both switches hold the same role, the
-  system MAC differs, the peerlink is down, or `clagd` reports a conflict or
-  proto-down
+  system MAC differs, the peerlink is down, or `clagd` holds a bond down for
+  another reason (`proto-down`)
 
 A pair with a warning or a critical finding counts as an open issue of the dashboard and is told
 on Slack: in the summary, and in immediate mode with a message of its own

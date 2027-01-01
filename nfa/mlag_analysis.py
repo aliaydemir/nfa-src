@@ -261,6 +261,10 @@ def _rate(side: Mapping[str, Any]) -> str:
     return str(_mapping(side.get("bond")).get("lacp_rate") or "")
 
 
+# clagd holds its bonds down for three minutes after a start, or as long as `init-delay` says
+STARTING = {"init", "init-delay", "csu-in-progress"}
+
+
 def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mapping[str, Any]]) -> Tuple[str, List[str]]:
     reasons: List[str] = []
     severity = "healthy"
@@ -274,9 +278,11 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
     sides = [side for side in (first, second) if side is not None]
     for side in sides:
         if side["conflicts"]:
-            raise_to("critical", f"conflict: {side['conflicts']}")
+            # clagd names it and keeps the bond up. One that it holds down has a reason of its own.
+            raise_to("warning", f"conflict: {side['conflicts']}")
         if side["proto_down"]:
-            raise_to("critical", f"proto-down: {side['proto_down']}")
+            reasons_for_it = {reason.strip().lower() for reason in side["proto_down"].split(",")}
+            raise_to("warning" if reasons_for_it <= STARTING else "critical", f"proto-down: {side['proto_down']}")
     present = [side for side in sides if side["present"]]
     if any(side["status"].lower() not in ("single", "dual") for side in present):
         raise_to("warning", "MLAG interface status unavailable")
@@ -583,9 +589,9 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
  <div class="modal-card"><div class="modal-head"><span>MLAG Health Rules</span><span class="close" onclick="closeMlagRules()">×</span></div>
  <div class="modal-body"><ul>
    <li><b>Healthy:</b> both switches see the peer alive, the backup link is active, the peerlink is up and every MLAG interface is dual connected.</li>
-   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch that is not in the inventory.</li>
+   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, a conflict that clagd names (it keeps the bond up), bonds that it holds down after its start (init-delay), LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch that is not in the inventory.</li>
    <li><b>Partial data:</b> the peer switch was not read in this scan, and the other one sees it and has no finding.</li>
-   <li><b>Critical:</b> the peer is not alive, both switches hold the same role, the system MAC differs, the peerlink is down, or clagd reports a conflict or proto-down.</li>
+   <li><b>Critical:</b> the peer is not alive, both switches hold the same role, the system MAC differs, the peerlink is down, or clagd holds a bond down (proto-down) for another reason than its own start.</li>
    <li><b>LACP rate:</b> fast expects a partner frame every second and gives up after 3 seconds, slow every 30 seconds and gives up after 90. "partner" is what the far end asked for.</li>
    <li><b>Bond downs / link failures:</b> counters since boot. A bond that went down more often than its member links failed was lost to LACP timeouts (or a restart of the far end), not to the links.</li>
  </ul></div></div>

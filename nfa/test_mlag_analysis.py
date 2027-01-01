@@ -202,12 +202,19 @@ class PairTest(unittest.TestCase):
         self.assertEqual(evpn_mh.mlag_coverage_failure({"mlag": first}),
                          "MLAG state unreadable (bond data unavailable for bond2)")
 
-    def test_conflict_and_proto_down_are_critical(self):
-        for field, text in (("conflicts", "conflict: native VLAN mismatch"), ("protoDownReason", "proto-down: vlan mismatch")):
-            with self.subTest(field):
-                broken = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual",
-                                    field: text.split(": ", 1)[1]}}
-                self.assertEqual(self.grade(first=device(clag(interfaces=broken))), ("critical", ["bond1: " + text]))
+    def test_a_conflict_is_a_warning_and_a_bond_that_clagd_holds_down_is_critical(self):
+        """A server with one cable, whose MLAG id stands on one switch, was "MLAG Pair Broken" for good, and every pair was for the minutes after a planned restart."""
+        for field, text, level in (("conflicts", "conflict: matching clagid not configured on peer", "warning"), ("conflicts", "conflict: lacp partner mac mismatch", "warning"),
+                                   ("protoDown", "proto-down: init-delay", "warning"), ("protoDown", "proto-down: init, init-delay", "warning"),
+                                   ("protoDownReason", "proto-down: vlan mismatch", "critical"), ("protoDown", "proto-down: init-delay, duplicate-partner-mac", "critical"),
+                                   ("protoDown", "proto-down: vxlan-single, anycast-ip-mismatch", "critical")):
+            with self.subTest(text):
+                value = text.split(": ", 1)[1]
+                broken = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual", field: value if field == "protoDownReason" else value.split(", ")}}
+                self.assertEqual(self.grade(first=device(clag(interfaces=broken))), (level, ["bond1: " + text]))
+        # Both at once: what it holds down decides
+        both = {"bond1": {"clagId": 1, "operstate": "up", "peerIf": "bond1", "status": "dual", "conflicts": ["duplicate lacp partner mac"], "protoDown": ["duplicate-partner-mac"]}}
+        self.assertEqual(self.grade(first=device(clag(interfaces=both)))[0], "critical")
 
     def test_static_and_lacp_on_one_mlag_are_not_compatible(self):
         static = [line.replace("IEEE 802.3ad Dynamic link aggregation", "load balancing (xor)")

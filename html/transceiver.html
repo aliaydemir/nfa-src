@@ -639,7 +639,7 @@
         const pn = document.getElementById('filter-pn').value;
         const idType = document.getElementById('filter-id').value;
         const fw = document.getElementById('filter-fw').value;
-        const search = document.getElementById('filter-search').value.toLowerCase();
+        const search = document.getElementById('filter-search').value.trim().toLowerCase();
 
         return allModules.filter(m => {
             if (device && m.device !== device) return false;

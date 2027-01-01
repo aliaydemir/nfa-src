@@ -1796,7 +1796,7 @@ it adds up, and every line leads to its page:
   them), and one while the reports are not current
 
 Most lines name the first five of what they count, such as the BGP sessions, the
-critical ports or the switches, and say how many more there are.
+critical ports or the switches, and say how many more there are where that is known.
 
 A switch that does not answer is one issue. Its ports without information, and
 the reports that are partial because of it alone, are not counted again. A switch
@@ -3610,7 +3610,7 @@ above a port without information (`NO INFO`), as on the page.
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69` or `0a8e.54a6`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
-  terminal. Eight of the reports said "No results found", and the lists of six pages were empty.
+  terminal. Eight of the reports said "No results found", and the lists of nine pages were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and
   the last one, `601-604`, and a profile with 100 and 4001 was `100-4001`.
 - **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the

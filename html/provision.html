@@ -3329,7 +3329,7 @@ function sortBindings(col) {
 }
 
 function visibleBindings() {
-    const filter = document.getElementById('bindingSearch').value.toLowerCase();
+    const filter = document.getElementById('bindingSearch').value.trim().toLowerCase();
     return allBindings.filter(b =>
         b.hostname.toLowerCase().includes(filter) ||
         b.mac.toLowerCase().includes(filter) ||
@@ -4507,7 +4507,7 @@ function renderGeneratedConfigAction(device, configHostnames) {
 }
 
 function renderDiscovered() {
-    const filter = document.getElementById('discoveredSearch').value.toLowerCase();
+    const filter = document.getElementById('discoveredSearch').value.trim().toLowerCase();
     const typeFilter = document.getElementById('discoveredFilter').value;
 
     let filtered = allDiscovered.slice();
@@ -4620,7 +4620,7 @@ function downloadDiscoveredCSV() {
         return;
     }
     // Apply current filter (same as table view)
-    const searchFilter = document.getElementById('discoveredSearch').value.toLowerCase();
+    const searchFilter = document.getElementById('discoveredSearch').value.trim().toLowerCase();
     const typeFilter = document.getElementById('discoveredFilter').value;
 
     let filtered = allDiscovered.slice();
@@ -7134,7 +7134,7 @@ function renderBCFileList() {
 
 function renderBCDeviceList() {
     const container = document.getElementById('bcDeviceList');
-    const filter = document.getElementById('bcDeviceSearch') ? document.getElementById('bcDeviceSearch').value.toLowerCase() : '';
+    const filter = document.getElementById('bcDeviceSearch') ? document.getElementById('bcDeviceSearch').value.trim().toLowerCase() : '';
     const groups = bcDeviceGroups;
     let html = '';
     let totalCount = 0;

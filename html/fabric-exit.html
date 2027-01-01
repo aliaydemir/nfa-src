@@ -959,7 +959,7 @@
             const deviceFilter = document.getElementById('filter-device').value;
             const vrfFilter = document.getElementById('filter-vrf').value;
             const profileFilter = document.getElementById('filter-profile').value;
-            const searchFilter = document.getElementById('filter-search').value.toLowerCase();
+            const searchFilter = document.getElementById('filter-search').value.trim().toLowerCase();
             
             return allPeers.filter(p => {
                 if (deviceFilter && p.device !== deviceFilter) return false;

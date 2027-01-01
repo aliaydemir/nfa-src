@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
@@ -252,4 +252,12 @@ test('a name that is pasted into the device box loses the blank at its end', () 
     listener({ inputType: 'insertFromPaste', target: other });
     listener({ inputType: 'insertText', target: typed });
     assert.deepEqual([box.value, other.value, typed.value], ['ns-leaf-07', ' ns-leaf-07 \n', ' ns-leaf-07 \n']);
+});
+
+test('the boxes of the pages that filter a list themselves take such a name as well', () => {
+    const folder = new URL('../html/', import.meta.url), pages = readdirSync(folder).filter(name => name.endsWith('.html'));
+    const untrimmed = pages.filter(name => /[sS]earch'\)(?:\.value| \? document\.getElementById\('\w+'\)\.value)\.toLowerCase\(\)/.test(
+        readFileSync(new URL(name, folder), 'utf8')));
+    assert.ok(pages.length > 20);
+    assert.deepEqual(untrimmed, []);
 });

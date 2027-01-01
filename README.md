@@ -3632,6 +3632,10 @@ above a port without information (`NO INFO`), as on the page.
   Deploy and Fabric Migration cut some of them off, `Deploy` for one, and did not scroll there. So
   did three tabs of Search. On a phone the list stands above the page now. **Setup** opens each
   step at its title: after a long one that somebody had scrolled it stood in its middle.
+- **Provision**: an OS image can be uploaded where `/tmp` is small, as on Ubuntu 26.04, which gives
+  it half of the memory: the upload put two copies there, and two on the disk. It takes three now,
+  all on the disk. For an image of 2 GB or more the page says where to copy it by hand; it said
+  `Unexpected token '<'` after the upload. Who leaves the page during an upload is asked first.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
   `44-38-39`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
@@ -5032,7 +5036,7 @@ Manage the Zero Touch Provisioning script (`cumulus-ztp.sh`):
 - **SSH Key**: generate, import, or copy the public key used for provisioning
 - **Quick Settings**: target OS version, default password, image server IP
 - **Apply to Script**: auto-generates full ZTP template or updates existing script via regex
-- **OS Image**: upload/delete Cumulus Linux `.bin`, `.img`, or `.iso` images for ZTP OS upgrades. When an OS upgrade is started, generic ONIE serving aliases (`onie-installer-x86_64`, `onie-installer-x86_64-mlnx`, `onie-installer`) are auto-created/refreshed in the web root pointing at the selected image, so ONIE's HTTP waterfall discovery finds it across Spectrum platforms
+- **OS Image**: upload/delete Cumulus Linux `.bin`, `.img`, or `.iso` images for ZTP OS upgrades. An upload takes up to 2 GB; copy a larger image into `/var/www/html/provision-uploads` on the server and reload the page. When an OS upgrade is started, generic ONIE serving aliases (`onie-installer-x86_64`, `onie-installer-x86_64-mlnx`, `onie-installer`) are auto-created/refreshed in the web root pointing at the selected image, so ONIE's HTTP waterfall discovery finds it across Spectrum platforms
 - **Serial Mapping**: map device serial numbers to inventory identity for ZTP
 - **Generated Configs**: upload, synchronize and delete generated per-switch NVUE YAML configurations. A file stays when its switch is removed from Inventory, and ZTP gives it to the next switch with that name; **Del** beside its name removes it
 - **Script Editor**: collapsible Monaco-style editor with Reload/Save

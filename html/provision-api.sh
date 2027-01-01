@@ -10254,13 +10254,40 @@ def action_upload_os_image():
     tmp_upload_path = None
     body_temp_path = None
     stage = None
+    file_size = 0
+
+    def extract_image(destination):
+        with open(tmp_upload_path, 'rb') as src, destination as dst:
+            src.seek(body_start)
+            written = 0
+            while written < file_size:
+                chunk = src.read(min(65536, file_size - written))
+                if not chunk:
+                    raise ValueError(
+                        f'Incomplete image extraction ({written}/{file_size} bytes)'
+                    )
+                dst.write(chunk)
+                written += len(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+
     try:
         upload_fd = int(os.environ.get('PROVISION_UPLOAD_FD', '-1'))
         if upload_fd < 0:
             raise RuntimeError('Upload request body is unavailable')
         upload_stream = os.fdopen(upload_fd, 'rb', closefd=False)
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix='.upload') as tmp_upload:
+        # Beside its destination: on Ubuntu 26.04 /tmp is memory, half of it at most.
+        beside = PROVISION_UPLOAD_DIR if os.access(PROVISION_UPLOAD_DIR, os.R_OK | os.W_OK | os.X_OK) else None
+        for name in os.listdir(beside) if beside else ():
+            # What a restart of the server left behind of an earlier upload
+            try:
+                if re.fullmatch(r'\..*\.upload(?:-\d+-[0-9a-f]{32})?', name) and \
+                        time.time() - os.lstat(os.path.join(beside, name)).st_mtime > 86400:
+                    remove_upload_temp(os.path.join(beside, name))
+            except FileNotFoundError:
+                pass                # another upload has just ended
+        with tempfile.NamedTemporaryFile(delete=False, dir=beside, prefix='.', suffix='.upload') as tmp_upload:
             tmp_upload_path = tmp_upload.name
             remaining = content_length
             while remaining:
@@ -10288,33 +10315,11 @@ def action_upload_os_image():
             raise ValueError('Cannot upload an empty OS image')
         dest = os.path.join(PROVISION_UPLOAD_DIR, filename)
 
-        body_fd, body_temp_path = tempfile.mkstemp(suffix='.' + filename)
-        with open(tmp_upload_path, 'rb') as src, os.fdopen(body_fd, 'wb') as dst:
-            src.seek(body_start)
-            written = 0
-            while written < file_size:
-                chunk = src.read(min(65536, file_size - written))
-                if not chunk:
-                    raise ValueError(
-                        f'Incomplete image extraction ({written}/{file_size} bytes)'
-                    )
-                dst.write(chunk)
-                written += len(chunk)
-            dst.flush()
-            os.fsync(dst.fileno())
-
         os.makedirs(PROVISION_UPLOAD_DIR, mode=0o775, exist_ok=True)
         stage = os.path.join(
             PROVISION_UPLOAD_DIR, f'.{filename}.upload-{os.getpid()}-{uuid.uuid4().hex}'
         )
-        with open(body_temp_path, 'rb') as src, open(stage, 'xb') as dst:
-            while True:
-                chunk = src.read(65536)
-                if not chunk:
-                    break
-                dst.write(chunk)
-            dst.flush()
-            os.fsync(dst.fileno())
+        extract_image(open(stage, 'xb'))
         if os.path.getsize(stage) != file_size:
             raise RuntimeError('staged image size mismatch')
         os.chmod(stage, 0o664)
@@ -10327,8 +10332,13 @@ def action_upload_os_image():
         # atomic publish semantics.  Never copy directly over an existing image.
         remove_upload_temp(stage)
         stage = None
-        if not body_temp_path or not os.path.isfile(body_temp_path):
+        if file_size <= 0:
             error_json("Write failed before the uploaded image body could be extracted")
+        try:
+            body_fd, body_temp_path = tempfile.mkstemp(suffix='.' + filename)
+            extract_image(os.fdopen(body_fd, 'wb'))
+        except Exception as exc:
+            error_json(f"Write failed: {exc}")
         mkdir_result = subprocess.run(
             ['sudo', 'mkdir', '-p', PROVISION_UPLOAD_DIR], capture_output=True, timeout=10
         )

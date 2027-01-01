@@ -124,6 +124,30 @@ test('an image that the server refuses for its name is not uploaded first', asyn
     }
 });
 
+test('an image that the web server would refuse for its size is not uploaded, and the page says where to put it', async () => {
+    const nginx = fs.readFileSync(new URL('../etc/nginx/sites-available/nfa', import.meta.url), 'utf8');
+    const most = Number(/location = \/provision-api\.sh \{[^}]*client_max_body_size (\d+)m;/.exec(nginx)[1]) * 1048576;
+    const name = 'cumulus-linux-5.19.0-mlx-amd64.bin', h = harness(savedScript(HASHED_LINE));
+    h.context.apiCall = async () => ({success: true, images: []});
+    await h.context.uploadImage({files: [{name, size: most}], value: name});
+    assert.match(h.confirmations[0].message, /has 2048 MB.*\/var\/www\/html\/provision-uploads/);
+    assert.equal(h.confirmations[0].callback, null);
+    await h.context.uploadImage({files: [{name, size: most - 1048576}], value: name});         // the form around it has room
+    assert.equal(typeof h.confirmations[1].callback, 'function');
+});
+
+test('an upload holds the page while it runs, also when it fails', async () => {
+    const name = 'cumulus-linux-5.19.0-mlx-amd64.bin', h = harness(savedScript(HASHED_LINE));
+    const running = () => vm.runInContext('imageUploads', h.context);
+    let during;
+    Object.assign(h.context, { FormData: class { append() {} },
+        fetch: async () => { during = running(); throw new Error('no answer'); } });
+    await h.context.uploadConfirmedImage({name, size: 1000}, '');
+    assert.equal(h.events.at(-1).message, 'Upload failed: no answer');
+    assert.deepEqual([during, running()], [1, 0]);
+    assert.match(page, /'beforeunload', \(e\) => \{\n {4}if \(imageUploads \|\| unsavedDrafts\(\)\)/);
+});
+
 test('saved first-match v3 lookup offers a migration without editing the script', () => {
     const current = savedScript(HASHED_LINE);
     const old = current.replace(/^function find_config_url\(\)\s*\{[\s\S]*?^\}/m,

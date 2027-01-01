@@ -1660,8 +1660,10 @@ function unsavedDrafts() {
         JSON.stringify(serialMappings) !== savedSerialDraft || (savedDhcpDraft !== null && dhcpDraft() !== savedDhcpDraft);
 }
 
+let imageUploads = 0;       // they end with the page
+
 window.addEventListener('beforeunload', (e) => {
-    if (unsavedDrafts()) {
+    if (imageUploads || unsavedDrafts()) {
         e.preventDefault();
         e.returnValue = '';
     }
@@ -5614,6 +5616,11 @@ async function uploadImage(input) {
             'and not beginning with a dot or "onie-installer".', 'error');
         return;
     }
+    if (file.size > 2047 * 1048576) {       // client_max_body_size of the web server, which says it in HTML
+        showConfirmModal('Upload OS Image', `<strong>${escHtml(file.name)}</strong> has ${(file.size / 1048576).toFixed(0)} MB, an upload 2047 MB at most. ` +
+            'Copy it into <code>/var/www/html/provision-uploads</code> on the server, then reload this page.', null, undefined, 'Close');
+        return;
+    }
     const listing = await apiCall('list-os-images');
     if (!listing.success) {
         showToast('Cannot check the current ZTP target. Reload before uploading.', 'error');
@@ -5637,6 +5644,7 @@ async function uploadConfirmedImage(file, previous) {
     const formData = new FormData();
     formData.append('file', file);
     
+    imageUploads++;
     try {
         const resp = await fetch('/provision-api.sh?action=upload-os-image', {
             method: 'POST',
@@ -5661,6 +5669,7 @@ async function uploadConfirmedImage(file, previous) {
     } catch (e) {
         showToast('Upload failed: ' + e.message, 'error');
     }
+    imageUploads--;
     progress.textContent = '';
 }
 

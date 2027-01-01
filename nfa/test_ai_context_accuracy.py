@@ -261,6 +261,14 @@ border-02 → host-of-border-02(10.9.0.1): Idle
         self.assertEqual(lines[:2], ["  alpha → exit(swp3), IPv4 Unicast in VRF red: 0 prefixes, 103 before", "  alpha → spine-1(swp1), IPv4 Unicast: 0 prefixes, 103 before"])
         self.assertNotIn("spine-3", text)
 
+    def test_a_session_without_its_bfd_is_named(self):
+        self.write("bgp_history.json", {"current_bgp_stats": {"alpha": {"total_neighbors": 3, "neighbors": [
+            self.neighbor("spine-1(swp1)", address_family=family, prefixes_received=9, bfd_down=True, hold_time=9) for family in ("IPv4 Unicast", "L2VPN EVPN")]
+            + [self.neighbor("spine-2(swp2)", address_family="IPv4 Unicast", prefixes_received=9, bfd_state="down")]}}})       # seen in one scan
+        text = self.summary()
+        self.assertEqual(text.split("BGP SESSIONS WITHOUT THEIR BFD")[1].split("\n\n")[0].splitlines()[1:][:1], ["  alpha → spine-1(swp1): hold time 9 s"])
+        self.assertNotIn("spine-2", text)
+
     def test_what_all_switches_lost_is_said_once(self):
         def lost(*rows):
             self.write("bgp_history.json", {"current_bgp_stats": {f"leaf-{n:02}": {"total_neighbors": 1, "neighbors": [

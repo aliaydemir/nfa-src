@@ -2124,6 +2124,7 @@ def build_fabric_summary():
             down_sessions = {}      # neighbor -> {device: ["neighbor: state", ...]}
             down_rows = 0
             silent = {}             # Established, but its prefixes are gone
+            unwatched = {}          # Established, but without its BFD
             # A session has one row per address family and each row repeats
             # its flap counts: key them by session so nothing is counted twice.
             flapping = {}
@@ -2153,7 +2154,9 @@ def build_fabric_summary():
                             name if named else f"{name} in VRF {vrf}" if address else f"{device} {name}", {}).setdefault(device, [])
                         if text not in lost:
                             lost.append(text)
-                    elif info.get('no_prefixes'):
+                    elif info.get('bfd_down'):
+                        unwatched[f"  {device} → {neighbor}" + ('' if (info.get('vrf') or 'default') == 'default' else f" in VRF {info['vrf']}")] = info.get('hold_time')
+                    if info.get('no_prefixes'):
                         silent[f"  {device} → {neighbor}, {info.get('address_family')}"
                                + ('' if (info.get('vrf') or 'default') == 'default' else f" in VRF {info['vrf']}")] = info.get('prefixes_before')
                     # A session that is Established again after dropping looks
@@ -2198,6 +2201,13 @@ def build_fabric_summary():
                     "or the neighbor has no routes itself):\n"
                     + '\n'.join([f"{name}: 0 prefixes, {had} before" for name, had in sorted(silent.items())[:15]]
                                 + ([f"  ... and {len(silent) - 15} more"] if len(silent) > 15 else []))
+                )
+            if unwatched:
+                summary.append(
+                    "BGP SESSIONS WITHOUT THEIR BFD (Established, but BFD is down in two scans in a row: something drops its packets, and a dead "
+                    "neighbor is noticed after the hold time only):\n"
+                    + '\n'.join([f"{name}: hold time {hold or '?'} s" for name, hold in sorted(unwatched.items())[:15]]
+                                + ([f"  ... and {len(unwatched) - 15} more"] if len(unwatched) > 15 else []))
                 )
             if flapping:
                 flapping.sort(key=lambda row: (-row[0], -row[1], row[2]))
@@ -2550,7 +2560,7 @@ def build_device_detail(hostname, devices, device_health):
                         )
                         state = info.get('state', '?')
                         pfx = info.get('prefixes_received', info.get('prefixes', '?'))
-                        had = f", {info.get('prefixes_before')} before" if info.get('no_prefixes') else ''
+                        had = (f", {info.get('prefixes_before')} before" if info.get('no_prefixes') else '') + (", BFD down" if info.get('bfd_down') else '')
                         detail.append(f"    {neighbor}: {state} (prefixes: {pfx}{had})")
     except Exception:
         pass

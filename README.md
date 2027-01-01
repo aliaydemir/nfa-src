@@ -190,7 +190,12 @@ is now in the group `www-data`, and a shell that was open before is not.
 
 ## [02] analysis coverage
 
-- **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset. The details also say when BFD is down under a session that is up: it goes on, and a dead neighbor is noticed after the hold time only
+- **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset. 
+- **sessions without BFD**: an established session whose BFD is down (`BFD DOWN` beside its state) is a
+  warning once two scans in a row see it. Something drops the packets of BFD: the session ended once, came
+  back without it and looks as before, but when the neighbor dies that is noticed after the hold time only.
+  Two switches of `devices.yaml` need not have had it before; of a server or a firewall it counts only when
+  its BFD worked before and for a week, as a host that does not speak BFD has lost nothing. The details of the row say it of these too
 - **sessions without prefixes**: an established session that brings no prefix any more, though
   it did before, is a warning once two scans in a row see it. A route filter that takes everything
   looks like that: the session stays up and the way is gone. It ends when prefixes come
@@ -281,7 +286,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   transitions, ISO-stamped critical/error log lines, and when a problem began
   and ended: a switch that does not answer, a fan, a supply, a temperature, a
   service that is not running, a port with errored frames, a broken MLAG pair, a
-  VNI that reaches no other switch, a BGP session without its prefixes, a cable that
+  VNI that reaches no other switch, a BGP session without its prefixes or its BFD, a cable that
   is not where the design has it, a link of the design that was up and is down in two
   scans in a row, a port that the switch itself has shut, a link whose
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its

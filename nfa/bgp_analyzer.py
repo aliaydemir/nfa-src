@@ -168,6 +168,14 @@ class BGPNeighbor:
     bfd: Optional[bool] = None
     bfd_state: Optional[str] = None     # "up", "down", "admindown"
     bfd_since: Optional[int] = None
+    # An established session without its BFD: whether NFA has seen that up, the first
+    # of the scans in a row that saw it down, whether it counts, and whether the
+    # Timeline has it.
+    bfd_worked: bool = False
+    bfd_with: Optional[str] = None
+    bfd_look: Optional[float] = None
+    bfd_down: bool = False
+    bfd_event: bool = False
     # The session runs with the timers it was established with: the
     # configured ones apply after its next reset (see mark_pending_timers).
     timers_pending: bool = False
@@ -688,6 +696,8 @@ class BGPAnalyzer:
                 issues.append("message_ratio")
         if neighbor.no_prefixes:
             issues.append("no_prefixes")
+        if neighbor.bfd_down:
+            issues.append("bfd_down")
         # A session that is up again after dropping is not healthy: the flap
         # thresholds decide, the same ones the anomaly list uses.
         if self.flap_severity(int(neighbor.flaps_1h or 0)):
@@ -754,6 +764,51 @@ class BGPAnalyzer:
     def _long_without_prefixes(self, neighbor, now=None):
         since = neighbor.no_prefixes_since
         return since is not None and (time.time() if now is None else now) - since > self.NO_PREFIXES_SECONDS
+
+    def follow_bfd(self, neighbor, before, now, missed):
+        """Note an established session whose BFD is down: a neighbor that dies is noticed after the hold time only.
+
+        bgpd ends a session together with its BFD. It comes back without it where something drops the
+        packets of BFD, and looks as before. It counts once a second scan in a row sees it. A server or
+        a firewall whose BFD never worked has lost nothing, nor has another one at the same port, and
+        after a week without it that is how it is; between two switches each of them is one as well.
+        """
+        host, source = self.peer_host(neighbor.__dict__), before.get("bfd_with") or self.peer_host(before)
+        before = {} if host and source and host != source else before
+        neighbor.bfd_with = host or source or None
+        neighbor.bfd_worked = neighbor.bfd_state != "up" and (before.get("bfd_state") == "up" or bool(before.get("bfd_worked")))
+        neighbor.bfd_event = bool(before.get("bfd_event"))
+        if neighbor.state != BGPState.ESTABLISHED or neighbor.bfd_state != "down":
+            return
+        neighbor.bfd_look = (None if missed else before.get("bfd_look")) or now
+        switch = str(host).lower().partition(".")[0] in self.switches
+        neighbor.bfd_down = (bool(before.get("bfd_down")) or (
+            now - neighbor.bfd_look >= self.SECOND_LOOK_SECONDS
+            and (neighbor.bfd_worked or "bfd" in (neighbor.last_reset or "").lower() or switch))
+        ) and (switch or now - (neighbor.bfd_since or neighbor.bfd_look) <= self.NO_PREFIXES_SECONDS)
+
+    def _bfd_events(self, device, neighbors, now):
+        """Sessions of *neighbors*, [(session, its record of the scan before)], that lost their BFD or have it again, for the Timeline."""
+        def add(kind, severity, when, text, names):
+            listed = sorted(names)
+            self.cycle_events.append({"ts": int(when), "severity": severity, "device": device, "object": "bgp", "kind": kind,
+                                      "detail": text + ", ".join(listed[:3]) + (f" (+{len(listed) - 3} more)" if len(listed) > 3 else "")})
+        lost, back = {}, set()
+        for neighbor, before in neighbors:
+            if neighbor.bfd_event and neighbor.bfd_state == "up":
+                neighbor.bfd_event = False
+                back.add(neighbor.neighbor_name)
+            elif neighbor.bfd_down and not neighbor.bfd_event:
+                neighbor.bfd_event = True
+                # Since when, by the clock of the switch, or by the first scan that saw it. Of one that was down
+                # when NFA looked for the first time, and whose FRR does not say, nobody knows
+                since = neighbor.bfd_since if neighbor.bfd_since and neighbor.bfd_since <= now else neighbor.bfd_look if neighbor.bfd_worked else None
+                if since:
+                    lost[neighbor.neighbor_name] = since
+        if lost:
+            add("bgp-bfd-down", "warning", min(lost.values()), "the session is up, and BFD is down with ", lost)
+        if back:
+            add("bgp-bfd-up", "info", now, "BFD is up again with ", back)
 
     def _prefix_events(self, device, neighbors, now):
         """What *neighbors*, [(session, its record of the scan before)], lost or have again, for the Timeline."""
@@ -1726,8 +1781,9 @@ class BGPAnalyzer:
                 "interface": n.interface if n else None,
                 "address_family": n.address_family if n else key[1],
                 "state": "unknown", "conflict_only": True,
-                # What follow_prefixes() has to know of it in the next scan
-                **{name: before.get(key, {}).get(name) for name in ("prefixes_from", "no_prefixes_since", "prefixes_event")},
+                # What follow_prefixes() and follow_bfd() have to know of it in the next scan
+                **{name: before.get(key, {}).get(name) for name in ("prefixes_from", "no_prefixes_since", "prefixes_event",
+                                                                    "bfd_state", "bfd_worked", "bfd_with", "bfd_down", "bfd_event")},
                 "prefixes_before": (before.get(key, {}).get("prefixes_received")
                                     or before.get(key, {}).get("prefixes_before")),
             })
@@ -1755,6 +1811,7 @@ class BGPAnalyzer:
                 if detail["last_reset"] and age is not None:
                     neighbor.last_reset_at = max(0.0, current_time - age)
             self.follow_prefixes(neighbor, before.get(neighbor_key(neighbor), {}), current_time, missed)
+            self.follow_bfd(neighbor, before.get(neighbor_key(neighbor), {}), current_time, missed)
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
@@ -1791,7 +1848,8 @@ class BGPAnalyzer:
             else:
                 neighbor.down_since = current_time
         
-        self._prefix_events(hostname, [(n, before.get(neighbor_key(n), {})) for n in neighbors], current_time)
+        for events in (self._prefix_events, self._bfd_events):
+            events(hostname, [(n, before.get(neighbor_key(n), {})) for n in neighbors], current_time)
 
         # Update current stats (convert enums to strings for JSON serialization)
         neighbor_dicts = []
@@ -1818,6 +1876,9 @@ class BGPAnalyzer:
             neighbor_dict['state'] = get_enum_value(neighbor.state)
             if neighbor.prefixes_before is None:
                 for name in ("prefixes_before", "prefixes_from", "no_prefixes_since", "no_prefixes_look", "no_prefixes", "prefixes_event"):
+                    del neighbor_dict[name]
+            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event"):
+                if not neighbor_dict[name]:
                     del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor_dict["neighbor_issues"] = [
@@ -2550,6 +2611,24 @@ class BGPAnalyzer:
                             "address_family": neighbor.address_family,
                         },
                         "action": "Check the route filters on both ends: route-map, prefix-list, and what the neighbor advertises"
+                    })
+                if "bfd_down" in issues:
+                    anomalies.append({
+                        "device": hostname,
+                        "neighbor": neighbor.neighbor_name,
+                        "type": "BGP_BFD_DOWN",
+                        "severity": "warning",
+                        "message": "The session is up, but its BFD is down: a dead neighbor is noticed after the hold time"
+                                   + (f" of {neighbor.hold_time} seconds only" if neighbor.hold_time else " only"),
+                        "details": {
+                            "state": get_enum_value(neighbor.state),
+                            "uptime": neighbor.uptime,
+                            "asn": neighbor.asn,
+                            "interface": neighbor.interface,
+                            "vrf": neighbor.vrf,
+                            "address_family": neighbor.address_family,
+                        },
+                        "action": "Check what drops the packets of BFD (UDP 3784 and 4784) between the two: an ACL, a firewall, or BFD that is off on the other end"
                     })
                 if "message_ratio" in issues:
                     ratio = min(neighbor.messages_sent, neighbor.messages_received) / max(
@@ -3630,13 +3709,18 @@ class BGPAnalyzer:
                 prefixes_received = (f'<span class="badge badge-orange" title="No prefixes any more, '
                                      f'{neighbor.prefixes_before} before">0</span>')
 
+            bfd_badge = ""
+            if neighbor.bfd_down:
+                bfd_badge = (' <span class="badge badge-orange" title="The session is up without its BFD: a dead neighbor is noticed after the hold time'
+                             + (f" of {neighbor.hold_time} seconds only" if neighbor.hold_time else " only") + '">BFD DOWN</span>')
+
             row_class = "bgp-row" if row_id < ROW_WINDOW else "bgp-row rw-hidden"
             html_content += f"""
         <tr class="{row_class}" data-device-key="{device_key}" data-row-id="{row_id}" onclick="toggleBgpDetails(this, event)" data-health="{health_val}" data-state="{dashboard_state}" data-bgp-state="{state_val}" data-vrf="{display_vrf}" data-address-family="{display_address_family}">
             <td>{display_hostname}</td>
             <td data-map-device="{peer_host}">{display_neighbor}</td>
             <td>{display_interface}</td>
-            <td><span class="{state_badge_class}">{state_val.upper()}</span></td>
+            <td><span class="{state_badge_class}">{state_val.upper()}</span>{bfd_badge}</td>
             <td>{neighbor.asn}</td>
             <td>{display_uptime}</td>
             <td>{prefixes_received}/{neighbor.prefixes_sent}</td>
@@ -3690,6 +3774,7 @@ class BGPAnalyzer:
                     <tr><td>Update Storm</td><td>__BGP_STORM_THRESHOLD__</td><td>Updates a minute above the usual rate of the session</td></tr>
                     <tr><td>High Queue Depth</td><td>__BGP_QUEUE_THRESHOLD__</td><td>Processing delays or congestion</td></tr>
                     <tr><td>No Prefixes Any More</td><td>0 in two scans in a row</td><td>An established session that brought some before; until they return, for a week at most</td></tr>
+                    <tr><td>BFD Down</td><td>in two scans in a row</td><td>An established session whose BFD worked before, or one between two switches: a dead neighbor is noticed after the hold time only</td></tr>
                     <tr><td>Low Prefix Count</td><td>__BGP_PREFIX_THRESHOLD__</td><td>Disabled by default; policy-specific opt-in</td></tr>
                     <tr><td>Message Ratio</td><td>__BGP_RATIO_THRESHOLD__</td><td>Disabled by default; directional-policy opt-in</td></tr>
                 </tbody>

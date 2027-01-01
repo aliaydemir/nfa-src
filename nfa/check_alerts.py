@@ -3627,12 +3627,15 @@ class NFAAlerts:
             critical_issues.append(
                 f"BGP: {bgp_stats['critical']} critical neighbors" + (f" ({lost_names(2)})" if lost_names(2) else "")
             )
-        silent, silences = [], []
+        silent, silences, without = [], [], []
         if bgp_stats.get('warnings', 0) > 0:
             silences = sorted(((device, *row) for device in devices for row in self._silent_neighbors(device)),
                               key=lambda row: (-row[-1], row[:5]))
             silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
-            which = "; ".join(filter(None, (lost_names(1), silent and f"no prefixes any more: {self._names_text(silent)}")))
+            without = [(device, *row) for device in devices for row in self._without_bfd(device)]
+            no_bfd = list(dict.fromkeys(f"{device} with {name}" for device, _vrf, _where, name, *_ in without))
+            which = "; ".join(filter(None, (lost_names(1), silent and f"no prefixes any more: {self._names_text(silent)}",
+                                            no_bfd and f"BFD down: {self._names_text(no_bfd)}")))
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors" + (f" ({which})" if which else "")
             )
@@ -3880,7 +3883,7 @@ class NFAAlerts:
         links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE)}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
-                             ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)),
+                             ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)), ("bfd", sorted(row[:3] for row in without)),
                              ("neighbors", sorted((device, *neighbor[:2], self._lost_grade(neighbor)) for device, neighbor in lost)), ("hardware", broken)):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
@@ -3890,13 +3893,14 @@ class NFAAlerts:
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
         items.update((f"{device} without prefixes from {name} ({where} {'' if vrf == 'default' else f'VRF {vrf} '}{family})", 1)
                      for device, vrf, where, family, name, *_ in silences)
+        items.update((f"{device} without BFD with {name}" + (f" ({place})" if place else ""), 1) for device, _vrf, _where, name, place, _hold in without)
         # A neighbor is a warning in its first minutes: with its name that is one fault, and not two counts by turns
         items.update({f"BGP neighbor {neighbor[0]} of {device}" + (f" ({neighbor[1]})" if neighbor[1] else ""): self._lost_grade(neighbor) for device, neighbor in lost})
-        rows = [row for device in devices for row in self._sessions(device)] if lost or silences else []
+        rows = [row for device in devices for row in self._sessions(device)] if lost or silences or without else []
         grades = [self._lost_grade((None, None, row.get("down_since"), row.get("health"))) for row in rows if self._is_lost(row)]
         without_a_name("number bgp down", bgp_stats["down"] - len(grades))
         without_a_name("critical BGP neighbors", bgp_stats.get("critical", 0) > grades.count(2))
-        without_a_name("BGP warnings", bgp_stats.get("warnings", 0) > grades.count(1) + sum(bool(row.get("no_prefixes")) for row in rows))
+        without_a_name("BGP warnings", bgp_stats.get("warnings", 0) > grades.count(1) + sum(bool(row.get("no_prefixes") or row.get("bfd_down")) for row in rows))
         items.update({f"critical hardware on {device}": 2 for device in broken})
         if broken:
             without_a_name("critical hardware issues", 0)
@@ -5122,6 +5126,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         items = {f"{vrf}/{where}": self._lost_grade(neighbor) for (vrf, where), neighbor in self._lost_neighbors(device).items()}
         if silent:
             items.update({f"{vrf}/{where} {family}": 1 for vrf, where, family, *_ in self._silent_neighbors(device)})
+            items.update({f"{vrf}/{where} BFD": 1 for vrf, where, *_ in self._without_bfd(device)})
         if state == "CRITICAL" and 2 not in items.values():
             return dict.fromkeys(items or [""], 2)
         return items or {"": 1}
@@ -5171,6 +5176,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 and not str(peer.get("state", "")).lower().endswith("established")]
         return f" (shut down on {name})" if down and all(peer.get("admin_down") for peer in down) else ""
 
+    def _no_bfd_there(self, device, name):
+        """Whether the switch *name* was read and has no BFD for its sessions with *device*: it never comes up then."""
+        sessions = [peer for peer in self._sessions(name) if self._session_names(peer)[2].lower() == device.lower()]
+        return bool(sessions) and not any(peer.get("bfd") for peer in sessions)
+
     def _sessions(self, device):
         device_bgp = (self._bgp_current_stats or {}).get(device)
         return [peer for peer in (device_bgp.get("neighbors") if isinstance(device_bgp, dict) else None) or [] if isinstance(peer, dict)]
@@ -5207,10 +5217,20 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                     for _vrf, _where, _family, name, place, before, _since in self._silent_neighbors(device, over)))
         return "; ".join(silent[:5]) + (f"; and {len(silent) - 5} more" if len(silent) > 5 else "")
 
+    def _without_bfd(self, device):
+        """[(VRF, port or address, peer, where, hold time)] of the established sessions whose BFD is down, the newest first."""
+        found = {}
+        for peer in self._sessions(device):
+            if peer.get("bfd_down"):
+                vrf, where, name, place = self._session_names(peer)
+                # One row per address family
+                found.setdefault((vrf, where), (-(peer.get("bfd_since") or peer.get("bfd_look") or 0), vrf, where, name, place, peer.get("hold_time")))
+        return [row[1:] for row in sorted(found.values(), key=lambda row: row[:3])]
+
     def _sessions_up(self, device):
         """How many neighbors an operator shut when all others are established, None when one is not.
 
-        What else is a warning (a queue, no prefixes) is no reason to keep an outage open.
+        What else is a warning (a queue, no prefixes, no BFD) is no reason to keep an outage open.
         """
         rows = self._sessions(device)
         down = [peer for peer in rows if not str(peer.get("state", "")).lower().endswith("established")]
@@ -5242,12 +5262,22 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                    if minutes >= 2 * size or size == 1)
                 text += f", down for {count} {unit}{'' if count == 1 else 's'}"
             lost.append(text + self._shut_there(device, name))
-        silent = self._silent_text(device)
+        silent, without = self._silent_text(device), self._without_bfd(device)
+        names = [f"{name} ({place})" if place else name for _vrf, _where, name, place, _hold in without]
+        bfd = "; ".join(names[:5]) + (f"; and {len(names) - 5} more" if len(names) > 5 else "")
         if lost:
             more = f"; and {len(lost) - 5} more" if len(lost) > 5 else ""
-            return f"{device} lost {'; '.join(lost[:5])}{more}" + (f". It gets no prefixes any more from {silent}" if silent else "")
+            return (f"{device} lost {'; '.join(lost[:5])}{more}" + (f". It gets no prefixes any more from {silent}" if silent else "")
+                    + (f". BFD is down with {bfd}" if bfd else ""))
         if silent:
-            return f"{device} gets no prefixes any more from {silent}. The session is up: look at the route filters on both ends"
+            return (f"{device} gets no prefixes any more from {silent}. The session is up: look at the route filters on both ends"
+                    + (f". BFD is down with {bfd}" if bfd else ""))
+        if bfd:
+            holds = {hold for *_, hold in without if hold}
+            one_end = all(self._no_bfd_there(device, name) for _vrf, _where, name, *_ in without)
+            return (f"{device} has " + (f"no BFD with {bfd}: the other end does not have it configured" if one_end else f"lost BFD with {bfd}")
+                    + ". The session is up, but a dead neighbor is noticed after the hold time" + (f" of {max(holds)} seconds" if holds else "") + " only"
+                    + ("" if one_end else ": look at what drops the packets of BFD between the two"))
         others = []
         for peer in self._sessions(device):
             _vrf, _where, name, place = self._session_names(peer)

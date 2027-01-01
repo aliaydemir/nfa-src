@@ -1153,6 +1153,21 @@ class ReachabilityTests(AlertSite):
         self.run_check({"leaf-01": "successful", "leaf-02": "successful"})
         self.assertEqual(self.sent[-1], ("RECOVERED", "Device Reachable Again", "leaf-02"))
 
+    def test_a_switch_that_its_neighbors_still_see_is_told_so(self):
+        """Only its management link had failed: the message sent somebody to the rack to look for its power."""
+        alerts = self.alerts()
+        alerts.script_dir, texts = self.root / "nfa", []
+        (alerts.script_dir / "lldp-results").mkdir(parents=True)
+        (alerts.script_dir / "assets.ini").write_text("x")
+        alerts.get_asset_stats = lambda _: {"successful": 1, "statuses": {"leaf-01": "successful", "leaf-02": "unreachable", "leaf-03": "unreachable"}}
+        alerts.send_stateful_notification = lambda title, text, *rest, **more: texts.append((rest[1], text))
+        alerts.should_send_alert = lambda *_args, **_more: True
+        (alerts.script_dir / "lldp-results" / "lldp_neighbors.json").write_text(json.dumps({
+            "neighbors": {"leaf-01": {"swp1": {"device": "leaf-02", "port": "swp1"}}}, "ports": {"leaf-01": {"swp1": {"oper": "UP"}}}}))
+        alerts.check_device_reachability_alerts(["leaf-01", "leaf-02", "leaf-03"])
+        plain = "The device did not answer the last asset collection (ping or SSH failed)."
+        self.assertEqual(texts, [("leaf-02", plain + " Its neighbors still see it over LLDP: check its management port and its login."), ("leaf-03", plain)])
+
     def test_a_total_outage_is_left_to_the_fabric_alert(self):
         self.run_check({"leaf-01": "unreachable", "leaf-02": "unreachable"})
         self.assertEqual(self.sent, [])

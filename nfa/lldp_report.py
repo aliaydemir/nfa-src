@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
+import json
+import os
 from pathlib import Path
 import re
 from typing import Iterable, Optional, Union
@@ -203,6 +205,23 @@ def matches_lldp_scan(report_path: Union[str, Path], sidecar: dict) -> bool:
     if match:
         return match[1] == sidecar.get("scan_id")
     return "scan_id" not in sidecar and not marker.startswith("# NFA LLDP scan")
+
+
+def still_heard(sidecar_path: Union[str, Path], since: float) -> set[str]:
+    """Switches, in lower case, that another one hears on a port that is up, in a check after *since*.
+
+    One of them that does not answer runs: what is broken is the way to it, or its login.
+    """
+    try:
+        with open(sidecar_path, encoding="utf-8") as handle:
+            if os.fstat(handle.fileno()).st_mtime < since:
+                return set()
+            report = json.load(handle)
+        ports = report["ports"]
+        return {peer["device"].lower() for switch, peers in report["neighbors"].items() for port, peer in peers.items()
+                if str(((ports.get(switch) or {}).get(port) or {}).get("oper")).upper() == "UP"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
 
 
 def parse_lldp_report(

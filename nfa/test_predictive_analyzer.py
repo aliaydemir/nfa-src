@@ -352,8 +352,8 @@ class PredictiveAnalyzerTests(unittest.TestCase):
         # Standard NFA analysis page contract: table-filter, sortable headers,
         # clickable summary cards, dark autofill override, lifecycle-scope wiring.
         for token in (
-            "/css/table-filter.css?v=20260716-tf-3",
-            "/css/table-filter.js?v=20270101-tf-9",
+            "/css/table-filter.css?v=20270101-tf-5",
+            "/css/table-filter.js?v=20270101-tf-10",
             "input:-webkit-autofill",
             'id="predictive-table"',
             'class="sortable',

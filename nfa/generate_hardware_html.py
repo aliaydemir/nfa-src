@@ -1510,7 +1510,7 @@ def generate_hardware_html(collection_unavailable=False):
     <title>Hardware Health Analysis</title>
     <link rel="shortcut icon" href="/png/favicon.ico">
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
-    <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+    <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20270101-tf-5">
     <link rel="stylesheet" type="text/css" href="/css/mobile.css">
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
@@ -2712,7 +2712,7 @@ def generate_hardware_html(collection_unavailable=False):
     </script>
     <script src="/css/local-time.js?v=20261226-2"></script>
     <script src="/p2p-alias.js"></script>
-    <script src="/css/table-filter.js?v=20270101-tf-9"></script>
+    <script src="/css/table-filter.js?v=20270101-tf-10"></script>
     <script src="/css/csv-file.js?v=20261229-1"></script>
     <script src="/css/map-link.js?v=20261225-1"></script>
     <script src="/css/analysis-guard.js?v=20260731-analysis-3"></script>

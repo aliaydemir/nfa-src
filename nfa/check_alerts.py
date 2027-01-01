@@ -30,7 +30,7 @@ try:
         parse_services, parse_temperatures, parse_upkeep,
     )
     from .hardware_fans import evaluate_fan_health
-    from .lldp_report import LLDPReportError, parse_lldp_report
+    from .lldp_report import LLDPReportError, parse_lldp_report, still_heard
     from .collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
@@ -42,7 +42,7 @@ except ImportError:  # Direct script execution has no package context.
         parse_services, parse_temperatures, parse_upkeep,
     )
     from hardware_fans import evaluate_fan_health
-    from lldp_report import LLDPReportError, parse_lldp_report
+    from lldp_report import LLDPReportError, parse_lldp_report, still_heard
     from collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
@@ -2762,6 +2762,15 @@ class NFAAlerts:
 
         return stats
 
+    def _still_heard(self, devices):
+        """Those of *devices*, which do not answer, that a neighbor has heard over LLDP since."""
+        try:
+            since = (self.script_dir / "assets.ini").stat().st_mtime
+        except OSError:
+            return []
+        heard = still_heard(self.script_dir / "lldp-results" / "lldp_neighbors.json", since)
+        return [device for device in devices if device.lower() in heard]
+
     def _access_news(self, device, key):
         """_news of an outage, which has no names: it is there, or not."""
         told = self._state_severity_rank(self.get_alert_state(device, key)) == 2
@@ -3348,7 +3357,9 @@ class NFAAlerts:
                     self.send_stateful_notification(
                         "Device Unreachable",
                         "The device did not answer the last asset collection "
-                        "(ping or SSH failed).",
+                        "(ping or SSH failed)." + (
+                            " Its neighbors still see it over LLDP: check its management port and its login."
+                            if self._still_heard([device]) else ""),
                         "CRITICAL", device, "reachability", "CRITICAL", after=told_now,
                     )
             elif status == "unknown" and device in self._initial_connection_failures:
@@ -3698,9 +3709,12 @@ class NFAAlerts:
             named = ", ".join(new_first(unreachable_names, "{} unreachable")[:5])
             if len(unreachable_names) > 5:
                 named += f" and {len(unreachable_names) - 5} more"
+            seen = self._still_heard(unreachable_names)
             critical_issues.append(
                 f"Assets: {asset_stats['unreachable']} devices unreachable"
                 + (f" ({named})" if named else "")
+                + ("" if not seen else "; its neighbors still see it" if len(unreachable_names) == 1 else
+                   "; their neighbors still see " + ", ".join(seen[:5]) + (f" and {len(seen) - 5} more" if len(seen) > 5 else ""))
             )
         if asset_stats.get('unknown', 0) > 0:
             warning_issues.append(

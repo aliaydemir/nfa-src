@@ -10,8 +10,8 @@ const decode = text => text.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replac
 function harness(cells, headerBottom = 30) {
     const listeners = () => ({
         events: new Map(),
-        addEventListener(name, fn) { this.events.set(name, fn); },
-        dispatch(name, fields = {}) { this.events.get(name)?.({ preventDefault() {}, stopPropagation() {}, ...fields }); }
+        addEventListener(name, fn) { this.events.set(name, [...this.events.get(name) || [], fn]); },
+        dispatch(name, fields = {}) { for (const fn of this.events.get(name) || []) fn({ preventDefault() {}, stopPropagation() {}, target:{}, ...fields }); }
     });
     const classes = () => {
         const names = new Set();
@@ -58,6 +58,7 @@ function harness(cells, headerBottom = 30) {
     const open = () => { document.dispatch('click', { target:button }); return popup; };
     return { rows, table, api:window.TableFilter, open,
         close:() => document.dispatch('keydown', { key:'Escape' }),
+        key:(key, target = {}) => document.dispatch('keydown', { key, target }),
         press:textContent => document.dispatch('click', { target:{ closest:selector => selector === '.filter-info button' ? { textContent } : null } }),
         hidden:() => rows.map(row => window.TableFilter.isHidden(row)) };
 }
@@ -260,4 +261,32 @@ test('the boxes of the pages that filter a list themselves take such a name as w
         readFileSync(new URL(name, folder), 'utf8')));
     assert.ok(pages.length > 20);
     assert.deepEqual(untrimmed, []);
+});
+
+test('a row that opens by a click opens by keyboard, and a table is one stop of the Tab key', () => {
+    const h = harness([{ value:'leaf-1' }, { value:'leaf-2' }, { value:'leaf-3' }, { value:'leaf-4' }]);
+    const clicked = [], focused = [];
+    h.rows.forEach((row, at) => Object.assign(row, {
+        // The third one is the open detail of the second, and the first is filtered out
+        matches:selector => at !== 2 && selector.split(', ').includes('tr[onclick]'), getClientRects:() => at ? [{}] : [],
+        click:() => clicked.push(at), focus:() => focused.push(at), removeAttribute() { delete this.tabIndex; },
+        get nextElementSibling() { return h.rows[at + 1]; }, get previousElementSibling() { return h.rows[at - 1]; } }));
+    h.table.querySelector = () => h.rows.find(row => row.tabIndex === 0);
+    const stops = () => h.rows.map(row => row.tabIndex ?? '-').join('');
+    h.key('Tab');
+    assert.equal(stops(), '-0--');
+    h.key('ArrowDown', h.rows[1]);
+    assert.deepEqual([stops(), focused], ['---0', [3]]);
+    h.key('ArrowDown', h.rows[3]);      // the last one
+    h.key('Enter', h.rows[3]);
+    h.key(' ', h.rows[3]);
+    h.key('ArrowUp', h.rows[3]);
+    assert.deepEqual([stops(), focused, clicked], ['-0--', [3, 1], [3, 3]]);
+    // The next Tab starts at a row that is there: the one with the stop was filtered out meanwhile
+    h.rows[1].getClientRects = () => [];
+    h.key('Tab');
+    assert.equal(stops(), '---0');
+    // A button or a link in a row has its own keys
+    h.key('Enter', { matches:() => false });
+    assert.equal(clicked.length, 2);
 });

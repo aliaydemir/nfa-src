@@ -17,6 +17,7 @@ try:
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
     )
+    from .lldp_report import still_heard
     from .parse_devices import get_all_devices, load_devices_yaml
 except ImportError:  # Installed scripts are also imported directly from NFA_DIR.
     from addressing import address_family
@@ -24,6 +25,7 @@ except ImportError:  # Installed scripts are also imported directly from NFA_DIR
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
     )
+    from lldp_report import still_heard
     from parse_devices import get_all_devices, load_devices_yaml
 
 
@@ -171,6 +173,7 @@ def load_assets_payload(
     )
 
     asking = _asking_for_a_sudo_password(cache_path)
+    heard = still_heard(inventory_file.parent / "lldp-results" / "lldp_neighbors.json", metadata.st_mtime)
     seen: set[str] = set()
     rows: list[dict[str, str]] = []
     for line in nonempty[2:]:
@@ -225,6 +228,7 @@ def load_assets_payload(
                 # side of a DST change, cannot work it out from the text.
                 "last_seen_epoch": last_seen_epoch,
                 "sudo_password_required": status == "OK" and device_name in asking,
+                "neighbors_see_it": status != "OK" and device_name.lower() in heard,
             }
         )
 
@@ -255,6 +259,7 @@ def load_assets_payload(
             "last_seen": "Never",
             "last_seen_epoch": None,
             "sudo_password_required": False,
+            "neighbors_see_it": False,
         }
         for name in sorted(waiting)
     ]

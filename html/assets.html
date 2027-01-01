@@ -6,7 +6,7 @@
     <title>NFA</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
     <link rel="stylesheet" type="text/css" href="/css/select2.min.css">
-    <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+    <link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20270101-tf-5">
     <link rel="stylesheet" type="text/css" href="/css/codemirror.min.css">
     <link rel="stylesheet" type="text/css" href="/css/codemirror-theme.min.css">
     <style>
@@ -617,6 +617,8 @@
                 status: assetText(row.status),
                 last_seen: assetText(row.last_seen),
                 last_seen_epoch: assetEpoch(row.last_seen_epoch),
+                sudo_password_required: row.sudo_password_required === true,
+                neighbors_see_it: row.neighbors_see_it === true,
             };
         });
         const ageSeconds = typeof payload.age_seconds === 'number' &&
@@ -832,6 +834,13 @@
                 reason.textContent = ', sudo asks for a password';
                 reason.title = 'NFA can log in to this switch, but what needs root there is not read: its reports stay ' +
                     'partial. SSH Setup above sets up sudo without a password.';
+                statusCell.appendChild(reason);
+                statusCell.dataset.csvValue += reason.textContent;
+            }
+            if (asset.neighbors_see_it === true) {
+                const reason = document.createElement('small');
+                reason.textContent = ', its neighbors still see it';
+                reason.title = 'The last LLDP check heard it: the switch runs. Check its management port and its login.';
                 statusCell.appendChild(reason);
                 statusCell.dataset.csvValue += reason.textContent;
             }
@@ -2209,7 +2218,7 @@ function retrySSHSetup() {
 </div>
 
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20270101-tf-9"></script>
+<script src="/css/table-filter.js?v=20270101-tf-10"></script>
 <script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 </body>

@@ -379,6 +379,49 @@
         }
     }, true);
 
+    // ── the keyboard ──
+    // A row that opens its details by a click opens them with Enter or the space bar as well. Each
+    // table has one stop of the Tab key, its first row; the arrows lead from there to the others.
+    var OPENS = 'tr[onclick], tr.lldp-clickable, tr.port-row, tr.incident, #rtt tbody > tr[data-device]';
+
+    function shown(row) { return row.getClientRects().length > 0; }
+
+    function setStop(table) {
+        var stop = table.querySelector('tr[tabindex="0"]');
+        if (stop && shown(stop)) return;
+        if (stop) stop.removeAttribute('tabindex');
+        for (var b = 0; b < table.tBodies.length; b++) {
+            for (var row = table.tBodies[b].rows[0]; row; row = row.nextElementSibling) {
+                if (row.matches(OPENS) && shown(row)) { row.tabIndex = 0; return; }
+            }
+        }
+    }
+
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Tab') {      // rows were filtered, sorted or drawn again since the last one
+            document.querySelectorAll('table').forEach(setStop);
+            return;
+        }
+        var row = e.target;         // a link or a button in a row keeps its own keys
+        if (e.defaultPrevented || !row.matches || !row.matches(OPENS)) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+            row.click();
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            var next = row;
+            do {
+                next = e.key === 'ArrowDown' ? next.nextElementSibling : next.previousElementSibling;
+            } while (next && !(next.matches(OPENS) && shown(next)));
+            if (next) {
+                row.removeAttribute('tabindex');
+                next.tabIndex = 0;
+                next.focus();
+            }
+        } else {
+            return;
+        }
+        e.preventDefault();
+    });
+
     window.TableFilter = {
         attach: attach,
         refresh: function (table) {

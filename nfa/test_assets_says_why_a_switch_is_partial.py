@@ -89,6 +89,28 @@ class AssetsSudoTests(unittest.TestCase):
             "leaf-01": ("OK", False), "leaf-02": ("OK", True), "leaf-03": ("OK", False), "leaf-04": ("SSH-FAILED", False)})
         self.assertEqual((rows["leaf-01"]["serial_number"], rows["leaf-01"]["model"]), ("MT1", "SN5600"))
 
+    def test_a_switch_that_its_neighbors_still_see_runs(self):
+        """Only its management link had failed, and the page sent people to look for its power."""
+        self.collect()
+        folder = self.root / "lldp-results"
+        folder.mkdir()
+        sidecar = folder / "lldp_neighbors.json"
+        seen = lambda: [row["device_name"] for row in assets_api.load_assets_payload(
+            self.root / "assets.ini", self.root / "devices.yaml")["rows"] if row["neighbors_see_it"]]
+        self.assertEqual(seen(), [])
+        report = {"neighbors": {"leaf-01": {"swp1": {"device": "LEAF-04", "port": "swp1"}, "swp2": {"device": "leaf-03", "port": "swp1"}}},
+                  "ports": {"leaf-01": {"swp1": {"oper": "UP"}, "swp2": {"oper": "UP"}}}}
+        sidecar.write_text(json.dumps(report))
+        self.assertEqual(seen(), ["leaf-04"])
+        # Heard before the switch stopped to answer, and a port that has gone down since: nothing is known
+        os.utime(sidecar, (1, 1))
+        self.assertEqual(seen(), [])
+        report["ports"]["leaf-01"]["swp1"]["oper"] = "DOWN"
+        sidecar.write_text(json.dumps(report))
+        self.assertEqual(seen(), [])
+        sidecar.write_text("[]")
+        self.assertEqual(seen(), [])
+
     def test_a_cache_that_cannot_be_read_changes_nothing(self):
         self.collect()
         for content in (None, "", "[]", '{"leaf-02": 1}'):

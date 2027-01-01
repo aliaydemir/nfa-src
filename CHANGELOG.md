@@ -92,7 +92,12 @@ top. How to update is described in [README.md](README.md#05-update).
 - **VRF Report** names the list that decides what it counts as infrastructure, `infra_vrfs` in
   `group_vars/all/bgp_profiles.yaml`. Neither the page nor the manual did.
 - **Assets** shows a switch that was added or moved to another address since the last scan as a row
-  without information. The whole page was empty until the next one.
+  without information. The whole page was empty until the next one. Of a switch that does not
+  answer it says when `its neighbors still see it`, and so do the messages: it runs, and what is
+  broken is its management link or its login. That `sudo` asks for a password on a switch, which
+  the notes of 0.1.84 promised, it says now; the page had dropped it.
+- **The reports by keyboard**: the details of a row open with Enter too. Tab reaches the first row
+  of a table, the arrow keys the others. They opened by a click only.
 - **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in
   `devices.yaml` and not yet in the Ansible inventory. With a project they showed only those of it.
 - **All pages** say why no answer came: the work took longer than the web server waits, NFA is being

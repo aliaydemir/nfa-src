@@ -872,7 +872,7 @@ def render_report(
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EVPN Multi-Homing Analysis</title>
 <link rel="shortcut icon" href="/png/favicon.ico">
-<link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20260716-tf-3">
+<link rel="stylesheet" type="text/css" href="/css/table-filter.css?v=20270101-tf-5">
 <style>
 * {{ box-sizing:border-box; }}
 body {{ margin:0; padding:14px; background:#1e1e1e; color:#d4d4d4; font-family:'Segoe UI',Tahoma,sans-serif; font-size:13px; }}
@@ -1235,7 +1235,7 @@ recountSeverityCards();
 </script>
 <script src="/css/local-time.js?v=20261226-2"></script>
 <script src="/p2p-alias.js"></script>
-<script src="/css/table-filter.js?v=20270101-tf-9"></script>
+<script src="/css/table-filter.js?v=20270101-tf-10"></script>
 <script src="/css/csv-file.js?v=20261229-1"></script>
 <script src="/css/map-link.js?v=20261225-1"></script>
 <script src="/css/analysis-guard.js?v=20260710-evpn-mh"></script>

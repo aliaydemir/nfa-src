@@ -608,6 +608,18 @@ class ComesAndGoesTests(Site):
                 for path in (self.root / "alert-states").iterdir():
                     path.unlink()
 
+    def test_a_silent_switch_that_its_neighbors_still_see(self):
+        (self.root / "assets.ini").write_text("x")
+        (self.root / "lldp-results").mkdir(exist_ok=True)
+        (self.root / "lldp-results" / "lldp_neighbors.json").write_text(json.dumps({
+            "neighbors": {"leaf-01": {"swp1": {"device": "leaf-07", "port": "swp1"}}}, "ports": {"leaf-01": {"swp1": {"oper": "UP"}}}}))
+        self.scan(0)
+        self.assertEqual(self.scan(40, unreachable=["leaf-07"])[0][2][0], "[CRITICAL] Assets: 1 devices unreachable (leaf-07); its neighbors still see it")
+        self.assertEqual(self.scan(80, unreachable=["leaf-07", "leaf-08"])[0][2][0], "[CRITICAL] Assets: 2 devices unreachable (leaf-08, leaf-07); their neighbors still see leaf-07")
+        # That they see it no longer is no news of its own
+        (self.root / "lldp-results" / "lldp_neighbors.json").write_text("{}")
+        self.assertEqual(self.scan(120, unreachable=["leaf-07", "leaf-08"]), [])
+
     def test_duplicate_addresses_that_come_and_go(self):
         """The summary knew one number for all of them: 28 a day for two, 40 for four. And no message named an address."""
         twice = lambda *hosts: {"duplicate": {"active": len(hosts), "active_ips": [f"10.1.0.{host} in VLAN 102" for host in hosts], "active_ip_signature": f"{sum(hosts):064}"}} if hosts else {}

@@ -3195,6 +3195,13 @@ try:
             neighbors.update(ports[link] for link in links if link in ports)
         return neighbors if constrained else None
 
+    def silent_neighbor(device, member):
+        """On a port without LLDP the next hop is still a neighbor of the switch there."""
+        gateway = member.get('ip') or member.get('nexthop')
+        return any(arp.get('ip') == gateway and arp.get('interface') == member.get('interface')
+                   and str(arp.get('state')).upper() not in ('FAILED', 'INCOMPLETE')
+                   for arp in all_data[device].get('arp') or [])
+
     def filter_transit(layers, start, end, target, vrf):
         """Prune branches that cannot forward to the next active layer."""
         if not layers:
@@ -3334,7 +3341,11 @@ try:
         connected = []
         for leaf in starts:
             route, _ = find_best_route(dest_ip, all_data[leaf]['routes'], src_vrf)
-            if physical_exits(leaf, route) == set():
+            own_exit = dest_is_external and route and any(
+                silent_neighbor(leaf, hop) and not own_addresses(hop.get('ip') or hop.get('nexthop'))
+                and not str(hop.get('ip') or hop.get('nexthop')).startswith(('169.254.', 'fe80'))      # of any neighbor
+                for hop in route.get('ecmp_nexthops') or [route])
+            if physical_exits(leaf, route) == set() and not own_exit:
                 add_warning('source_port_unresolved',
                             'No active LLDP neighbor matches the routed physical exit on the source.')
                 data_quality['complete'] = False
@@ -3555,9 +3566,7 @@ try:
                 return True
             if not adjacent:
                 # Or on a port, without LLDP: then it is a neighbor of the border there
-                return any(arp.get('ip') == gateway and arp.get('interface') == member.get('interface')
-                           and str(arp.get('state')).upper() not in ('FAILED', 'INCOMPLETE')
-                           for arp in all_data[border].get('arp') or [])
+                return silent_neighbor(border, member)
             return any(map_to_fabric_name(peer) not in all_data for peer in adjacent)
 
         def routed_exits(leaves, address, vrf):
@@ -4345,7 +4354,7 @@ if re.fullmatch(r'[0-9a-f]{12}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){
 exact_mac = table_type == 'mac' and re.fullmatch(r'(?:[\da-f]{2}:){5}[\da-f]{2}', search)
 # A part of one is looked for in both spellings: "4d69", "0a8e.54a6"
 mac_part = (re.sub(r'[.-]', '', search)
-            if re.fullmatch(r'[\da-f.-]{4,13}', search) and re.search('[a-f]', search) else '')
+            if re.fullmatch(r'[\da-f.-]{4,13}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d', search) else '')
 
 # Detect if search is a full IP (4 octets) → use exact match on IP/ip fields
 try:

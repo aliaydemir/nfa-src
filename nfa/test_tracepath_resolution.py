@@ -345,7 +345,7 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertEqual([e["remote"] for e in result[1:]], [True, True])
                     self.assertEqual(f.run("search_cached_tables", "arp", query)["returned_total"], 1)
             # The last digits, as somebody reads them from a label or from another vendor's switch
-            for query, rows in (("aa00", 3), ("aa00.1234", 3), ("00-aa-00", 3), ("aa:00", 3), ("1234", 0), ("12:34", 3), ("aa001235", 0), ("leaf-aa00", 0)):
+            for query, rows in (("aa00", 3), ("aa00.1234", 3), ("00-aa-00", 3), ("aa:00", 3), ("0012.34", 3), ("12-34", 3), ("1234", 0), ("12.34", 0), ("12:34", 3), ("aa001235", 0), ("leaf-aa00", 0)):
                 with self.subTest(query=query):
                     self.assertEqual(f.run("search_cached_tables", "mac", query)["returned_total"], rows)
 
@@ -1332,6 +1332,20 @@ class TracepathResolutionTests(unittest.TestCase):
             f.change("border-01", red=("0.0.0.0/0", None))
             result = f.trace("10.1.1.10", "198.51.100.10", "red")
             self.assertEqual((hop_devices(result)[-3], warning_codes(result)), ("border-02", ["border_route_rejected"]))
+
+    def test_a_firewall_at_a_port_of_the_leaf_itself_needs_no_lldp(self):
+        """The leaf of the host is the exit then. It was an error, "no active LLDP attachment", and only for the hosts of this leaf."""
+        for state, next_hop, found in (("REACHABLE", "203.0.113.1", True), ("FAILED", "203.0.113.1", False), ("REACHABLE", "169.254.0.1", False)):
+            with self.subTest(state, next_hop=next_hop), Fabric() as f:
+                f.change("leaf-03", red={"prefix": "0.0.0.0/0", "nexthop": next_hop, "interface": "swp20", "protocol": "bgp", "metric": "20"})
+                leaf = f.read("leaf-03")
+                leaf["arp"].append({"ip": next_hop, "mac": "00:09:0f:09:00:01", "interface": "swp20", "vrf": "red", "state": state})
+                f.write("leaf-03", leaf)
+                result = f.trace("10.1.3.10", "198.51.100.10", "red")
+                if found:
+                    self.assertEqual(hop_devices(result)[:2] + [result.get("error")], ["10.1.3.10", "leaf-03", None])
+                else:
+                    self.assertEqual(result["error"], "The selected source exit has no active LLDP attachment.")
 
     def test_a_firewall_at_a_port_of_the_border_needs_no_lldp(self):
         """Only one behind a VLAN was an exit. The border was missing and had "no usable route", or the trace had none at all."""

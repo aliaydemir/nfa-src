@@ -2519,6 +2519,13 @@ class BGPAnalyzer:
             return self._last_storm_source()
         return {"routes": [[network, origins.most_common(1)[0][0]] for network, (_versions, origins) in routes[:3]], "count": len(routes)}
 
+    # bgpd does nothing else while it prints its table: for 100,000 paths that is a second on a fast
+    # server and more on a switch, and there are four looks. No border with the table of the Internet.
+    STORM_TABLE_PATHS = 50_000
+
+    def _small_table(self, host):
+        return sum(int(row.get("prefixes_received") or 0) for row in (self.current_bgp_stats.get(host) or {}).get("neighbors") or ()) <= self.STORM_TABLE_PATHS
+
     def ask_one_of_a_storm(self):
         """Name one switch of a storm for the next scan, which reads its table some times in a row. Each scan another one: one may not answer."""
         self.open_storms()      # what this scan has seen of them has to be in the history
@@ -2526,7 +2533,7 @@ class BGPAnalyzer:
             self._forget_busy_sessions()
         flooded = sorted(host for host, sessions in self.flap_baselines.items() if any(
             isinstance(session, dict) and session.get("storm") and not session.get("calm") for session in sessions.values())
-            and (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") == "current")
+            and (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") == "current" and self._small_table(host))
         path = f"{self.data_dir}/bgp-storm-asked"
         if flooded:
             _atomic_write(path, flooded[int(time.time() // 600) % len(flooded)] + "\n")

@@ -291,6 +291,10 @@ class SourceTests(unittest.TestCase):
         analyzer, asked = BGPAnalyzer(str(self.root)), self.root / "bgp-storm-asked"
         analyzer.current_bgp_stats = {name: {"data_status": "current"} for name in ("leaf-01", "leaf-02", "leaf-03")} | {"leaf-04": {"data_status": "stale"}}
         analyzer.flap_baselines = {"leaf-01": {"a": {"storm": "warning"}}, "leaf-02": {"a": {}}, "leaf-03": {"a": {"storm": "warning"}}, "leaf-04": {"a": {"storm": "warning"}}}
+        # With the table of an Internet provider bgpd would do nothing else for a minute, in the middle of a storm
+        analyzer.flap_baselines["border-01"] = {"a": {"storm": "warning"}}
+        analyzer.current_bgp_stats["border-01"] = {"data_status": "current", "neighbors": [{"prefixes_received": 30_000}, {"prefixes_received": 20_001}]}
+        analyzer.current_bgp_stats["leaf-01"]["neighbors"] = [{"prefixes_received": 25_000}, {"prefixes_received": 25_000}, {"prefixes_received": None}]
         names = set()
         for scan in range(4):
             with mock.patch("time.time", lambda: 1_800_000_000 + 600 * scan):

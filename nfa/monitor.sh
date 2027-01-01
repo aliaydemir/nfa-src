@@ -3307,8 +3307,16 @@ EOF
         # there. That is an answer, too: no neighbors. A daemon that should run
         # and does not is still an error.
         _nfa_bgp_off=false
-        if _nfa_scope_selected bgp && ! pgrep -x bgpd >/dev/null 2>&1 &&
-           _nfa_run_bounded sudo grep -q "^bgpd=no" /etc/frr/daemons 2>/dev/null; then
+        # Nor does any other part of FRR run on a switch for layer 2 that is kept without NVUE: no VNI
+        # either, and nothing that EVPN could see twice.
+        _nfa_frr_off=false
+        if { _nfa_scope_selected bgp || _nfa_scope_selected duplicate; } && ! pgrep -x zebra >/dev/null 2>&1; then
+            case "$(_nfa_run_bounded systemctl is-enabled frr 2>/dev/null)" in
+                disabled|masked) _nfa_frr_off=true ;;
+            esac
+        fi
+        if _nfa_scope_selected bgp && ! pgrep -x bgpd >/dev/null 2>&1 && { [ "$_nfa_frr_off" = true ] ||
+           _nfa_run_bounded sudo grep -q "^bgpd=no" /etc/frr/daemons 2>/dev/null; }; then
             _nfa_bgp_off=true
         fi
         _nfa_ask_bgp() {
@@ -3338,7 +3346,9 @@ EOF
                 > "$_nfa_snapshot_dir/bgp-neighbors" 2>/dev/null
             _nfa_bgp_neighbors_status=$?
         fi
-        if _nfa_scope_selected bgp || _nfa_scope_selected duplicate; then
+        if [ "$_nfa_frr_off" = true ]; then
+            _nfa_evpn_vni_status=0
+        elif _nfa_scope_selected bgp || _nfa_scope_selected duplicate; then
             _nfa_run_bounded sudo vtysh -c "show evpn vni" \
                 > "$_nfa_snapshot_dir/evpn-vni" 2>/dev/null
             _nfa_evpn_vni_status=$?
@@ -3818,6 +3828,7 @@ EOF
         _dup_run() {
             _dup_label="$1"
             shift
+            case "$_nfa_frr_off $*" in "true "*vtysh*) set -- true ;; esac
             if "$@" 2>/dev/null; then
                 echo "__NFA_DUP_COVERAGE__:${_dup_label}:OK"
             else
@@ -3829,6 +3840,7 @@ EOF
             _dup_pattern="$2"
             _dup_cap=800
             shift 2
+            case "$_nfa_frr_off $*" in "true "*vtysh*) set -- true ;; esac
             _dup_tmp=$(mktemp "$_nfa_snapshot_dir/dup.XXXXXXXX") || {
                 echo "__NFA_DUP_SAMPLE_META__:${_dup_label}:MATCHES=UNKNOWN:EMITTED=0:CAP=${_dup_cap}:TRUNCATED=UNKNOWN"
                 echo "__NFA_DUP_COVERAGE__:${_dup_label}:ERROR"

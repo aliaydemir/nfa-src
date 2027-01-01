@@ -30,7 +30,7 @@ class SwitchWithoutBgpTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.analyzer = BGPAnalyzer(str(self.root))
 
-    def ask(self, *, running, daemons):
+    def ask(self, *, running, daemons, frr="enabled"):
         """What the scan of such a switch keeps: exit status and text of every BGP command."""
         start = MONITOR.index("        _nfa_bgp_off=false\n")
         block = MONITOR[start:MONITOR.index("            _nfa_bgp_neighbors_status=$?\n        fi\n", start)]
@@ -42,6 +42,7 @@ class SwitchWithoutBgpTests(unittest.TestCase):
             _nfa_run_bounded() {{ "$@"; }}
             sudo() {{ "$@"; }}
             pgrep() {{ [ "$*" = "-x bgpd" ] && {'true' if running else 'false'}; }}
+            systemctl() {{ [ "$*" = "is-enabled frr" ] && echo {frr}; }}
             vtysh() {{ {'echo "asked: $2"' if running else 'echo "bgpd is not running" >&2; return 1'}; }}
             _nfa_snapshot_dir={self.root}; _evpn_tmp={self.root}/routes
             {block.replace("/etc/frr/daemons", str(self.root / "daemons"))}
@@ -65,6 +66,36 @@ class SwitchWithoutBgpTests(unittest.TestCase):
             with self.subTest(daemons=daemons):
                 self.assertEqual(self.ask(running=False, daemons=daemons),
                                  ["1 1 1", "__NFA_COLLECTION_ERROR__:EVPN_ROUTES"])
+
+    def test_a_switch_on_which_frr_does_not_run_at_all(self):
+        """For layer 2 alone and kept without NVUE: "BGP, Duplicate IP: partial collection coverage" for good."""
+        nothing = ["0 0 0", "% BGP process not configured: bgpd is switched off", "{}", "{}",
+                   "__NFA_EVPN_ROUTE_COUNT__:2:0", "__NFA_EVPN_ROUTE_COUNT__:3:0", "__NFA_EVPN_ROUTE_COUNT__:5:0"]
+        for frr in ("disabled", "masked"):
+            self.assertEqual(self.ask(running=False, daemons="bgpd=yes\n", frr=frr), nothing)
+            # A daemon that runs all the same is asked
+            self.assertEqual(self.ask(running=True, daemons="bgpd=yes\n", frr=frr)[1], "asked: show bgp vrf all sum")
+        for frr in ("enabled", "static", "not-found", ""):
+            self.assertEqual(self.ask(running=False, daemons="bgpd=yes\n", frr=frr)[0], "1 1 1")
+
+    def test_the_other_questions_to_frr(self):
+        def block(start, end):
+            at = MONITOR.index(start)
+            return MONITOR[at:MONITOR.index(end, at) + len(end)]
+        vni = block('        if [ "$_nfa_frr_off" = true ]; then\n            _nfa_evpn_vni_status=0\n', "            _nfa_evpn_vni_status=$?\n        fi\n")
+        functions = block("        _dup_run() {\n", "        }\n        echo \"=== DUP VNI MAP ===\"\n").rpartition("        echo")[0]
+        calls = [line for line in MONITOR.splitlines() if line.strip().startswith(("_dup_run ", "_dup_filter "))]
+        self.assertEqual(len(calls), 6)
+        for off, status in (("true", "OK"), ("false", "ERROR")):
+            with tempfile.TemporaryDirectory() as folder:
+                script = (f"_nfa_frr_off={off}; _nfa_snapshot_dir={folder}; : > {folder}/evpn-vni\n_nfa_scope_selected() {{ [ \"$1\" = bgp ]; }}\n"
+                          "_nfa_run_bounded() { \"$@\"; }\nsudo() { \"$@\"; }\nvtysh() { echo 'failed to connect to any daemons' >&2; return 1; }\n"
+                          + vni + functions + "\n".join(calls) + f"\necho \"vni $_nfa_evpn_vni_status $(wc -c < {folder}/evpn-vni)\"\n")
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+            said = result.stdout.splitlines()
+            self.assertEqual([line for line in said if "COVERAGE" in line],
+                             [f"__NFA_DUP_COVERAGE__:{name}:{status}" for name in ("CONFIG", "SELF", "ARP_DUPLICATES", "MAC_DUPLICATES", "MAC_MOBILITY", "ARP_MOBILITY")])
+            self.assertEqual(said[-1].split()[:2], ["vni", "0" if off == "true" else "1"])
 
     def test_a_running_daemon_is_asked_whatever_the_file_says(self):
         for daemons in ("bgpd=yes\n", "bgpd=no\n"):

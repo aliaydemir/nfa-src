@@ -14,7 +14,11 @@ top. How to update is described in [README.md](README.md#05-update).
   sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
   switches with a broken part and those that wrote the log lines. Most of them were a number.
   The list opens by keyboard too (Escape closes it), and so do the cards above the table of a
-  report.
+  report. **Overall Health** goes on measuring when a switch does not answer: BGP, Hardware, BER,
+  Link Flap and EVPN Multihoming were left out of it then, and it read 99% with half of the
+  hardware critical. In a large fabric some switch is always silent, so the figure can fall with
+  this update. Three numbers say what they count, such as the routes of EVPN, the sum over the
+  tables of all switches.
 - **Messages**: a critical log line that is written again every few hours is told each time, by the
   summary as well; from the third on it was silent or late. In the `immediate` mode a weak optical
   module beside a link that comes and goes is told once, not each time that the link is back, and

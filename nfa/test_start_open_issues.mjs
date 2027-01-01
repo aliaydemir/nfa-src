@@ -66,6 +66,28 @@ test('what has another reason is still counted beside it', () => {
     assert.deepEqual(count(data), { 'Assets Failed': 1, 'LLDP No Information': 2 });
 });
 
+// With one silent switch the percentage was that of Assets and LLDP alone: 99% with half of the hardware critical
+test('the health goes on measuring when a switch does not answer', () => {
+    const health = data => {
+        const { context } = shell();
+        const figures = { bgpData: { totalNeighbors: 100 }, evpnMhData: { total: 10 }, opticalData: { totalPorts: 100 }, berData: { totalPorts: 100 },
+            flapData: { totalPorts: 100 }, hardwareData: { totalDevices: 9 } };
+        for (const [name, numbers] of Object.entries(figures)) data[name] = { ...numbers, ...data[name] };
+        Object.assign(context, data, { blockingAnalysisProblems: false, criticalOnlyCount: 1 });
+        return vm.runInContext('(() => {' + cut('            const healthDomains = [];', '            // Update dashboard stats') + 'return overallHealth; })()', context);
+    };
+    const silent = ['leaf-7'], partial = more => ({ coverageExpected: 10, coverageCurrent: 9, coveragePartial: true, ...more });
+    assert.equal(health(reports()), 99);
+    // 9 of 10 switches answer; LLDP: none failed
+    assert.equal(health(reports(silent)), 98);
+    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }) })), 86);
+    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }), bgpData: partial({ critical: 100 }) })), 73);
+    // A report that lacks a switch which does answer is left out as before, and so is one that says nothing of its coverage
+    assert.equal(health(reports(silent, { bgpData: { coverageExpected: 10, coverageCurrent: 8, coveragePartial: true, critical: 100 } })), 98);
+    assert.equal(health(reports([], { bgpData: partial({ critical: 100 }) })), 99);
+    assert.equal(health(reports(silent, { flapData: { coveragePartial: true, critical: 100 } })), 98);
+});
+
 // lldpd of one leaf in the lab was stopped: 24 more open issues, 20 of its ports and the four of the spines
 test('a switch that answers without its LLDP is one issue, with its name', () => {
     const { context } = shell(), head = 'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n';

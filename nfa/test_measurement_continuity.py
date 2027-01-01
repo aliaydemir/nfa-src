@@ -328,6 +328,14 @@ class EventIdentityTests(AlertSiteTestCase):
             for path in alerts.state_dir.iterdir():
                 path.unlink()
 
+    def test_two_neighbors_at_a_port_are_no_wrong_one(self):
+        """The planned server and another one, behind a switch that nobody manages: "wrong neighbor" sent somebody to change the cable."""
+        folder = self.root / "lldp-results"
+        folder.mkdir()
+        (folder / "lldp_results.ini").write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n") + "===== leaf-a =====\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
+                                                 "swp1 Fail gpu-1 eth1 Ambiguous local=gpu-1:eth1,gpu-9:eth1 UP\nswp2 Fail gpu-2 eth1 gpu-9 eth1 UP\nswp3 Fail gpu-3 eth1 None None DOWN\n")
+        self.assertEqual(self.checker().get_lldp_stats_from_ini()["issue_grades"], {"leaf-a/swp1 (two neighbors)": 1, "leaf-a/swp2 (wrong neighbor)": 1, "leaf-a/swp3": 2})
+
     def test_an_lldp_port_that_comes_and_goes_is_told_once(self):
         """A cable with a bad contact was a message every half an hour, and the new one stood behind "(+2 more)"."""
         path, start = self.root / "lldp-results" / "lldp_results.ini", time.time()

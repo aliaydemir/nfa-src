@@ -3096,12 +3096,14 @@ class NFAAlerts:
         thresholds = self.config.get('thresholds', {}).get('network', {})
         limits = bgp_thresholds.resolve(thresholds)
 
+        # "default/swp5" says nobody which server it is
+        names = {f"{vrf}/{where}": f" ({name})" for vrf, where, name, _place in map(self._session_names, self._sessions(device)) if name != where}
         for session, flap_count in sorted(bgp_flap_counts.items()):
             grade = bgp_thresholds.grade(limits, "bgp_flaps", flap_count)
             if grade == "critical":
-                critical_flap_sessions.append(f"{session}: {flap_count}")
+                critical_flap_sessions.append(f"{session}{names.get(session, '')}: {flap_count}")
             elif grade == "warning":
-                high_flap_sessions.append(f"{session}: {flap_count}")
+                high_flap_sessions.append(f"{session}{names.get(session, '')}: {flap_count}")
             else:
                 continue
             affected[grade].add(session)
@@ -3651,8 +3653,10 @@ class NFAAlerts:
             silent = list(dict.fromkeys(f"{device} from {name}" for device, _vrf, _where, _family, name, *_ in silences))
             without = [(device, *row) for device in devices for row in self._without_bfd(device)]
             no_bfd = list(dict.fromkeys(f"{device} with {name}" for device, _vrf, _where, name, *_ in without))
+            shut = list(dict.fromkeys(f"{device} with {self._session_names(peer)[2]}" for device in devices for peer in self._sessions(device)
+                                      if peer.get("admin_down") and not str(peer.get("state")).lower().endswith("established")))
             which = "; ".join(filter(None, (lost_names(1), silent and f"no prefixes any more: {self._names_text(silent)}",
-                                            no_bfd and f"BFD down: {self._names_text(no_bfd)}")))
+                                            no_bfd and f"BFD down: {self._names_text(no_bfd)}", shut and f"shut down: {self._names_text(shut)}")))
             warning_issues.append(
                 f"BGP: {bgp_stats['warnings']} warning-state neighbors" + (f" ({which})" if which else "")
             )
@@ -6383,6 +6387,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 or r.local_port.strip().lower() in {"", "none", "n/a"})
             # A switch that one scan did not read is no news about its cables: two do
             waiting, was = self._unread_for_the_first_time(created_time, issues)
+            two = {f"{r.local_device}/{r.local_port}" for r in report.rows if r.ambiguity}
             stats["no_info"] -= len(waiting) + len(was)
             stats["no_info_once"] = len(waiting)
             for row in was.values():
@@ -6394,7 +6399,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 # By its port, whatever stands at the other end: 2 for one that is down. In the
                 # wrong port is another fault than down, which somebody may know of already
                 down = lambda port, state: state == "DOWN" or port.strip().lower() in {"", "none", "n/a"}
-                stats["issue_grades"] = {f"{host}/{port}" + (" (wrong neighbor)" if status == "Fail" and not down(port, state) else ""):
+                stats["issue_grades"] = {f"{host}/{port}" + (
+                                             "" if status != "Fail" or down(port, state) else " (two neighbors)" if f"{host}/{port}" in two else " (wrong neighbor)"):
                                          2 if status != "No-Info" and down(port, state) else 1
                                          for host, port, status, *_, state in issues}
                 stats["issue_reasons"] = self._shut_ports()

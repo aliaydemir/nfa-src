@@ -764,6 +764,17 @@ class FlapBypassTests(AlertSite):
         self.assertEqual([scan(["default/swp1", "default/swp10"], swp1=6), scan(["default/swp10"], swp1=6, swp10=1)], [
             ["Sessions with excessive flaps: default/swp1: 6"], ["Sessions with excessive flaps: default/swp1: 6; with a warning: default/swp10: 1"]])
 
+    def test_a_session_that_flaps_is_named(self):
+        """The firmware of a server was updated, four restarts within the hour: "default/swp5: 3" on both of its leaves."""
+        (self.root / "monitor-results" / "bgp_history.json").write_text(json.dumps({
+            "current_bgp_stats": {HOST: {"data_status": "current", "flaps_compared": True, "compared_sessions": {"flaps": ["default/swp1", "default/swp2"]}, "neighbors": [
+                {"neighbor_name": "gpu-07(swp1)", "interface": "swp1", "vrf": "default", "state": "established"}, {"neighbor_name": "swp2", "interface": "swp2", "vrf": "default", "state": "established"}]}},
+            "update_storms": {}, "flap_events": {HOST: [{"ts": time.time() - 60, "vrf": "default", "neighbor": name, "count": 6} for name in ("swp1", "swp2")]}}))
+        checker, told = self.alerts(), []
+        checker.send_notification = lambda title, message, *_more: told.append(message) or True
+        checker._check_bgp_session_flaps_alert(HOST)
+        self.assertEqual(told, ["Sessions with excessive flaps: default/swp1 (gpu-07): 6, default/swp2: 6"])
+
     def test_the_summary_bypass_sends_critical_and_its_recovery_only(self):
         self.flaps(1)
         self.bypass()

@@ -3575,6 +3575,10 @@ above a port without information (`NO INFO`), as on the page.
 
 ### NFA 0.1.88 upgrade notes
 
+- **ZTP** provisions a switch that comes with Cumulus Linux 5.0 to 5.8. The `awk` of these releases
+  could not read a pattern of the script: it refused every `serial-mapping.txt`, and said "Serial
+  mapping validation or download failed; refusing provisioning". An update keeps the script of your
+  server: open the **ZTP** tab, press **Apply to Script** and **Save**. What you have added stays.
 - **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
   sessions, pairs of MLAG, failed cables, links whose ends differ, critical and weak ports,
   switches with a broken part and those that wrote the log lines. Most of them were a number.
@@ -3588,18 +3592,14 @@ above a port without information (`NO INFO`), as on the page.
 - **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
   answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
   cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.
-- **ZTP** provisions a switch that comes with Cumulus Linux 5.0 to 5.8. The `awk` of these releases
-  could not read a pattern of the script: it refused every `serial-mapping.txt`, and said "Serial
-  mapping validation or download failed; refusing provisioning". An update keeps the script of your
-  server: open the **ZTP** tab, press **Apply to Script** and **Save**. What you have added stays.
 - **Tracepath** finds the address that a switch has on a VLAN or a port, the gateway of a host for
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall
   LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
 - **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical, and
-  the 3D map in red. The panel of v2 says now that one link was not read. The list of problems sends nobody to look for the
-  power of a switch that its neighbors still see: what is broken there is the way to it. The 3D
-  map offers no device page for a server, which was an empty one.
+  the 3D map in red. The panel of v2 says now that one link was not read. The list of problems
+  sends nobody to look for the power of a switch that its neighbors still see: what is broken
+  there is the way to it. The 3D map offers no device page for a server, which was an empty one.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
   names none, and it could stand under the one before.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch

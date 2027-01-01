@@ -63,6 +63,17 @@ test('a device carries as many problems as the problem list has rows for it', ()
     assert.equal(Object.values(counts).reduce((x, y) => x + y), data.links.length);
 });
 
+// One leaf that did not answer, and each of its servers was red: "critical, 1 link with a wiring problem"
+test('a cable that nobody could look at is no problem of the server behind it', () => {
+    const model = L.buildModel({ nodes: [device('spine'), device('leaf-1', 2), { ...device('leaf-2', 2), unreachable: true }, device('srv', 3, 'server')],
+        links: [link('leaf-1', 'srv'), link('leaf-2', 'srv', 'yes', { srcPortStatus: 'N/A', tgtPortStatus: 'N/A' }), link('leaf-2', 'spine', 'yes')] });
+    const adj = C.graph(model), of = (name) => { const { problems, missing, unread } = C.wiring(model.nodes, adj, name); return { problems, missing, unread }; };
+    assert.deepEqual(of('srv'), { problems: 0, missing: false, unread: 1 });
+    // The spine looked at its own port, and the leaf has one cable of each kind
+    assert.deepEqual(of('spine'), { problems: 1, missing: true, unread: 0 });
+    assert.deepEqual(of('leaf-2'), { problems: 1, missing: true, unread: 1 });
+});
+
 test('a link is a problem in the state of its worst cable that is one', () => {
     const state = (links, name = 'leaf') => {
         const model = L.buildModel({ nodes: [device('spine'), device('leaf', 2), device('srv', 3, 'server')], links });

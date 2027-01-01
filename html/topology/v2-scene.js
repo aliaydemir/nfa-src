@@ -67,13 +67,16 @@
         isProblem(nodes, edge, cable) && (!worst || RANK[cable.state] > RANK[worst]) ? cable.state : worst), '');
     // What is wrong with the cabling of one device, over the links shown.
     const wiring = (nodes, adj, name) => {
-        const node = nodes.get(name), out = { problems: 0, worst: '', unreachable: !!node && node.unreachable };
+        const node = nodes.get(name), out = { problems: 0, worst: '', unread: 0, unreachable: !!node && node.unreachable };
+        // A server says nothing itself: with its switch not read, nobody looked at the cable.
+        const looked = (end) => { const at = nodes.get(end); return !!at && !at.endpoint && !at.unreachable; };
         const count = (state) => {
             out.problems += 1;
             if (!out.worst || RANK[state] > RANK[out.worst]) out.worst = state;
         };
         (adj.get(name) || []).forEach(({ edge }) => edge.cables.forEach((cable) => {
-            if (isProblem(nodes, edge, cable)) count(cable.state);
+            if (cable.state === 'missing' && !looked(edge.a) && !looked(edge.b)) out.unread += 1;
+            else if (isProblem(nodes, edge, cable)) count(cable.state);
         }));
         (node ? node.selfLinks : []).forEach((loop) => {
             if (loop.state !== 'ok' && !(loop.state === 'nolldp' && node.endpoint)) count(loop.state);

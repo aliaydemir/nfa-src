@@ -3585,6 +3585,9 @@ above a port without information (`NO INFO`), as on the page.
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall
   LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
+- **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical. The
+  panel says now that one link was not read. The list of problems sends nobody to look for the
+  power of a switch that its neighbors still see: what is broken there is the way to it.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
   names none, and it could stand under the one before.
 - **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the

@@ -285,7 +285,7 @@
     };
 
     // The panel's view of one device. `wiring` is what the drawing itself knows:
-    // { problems, missing, unreachable }.
+    // { problems, missing, unread, unreachable }.
     const device = (idx, name, wiring) => {
         const found = lookup(idx, name), wire = wiring || {};
         const findings = [], add = (level, domain, message) => {
@@ -298,6 +298,7 @@
         if (wire.problems) {
             add(wire.missing ? 'crit' : 'warn', 'wiring', count(wire.problems, 'link') + ' with a wiring problem');
         }
+        if (wire.unread) add('info', 'wiring', count(wire.unread, 'link') + ' not read in the last LLDP collection');
         if (found && found.bgp) {
             let crit = 0, warn = 0, unread = 0;
             found.bgp.sessions.forEach((session) => {

@@ -10,7 +10,6 @@ Licensed under MIT License - see LICENSE file for details
 
 import ipaddress
 import hashlib
-import itertools
 import os
 import re
 import json
@@ -275,6 +274,7 @@ class BGPAnalyzer:
         self.current_bgp_stats = {}  # hostname -> current BGP neighbors
         self.cycle_events = []  # down-count transitions THIS run (Timeline)
         self.reached_vnis = {}  # hostname -> L2 VNIs that have had a remote VTEP
+        self.far_vnis = {}  # hostname -> those of them with one that is behind no neighbor of its own
         self.isolated_vnis = {}  # hostname -> {VNI: since when it has none}
         self.evpn_peers = {}  # hostname -> the neighbors of its EVPN sessions
         self.bgp_peers = {}  # hostname -> the switches that it has a session of any kind with
@@ -368,7 +368,7 @@ class BGPAnalyzer:
                 update_storms = data.get("update_storms")
                 if isinstance(update_storms, dict):
                     self.update_storms = update_storms
-                for name in ("reached_vnis", "isolated_vnis", "evpn_peers", "bgp_peers"):
+                for name in ("reached_vnis", "far_vnis", "isolated_vnis", "evpn_peers", "bgp_peers"):
                     if isinstance(data.get(name), dict):
                         setattr(self, name, data[name])
                 if isinstance(data.get("storm_seen"), dict):
@@ -399,6 +399,7 @@ class BGPAnalyzer:
                 "flap_events": self.flap_events,
                 "update_storms": self.update_storms,
                 "reached_vnis": self.reached_vnis,
+                "far_vnis": self.far_vnis,
                 "isolated_vnis": self.isolated_vnis,
                 "evpn_peers": self.evpn_peers,
                 "bgp_peers": self.bgp_peers,
@@ -2245,16 +2246,40 @@ class BGPAnalyzer:
         counts beside a switch behind the same EVPN neighbor that has one now. Switches with one
         VTEP address (*vtep_ips*, an MLAG pair) are no other switch for each other. Without type-3
         routes (BUM traffic by multicast, or switched off) a VNI without hosts has none either.
+        Two sites can be connected and exchange nothing but the routes between their networks: the
+        other one counts only when the switch has had more remote VTEPs than there are behind the
+        neighbors of its own.
         """
         vtep_ips, now = vtep_ips or {}, int(time.time())
         fabric = self._evpn_fabrics()
         carriers, sharing, reaching = {}, {}, set()
+        group = {device: frozenset(peers) for device, peers in self.evpn_peers.items()}
+        groups = {}
+        for device, neighbors in group.items():
+            groups.setdefault(fabric.get(device), set()).add(neighbors)
+        # {neighbors: those of the same fabric with one of them}, None where that is all of them: then nothing is far
+        beside = {}
+        for known in groups.values():
+            for neighbors in known:
+                near = [other for other in known if not other.isdisjoint(neighbors)]
+                beside[neighbors] = near if len(near) < len(known) else None
+        vteps, count = {}, {}        # {(VNI, neighbors): the VTEPs behind exactly these}, and how many behind one of them
+
+        def reaches_far(vni, device, remote):
+            neighbors = group.get(device)
+            if neighbors is None or beside[neighbors] is None:
+                return neighbors is None
+            if (vni, neighbors) not in count:
+                count[vni, neighbors] = len(set().union(*(vteps.get((vni, other), ()) for other in beside[neighbors])))
+            return remote >= count[vni, neighbors]      # its own is among them
+
         for device in sorted(self.current_evpn_stats):
             for address in vtep_ips.get(device) or ():
                 sharing.setdefault(address, set()).add(device)
             for detail in self.current_evpn_stats[device].get("vni_details", []):
                 if detail.get("type") == "L2":
                     carriers.setdefault((detail["vni"], fabric.get(device)), {})[device] = True
+                    vteps.setdefault((detail["vni"], group.get(device)), set()).add(min(vtep_ips.get(device) or (device,)))
                     if detail.get("remote_vteps"):
                         reaching.update((detail["vni"], peer) for peer in self.evpn_peers.get(device) or ())
         before, self.isolated_vnis = self.isolated_vnis, {}
@@ -2266,18 +2291,24 @@ class BGPAnalyzer:
                         self.isolated_vnis[device] = before[device]
                 else:
                     self.reached_vnis.pop(device, None)
+                    self.far_vnis.pop(device, None)
                 continue
             stats, was = self.current_evpn_stats[device], before.get(device) or {}
             first_look = device not in self.reached_vnis
             known, reached, isolated = set(self.reached_vnis.get(device) or ()), [], {}
+            wide, far = set(self.far_vnis[device]) if device in self.far_vnis else known, []     # 0.1.88 did not note it
             details = {detail["vni"]: detail for detail in stats.get("vni_details", []) if detail.get("type") == "L2"}
             same = {device}.union(*(sharing[address] for address in vtep_ips.get(device) or ()))
             for vni in sorted(details):
                 if details[vni].get("remote_vteps"):
                     reached.append(vni)
+                    if reaches_far(vni, device, details[vni]["remote_vteps"]):
+                        far.append(vni)
                     continue
                 if vni in known:
                     reached.append(vni)
+                if vni in wide:
+                    far.append(vni)
                 if stats.get("type3_routes") == 0:
                     continue
                 old = was.get(str(vni))
@@ -2285,16 +2316,14 @@ class BGPAnalyzer:
                     if old:
                         isolated[str(vni)] = old        # none of its sessions was ever read
                     continue
-                everyone = carriers[vni, fabric[device]]
-                others = list(itertools.islice((name for name in everyone if name not in same), self.OTHERS_NAMED))
+                others = [name for name in carriers[vni, fabric[device]] if name not in same and (vni in wide or group[name] & group[device])]
                 if others and (vni in known or any((vni, peer) in reaching for peer in self.evpn_peers[device])):
                     first = old.get("first", now) if old else now
                     isolated[str(vni)] = {
                         "first": first, "since": old.get("since") if old else None if first_look else now,
                         "counts": now - first >= self.ISOLATED_GRACE_SECONDS or bool(old and old.get("counts")),
-                        "vlan": details[vni].get("vlan"), "others": others,
-                        "others_total": len(everyone) - sum(name in everyone for name in same)}
-            self.reached_vnis[device] = reached
+                        "vlan": details[vni].get("vlan"), "others": others[:self.OTHERS_NAMED], "others_total": len(others)}
+            self.reached_vnis[device], self.far_vnis[device] = reached, far
             if isolated:
                 self.isolated_vnis[device] = isolated
             counted = lambda items: {vni for vni, item in items.items() if item.get("counts")}

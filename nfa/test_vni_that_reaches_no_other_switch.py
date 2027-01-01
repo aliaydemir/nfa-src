@@ -151,6 +151,25 @@ class VniTests(rules.AlertSite):
         self.assertEqual(self.scan({**self.GOOD, "dc2-leaf-01": {100102: 1}, "dc2-leaf-02": {100102: 1}}, peers=dc2), [])
         self.assertEqual(self.twice({**self.GOOD, "dc2-leaf-01": {100102: 0}, "dc2-leaf-02": {}}, peers=dc2), [])
 
+    def test_two_sites_that_exchange_no_more_than_routes_between_networks(self):
+        """VLAN 102 stood on both, each for itself, and was taken off the second leaf of one: "isolated", critical, for good."""
+        peers = {"a-1": "spine-a", "a-2": "spine-a", "b-1": "spine-b", "b-2": "spine-b", "spine-a": "spine-b", "spine-b": "spine-a"}
+        spines = {"spine-a": {}, "spine-b": {}}
+        table = lambda a, b1, b2, **more: {**{leaf: {100102: a} for leaf in ("a-1", "a-2")}, "b-1": {100102: b1}, "b-2": {100102: b2} if b2 is not None else {}, **spines}
+        self.assertEqual(self.twice(table(1, 1, 1), peers=peers), [])
+        for _ in range(3):
+            self.assertEqual(self.scan(table(1, 0, None), peers=peers), [])
+        # One that carries the VLAN over both is cut off from the other site, also where its own has no other leaf with it
+        self.assertEqual(self.twice(table(3, 3, 3), peers=peers), [])
+        self.assertEqual(self.scan(table(1, 0, None), peers=peers), [])
+        for _ in range(2):
+            self.assertEqual(self.scan(table(1, 0, None), peers=peers), [("b-1", 100102, ["a-1", "a-2"])])
+        # Pairs with one VTEP address each
+        pairs = {"a-1": "10.0.1.1", "a-2": "10.0.1.1", "b-1": "10.0.1.2", "b-2": "10.0.1.2"}
+        self.assertEqual(self.twice(table(1, 1, 1), peers=peers, vtep=pairs), [])
+        self.assertEqual(self.twice(table(0, 0, 0), peers=peers, vtep=pairs), [
+            ("a-1", 100102, ["b-1", "b-2"]), ("a-2", 100102, ["b-1", "b-2"]), ("b-1", 100102, ["a-1", "a-2"]), ("b-2", 100102, ["a-1", "a-2"])])
+
     def test_a_router_of_two_fabrics_does_not_make_them_one(self):
         """The borders of both have a session with core-a, for IPv4."""
         tables = {**self.GOOD, "border-01": {}, "dc2-border-01": {}, "dc2-leaf-01": {100102: 0}}

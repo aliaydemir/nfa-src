@@ -3654,7 +3654,7 @@ Topology analysis checks for IP conflicts, MAC conflicts, VLAN-VNI consistency, 
             yaml_files = {}
             for directory in (Path(args.topology_dir) if args.topology_dir else input_dir, input_dir):
                 yaml_files.update((path.stem, path) for path in list(directory.glob('*.yaml')) + list(directory.glob('*.yml')))
-            for yaml_file in yaml_files.values():
+            for _device, yaml_file in sorted(yaml_files.items()):
                 read = load_yaml if yaml_file.stem in selected else load_identity
                 try:
                     topology_analyzer.add_device(yaml_file.stem, expand_names(read(yaml_file)))

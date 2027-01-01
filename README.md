@@ -282,7 +282,7 @@ is now in the group `www-data`, and a shell that was open before is not.
   A BGP drop stands at the time FRR gives for it, beside its log lines; most other
   events have the time of the scan that saw them. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
-  events / 30 days per domain; best-effort, outside the analyzer rollback
+  events of each kind / 30 days; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail
   panels on the Routes and PFC/ECN pages additionally render inline
   trend sparklines from the per-device history shards.
@@ -1150,8 +1150,9 @@ Monitor domains and the transceiver export use schema version `1`:
 - `counts` is domain-specific and matches the report's summary contract.
 - `columns` is the canonical ordered registry for that domain and exactly
   matches CSV column order.
-- `rows` contains flat JSON-safe scalar values. Missing values are `null`;
-  non-finite numbers become `null`; list/set values are space-joined.
+- `rows` contains flat JSON-safe scalar values. Missing values are `null`
+  (in the BGP export `—` in `down_since` and `N/A` in `interface` and `description`, as on
+  its page); non-finite numbers become `null`; list/set values are space-joined.
 - Status-like values keep each report's native vocabulary and casing:
   uppercase for BGP `state`/`health`, BER `status`, duplicate `severity`,
   hardware `health` and LLDP `status`; lowercase for optical `health` and
@@ -1993,7 +1994,8 @@ it in one place, read from the documents every pipeline run publishes
 - routing: the device's AS (the one its BGP neighbours see it with), sessions
   established / not established, address families and route counts
 - bonds with their member ports and what backs each one up: the EVPN
-  multihoming peer or the MLAG peer link, and the per-cable link table
+  multihoming peer or the MLAG peer link (whether a bond is up on both
+  switches of an MLAG pair is on the MLAG page), and the per-cable link table
 
 On the drawing, a red dot at the lower right of a device marks a critical
 finding; warnings are shown in the panel and the tooltip only. The numbered
@@ -3587,8 +3589,8 @@ above a port without information (`NO INFO`), as on the page.
   one. It had no answer for most of them, and named a switch beside the right one for the others.
   The way out of the fabric has all borders that the default route names, also one whose firewall
   LLDP does not show. A warning says when the port of an endpoint is shut or has lost its VLAN.
-- **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical. The
-  panel says now that one link was not read. The list of problems sends nobody to look for the
+- **Topology maps**: when one leaf was not read, v2 showed each server behind it as critical, and
+  the 3D map in red. The panel of v2 says now that one link was not read. The list of problems sends nobody to look for the
   power of a switch that its neighbors still see: what is broken there is the way to it. The 3D
   map offers no device page for a server, which was an empty one.
 - **LLDP Archive**: a comparison of two reports puts each changed row under its own switch. A row
@@ -3596,6 +3598,14 @@ above a port without information (`NO INFO`), as on the page.
 - **LLDP Results**: the CSV, also that of the Cabling Matrix and of the export, says when a switch
   has shut a port itself (`Local Port is DOWN, shut by the switch: BPDU guard`), and so does the
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
+  A port of a switch that was not read says so in all of them, and no longer "No LLDP Response
+  Received".
+- **The export of Logs** shows `[hidden]` in place of a password or another secret in a command
+  that a switch has written down, as the one of Config Drift does since 0.1.87.
+- **Config Drift** says since when a configuration has not changed: `none since` its first
+  collection. It said `never`, an hour after the installation as well.
+- **Device Configs**: the files in the ZIP have the time at which they were collected. All of them
+  had that of the download, also the one of a switch that had not answered for weeks.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69` or `0a8e.54a6`.

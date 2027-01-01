@@ -640,8 +640,8 @@ class NFAAlerts:
             for name, grade, told, seen, back in rows:
                 recent = seen >= last or self._within(seen, self.SAME_FAULT_SECONDS + 600)
                 if recent or self._within(back, self.FLAPPING_SECONDS):
-                    # What only counts as told ("beside", see _news) does so for as long as it is there
-                    known[name, grade] = [told if seen >= last else told is True and recent, seen, back]
+                    # What only counts as told (the time when it began, see _news) does so for as long as it is there
+                    known[name, grade] = [(last if told == "beside" else told) if seen >= last else told is True and recent, seen, back]
             said = {**said, **before}
         except (OSError, ValueError, TypeError):
             last, said = now, dict(told_before or {})
@@ -679,16 +679,16 @@ class NFAAlerts:
         for (name, grade), row in known.items():
             row[0] = row[0] and (items.get(name, 0) >= grade or name in flapping and self._within(row[1], self.SAME_FAULT_SECONDS))
 
-    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=(), written={}):
+    def _news(self, device, alert_type, items, told_before=None, unread=(), alone=(), lasting=False, written={}):
         """(those of *items*, {name: grade}, that nobody was told of, or only with a lower grade; what notes that they were told).
 
         When its end was told, or a message left it out, a fault is news again. One that was gone
         in between makes the message about its end wait (_end_waits). One that came and went before
         a message left it out is news when it has stayed for an hour. *told_before* and *unread*:
         see _remember. *alone*: one of these that begins beside another of its kind, the first word
-        of their names, is on the page only and counts as told while it is there. Else it is news
-        until it is told. *written*: {name: when}, of what is an event and no state: one that happens
-        again is news.
+        of their names, is on the page only and counts as told while it is there, for an hour when it
+        is a state (*lasting*). Else it is news until it is told. *written*: {name: when}, of what is
+        an event and no state: one that happens again is news.
         """
         now, path = time.time(), self._alert_marker_file(device, alert_type, "known")
         beside, seen_before = self._last_look(path, {name.partition(" ")[0] for name in alone})
@@ -700,12 +700,14 @@ class NFAAlerts:
             key = name, items[name]
             told, _seen, back = known.get(key, (False, now, 0))
             if key not in known or back == now:         # it begins
-                known[key] = [told or beside and "beside", now, back]
+                known[key] = [told or beside and now, now, back]
                 if beside:
                     said[name] = items[name]
         news = set()
         for name, grade in items.items():
             told, _seen, back = known.get((name, grade), (False, 0, 0))
+            if lasting and told is not True and not self._within(told, self.SAME_FAULT_SECONDS):
+                told = False
             if name not in unread and (not told or grade > said.get(name, 0) and not self._within(back, self.SAME_FAULT_SECONDS)):
                 news.add(name)
         if known:
@@ -1991,7 +1993,7 @@ class NFAAlerts:
         if ports or faults:
             if not rank or self._alert_marker_file(device, alert_type, "known").is_file():
                 told = None
-            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved, () if recovery else dark)
+            news, told_now = self._news(device, alert_type, {} if recovery else items, told, unresolved, () if recovery else dark, lasting=True)
             if severity == "CRITICAL":
                 news &= degraded | set((faults or ({},))[0])       # what else is wrong there can wait
             named = sorted(degraded if ports else items, key=lambda port: (port not in news, -items[port], port))

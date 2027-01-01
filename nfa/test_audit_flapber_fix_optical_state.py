@@ -490,7 +490,8 @@ class ComesAndGoesTests(OpticalStateTestCase):
                 path.write_text(str(float(path.read_text()) - 600))
             elif path.suffix == ".known":
                 last, said, rows = json.loads(path.read_text())
-                path.write_text(json.dumps([last - 600, said, [[*key, at - 600, back and back - 600] for *key, at, back in rows]]))
+                path.write_text(json.dumps([last - 600, said, [[*key, told if isinstance(told, (bool, str)) else told - 600, at - 600, back and back - 600]
+                                                               for *key, told, at, back in rows]]))
         self.publish(**ports)
         if not slack:           # it does not take the message
             alerts = self.checker(min_interval=30)
@@ -556,6 +557,28 @@ class ComesAndGoesTests(OpticalStateTestCase):
                 self.assertEqual([self.told(swp6="excellent", swp7="good") for _ in range(good)], [[]] * good)
                 self.assertEqual([self.told(swp6="excellent", swp7="down") for _ in range(3)],
                                  [["reports a monitored optical link is down (swp7)"] if good == 1 else [], [], []])
+
+    def test_a_second_dark_link_is_told_when_it_has_been_dark_for_an_hour(self):
+        """Beside the first one it was on the page only, for as long as both of them were dark."""
+        for condition, text in (("down", "reports a monitored optical link is down"), ("unplugged", "reports an expected optical module is unplugged")):
+            for updated in (False, True):
+                with self.subTest(condition, updated=updated):
+                    good = dict(swp6="good", swp7="good", swp8="good")
+                    self.told(**good)
+                    # The spines reboot one after the other: one message
+                    self.assertEqual([self.told(**{**good, port: condition}) for port in ("swp6", "swp6", "swp7", "swp7", "swp8", "swp8")],
+                                     [[f"{text} (swp6)"], *[[]] * 5])
+                    both = {**good, "swp8": condition, "swp7": condition}
+                    self.assertEqual(self.told(**both), [])
+                    if updated:         # 0.1.87 wrote a word in place of the time
+                        known = next((self.root / "alert-states").glob("*optical_health.known"))
+                        last, said, rows = json.loads(known.read_text())
+                        known.write_text(json.dumps([last, said, [[*key, told if isinstance(told, bool) else "beside", at, back] for *key, told, at, back in rows]]))
+                    # An hour after swp8, which the message names first, or after the update
+                    self.assertEqual([self.told(**both) for _ in range(8)],
+                                     [*[[]] * 5, [f"{text} (swp7, swp8)"], [], []] if updated else [*[[]] * 3, [f"{text} (swp8, swp7)"], *[[]] * 4])
+                    for path in (self.root / "alert-states").iterdir():
+                        path.unlink()
 
     def test_the_end_of_a_critical_tells_of_the_dark_link_as_well(self):
         """Half an hour after "Critical Cleared; a monitored optical link is still down" the same was a warning of its own, and the

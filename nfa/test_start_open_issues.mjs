@@ -15,12 +15,12 @@ const code = cut('        const REPORT_PAGES = {', '        // Calculate overall
     + cut('        function validLldpCalendarParts(', '        // A rounded 100.0% must never');
 
 function shell() {
-    const box = { open: false, classList: { contains: () => box.open, toggle(name, on) { box.open = on; } }, contains: target => target !== 'elsewhere' && !target.elsewhere };
+    const box = { open: false, id: 'critical-issues-container', closest: () => null, setAttribute(name, value) { box[name] = value; }, classList: { contains: () => box.open, toggle(name, on) { box.open = on; } }, contains: target => target !== 'elsewhere' && !target.elsewhere };
     const tooltip = { innerHTML: '' }, on = {};
     const context = vm.createContext({ document: {
         getElementById: id => (id === 'critical-tooltip' ? tooltip : box), addEventListener: (name, run) => { on[name] = run; } } });
     vm.runInContext(code, context);
-    return { context, tooltip, box, click: target => on.click({ target }) };
+    return { context, tooltip, box, click: target => on.click({ target }), press: (target, key) => on.keydown({ target, key, preventDefault() {} }) };
 }
 
 // A fabric of ten switches with 32 ports each, of which these do not answer
@@ -284,10 +284,26 @@ test('Overall Health says why it is not calculated', () => {
 });
 
 test('a click opens the breakdown and leaves it open for its lines', () => {
-    const { box, click } = shell(), inside = { closest: () => null }, link = { closest: () => ({}) };
+    const { box, click, press } = shell(), inside = { closest: () => null }, link = { closest: () => ({}) };
     click(inside); assert.equal(box.open, true);
     click(link); assert.equal(box.open, true);
     click(inside); assert.equal(box.open, false);
     click(inside); click({ closest: () => null, elsewhere: true }); assert.equal(box.open, false);
     click({ closest: () => null, elsewhere: true }); assert.equal(box.open, false);
+    // By keyboard too, and Enter on one of its lines follows the line
+    press(box, 'Enter'); assert.deepEqual([box.open, box['aria-expanded']], [true, true]);
+    press({ id: '' }, 'Enter'); press(box, 'Tab'); assert.equal(box.open, true);
+    press(box, ' '); assert.deepEqual([box.open, box['aria-expanded']], [false, false]);
+});
+
+test('the list of the open issues has room on its left at every width of the page', () => {
+    const number = (rule, value) => Number(page.match(new RegExp(`\\n {8}\\${rule} \\{[^}]*?${value}`))[1]);
+    const least = number('.stats-grid', 'minmax\\((\\d+)px'), gap = number('.stats-grid', 'gap: (\\d+)px'), list = number('.critical-tooltip', 'min-width: min\\((\\d+)px');
+    const two = page.match(/@media \(min-width: (\d+)px\) and \(max-width: (\d+)px\) \{\s*\.stats-grid \{ grid-template-columns: repeat\(2, 1fr\)/) || [];
+    for (let width = 320; width <= 1440; width++) for (const bar of [0, 17]) {
+        const room = width - bar - 82;          // without the scroll bar and the paddings around the cards
+        const columns = width >= two[1] && width <= two[2] ? 2 : Math.min(4, Math.floor((room + gap) / (least + gap)));
+        const right = 41 + (room + gap) * (3 % columns + 1) / columns - gap;            // of the fourth card, where the list ends
+        assert.ok(right >= Math.min(list, width - 60), `${width} pixels with a scroll bar of ${bar}: ${Math.round(list - right)} are missing`);
+    }
 });

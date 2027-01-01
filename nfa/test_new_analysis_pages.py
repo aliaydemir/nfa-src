@@ -120,6 +120,31 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
                     result = self._run(tmp, 1003)
                 self.assertEqual((len(result.events), result.new_events), (2, 1))
 
+    def test_a_changed_value_is_told_before_and_after(self):
+        """"- ar.rep = 0": the line that went, and not a word of what it is now."""
+        mtu, peer = "nv set interface swp1 link mtu ", "nv set vrf default router bgp neighbor 192.0.2.1 "
+        for before, after, told, public in (
+            ([mtu + "9216"], [mtu + "9000"], mtu + "9216 \u2192 9000", None),
+            (["ar.rep = 0"], ["ar.rep = 100"], "ar.rep = 0 \u2192 100", "[a line of a snippet or a message]"),
+            (["rate=0"], ["rate=1"], "rate=0 \u2192 1", "[a line of a snippet or a message]"),
+            # Not the line that happens to come first, but the same one
+            ([mtu + "9216"], ["nv set interface swp1 link fec rs", mtu + "9000"], mtu + "9216 \u2192 9000", None),
+            # What only came or went, and two lines that have nothing in common
+            ([mtu + "9216", "x"], ["x"], "- " + mtu + "9216", None),
+            (["x"], [mtu + "9216", "x"], "+ " + mtu + "9216", None),
+            ([mtu + "9216"], ["nv set interface swp2 link state down"], "- " + mtu + "9216", None),
+            ([peer + "password 'Example-1'"], [peer + "password 'Example-2'"], peer + "password [hidden] (changed)", peer + "password [hidden]"),
+            # A change elsewhere is another one
+            ([mtu + "9216", *"abcdefgh"], [*"abcdefgh", mtu + "9000"], "- " + mtu + "9216", None),
+        ):
+            with self.subTest(told=told):
+                summary = config_drift._first_change_summary(config_drift._diff_stats(before, after)[2])
+                self.assertEqual((summary, config_drift._public(summary)), (told, public or told))
+        long = config_drift._first_change_summary(["-" + "a " * 100 + "1", "+" + "a " * 100 + "2"])
+        self.assertTrue(len(long) == 160 and long.endswith("1 \u2192 2"))
+        for text in (config_drift.CHANGED, config_drift.NO_BASELINE, ""):
+            self.assertEqual(config_drift._public(text), text)
+
     def test_the_export_shows_no_secret(self):
         """It can be read without a login, and the first changed line stood in it as it is in the configuration."""
         snmp, bgp = "nv set system snmp-server ", "nv set vrf default router bgp neighbor 192.0.2.1 "

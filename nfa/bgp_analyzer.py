@@ -1940,6 +1940,17 @@ class BGPAnalyzer:
                          and captured_before / 1e9 <= moment <= current_time]
                 return int(pick(known) if known else time.time())
 
+            def names(up):
+                """": spine-02(swp2)", the neighbors that are *up*, or down, and were not before."""
+                told = set()
+                for n in neighbors:
+                    then = previous_neighbors.get(neighbor_key(n))
+                    was_up = coerce_bgp_state(then.get("state")) == BGPState.ESTABLISHED if then else not up
+                    if (n.state == BGPState.ESTABLISHED) == up != was_up:
+                        told.add(n.neighbor_name)
+                listed = sorted(told)
+                return (": " + ", ".join(listed[:3]) + (f" (+{len(listed) - 3} more)" if len(listed) > 3 else "")) if listed else ""
+
             if current_down > previous_down:
                 self.cycle_events.append({
                     "ts": changed_at([n.down_since for n in neighbors
@@ -1950,7 +1961,7 @@ class BGPAnalyzer:
                     "kind": "bgp-neighbors-down",
                     "detail": "down neighbors %d → %d (of %d)" % (
                         previous_down, current_down,
-                        history_entry["total_neighbors"]),
+                        history_entry["total_neighbors"]) + names(False),
                 })
             elif current_down < previous_down:
                 self.cycle_events.append({
@@ -1962,7 +1973,7 @@ class BGPAnalyzer:
                     "kind": "bgp-neighbors-recovered",
                     "detail": "down neighbors %d → %d (of %d)" % (
                         previous_down, current_down,
-                        history_entry["total_neighbors"]),
+                        history_entry["total_neighbors"]) + names(True),
                 })
 
         if revised and self.bgp_history[hostname]:

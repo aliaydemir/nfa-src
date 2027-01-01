@@ -149,21 +149,35 @@ def _public(summary):
     summary = summary or ""
     if len(summary) >= 160:     # an older version cut it first, perhaps in the middle of an address
         summary = re.sub(r"//\S*$", "//[hidden]", summary)
-    return re.sub(r"^([+-]) (?!nv (?:set|unset) ).*", r"\1 [a line of a snippet or a message]", export_artifacts.without_secrets(summary))
+    if summary in ("", CHANGED, NO_BASELINE):
+        return summary
+    summary = export_artifacts.without_secrets(summary)
+    sign, text = (summary[:2], summary[2:]) if summary[:2] in ("+ ", "- ") else ("", summary)
+    return summary if re.match(r"nv (?:set|unset) ", text) else sign + "[a line of a snippet or a message]"
+
+
+CHANGED, NO_BASELINE = "content changed", "Configuration changed. Previous baseline unavailable or inconsistent."
 
 
 def _first_change_summary(excerpt):
-    """First meaningful +/- line of the diff, as a compact event summary."""
+    """The first change of the diff in one line: what came or went, or a value before and after."""
+    came, gone = [], []
     for line in excerpt:
-        if line.startswith(("+++", "---", "@@")):
-            continue
-        if line.startswith(("+", "-")):
-            text = line[1:].strip()
-            if text:
-                sign = line[0]
-                # Cut after the secrets are out, or the end of an address is not seen; a line can have megabytes
-                return export_artifacts.without_secrets("%s %s" % (sign, text[:2000]))[:160]
-    return "content changed"
+        side = {"+": came, "-": gone}.get(line[:1]) if not line.startswith(("+++", "---")) else None
+        if side is None:
+            if came or gone:
+                break
+        elif line[1:].strip():
+            # Cut after the secrets are out, or the end of an address is not seen; a line can have megabytes
+            side.append(export_artifacts.without_secrets(line[1:].strip()[:2000]))
+    for now in came if gone else ():
+        before, after = (re.match(r"(.*[\s=])(\S+)$", text) for text in (gone[0], now))
+        if before and after and before[1] == after[1]:
+            if before[2] == after[2]:       # both are hidden
+                return gone[0][:150] + " (changed)"
+            change = "%s \u2192 %s" % (before[2][:60], after[2][:60])
+            return before[1][:160 - len(change)] + change
+    return ("- " + gone[0] if gone else "+ " + came[0] if came else CHANGED)[:160]
 
 
 class ConfigDriftAnalyzer:
@@ -265,7 +279,7 @@ class ConfigDriftAnalyzer:
                     else:
                         added = removed = None
                         excerpt, truncated = [], False
-                        summary = "Configuration changed. Previous baseline unavailable or inconsistent."
+                        summary = NO_BASELINE
                     self._sequence += 1
                     event = {
                         "ts": self.now, "host": host, "type": "modified",

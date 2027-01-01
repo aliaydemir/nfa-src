@@ -73,6 +73,21 @@ class EventTimeTests(unittest.TestCase):
             **fabric, "swp1": ("Established", 300, 1, 1000), "swp2": ("Established", 120, 1, 995),
             "swp9": ("Active", 6200, 3, 6200)}), {"bgp-neighbors-recovered": 1080})
 
+    def test_who_went_down_and_who_came_back(self):
+        """"down neighbors 0 → 1 (of 4)", and nobody knew which."""
+        def told(second, down, ports=5):
+            sessions = {f"swp{port}": ("Active", 60, 1, 60) if port in down else self.UP if second < 1000 else ("Established", 30, 1, 90)
+                        for port in range(1, ports + 1)}
+            self.scan(second, sessions)
+            return [event["detail"] for event in self.analyzer.cycle_events if event["kind"].startswith("bgp-neighbors")]
+
+        self.assertEqual(told(0, [5]), [])
+        self.assertEqual(told(600, [5, 2]), ["down neighbors 1 → 2 (of 5): swp2"])      # not the one that was down before
+        self.assertEqual(told(900, [1, 2, 3, 4, 5]), ["down neighbors 2 → 5 (of 5): swp1, swp3, swp4"])
+        self.assertEqual(told(1500, [5]), ["down neighbors 5 → 1 (of 5): swp1, swp2, swp3 (+1 more)"])
+        # A new one that never came up, and one that is gone from the configuration
+        self.assertEqual(told(2100, [5, 6], ports=6), ["down neighbors 1 → 2 (of 6): swp6"])
+
     def test_without_the_detail_a_session_that_is_down_tells_the_time_itself(self):
         self.scan(0, {"swp1": self.UP}, details=False)
         self.assertEqual(self.scan(600, {"swp1": ("Active", 90, 1, 0)}, details=False),

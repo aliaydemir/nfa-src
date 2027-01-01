@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -236,6 +237,25 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([event[2:] for event in self.scan(lost={"leaf-02": None}, least={"leaf-02": 5000})], [("leaf-02", "swp1", "discards", "swp1 discarded at least 5,000 packets")])
         self.assertEqual([self.scan(lost={"leaf-02": None}), self.scan(lost={"leaf-02": None}, least={"leaf-02": 0})], [[], []])
         self.assertEqual([[event[4] for event in self.scan()] for _scan in range(3)], [[], [], ["discards-ended"]])
+
+    def test_a_class_that_is_not_lossless_may_drop_packets(self):
+        """Without RoCE, and in its lossy modes, a full buffer does it as it is meant to: no fault, no message."""
+        configs = self.root / "configs"
+        configs.mkdir()
+        every = "nv set system hostname leaf-01\n"
+        with mock.patch.dict(os.environ, {"NFA_FABRIC_CHECK_CONFIGS_DIR": str(configs)}):
+            for text, found in ((every, 0), (every + "nv set qos roce state enabled\nnv set qos roce mode lossy\n", 0), (every + "nv set qos roce mode lossy-multi-tc\n", 0), (every + "nv set qos roce enable off\n", 0),
+                                (every + "nv set qos roce state enabled\nnv set qos roce mode lossless\n", 1), (every + "nv set qos roce\n", 1), (every + "nv set qos roce enable on\n", 1),
+                                (every + "nv set qos pfc default-global switch-priority 3\n", 1), (every + "nv set qos link-pause default-global rx enable\n", 1),
+                                ("# a switch without NVUE\n", 1), (None, 1)):
+                with self.subTest(text):
+                    (configs / "leaf-01.txt").unlink(missing_ok=True)
+                    if text is not None:
+                        (configs / "leaf-01.txt").write_text(text)
+                    self.scan()
+                    self.assertEqual(len(self.scan(lost={"leaf-01": 1200})), found)
+                    for _ in range(problem_events.CALM.get("discards", 1) + 1):
+                        self.scan()
 
     def test_the_ports_that_a_switch_holds_back_after_its_start(self):
         """FRR does so for 180 seconds with EVPN multihoming, clagd with MLAG. A planned reboot was 64 events."""

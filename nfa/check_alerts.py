@@ -3435,8 +3435,9 @@ class NFAAlerts:
             self.had_error = True
         if not self.check_loop_alerts():
             self.had_error = True
-        if not self.check_mac_alerts():
-            self.had_error = True
+        for checker in (self.check_mac_alerts, self.check_shut_port_alerts, self.check_discard_alerts):
+            if not checker():
+                self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
         manifest_skipped = (
             set(run_manifest.get("skipped", []))
@@ -3681,6 +3682,17 @@ class NFAAlerts:
         self.record_state_without_delivery("_fabric", "mac", mac_state)
         if macs:
             critical_issues.append(f"Duplicate MAC {self._pairs_text(macs)}")
+        shut, shut_state, _closed, _told = self._open_shut_ports()
+        self.record_state_without_delivery("_fabric", "port_shut", shut_state)
+        if shut:
+            critical_issues.append(f"Shut by the switch itself: {self._pairs_text(shut)}")
+        losing, losing_state, _closed, _told = self._open_discards()
+        self.record_state_without_delivery("_fabric", "discards", losing_state)
+        if losing:
+            critical_issues.append(f"PFC/ECN: packets discarded at {self._pairs_text(losing)}")
+        storm, storm_severity = self._open_storm()
+        if storm:
+            (critical_issues if storm_severity == "critical" else warning_issues).append(f"BGP: {storm}")
         for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
             if text:
                 critical_issues.append(f"{name}: {text}")
@@ -3902,12 +3914,14 @@ class NFAAlerts:
         links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE)}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
                              ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""), ("macs", mac_state if macs else ""),
+                             ("shut", shut_state if shut else ""), ("discards", bool(losing)), ("storm", storm_severity),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)), ("bfd", sorted(row[:3] for row in without)),
                              ("neighbors", sorted((device, *neighbor[:2], self._lost_grade(neighbor)) for device, neighbor in lost)), ("hardware", broken)):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
-        for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state), ("duplicate MAC at", mac_state)):
+        for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state), ("duplicate MAC at", mac_state), ("shut port", shut_state)):
             items.update({f"{what} {name}": grade for name, grade in self._graded(state).items()})
+        items.update({name: grade for name, grade in (("discarded packets", 2 * bool(losing)), ("BGP update storm", {"critical": 2, "warning": 1}.get(storm_severity, 0))) if grade})
         items.update({"EVPN Multihoming {2} ({0})".format(*name.partition("=")): 2 for name in segment_state.partition(":")[2].split(",") if name})
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
         items.update((f"{device} without prefixes from {name} ({where} {'' if vrf == 'default' else f'VRF {vrf} '}{family})", 1)
@@ -4341,6 +4355,60 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 item["macs"][0] + (f" (+{item['count'] - 1} more)" if item["count"] > 1 else "") + f" in {self._names_text(item['vlans'])}: {', '.join(places)}"}
         return self._open_by_name("mac", found, stats.get("fdb_read"), "{name}")
 
+    def _seen_twice(self, name):
+        """{switch: {port: its text}} of what problem_events keeps open in the file *name* and two scans in a row have seen."""
+        try:
+            hosts = json.loads((self.monitor_results / name).read_text(encoding="utf-8"))["hosts"]
+            looks = lambda was: (was.get("looks") or (0, 0)) if was.get("now") else (0, 0)
+            # Not two looks at one moment
+            return {host: {part.partition(" ")[2]: was["text"] for part, was in parts.items() if looks(was)[1] - looks(was)[0] >= 240} for host, parts in hosts.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def _open_shut_ports(self):
+        """The same for the ports that their switch has shut and that the design does not have: a cable of the design is a failed one of LLDP.
+
+        A link that goes down can take all ports of a leaf with it: from six on they are one.
+        """
+        folder = self.script_dir / "lldp-results"
+        try:
+            planned = {(row.local_device.lower(), row.local_port) for row in parse_lldp_report((folder / "lldp_results.ini").read_text(encoding="utf-8")).rows}
+            read = list(json.loads((folder / "lldp_neighbors.json").read_text(encoding="utf-8"))["ports"])
+        except (OSError, ValueError, KeyError, TypeError, LLDPReportError):
+            return [], self.get_alert_state("_fabric", "port_shut") or "OK", False, ""
+        found = {}
+        for host, ports in self._seen_twice("open-port-shut.json").items():
+            reasons = {}
+            for port, text in ports.items():
+                if (host.lower(), port) not in planned:
+                    reasons.setdefault(text.partition(": ")[2] or "shut", []).append(port)
+            for reason, names in reasons.items():
+                names.sort(key=lambda name: [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)])
+                for group in [names] if len(names) > 5 else [[name] for name in names]:
+                    found[f"{host} {len(names) > 5 and reason or group[0]}"] = {"switches": [host], "text": f"{host} {self._names_text(group)} ({reason})"}
+        return self._open_by_name("port_shut", found, read, "{name}")
+
+    def _open_discards(self):
+        """The same for the ports that discard packets of the lossless class. All together are one: none or some, as with optics at their limits."""
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "pfc-ecn" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        losing = self._seen_twice("open-discards.json")
+        ports = [f"{host} {port}" for host, names in sorted(losing.items()) for port in sorted(names)]
+        found = {"discards": {"switches": sorted(host for host, names in losing.items() if names), "text": f"{len(ports)} port{'s'[:len(ports) > 1]} ({self._names_text(ports)})"}} if ports else {}
+        return self._open_by_name("discards", found, losing, "{name}")
+
+    def _open_storm(self):
+        """(text, severity) of a BGP update storm that two scans in a row have seen, ("", "") without one."""
+        run_manifest = getattr(self, "run_manifest", None)
+        skipped = isinstance(run_manifest, dict) and "bgp" in run_manifest.get("skipped", [])
+        storm = None if skipped else (self._load_domain_summary("bgp-summary.json") or {}).get("update_storms")
+        if not storm:
+            return "", ""
+        switches = storm["switches"]
+        return (f"update storm on {self._names_text(list(switches))}: {storm['sessions']} session{'s'[:storm['sessions'] > 1]}, "
+                f"up to {storm['rate']} messages a minute more than usual", storm["severity"])
+
     def _open_vnis(self):
         """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""
         run_manifest = getattr(self, "run_manifest", None)
@@ -4432,6 +4500,18 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "CRITICAL": ("Duplicate MAC Address", "The same MAC address at a server port of two switches: "),
             "OK": ("Duplicate MAC Addresses Gone", "No MAC address is at a server port of two switches any more"),
         }, "Duplicates")
+
+    def check_shut_port_alerts(self):
+        return self._tell_pairs("port_shut", self._open_shut_ports(), {
+            "CRITICAL": ("Port Shut by the Switch", "The switch itself has shut "),
+            "OK": ("Ports Open Again", "No port is shut by its switch any more"),
+        }, "Timeline")
+
+    def check_discard_alerts(self):
+        return self._tell_pairs("discards", self._open_discards(), {
+            "CRITICAL": ("RoCE Packets Discarded", "Packets of the lossless class are discarded at "),
+            "OK": ("No More Discards", "No port discards packets of the lossless class any more"),
+        }, "PFC/ECN")
 
     def check_vni_alerts(self):
         return self._tell_pairs("evpn_vni", self._open_vnis(), {

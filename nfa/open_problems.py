@@ -83,18 +83,24 @@ def open_parts(path):
     return _read(path)[0]
 
 
-def update(samples, expected_hosts, path=STATE_FILE, calm=1):
+def update(samples, expected_hosts, path=STATE_FILE, calm=1, at=None):
     """Take the samples of this run into the file; returns the changes per switch.
 
     ``samples`` is {switch: (found, good, complete, unread)}. A switch that was
     not looked at keeps what is open, one that left the inventory is forgotten.
+    With ``at``, the time of the samples, a part has its first and its last look
+    of those in a row: the messages want two of them.
     """
     hosts, kinds = _read(path)
     changed = {}
     seen = {part.partition(" ")[0] for found, good, complete, *_unread in samples.values() for part in (*found, *good, *complete)}
     unknown = _LATER_KINDS if kinds is None else seen - kinds
     for host in {**hosts, **samples}:
+        before = hosts.get(host) or {}
         hosts[host], changed[host] = changes(hosts.get(host), *samples.get(host, ({}, (), ())), calm=calm, unknown=unknown)
+        for part in samples[host][0] if at is not None and host in samples else ():
+            was = before.get(part) or {}
+            hosts[host][part]["looks"] = [(was.get("looks") or [at])[0] if was.get("now") else at, at]
     expected = set(expected_hosts or ())
     if expected:
         hosts = {host: parts for host, parts in hosts.items() if host in expected}

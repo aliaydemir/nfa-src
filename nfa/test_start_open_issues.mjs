@@ -169,6 +169,9 @@ test('a number says which sessions, pairs, ports, switches or addresses it count
     // "and 7 more" stood beside 24: with IPv4 and EVPN a session counts twice, and of 570 leaves the summary names 500
     assert.deepEqual(names('bgp', 'bgpData', { ...named, critical_neighbors: 24, critical_names: sessions(12) }, 'BGP Critical'), [24, ...sessions(5), 'and more']);
     assert.deepEqual(names('bgp', 'bgpData', bgp, 'BGP Critical'), [8]);                      // written by an earlier version
+    const storm = { switches: { 'leaf-1': 8, 'leaf-2': 4 }, sessions: 12, rate: 60, severity: 'warning' };
+    assert.deepEqual([names('bgp', 'bgpData', { ...bgp, update_storms: storm }, 'BGP Update Storms'), names('bgp', 'bgpData', { ...bgp, update_storms: null }, 'BGP Update Storms')],
+        [[2, 'leaf-1', 'leaf-2'], [0]]);
     const ports = { total_ports: 9, excellent: 8, good: 0, warning: 0, critical: 1, down: 0, unplugged: 0, unknown: 0 };
     for (const [domain, source] of [['optical', 'Optical'], ['ber', 'BER']]) {
         assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical_names: ['leaf-1 swp3'] }, source + ' Critical'), [1, 'leaf-1 swp3']);

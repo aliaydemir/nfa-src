@@ -19,6 +19,7 @@ import analysis_events
 import lldp_report
 import open_problems
 from collection_freshness import read_asset_snapshot
+from process_fabric_check_data import get_configs_dir
 
 
 def _load(path):
@@ -152,14 +153,30 @@ def optics(results, _lldp):
     return _by_switch(rows, "optic", judge), at
 
 
+def _lossless(device):
+    """Whether the configuration of a switch gives it a lossless class. Without RoCE, and in its lossy modes, a full
+    buffer drops packets as it is meant to. Where no configuration was collected nobody knows, and it is taken for one."""
+    try:
+        text = Path(get_configs_dir(), f"{device}.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return ("nv set " not in text or bool(re.search(r"(?m)^nv set qos (?:pfc|link-pause) ", text))
+            or bool(re.search(r"(?m)^nv set qos roce\b", text)) and not re.search(r"(?m)^nv set qos roce (?:mode lossy|enable off|state disabled)", text))
+
+
 def discards(results, _lldp):
+    lossless = {}
+
     def judge(port, row):
         lost, least = row.get("loss_delta"), ""
         if lost is None and row.get("loss_minimum"):      # a counter that began again with a reboot, or one of the two that was not read
             lost, least = row["loss_minimum"], "at least "
         if not isinstance(lost, int):
             return None
-        return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 else True
+        device = row.get("device")
+        if lost > 0 and device not in lossless:
+            lossless[device] = _lossless(device)
+        return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 and lossless[device] else True
 
     rows, at = _export(results, "pfc-ecn")
     return _by_switch(rows, "discards", judge), at
@@ -313,7 +330,7 @@ def run(results, lldp, expected):
         first = first[0] if first else {tuple(end): since for kind, ends, since in _load(results / "summary/fabric-check-summary.json").get("open_since") or ()
                                         if kind == began and since for end in ends}
         events = []
-        for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json", CALM.get(began, 1)).items():
+        for device, changed in open_problems.update(samples, expected, results / f"open-{began}.json", CALM.get(began, 1), at=int(at)).items():
             events += _events(device, began, ended, name, at, changed, first)
         analysis_events.publish_events(results, domain, events)
 

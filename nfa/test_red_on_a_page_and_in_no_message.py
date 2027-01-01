@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Three faults that a page counts in red and no message told.
+
+A port that its switch has shut and that is in no design (BPDU guard at the port of a server), a
+port that discards packets of the lossless class, and a flood of BGP updates, which only the
+immediate mode told, switch by switch. Who does not walk through the pages learned of none of them.
+Each is one line of the summary once two scans in a row have seen it.
+"""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_alerts  # noqa: E402
+import problem_events  # noqa: E402
+import test_a_fault_that_comes_and_goes as faults  # noqa: E402
+from bgp_analyzer import BGPAnalyzer  # noqa: E402
+from test_bgp_flap_detection import summary_json  # noqa: E402
+
+LLDP = """Created on 2027-01-01 12-00-00
+======= leaf-01 =======
+Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status
+swp1 {status} spine-01 swp1 spine-01 swp1 {state}
+"""
+
+
+class SummaryTests(faults.Site):
+    def setUp(self):
+        super().setUp()
+        (self.root / "lldp-results").mkdir()
+        (self.root / "monitor-results/export").mkdir()
+
+    def look(self, minute, shut=None, lost=None, read=faults.LEAVES, storms=None, mode="summary"):
+        """One scan: what the switches say, the Timeline, the messages. ``shut``: {(leaf, port): who shut it}, ``lost``: {(leaf, port): packets}."""
+        at, shut, lost = self.start + 60 * minute, shut or {}, lost or {}
+        (self.root / "lldp-results/lldp_results.ini").write_text(LLDP.format(status="Fail" if ("leaf-01", "swp1") in shut else "Pass", state="DOWN" if ("leaf-01", "swp1") in shut else "UP"))
+        neighbors = self.root / "lldp-results/lldp_neighbors.json"
+        neighbors.write_text(json.dumps({"ports": {leaf: {
+            **{f"swp{port}": {"oper": "UP"} for port in range(1, 9)}, **{port: {"oper": "DOWN", "shut_by": why} for (device, port), why in shut.items() if device == leaf}} for leaf in read}}))
+        os.utime(neighbors, (at, at))
+        (self.root / "monitor-results/export/pfc-ecn.json").write_text(json.dumps({"generated_at": at, "rows": [
+            {"device": leaf, "interface": f"swp{port}", "loss_delta": lost.get((leaf, f"swp{port}"), 0)} for leaf in read for port in (5, 6)]}))
+        problem_events.run(self.root / "monitor-results", self.root / "lldp-results", set(faults.LEAVES))
+        reports = {"bgp": {"update_storms": storms}}
+        if mode == "summary":
+            return [line for _minute, _severity, lines in self.scan(minute, reports) for line in lines]
+        sent = []
+        (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
+        checker = check_alerts.NFAAlerts(self.root)
+        checker.get_inventory_devices = lambda: list(faults.LEAVES)
+        checker.send_notification = lambda title, message, severity, device, alert_type="": (sent.append((severity, title, message)) or True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(checker.check_shut_port_alerts() and checker.check_discard_alerts())
+        return sent
+
+    def test_a_port_that_its_switch_has_shut(self):
+        guard = {("leaf-03", "swp7"): "bpduguard"}
+        said = [self.look(minute, shut) for minute, shut in ((0, {}), (10, guard), (20, guard), (30, guard), (40, {**guard, ("leaf-03", "swp8"): "bpduguard"}), (80, {**guard, ("leaf-03", "swp8"): "bpduguard"}))]
+        self.assertEqual(said, [[], [], ["[CRITICAL] Shut by the switch itself: leaf-03 swp7 (bpduguard)"], [], [],
+                                ["[CRITICAL] Shut by the switch itself: leaf-03 swp8 (bpduguard); leaf-03 swp7 (bpduguard)"]])
+
+    def test_a_port_of_the_design_is_a_failed_cable_already(self):
+        shut = {("leaf-01", "swp1"): "link flap protection"}
+        self.look(0)
+        self.assertEqual([self.look(minute, shut) for minute in (10, 20, 30)], [[]] * 3)
+
+    def test_all_ports_of_a_leaf_are_one(self):
+        """Its uplinks are gone, and link tracking has shut every port of its servers."""
+        shut = {("leaf-04", f"swp{port}"): "link tracking" for port in range(2, 9)}
+        self.look(0)
+        said = [self.look(minute, shut) for minute in (10, 20, 30)]
+        self.assertEqual(said[2] or said[1], ["[CRITICAL] Shut by the switch itself: leaf-04 swp2, swp3, swp4 (+4 more) (link tracking)"])
+
+    def test_discards_are_none_or_some(self):
+        one, two = {("leaf-05", "swp5"): 1200}, {("leaf-05", "swp5"): 30, ("leaf-06", "swp6"): 8}
+        self.look(0)
+        self.assertEqual([self.look(10, lost=one), self.look(20), self.look(30, lost=one)], [[]] * 3)        # never two scans in a row
+        self.assertEqual(self.look(40, lost=two), ["[CRITICAL] PFC/ECN: packets discarded at 1 port (leaf-05 swp5)"])
+        self.assertEqual([self.look(50, lost=two), self.look(60, lost=two)], [[], []])                     # one port more is no news
+
+    def test_a_storm_of_bgp_updates(self):
+        storm = {"switches": {"leaf-01": 8, "leaf-02": 4, "leaf-03": 4, "leaf-04": 2}, "sessions": 18, "rate": 60, "severity": "warning"}
+        self.look(0)
+        self.assertEqual(self.look(10, storms=storm), ["[WARNING] BGP: update storm on leaf-01, leaf-02, leaf-03 (+1 more): 18 sessions, up to 60 messages a minute more than usual"])
+        self.assertEqual(self.look(20, storms={**storm, "sessions": 31, "rate": 70}), [])
+        self.assertEqual(self.look(60, storms={**storm, "severity": "critical", "rate": 400})[0][:36], "[CRITICAL] BGP: update storm on leaf")
+
+    def test_the_messages_of_the_immediate_mode(self):
+        guard, lost = {("leaf-03", "swp7"): "bpduguard"}, {("leaf-05", "swp5"): 1200}
+        told = [self.look(minute, shut, drops, mode="immediate") for minute, shut, drops in ((0, {}, {}), (10, guard, lost), (20, guard, lost), (30, guard, lost))]
+        self.assertEqual(told, [[], [], [
+            ("CRITICAL", "Port Shut by the Switch", "The switch itself has shut leaf-03 swp7 (bpduguard). See the Timeline page."),
+            ("CRITICAL", "RoCE Packets Discarded", "Packets of the lossless class are discarded at 1 port (leaf-05 swp5). See the PFC/ECN page.")], []])
+
+    def test_a_switch_that_was_not_read_is_not_over(self):
+        guard = {("leaf-03", "swp7"): "bpduguard"}
+        for minute in (0, 10, 20):
+            self.look(minute, guard if minute else {}, mode="immediate")
+        self.assertEqual(self.look(30, read=faults.LEAVES[:2], mode="immediate"), [])
+        self.assertEqual(self.look(40, mode="immediate"), [("RECOVERED", "Ports Open Again", "No port is shut by its switch any more. See the Timeline page.")])
+
+
+class StormTests(unittest.TestCase):
+    def test_what_the_summary_gets(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        analyzer, received, said = BGPAnalyzer(folder.name), 0, []
+        now = time.time() - 9000
+        for step, rate in enumerate((2, 2, 60, 61, 200, 3, 60, 3, 2)):
+            received += rate * 10
+            analyzer.update_bgp_flap_stats("tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now + step * 600)
+            analyzer.current_bgp_stats = {"tor-a": {"data_status": "current"}}
+            storm = analyzer.open_storms()
+            said.append(storm and (storm["switches"], storm["sessions"], storm["rate"], storm["severity"]))
+        # From the second scan on; a quiet one in between is a breath, and the second of them its end
+        self.assertEqual(said, [None, None, None, ({"tor-a": 1}, 1, 59, "warning"), ({"tor-a": 1}, 1, 198, "critical"), ({"tor-a": 1}, 1, 198, "critical"),
+                                ({"tor-a": 1}, 1, 58, "critical"), ({"tor-a": 1}, 1, 58, "critical"), None])
+        analyzer.current_bgp_stats = {"tor-a": {"data_status": "stale"}}
+        self.assertIsNone(analyzer.open_storms())
+
+
+if __name__ == "__main__":
+    unittest.main()

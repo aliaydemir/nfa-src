@@ -3975,7 +3975,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
-- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, a MAC address that two scans in a row saw at a server port of two switches, excessive link flaps, optical health, and BER
+- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, a MAC address at a server port of two switches, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
 - **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, and a switch in maintenance mode (a warning)
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`), and what the switch itself calls "Not OK" (`nv show system health`) when nothing else here does
@@ -3984,7 +3984,8 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage
 - **fabric availability**: total-fabric outage and recovery from current Assets reachability
 - **recovery**: automatic notifications when issues resolve
-- **only in `immediate` mode**: a configuration that changed, and a BGP session that receives far more updates than usual (an update storm). In the other modes the pages and the Timeline have them, and no message
+- **ports and packets**: a port that its switch itself has shut (BPDU guard, link flap protection) and that is in no design, where a cable of the design is a failed one of LLDP; ports that discard packets of the lossless class, as none or some (not where the configuration of the switch has none: no RoCE or one of its lossy modes, no PFC); and a BGP update storm, with its switches. Each once two scans in a row have seen it
+- **only in `immediate` mode**: a configuration that changed, and each switch of a BGP update storm in a message of its own
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)

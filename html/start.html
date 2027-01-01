@@ -1876,6 +1876,7 @@
                 summaryData.critical = number(payload.critical_neighbors) || 0;
                 summaryData.problematic = summaryData.warning + summaryData.critical;
                 summaryData.failed = summaryData.critical;
+                summaryData.stormSwitches = Object.keys(payload.update_storms?.switches || {});
                 summaryData.healthPercent = number(payload.health_percent);
                 summaryData.coveragePartial = summaryData.coveragePartial ||
                     summaryData.stale > 0 || summaryData.unknown > 0;
@@ -2674,6 +2675,7 @@
                 'Ports Shut by the Switch': (lldpData.shutPorts || []).length,
                 'BGP Critical': bgpData.critical || 0,
                 'BGP Warning': bgpData.warning || 0,
+                'BGP Update Storms': (bgpData.stormSwitches || []).length,
                 'EVPN-MH Critical': evpnMhData.critical || 0,
                 'EVPN-MH Warning': evpnMhData.warning || 0,
                 'EVPN-MH Bypass Active': evpnMhData.bypassIssues || 0,
@@ -2748,6 +2750,7 @@
                 'Config vs Running MTU': checks('config-mtu-mismatch'),
                 'BGP Critical': bgpData.criticalNames || [],
                 'BGP Warning': bgpData.warningNames || [],
+                'BGP Update Storms': bgpData.stormSwitches || [],
                 'MLAG Critical': pairs('critical'),
                 'MLAG Warning': pairs('warning'),
                 'Optical Critical': opticalData.criticalNames || [],

@@ -1392,7 +1392,7 @@ class BGPAnalyzer:
             # without it only re-baselines.  Skipped (re-baseline only) on
             # first sight, counter decrease (session reset), a flap this
             # cycle, or an elapsed window too short to rate meaningfully.
-            for name in ("storm", "calm"):
+            for name in ("storm", "calm", "storm_scans", "storm_rate"):
                 if (baseline or {}).get(name):
                     new_baseline[name] = baseline[name]
             if record["msg_rcvd"] is not None:
@@ -1465,6 +1465,8 @@ class BGPAnalyzer:
                     storming = baseline.get("storm")
                     if storm_severity is not None:
                         new_baseline.pop("calm", None)
+                        new_baseline["storm_scans"] = (baseline.get("storm_scans") or 0) + 1 if storming else 1
+                        new_baseline["storm_rate"] = round(excess)
                         if not storming or (storm_severity == "critical" != storming):
                             new_baseline["storm"] = storm_severity
                             self.cycle_events.append({
@@ -1483,7 +1485,8 @@ class BGPAnalyzer:
                     elif storming and not baseline.get("calm"):
                         new_baseline["calm"] = 1
                     elif storming:
-                        del new_baseline["storm"], new_baseline["calm"]
+                        for name in ("storm", "calm", "storm_scans", "storm_rate"):
+                            new_baseline.pop(name, None)
                         self.cycle_events.append({
                             "ts": int(now),
                             **({"sample_id": sample_id} if sample_id is not None else {}),
@@ -2384,6 +2387,24 @@ class BGPAnalyzer:
             "per_device": self.current_evpn_stats,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
+
+    def open_storms(self):
+        """What the summary says of the sessions that two scans in a row have seen flooded, None without one.
+
+        {"switches": {name: sessions}, "sessions": all of them, "rate": messages a minute above the quiet rate, the most, "severity"}.
+        The counters of the neighbors do not say where it comes from: each passes the same number on.
+        """
+        switches, rates, severities = {}, [], set()
+        for host, sessions in self.flap_baselines.items():
+            if (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") != "current":
+                continue
+            flooded = [session for session in sessions.values() if isinstance(session, dict) and session.get("storm") and (session.get("storm_scans") or 0) > 1]
+            if flooded:
+                switches[host] = len(flooded)
+                rates += [session.get("storm_rate") or 0 for session in flooded]
+                severities.update(session["storm"] for session in flooded)
+        return {"switches": dict(sorted(switches.items(), key=lambda item: (-item[1], item[0]))), "sessions": len(rates), "rate": max(rates),
+                "severity": "critical" if "critical" in severities else "warning"} if switches else None
 
     def set_collection_coverage(
         self,
@@ -4845,7 +4866,8 @@ class BGPAnalyzer:
 
         _atomic_write(
             os.path.join(summary_dir, "bgp-summary.json"),
-            json.dumps({**bgp_summary_payload, "critical_names": names("CRITICAL"), "warning_names": names("WARNING")}) + "\n",
+            json.dumps({**bgp_summary_payload, "critical_names": names("CRITICAL"), "warning_names": names("WARNING"),
+                        "update_storms": self.open_storms()}) + "\n",
         )
         _atomic_write(
             os.path.join(summary_dir, "evpn-summary.json"),

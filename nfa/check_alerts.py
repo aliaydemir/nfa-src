@@ -2561,8 +2561,9 @@ class NFAAlerts:
         last = self.get_alert_state(device, "system_logs")
         rank = int(self._state_severity_rank(last))
         told = dict.fromkeys(items, rank) if rank and not self._alert_marker_file(device, "system_logs", "known").is_file() else None
-        # The same critical line again, after the one before has left the report: it is known to come and go, but it happened
-        written = {kind: began[device, kind][1] for kind in lines} if counts["critical"] > 0 else {}
+        # The same critical line again, after the one before has left the report: it is known to come and go, but it happened.
+        # Not so where there are more than the twenty that the report hands on: one was away because of the others
+        written = {kind: began[device, kind][1] for kind in lines} if 0 < counts["critical"] <= 20 else {}
         news, told_now = self._news(device, "system_logs", items, told, alone=warnings, written=written)
 
         send_recovery = self.config.get('frequency', {}).get(

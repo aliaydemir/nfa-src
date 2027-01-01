@@ -885,10 +885,10 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0, errors=0, written=(), others=(), slack=True):
+    def scan(self, *lines, warnings=0, errors=0, written=(), others=(), slack=True, critical=0):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
             "recent_at": {HOST: list(written)},
-            "collection_status": "current", "device_counts": {HOST: {"critical": len(lines), "warning": warnings + len(others), "error": errors, "info": 3}},
+            "collection_status": "current", "device_counts": {HOST: {"critical": critical or len(lines), "warning": warnings + len(others), "error": errors, "info": 3}},
             "recent_messages": {HOST: [*lines, *others, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
         checker.send_notification = lambda title, message, *_more: slack and (texts.append(f"{title}: {message}") or True)
@@ -1003,6 +1003,16 @@ class LogLineTests(AlertSite):
         self.assertEqual([turn for turn, title in sent if title == "Critical System Logs"], [0, 22, 44, 66])
         # One that others pushed out of the report for a scan was not written again
         self.assertEqual([len(written(age) if age != 5 else self.scan()) for age in range(9)], [1, *[0] * 8])
+
+    def test_what_others_pushed_out_of_the_report_did_not_happen_again(self):
+        """Thirty sessions of a leaf that go down all night: the report has room for twenty of them, and each of the other ten was told when it was back."""
+        down = "[CRITICAL] Dec 31 03:41:41 leaf-01 bgpd[7]: %ADJCHANGE: neighbor swp{0}(spine-{0}) in vrf default Down Hold Timer Expired"
+        self.scan()
+        sent = []
+        for turn in range(60):
+            newest = [(turn * 7 + number) % 30 + 1 for number in range(20)]
+            sent += [turn] * len(self.scan(*(down.format(swp) for swp in newest), critical=30, written=[time.time() - 25 * (20 - number) for number in range(20)]))
+        self.assertLess(len(sent), 5, sent)
 
     def test_a_line_that_is_written_again_while_the_switch_is_not_read_is_told(self):
         """The last look had it and so has this one: for NFA it had never been away."""

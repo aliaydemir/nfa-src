@@ -128,6 +128,8 @@ class LogAnalyzer:
             # What ntpsec says of the configuration that NVUE writes for it, at each start of a switch
             r'\bntpd\b.*: config: restrict (?:notrap|nopeer) ignored',
             r'\bntpd\b.*: statistics directory \S+ does not exist or is unwriteable, error no such file',
+            # A process that ended while somebody's pidof looked at it
+            r"\bpidof\b.*: can't read from \d+/stat",
         ]
         
         # Patterns to completely ignore (not even counted as info)

@@ -243,6 +243,10 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.analyzer.categorize_log_line("Jan 01 09:11:08 leaf01 ntpd[4087361]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_a_process_that_ends_while_pidof_looks_is_no_error(self):
+        line = "Jan 01 11:09:34 leaf01 pidof[2816415]: can't read from 2816419/stat"
+        self.assertEqual(self.analyzer.categorize_log_line(line, "JOURNALCTL_PRIORITY_LOGS"), "info")
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

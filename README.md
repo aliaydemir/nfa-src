@@ -3624,6 +3624,7 @@ above a port without information (`NO INFO`), as on the page.
   another secret in it, as the exports do since 0.1.87. The page **Logs** has the line as it is.
 - **Logs**: what the time service writes when it starts is no error any more. Six lines of it
   counted as errors of the switch, and were a message in the `immediate` mode, after each start.
+  Nor is `pidof: can't read from 12345/stat`, a process that ended while somebody looked for it.
 - **Device Configs**: the files in the ZIP have the time at which they were collected. All of them
   had that of the download, also the one of a switch that had not answered for weeks.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two

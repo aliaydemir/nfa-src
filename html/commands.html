@@ -231,7 +231,7 @@ async function loadDevices() {
 }
 
 function renderTargetList(filter = '') {
-    const f = filter.toLowerCase();
+    const f = filter.trim().toLowerCase();
     const cont = document.getElementById('targetList');
     let html = `
         <div class="cr-all">

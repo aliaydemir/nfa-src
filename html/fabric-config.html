@@ -1376,7 +1376,7 @@
             const items = document.querySelectorAll('.device-item');
             const groups = document.querySelectorAll('.device-group');
             
-            query = query.toLowerCase();
+            query = query.trim().toLowerCase();
             
             groups.forEach(group => {
                 let hasVisible = false;

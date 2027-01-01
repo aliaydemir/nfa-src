@@ -739,7 +739,7 @@
         }
         
         function filterDevices() {
-            const search = document.getElementById('deviceSearch').value.toLowerCase();
+            const search = document.getElementById('deviceSearch').value.trim().toLowerCase();
             document.querySelectorAll('.device-item').forEach(item => {
                 const device = item.dataset.device.toLowerCase();
                 item.style.display = device.includes(search) ? '' : 'none';

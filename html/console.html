@@ -287,7 +287,7 @@
     }
 
     function renderList() {
-        const f = (document.getElementById('search').value || '').toLowerCase();
+        const f = (document.getElementById('search').value || '').trim().toLowerCase();
         const fragment = document.createDocumentFragment();
         if (!f || 'nfa host this server nfa host'.includes(f)) {
             fragment.appendChild(makeTargetItem('host-item', '★ NFA (this server)', HOST_TARGET, 'NFA host'));

@@ -797,7 +797,7 @@
     }
 
     function renderDeviceList() {
-        const q = ($('device-search').value || '').toLowerCase();
+        const q = ($('device-search').value || '').trim().toLowerCase();
         let html = '';
         for (const group of Object.keys(devices)) {
             const members = devices[group].filter(d => !q || d.hostname.toLowerCase().includes(q));
@@ -1765,7 +1765,7 @@
     function updateStep1Cards() {
         $('c1-devices').textContent = selectedDevices.size;
         // The search and the filters narrow what is listed, not what is selected
-        const q = ($('device-search').value || '').toLowerCase();
+        const q = ($('device-search').value || '').trim().toLowerCase();
         const hiddenDevices = q ? [...selectedDevices].filter(h => !h.toLowerCase().includes(q)).length : 0;
         $('c1-devices-label').textContent = hiddenDevices
             ? `Devices selected (${hiddenDevices} not shown by search)` : 'Devices selected';

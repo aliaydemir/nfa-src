@@ -371,6 +371,14 @@
         if (e.key === 'Escape') closePopup();
     });
 
+    // A name copied from a terminal brings a blank along, and the device box (select2)
+    // found nothing for it. The filters of the columns never minded.
+    document.addEventListener('input', function (e) {
+        if (e.inputType === 'insertFromPaste' && e.target.matches && e.target.matches('.select2-search__field')) {
+            e.target.value = e.target.value.trim();
+        }
+    }, true);
+
     window.TableFilter = {
         attach: attach,
         refresh: function (table) {

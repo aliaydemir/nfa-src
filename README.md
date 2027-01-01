@@ -3595,6 +3595,8 @@ above a port without information (`NO INFO`), as on the page.
   matrix. The page and the maps did; whoever got the file changed the cable. The JSON is as before.
 - **Device Configs** and **Device Details** can be read on a phone. The list of switches took two
   thirds of its width, and the buttons beside it could not be reached, some not on a tablet either.
+- **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a
+  terminal. Eight of the reports said "No results found", and four lists were empty.
 - **VLAN Report** writes the VLANs of a profile as they are, `601-602, 604`. It wrote the first and
   the last one, `601-604`, and a profile with 100 and 4001 was `100-4001`.
 - **Cabling Matrix**: with one switch that was not read, **Link quality** left every link of the

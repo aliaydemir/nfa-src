@@ -238,3 +238,18 @@ test('untrusted labels stay escaped text and search does not select or discard h
     list.boxes[0].checked = false; list.dispatch('change');
     assert.deepEqual(h.hidden(), [true,false]);
 });
+
+// Copied out of a terminal, "ns-leaf-07 " was "No results found" in the device box of eight pages
+test('a name that is pasted into the device box loses the blank at its end', () => {
+    const inputs = [], document = { readyState: 'loading', querySelectorAll: () => [],
+        addEventListener(name, listener, capture) { if (name === 'input') inputs.push([listener, capture]); } };
+    vm.runInNewContext(source, { document, window: {}, MutationObserver: class {} });
+    const [[listener, capture]] = inputs;
+    assert.equal(capture, true);        // before the box itself reads the field
+    const field = kind => ({ value: ' ns-leaf-07 \n', matches: selector => selector === kind });
+    const box = field('.select2-search__field'), other = field('#notes'), typed = { ...box };
+    listener({ inputType: 'insertFromPaste', target: box });
+    listener({ inputType: 'insertFromPaste', target: other });
+    listener({ inputType: 'insertText', target: typed });
+    assert.deepEqual([box.value, other.value, typed.value], ['ns-leaf-07', ' ns-leaf-07 \n', ' ns-leaf-07 \n']);
+});

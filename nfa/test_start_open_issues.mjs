@@ -278,6 +278,11 @@ test('a loop is one issue with its VLANs and switches', () => {
     assert.deepEqual([found.count, found.critical, [...found.names], found.page],
         [1, true, ['VLAN 100, VLAN 200 between leaf-1 and leaf-2'], 'monitor-results/duplicate-analysis.html']);
     assert.equal(issue({}).count, 0);           // written by an earlier version
+    // 13 MACs at two pairs of ports
+    const macs = context.openIssues(reports([], { dupData: reader.summaryDataFromDomainJson('duplicate', { ...summary, confirmed_mac_total: 13, open_macs: [
+        { places: [['leaf-3', 'swp20'], ['leaf-4', 'swp20']], vlans: ['VLAN 102'], macs: ['02:00:00:00:00:01'], count: 1 },
+        { places: [['leaf-5', 'swp1'], ['leaf-6', 'swp2']], vlans: ['VLAN 102'], macs: ['02:00:00:00:00:02'], count: 12 }] }) })).find(row => row.source === 'Confirmed MAC Conflicts');
+    assert.deepEqual([macs.count, macs.critical, [...macs.names]], [13, true, ['02:00:00:00:00:01 at leaf-3 swp20 and leaf-4 swp20', '02:00:00:00:00:02 (+11 more) at leaf-5 swp1 and leaf-6 swp2']]);
 });
 
 test('a switch with VNIs that reach no other switch is one issue, however many it lost', () => {

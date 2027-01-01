@@ -298,8 +298,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   ends differ in MTU, speed, FEC or autoneg, a port without a VLAN of its
   configuration, a switch in maintenance mode, optics at their limits, and discards; with an
   activity histogram, range/domain/device filters and CSV export. What was wrong
-  before the first scan began at an unknown time and is not there. Duplicate addresses,
-  loops and EVPN Multihoming segments have no event: their pages say what is wrong now.
+  before the first scan began at an unknown time and is not there. An IP address that two
+  machines answer for, a MAC address at a server port of two switches, a possible loop and
+  a critical segment of EVPN Multihoming stand there for each of their switches.
   A BGP drop stands at the time FRR gives for it, beside its log lines; most other
   events have the time of the first scan that saw them, so which of two in the same
   scan came first is not known. Analyzers publish
@@ -2025,7 +2026,7 @@ it in one place, read from the documents every pipeline run publishes
   health, flapping ports, ports with bit errors or optical findings, Ethernet
   segments that are not healthy, a broken MLAG pair, a VRF that lost its routes,
   links whose ends differ, ports without a VLAN of their configuration and a maintenance mode (Fabric
-  Check), duplicate addresses and possible loops, ports that discard packets,
+  Check), duplicate IP and MAC addresses and possible loops, ports that discard packets,
   critical log messages, wiring problems. A
   configuration change is listed but does not change the verdict; critical log
   lines flag a device as `warning`, because they are history rather than state
@@ -3974,7 +3975,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 
 ### alert types:
 - **hardware**: cpu/asic temp, fan failures, memory usage, psu issues, and any temperature sensor that the switch itself calls `high` or `critical`, and a leak of the coolant
-- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
+- **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, a MAC address that two scans in a row saw at a server port of two switches, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
 - **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, and a switch in maintenance mode (a warning)
 - **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`), and what the switch itself calls "Not OK" (`nv show system health`) when nothing else here does

@@ -3435,6 +3435,8 @@ class NFAAlerts:
             self.had_error = True
         if not self.check_loop_alerts():
             self.had_error = True
+        if not self.check_mac_alerts():
+            self.had_error = True
         run_manifest = getattr(self, "run_manifest", None)
         manifest_skipped = (
             set(run_manifest.get("skipped", []))
@@ -3675,6 +3677,10 @@ class NFAAlerts:
         self.record_state_without_delivery("_fabric", "loop", loop_state)
         if loops:
             critical_issues.append(f"Possible loop in {self._pairs_text(loops)}")
+        macs, mac_state, _closed, _told = self._open_macs()
+        self.record_state_without_delivery("_fabric", "mac", mac_state)
+        if macs:
+            critical_issues.append(f"Duplicate MAC {self._pairs_text(macs)}")
         for name, text in (("Routes", self._open_routes_text(route_stats)), ("Fabric Check", self._open_links_text(link_stats))):
             if text:
                 critical_issues.append(f"{name}: {text}")
@@ -3895,12 +3901,12 @@ class NFAAlerts:
         # Which VRFs, segments, links, services and sessions, not only how many
         links = self._graded_links(link_stats, sorted(check for check in self._open_links(link_stats) if check[0] in {kind for kind, *_words in (*self.LINK_FAULTS, *self.MAINTENANCE)}))
         for name, opened in (("services", sorted([*key, names] for key, names in stopped.items())),
-                             ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""),
+                             ("segments", segment_state if segments else ""), ("vnis", vni_state if isolated else ""), ("loops", loop_state if loops else ""), ("macs", mac_state if macs else ""),
                              ("routes", route_stats.get("open_losses")), ("links", links), ("silent", sorted(row[:4] for row in silences)), ("bfd", sorted(row[:3] for row in without)),
                              ("neighbors", sorted((device, *neighbor[:2], self._lost_grade(neighbor)) for device, neighbor in lost)), ("hardware", broken)):
             if opened:
                 summary_signature += f"_{name}_" + hashlib.sha256(json.dumps(opened, sort_keys=True).encode()).hexdigest()
-        for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state)):
+        for what, state in (("MLAG", mlag_state), ("isolated VNIs", vni_state), ("loop", loop_state), ("duplicate MAC at", mac_state)):
             items.update({f"{what} {name}": grade for name, grade in self._graded(state).items()})
         items.update({"EVPN Multihoming {2} ({0})".format(*name.partition("=")): 2 for name in segment_state.partition(":")[2].split(",") if name})
         items.update({f"{kind.replace('-', ' ')} {self._link_text(ends)}": grade for (kind, ends), grade in links})
@@ -4322,6 +4328,19 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 f"that moved between {between} are frozen as duplicates" if loop.get("frozen", 0) >= loop["macs"] else f"move between {between}")}
         return self._open_by_name("loop", found, stats.get("loops_read"), "{name}")
 
+    def _open_macs(self):
+        """The same for the MACs that are at a server port of two switches, with one entry for each pair of ports."""
+        run_manifest = getattr(self, "run_manifest", None)
+        if isinstance(run_manifest, dict) and "duplicate" in run_manifest.get("skipped", []):
+            return [], "OK", False, ""
+        stats = self._load_domain_summary("duplicate-summary.json") or {}
+        found = {}
+        for item in stats.get("open_macs") or []:
+            places = [" ".join(place) for place in item["places"]]
+            found[" + ".join(places)] = {"switches": sorted({switch for switch, _port in item["places"]}), "text":
+                item["macs"][0] + (f" (+{item['count'] - 1} more)" if item["count"] > 1 else "") + f" in {self._names_text(item['vlans'])}: {', '.join(places)}"}
+        return self._open_by_name("mac", found, stats.get("fdb_read"), "{name}")
+
     def _open_vnis(self):
         """The same for the VNIs of a switch that reach no other switch, with one entry for each switch."""
         run_manifest = getattr(self, "run_manifest", None)
@@ -4406,6 +4425,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return self._tell_pairs("loop", self._open_loops(), {
             "CRITICAL": ("Possible Loop", "Possible loop in "),
             "OK": ("Loops Ended", "No loop is seen any more"),
+        }, "Duplicates")
+
+    def check_mac_alerts(self):
+        return self._tell_pairs("mac", self._open_macs(), {
+            "CRITICAL": ("Duplicate MAC Address", "The same MAC address at a server port of two switches: "),
+            "OK": ("Duplicate MAC Addresses Gone", "No MAC address is at a server port of two switches any more"),
         }, "Duplicates")
 
     def check_vni_alerts(self):

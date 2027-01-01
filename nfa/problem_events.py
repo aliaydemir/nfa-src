@@ -3,13 +3,15 @@
 
 A broken MLAG pair, a cable in the wrong port, a link that went down, a port that the switch
 itself has shut, the ends of a link that differ, a port without a VLAN of its configuration, a maintenance mode,
-optics at their limits and packets that a port discards. Each stood on its own page as it is
+optics at their limits, packets that a port discards, an address that two machines have, a loop
+and a critical segment of EVPN Multihoming. Each stood on its own page as it is
 now; since when, no page could say. This runs when the analyses of a scan are done and
 reads what they have written. What is open is kept by open_problems, one file for each kind.
 """
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -207,6 +209,53 @@ def _fabric_check(checks, state, tell):
     return read
 
 
+def _shared(kinds, found, read, state):
+    """The samples of faults that several switches have together. ``found``: (switch, part, severity, text) of each. One that
+    is not among them any more is over when all of its switches were read; their names stand in its text."""
+    samples, known = {host: ({}, set(), set(kinds), set()) for host in read}, open_problems.open_parts(state)
+    for host, part, severity, text in found:
+        samples.setdefault(host, ({}, set(), set(kinds), set()))[0][part] = (severity, text)
+    for host, parts in known.items():
+        for part, was in parts.items() if host in samples else ():
+            if part not in samples[host][0]:
+                words = set(re.split(r"[\s,()]+", was.get("text") or ""))
+                samples[host][1 if (words & {*known, *samples}) <= set(read) else 3].add(part)
+    return samples
+
+
+def addresses(results, _lldp):
+    """An IP address that two machines answer for, and a MAC address at a server port of two switches."""
+    summary = _load(results / "summary/duplicate-summary.json")
+    found = [(switch, f"address {name}", "critical", "two machines have it" + (f": {', '.join(at['ports'])}" if at["ports"] else ""))
+             for name, at in (summary.get("active_ip_places") or {}).items() for switch in at["switches"]]
+    for item in summary.get("open_macs") or ():
+        text = (item["macs"][0] + (f" (+{item['count'] - 1} more)" if item["count"] > 1 else "") + f" in {', '.join(item['vlans'])} is at "
+                + " and at ".join(" ".join(place) for place in item["places"]))
+        found += [(switch, f"mac {port}", "critical", text) for switch, port in item["places"]]
+    read = summary.get("fdb_read")
+    return (_shared(("address", "mac"), found, read, results / "open-address-twice.json"), summary.get("generated_at")) if read is not None else ({}, None)
+
+
+def loops(results, _lldp):
+    summary = _load(results / "summary/duplicate-summary.json")
+    return _shared(("loop",), [(switch, "loop loop", "critical", f"{loop['macs']} MACs of {', '.join(loop['vlans'][:3])} move between {', '.join(loop['switches'])}")
+                    for loop in summary.get("open_loops") or () for switch in loop["switches"]],
+                   summary.get("loops_read") or (), results / "open-loop-seen.json"), summary.get("generated_at")
+
+
+def segments(results, _lldp):
+    summary = _load(results / "summary/evpn-mh-summary.json")
+    samples = _shared(("segment",), [(switch, f"segment {row['bond']}", "critical", f"{row['bond']}: {row['cause']} ({', '.join(row['switches'])}, {row['esi']})")
+                       for row in summary.get("es_open") or () for switch in row["switches"]],
+                      summary.get("es_read") or (), results / "open-segment-critical.json")
+    for host, parts in open_problems.open_parts(results / "open-segment-critical.json").items():
+        for part, was in parts.items() if host in samples else ():
+            if part in samples[host][1] and any(esi in was["text"] for esi in summary.get("es_unread") or ()):
+                samples[host][1].discard(part)
+                samples[host][3].add(part)
+    return samples, summary.get("generated_at")
+
+
 LINK = {"mtu-mismatch": "MTU", "speed-mismatch": "speed", "fec-mismatch": "FEC", "autoneg-mismatch": "auto-negotiation"}
 links = _fabric_check(LINK, "open-link-differs.json", lambda row, port, value, device, other, theirs:
                       f"{port} has {LINK[row['check']]} {value}, {device} {other} has {theirs}")
@@ -223,10 +272,13 @@ KINDS = (("mlag", mlag_pairs, ("mlag-broken", "mlag-recovered"), "the MLAG pair"
          ("fabric-check", lost_vlans, ("vlan-missing", "vlan-back"), "{port}"),
          ("fabric-check", maintenance, ("maintenance-mode", "maintenance-over"), "the maintenance mode"),
          ("optical", optics, ("optics-degraded", "optics-recovered"), "{port}"),
-         ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"))
+         ("pfc-ecn", discards, ("discards", "discards-ended"), "{port}: no more discards, it"),
+         ("duplicate", addresses, ("address-twice", "address-once"), "{port}"),
+         ("duplicate", loops, ("loop-seen", "loop-over"), "the loop"),
+         ("evpn-mh", segments, ("segment-critical", "segment-recovered"), "the segment of {port}"))
 # A port that drops a packet now and then discards all the time
-CALM = {"discards": 3}
-OVER = {"link-down": "is up again", "maintenance-mode": "is over"}
+CALM = {"discards": 3, "address-twice": 3, "loop-seen": 3}
+OVER = {"link-down": "is up again", "maintenance-mode": "is over", "loop-seen": "is over"}
 TOGETHER = 5
 
 
@@ -244,7 +296,7 @@ def _events(device, began, ended, name, at, changed, first=None):
     for severity, parts in texts.items():
         seen = {port: first.get((device.casefold(), port), at) if severity and first else at for port, _text in parts}
         if len(parts) > TOGETHER:
-            parts = [(f"{len(parts)} ports", "; ".join(text for _port, text in parts[:3]) + f" (+{len(parts) - 3} more)")]
+            parts = [(f"{len(parts)} {'addresses' if began == 'address-twice' else 'ports'}", "; ".join(text for _port, text in parts[:3]) + f" (+{len(parts) - 3} more)")]
             seen = {parts[0][0]: min(seen.values())}
         events += [{"ts": int(seen[port]), "severity": severity or "info", "device": device, "object": port,
                     "kind": began if severity else ended, "detail": text} for port, text in parts]

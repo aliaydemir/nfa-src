@@ -9,6 +9,11 @@ top. How to update is described in [README.md](README.md#05-update).
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are
   a disk that became read-only and one that has no room for more files, though `df` says that it has.
+- **A MAC address at two switches** was red on the page of duplicates, and neither a message nor the
+  Timeline said so. The summary and the immediate mode name it with its ports once two scans in a row
+  have seen it, as a server that is moved is at both for a moment; so do the maps, Device Details and
+  the Open Issues. On the **Timeline** there is now when it began and ended, and the same for an IP
+  address that two machines answer for, a possible loop and a critical EVPN Multihoming segment.
 - **Link Error** finds a cable that damages frames before the job starts. On an idle link 2,000 frames
   pass in ten minutes: a cable that spoils 1 in 1,000 gave two errors a scan, never the ten that a grade
   needs, and read "Good". Now the scans of an hour count together when each of them is over the critical

@@ -266,7 +266,7 @@ class TimelineTests(unittest.TestCase):
             (self.results / name).unlink()
         (self.results / "summary/evpn-mh-summary.json").write_text(json.dumps({"generated_at": self.start, "mlag_read": [], "mlag_open": []}))
         problem_events.run(self.results, self.lldp, LEAVES)
-        self.assertEqual({path.name for path in (self.results / "events").iterdir()}, {"cables.json", "fabric-check.json", "mlag.json", "pfc-ecn.json"})
+        self.assertEqual({path.name for path in (self.results / "events").iterdir()}, {"cables.json", "evpn-mh.json", "fabric-check.json", "mlag.json", "pfc-ecn.json"})
 
     def test_the_page_knows_every_kind_and_the_scan_runs_it(self):
         page = (SCRIPT_DIR.parent / "html/timeline.html").read_text(encoding="utf-8")

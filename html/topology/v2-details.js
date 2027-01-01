@@ -226,11 +226,11 @@
             segment.level = worse(segment.level, 'warn');
             segment.reason = segment.bond + ' has ' + segment.alone;
         }));
-        // The export has MACs and hosts without DHCP as well (nfa/device_reports.py)
-        rowsOf(src.duplicate).filter((row) => row.finding_type === 'ip').forEach((row) => {
+        // The export has MACs that only moved and hosts without DHCP as well (nfa/device_reports.py)
+        rowsOf(src.duplicate).filter((row) => row.finding_type === 'ip' || row.kind === 'confirmed').forEach((row) => {
             text(row.hosts).split(/\s+/).forEach((name) => {
-                const device = levelOf(row.severity) && mark(name, 'duplicate');
-                if (device) (device.twice || (device.twice = [])).push({ address: text(row.address), level: levelOf(row.severity) });
+                const device = levelOf(row.severity) && mark(name, 'duplicate'), list = row.finding_type === 'ip' ? 'twice' : 'macs';
+                if (device) (device[list] || (device[list] = [])).push({ address: text(row.address), level: levelOf(row.severity) });
             });
         });
         ((src.loops || src.duplicate || {}).open_loops || []).forEach((loop) => (loop.switches || []).forEach((name) => {
@@ -373,6 +373,9 @@
         if (found && found.twice) {
             const active = found.twice.filter((address) => address.level === 'crit'), listed = active.length ? active : found.twice;
             add(active.length ? 'crit' : 'warn', 'duplicate', (active.length ? 'Duplicate IP ' : 'Duplicate IP, quiet now: ') + few(listed.map((address) => address.address)));
+        }
+        if (found && found.macs) {
+            add('crit', 'duplicate', 'Duplicate MAC ' + few(found.macs.map((mac) => mac.address)));
         }
         ((found && found.loops) || []).forEach((loop) => {
             add('crit', 'duplicate', 'Possible loop in ' + few(loop.vlans) + ' with ' + few(loop.others));

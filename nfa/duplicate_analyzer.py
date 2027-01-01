@@ -111,6 +111,7 @@ DEFAULT_DAD_MOVES = 5          # FRR default/fallback when per-switch policy is 
 DEFAULT_DAD_WINDOW_SEC = 180
 MAC_OBSERVER_STATE_VERSION = 1
 MAC_OBSERVER_STATE_TTL_SEC = 7 * 86400
+SECOND_LOOK_SEC = 240          # two scans in a row, not two looks at one moment (a server that is being moved)
 LOOP_MIN_MACS = 10             # >= this many MACs flapping between the SAME endpoint pair (no dup IP) = likely L2 loop
 # Two MACs answering for one address is the ordinary two-device duplicate. From
 # three upwards a pile of devices shares one address (a factory-default left in
@@ -252,6 +253,7 @@ class DuplicateAnalyzer:
         self.state_file = os.path.join(self.dup_dir, "dup_seq_state.json")
         os.makedirs(self.dup_dir, exist_ok=True)
 
+        self.fabrics = {}
         self.vni_to_vlan = {}          # vni(str) -> vlan(str)
         self.host_vnis = {}            # (switch, access VLAN) -> advertised VNIs
         self._vlan_vnis = {}
@@ -349,7 +351,21 @@ class DuplicateAnalyzer:
                     out.setdefault(host, {})[suffix] = os.path.join(self.dup_dir, fn)
         return out
 
+    def _load_fabrics(self):
+        """{switch: its EVPN fabric}, as the BGP analysis finds them."""
+        try:
+            with open(os.path.join(self.data_dir, "summary", "evpn-summary.json"), encoding="utf-8") as handle:
+                return {canonical(host): fabric for host, fabric in (json.load(handle).get("fabrics") or {}).items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def _apart(self, one, other):
+        """Whether two switches are in two fabrics that no session connects: one VNI number is two networks there."""
+        one, other = self.fabrics.get(one), self.fabrics.get(other)
+        return bool(one and other and one != other)
+
     def parse_all(self):
+        self.fabrics = self._load_fabrics()
         hosts = self._hosts()
         # Resolve the VNI->VLAN map across ALL devices before parsing any
         # findings: a VNI's VLAN label must not depend on per-host parse
@@ -1640,9 +1656,12 @@ class DuplicateAnalyzer:
             if port.startswith("swp")
         }
         edge = [host for host, role in physical.items() if role == "edge"]
+        edge = [host for host in edge if any(other != host and not self._apart(host, other) for other in edge)]
         rec["fdb_multi"] = len(edge) >= 2
         rec["physical_local_count"] = len(edge)
-        rec["confirmed_conflict"] = rec["fdb_multi"]
+        # A virtual one is made of a number alone: two pairs of routers in two racks may have it, where no VNI connects their VLANs
+        rec["confirmed_conflict"] = rec["fdb_multi"] and not (VIRTUAL_GW_MAC_RE.match(rec["mac"]) and rec["vni"] not in self.vni_to_vlan)
+        rec["conflict_places"] = sorted((host, attachments[host][0]) for host in edge)
         # The same sighting without proof that two of the ports are edge
         # ports: it may be one host seen through an uplink, so it is reported
         # as seen on several switches and never as a conflict.
@@ -2071,6 +2090,29 @@ class DuplicateAnalyzer:
                 loop["frozen"] += frozen
         return loops
 
+    def looked_at_macs(self, before):
+        """{"<VNI> <MAC>": [first look, last look]} of the confirmed conflicts, *before* from the scan before this one.
+
+        The looks are the times of the samples: one collection that is analyzed twice is one look.
+        """
+        now = int(max((moment.timestamp() for moment in self.arrived.values()), default=time.time()))
+        return {key: [(before.get(key) or [now])[0], now] for key in (
+            f"{rec['vni']} {rec['mac']}" for rec in self.mac_dups.values() if self._is_confirmed_mac(rec))}
+
+    def open_macs(self, looks):
+        """The MACs that two scans in a row have seen at a server port of two switches, one entry for each pair of ports:
+        [{"places": [["leaf-03", "swp20"], ["leaf-04", "swp20"]], "vlans": ["VLAN 102"], "macs": ["02:00:00:00:00:01"], "count": 1}].
+        A server that moves is at both for a moment, and of virtual machines each time another one."""
+        found = {}
+        for rec in self.mac_dups.values():
+            first, last = looks.get(f"{rec['vni']} {rec['mac']}") or (0, 0)
+            if self._is_confirmed_mac(rec) and last - first >= SECOND_LOOK_SEC:
+                entry = found.setdefault(tuple(rec["conflict_places"]), {"places": [list(place) for place in rec["conflict_places"]], "vlans": set(), "macs": []})
+                entry["vlans"].add(f"VLAN {rec['vlan']}" if rec["vni"] in self.vni_to_vlan or rec["vni"] == rec["vlan"] else f"VNI {rec['vni']}")
+                entry["macs"].append(rec["mac"])
+        return [{**entry, "vlans": sorted(entry["vlans"], key=lambda name: (len(name), name))[:8], "macs": sorted(entry["macs"])[:3], "count": len(entry["macs"])}
+                for _places, entry in sorted(found.items())][:500]
+
     def _is_confirmed_ip(self, rec):
         """Current authoritative FRR rows only; mobility/logs are context."""
         return bool(rec.get("authoritative_hosts", set()) & self.coverage["current"])
@@ -2221,6 +2263,8 @@ class DuplicateAnalyzer:
         active_ips = {(str(r["vni"]), r["ip"]): f"{r['ip']} in " + (f"VLAN {r['vlan']}" if r["vni"] in self.vni_to_vlan else f"VNI {r['vni']}")
                       for r in confirmed_ips if r.get("severity") == "CRITICAL"}
         active_keys = sorted(active_ips)
+        places = {(str(r["vni"]), r["ip"]): {"switches": sorted(r["local_hosts"] or r.get("authoritative_hosts") or ()),
+                                             "ports": sorted(port.replace(":", " ", 1) for port in r["ports"])} for r in confirmed_ips}
         ip_active = len(active_keys)
         ip_quiesced = sum(1 for r in confirmed_ips if r.get("severity") == "WARNING")
         # An anycast/VRR gateway address answered by several switch interfaces is
@@ -2268,6 +2312,7 @@ class DuplicateAnalyzer:
             "active_ip_signature": (hashlib.sha256(json.dumps(active_keys).encode()).hexdigest()
                                     if active_keys else ""),
             "active_ips": [active_ips[key] for key in active_keys],
+            "active_ip_places": {active_ips[key]: places[key] for key in active_keys[:500]},
             # Cross-device ARP evidence without an authoritative FRR row is a
             # distinct, lower-confidence class; it never inflates ip_active/
             # ip_quiesced/ip_total.
@@ -2982,6 +3027,11 @@ class DuplicateAnalyzer:
             "summary", "duplicate-summary.json",
         )
         generated_at = int(time.time())
+        try:
+            with open(summary_path, encoding="utf-8") as handle:
+                looks = self.looked_at_macs(json.load(handle).get("mac_looks") or {})
+        except (OSError, ValueError, AttributeError):
+            looks = self.looked_at_macs({})
         summary_counts = {
             "confirmed_ip_active": s["confirmed_ip_active"],
             "ip_quiesced": s["ip_quiesced"],
@@ -3010,9 +3060,15 @@ class DuplicateAnalyzer:
             **summary_counts,
             # For the alerts: the active ones by name, none of thousands
             "active_ips": s["active_ips"] if len(s["active_ips"]) <= 500 else [],
+            # For the Timeline: on which switches, and at which ports
+            "active_ip_places": s["active_ip_places"],
             # A loop is over when its switches were read without it
             "open_loops": self.open_loops(),
             "loops_read": sorted(self.coverage.get("loop_current", self._mac_current_hosts())),
+            # So is a MAC at two switches, which counts when two scans in a row have seen it
+            "mac_looks": looks,
+            "open_macs": self.open_macs(looks),
+            "fdb_read": sorted(self._fdb_current_hosts()),
         }) + "\n")
 
         # Public machine export: the same rows the tables above rendered, the

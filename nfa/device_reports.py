@@ -53,7 +53,7 @@ def reports(results, device):
     if duplicate is not None:
         found["duplicate"] = {
             "generated_at": duplicate.get("generated_at"),
-            "rows": [row for row in duplicate.get("rows") or () if row.get("finding_type") == "ip"
+            "rows": [row for row in duplicate.get("rows") or () if (row.get("finding_type") == "ip" or row.get("kind") == "confirmed")
                      and wanted in str(row.get("hosts") or "").lower().split()],
             "open_loops": [loop for loop in (loops or {}).get("open_loops") or () if wanted in map(str.lower, loop["switches"])]}
     logs = _load(results / "log_summary.json")

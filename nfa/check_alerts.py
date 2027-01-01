@@ -1612,6 +1612,22 @@ class NFAAlerts:
         self.send_stateful_notification(
             title, message, severity, device, key, state, keep_events if events else None)
 
+    # systemd: "lldpd.service: Failed with result 'core-dump'."
+    ENDED = {"core-dump": "crashed", "watchdog": "hung", "oom-kill": "out of memory", "signal": "killed", "exit-code": "ended with an error"}
+
+    def _why_restarted(self, device, unit):
+        """" (crashed; a cl-support is on the switch)", as far as the log of the last three hours says it."""
+        try:
+            text = (self.monitor_results / "log-data" / f"{device}_logs.txt").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        results = re.findall(rf"\b{re.escape(unit)}: Failed with result '([a-z-]+)'", text)
+        said = [self.ENDED[results[-1]]] if results and results[-1] in self.ENDED else []
+        # Cumulus collects one at the first failure of a service, and says at the next ones that it has it
+        if re.search(rf"\b{re.escape(unit.removesuffix('.service'))}(?:\[\d+\])?: service (?:failed|missed|restarted)[^\n]*cl-support", text, re.I):
+            said.append("a cl-support is on the switch")
+        return f" ({'; '.join(said)})" if said else ""
+
     def check_system_watchdog_alerts(self, device, only_types=None):
         """Reboot and service events normally last one collection cycle."""
         if not self.config.get('alert_types', {}).get('system_alerts', True):
@@ -1648,7 +1664,7 @@ class NFAAlerts:
             if count <= 0:
                 continue
             labels = critical if unit in ("frr.service", "switchd.service") else warnings
-            labels.append(f"{unit} x{count}")
+            labels.append(f"{unit} x{count}" + self._why_restarted(device, unit))
         if critical or warnings:
             self._deliver_watchdog_alert(
                 device, "service_restart", events,
@@ -3602,7 +3618,8 @@ class NFAAlerts:
                           key=lambda row: (self._newest_first(row[1]), row[0]))
 
         def lost_names(grade):
-            names = [(f"{device} lost {neighbor[0]}", neighbor[1]) for device, neighbor in lost if self._lost_grade(neighbor) == grade]
+            names = [(f"{device} lost {neighbor[0]}" + self._shut_there(device, neighbor[0]), neighbor[1])
+                     for device, neighbor in lost if self._lost_grade(neighbor) == grade]
             twice = Counter(name for name, _where in names)       # a firewall with a session in two VRFs
             return self._names_text([f"{name} ({where})" if where and twice[name] > 1 else name for name, where in names])
 
@@ -4195,7 +4212,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         )
         if items:
             # What nobody was told of stands first
-            message += " Affected ports: " + self._names_text(sorted(items, key=lambda port: (port not in news, port)))
+            reasons = stats.get("issue_reasons") or {}
+            message += " Affected ports: " + self._names_text([
+                port + reasons.get(port, "") for port in sorted(items, key=lambda port: (port not in news, port))])
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
             "lldp_topology", state, after=told_now,
@@ -4693,6 +4712,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     LINK_FAULTS = (("mtu-mismatch", "MTU mismatch", "MTU mismatches"), ("speed-mismatch", "speed mismatch", "speed mismatches"),
                    ("fec-mismatch", "FEC mismatch", "FEC mismatches"),
                    ("vlan-missing", "port without a VLAN of its configuration", "ports without a VLAN of their configuration"))
+    LINK_WARNINGS = (("autoneg-mismatch", "autoneg mismatch", "autoneg mismatches"),
+                     ("config-mtu-mismatch", "port with another MTU than configured", "ports with another MTU than configured"))
 
     @staticmethod
     def _open_links(stats):
@@ -4720,10 +4741,10 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return sum(int(last or first) - int(first) + 1 for first, last in re.findall(r"(\d+)(?:-(\d+))?", text)) + int(more.partition(" ")[0] or 0)
         return [((kind, ends), 1 + max(1, vlans(ends).bit_length()) if kind == "vlan-missing" else 2 if kind in critical else 1) for kind, ends in checks]
 
-    def _open_links_text(self, stats):
+    def _open_links_text(self, stats, kinds=LINK_FAULTS):
         """The links whose ends do not match: "1 MTU mismatch (leaf-01/swp1 ↔ spine-01/swp3)"."""
         parts = []
-        for kind, one, more in self.LINK_FAULTS:
+        for kind, one, more in kinds:
             links = self._links_of(stats, kind)
             if links:
                 parts.append(f"{len(links)} {more if len(links) > 1 else one} ({self._names_text(links)})")
@@ -4796,14 +4817,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
             return True
-        message = (
-            f"MTU mismatches: {mtu}; speed mismatches: {speed}; FEC "
-            f"mismatches: {fec}; autoneg mismatches: {autoneg}; configured "
-            f"vs running MTU: {config}"
-            + (f"; ports without a VLAN of their configuration: {len(vlans)}"
-               if vlans or any(kind == "vlan-missing" for kind, _ends in told_checks) else "")
-            + ". See the Fabric-Check analysis page."
-        )
+        kinds = (*self.LINK_FAULTS, *self.LINK_WARNINGS)
+        message = (self._open_links_text(stats, kinds)
+                   # A report of before 0.1.84 has the numbers alone
+                   or "; ".join(f"{count} {one if count == 1 else more}" for count, (_kind, one, more)
+                                in zip((mtu, speed, fec, int(stats.get("vlans_missing") or 0), autoneg, config), kinds) if count)
+                   or "No link that is up has a finding of Fabric Check") + ". See the Fabric-Check analysis page."
         if vlans and len(vlans) == len(checks):
             message = (f"{self._names_text(vlans)}: configured, and not on the port{'s'[:len(vlans) > 1]}. " + (
                 "The hosts behind them do not reach those VLANs" if len(vlans) > 1 else
@@ -4812,10 +4831,6 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         elif checks:
             if pending:
                 message += f" {pending} previous mismatch(es) still await recheck."
-            message += " Open checks: " + "; ".join(
-                kind + " " + self._link_text(ends) for kind, ends in self._open_links(stats)[:3])
-            if len(checks) > 3:
-                message += f" (+{len(checks) - 3} more)"
         elif {kind for kind, _ends in told_checks} == {"vlan-missing"}:
             ports = [self._link_text(ends) for _kind, ends in told_checks]
             title = "VLAN Back on the Port"
@@ -5132,6 +5147,13 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 lost.setdefault((vrf, where), (name, place, peer.get("down_since"), peer.get("health")))
         return lost
 
+    def _shut_there(self, device, name):
+        """" (shut down on leaf-03)" for a neighbor of *device*, the switch *name*, where somebody has shut the session
+        at that end. Only when each of the sessions of the two that is down there is one of these."""
+        down = [peer for peer in self._sessions(name) if self._session_names(peer)[2].lower() == device.lower()
+                and not str(peer.get("state", "")).lower().endswith("established")]
+        return f" (shut down on {name})" if down and all(peer.get("admin_down") for peer in down) else ""
+
     def _sessions(self, device):
         device_bgp = (self._bgp_current_stats or {}).get(device)
         return [peer for peer in (device_bgp.get("neighbors") if isinstance(device_bgp, dict) else None) or [] if isinstance(peer, dict)]
@@ -5202,7 +5224,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                    ((1440, "day"), (60, "hour"), (1, "minute"))
                                    if minutes >= 2 * size or size == 1)
                 text += f", down for {count} {unit}{'' if count == 1 else 's'}"
-            lost.append(text)
+            lost.append(text + self._shut_there(device, name))
         silent = self._silent_text(device)
         if lost:
             more = f"; and {len(lost) - 5} more" if len(lost) > 5 else ""
@@ -6185,8 +6207,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 stats["issue_grades"] = {f"{host}/{port}" + (" (wrong neighbor)" if status == "Fail" and not down(port, state) else ""):
                                          2 if status != "No-Info" and down(port, state) else 1
                                          for host, port, status, *_, state in issues}
+                stats["issue_reasons"] = self._shut_ports()
                 stats["issue_ports"] = ", ".join(
-                    f"{host}/{port}" for host, port, *_ in issues[:3])
+                    f"{host}/{port}" + stats["issue_reasons"].get(f"{host}/{port}", "") for host, port, *_ in issues[:3])
                 if len(issues) > 3:
                     stats["issue_ports"] += f" (+{len(issues) - 3} more)"
             return stats
@@ -6196,6 +6219,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return {}
         except Exception as e:
             print(f"    ❌ Error reading LLDP stats from INI: {e}")
+            return {}
+
+    def _shut_ports(self):
+        """{"leaf-01/swp1": " (shut by the switch: BPDU guard)"}, the ports that their switch held down itself in the last LLDP check."""
+        try:
+            with open(self.script_dir / "lldp-results" / "lldp_neighbors.json", encoding="utf-8") as handle:
+                return {f"{host}/{port}": f" (shut by the switch: {entry['shut_by']})" for host, ports in json.load(handle)["ports"].items()
+                        for port, entry in ports.items() if entry.get("shut_by")}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 
     def is_summary_time(self):

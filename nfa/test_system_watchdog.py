@@ -593,6 +593,27 @@ class WatchdogAlertTests(unittest.TestCase):
             (restart,) = [a for a in sent if a["key"] == "service_restart"]
             self.assertEqual("WARNING", restart["severity"])
 
+    def test_a_restart_after_a_crash_says_so(self):
+        """"lldpd.service x1": a crash on a switch of the lab, and nobody looked for its cl-support."""
+        failed = "Jan 01 05:11:17 leaf1 systemd[1]: lldpd.service: Failed with result '{}'.\n"
+        first = "Jan 01 05:11:17 leaf1 lldpd[3836374]: service failed for the first time, collecting cl-support.\n"
+        later = "Jan 01 07:20:01 leaf1 lldpd: service failed, skipping cl-support as it was collected on first failure. Failure #2, status: \"Result=core-dump\"\n"
+        for log, text in ((failed.format("core-dump") + first, "lldpd.service x1 (crashed; a cl-support is on the switch)"),
+                          (failed.format("exit-code") + failed.format("core-dump") + later, "lldpd.service x1 (crashed; a cl-support is on the switch)"),
+                          (failed.format("watchdog"), "lldpd.service x1 (hung)"), (first, "lldpd.service x1 (a cl-support is on the switch)"),
+                          (failed.format("something-new"), "lldpd.service x1"), (None, "lldpd.service x1"),
+                          # The crash of another program is not its own
+                          ((failed.format("core-dump") + first).replace("lldpd", "xlldpd"), "lldpd.service x1")):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                now = time.time()
+                checker = self._checker(tmp, {"wall_ts": now - 60, "events": [
+                    {"ts": now - 60, "kind": "service-restart", "unit": "lldpd.service", "count": 1}]})
+                if log is not None:
+                    (Path(tmp) / "log-data").mkdir()
+                    (Path(tmp) / "log-data/leaf1_logs.txt").write_text(log)
+                sent, _ = self._run(checker)
+                self.assertEqual([a["message"] for a in sent if a["key"] == "service_restart"], ["Service restarts detected: " + text])
+
     def test_previous_cycle_events_auto_clear(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = time.time()

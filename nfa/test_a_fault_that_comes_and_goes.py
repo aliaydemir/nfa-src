@@ -563,6 +563,29 @@ class ComesAndGoesTests(Site):
             ((_minute, _severity, lines),) = self.scan(minute, stats={"bgp": {"critical": 1, "down": 1}})
             self.assertEqual(lines, [f"[CRITICAL] BGP: 1 critical neighbors (leaf-05 lost {spine})"])
 
+    def test_a_session_that_was_shut_at_the_other_end(self):
+        """Somebody had shut it on the leaf, and the message named the spine alone: "spine-03 lost leaf-05"."""
+        def rows(leaf, more=()):
+            lost = {"neighbor_name": "leaf-05(swp2s0)", "peer_hostname": "leaf-05", "interface": "swp2s0", "state": "active", "down_since": self.start - 3600}
+            return {"leaf-08": {"neighbors": [lost, *more]}, "leaf-05": {"neighbors": leaf}}
+        shut = {"neighbor_name": "leaf-08(swp43s0)", "interface": "swp43s0", "state": "idle", "admin_down": True}
+        # The same over another cable: that one is down because of something else
+        second = {**shut, "neighbor_name": "leaf-08(swp44s0)", "interface": "swp44s0", "admin_down": False}
+        up = {**second, "state": "established"}
+        for leaf, more in (([shut], " (shut down on leaf-05)"), ([shut, up], " (shut down on leaf-05)"), ([shut, second], ""), ([second], ""), ([], ""),
+                           ([{**shut, "neighbor_name": "swp43s0"}], ""), ([{**shut, "neighbor_name": "spine-01(swp43s0)"}], "")):
+            with self.subTest(leaf=leaf):
+                self.sent.clear()
+                (self.root / "monitor-results/bgp_history.json").write_text(json.dumps({"current_bgp_stats": rows(leaf)}))
+                ((_minute, _severity, lines),) = self.scan(0, stats={"bgp": {"critical": 1, "down": 1}})
+                self.assertRegex(lines[0], rf"leaf-08 lost leaf-05{re.escape(more)}[,)]")       # a cable is down for both ends
+                checker = check_alerts.NFAAlerts(self.root)
+                checker._bgp_current_stats = rows(leaf)
+                with mock.patch("time.time", return_value=self.start):
+                    self.assertEqual(checker._bgp_neighbors_text("leaf-08", "CRITICAL"), f"leaf-08 lost leaf-05 (swp2s0), down for 60 minutes{more}")
+                for path in (self.root / "alert-states").iterdir():
+                    path.unlink()
+
     def test_the_hardware_of_a_second_switch(self):
         """One had been critical for weeks. That another one was as well, now and then, stood nowhere at 9:00, and a swap was no news."""
         broken = lambda *names: {"stats": {"hardware": {"critical": len(names)}}, "reports": {"hardware": {"critical_devices": sorted(names)}}}

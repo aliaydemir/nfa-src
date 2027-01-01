@@ -312,6 +312,22 @@ class EventIdentityTests(AlertSiteTestCase):
         self.assertEqual(poll(2, [2, 1]), [])
         self.assertEqual(poll(None, [1, 2])[0][0], "RECOVERED")
 
+    def test_a_port_that_its_switch_has_shut_says_why(self):
+        """The message sent somebody to the cable; NFA knew that link flap protection held the port down."""
+        folder = self.root / "lldp-results"
+        folder.mkdir()
+        (folder / "lldp_results.ini").write_text(time.strftime("Created on %Y-%m-%d %H-%M-%S\n") + "===== leaf-a =====\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
+                                                 "swp1 Fail gpu-1 eth1 None None DOWN\nswp2 Fail gpu-2 eth1 None None DOWN\n")
+        sidecar = {"ports": {"leaf-a": {"swp1": {"oper": "DOWN", "shut_by": "link flap protection"}, "swp2": {"oper": "DOWN"}}}}
+        for text, named in ((json.dumps(sidecar), "leaf-a/swp1 (shut by the switch: link flap protection), leaf-a/swp2"), ("[]", "leaf-a/swp1, leaf-a/swp2")):
+            (folder / "lldp_neighbors.json").write_text(text)
+            alerts = self.checker()
+            self.assertEqual(alerts.get_lldp_stats_from_ini()["issue_ports"], named)        # of the summary
+            self.assertTrue(alerts.check_lldp_alerts())
+            self.assertTrue(alerts.delivered[0][2].endswith("Affected ports: " + named), alerts.delivered)
+            for path in alerts.state_dir.iterdir():
+                path.unlink()
+
     def test_an_lldp_port_that_comes_and_goes_is_told_once(self):
         """A cable with a bad contact was a message every half an hour, and the new one stood behind "(+2 more)"."""
         path, start = self.root / "lldp-results" / "lldp_results.ini", time.time()

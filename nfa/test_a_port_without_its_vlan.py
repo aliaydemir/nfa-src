@@ -284,15 +284,17 @@ class MessageTests(faults.Site):
                 (one, "VLAN Missing on a Port", r"^leaf-02/swp21 VLAN 102: configured, and not on the port\. The host behind it does not reach that VLAN\. See the Fabric-Check"),
                 (two, "VLAN Missing on a Port", r"^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102: configured, and not on the ports\. The hosts behind them do not reach those VLANs\. See"),
                 ({**two, "open_checks": [*two["open_checks"], link], "mtu_mismatches": 1}, "Fabric Link Mismatches",
-                 r"^MTU mismatches: 1; .*; ports without a VLAN of their configuration: 2\. .*Open checks: mtu-mismatch leaf-01/swp1 ↔ spine-01/swp3; vlan-missing leaf-02/bond7;"),
-                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0; ports without a VLAN of their configuration: 0\. "),
+                 r"^1 MTU mismatch \(leaf-01/swp1 ↔ spine-01/swp3\); 2 ports without a VLAN of their configuration \(leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102\)\. See the Fabric-Check analysis page\.$"),
+                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. See the Fabric-Check analysis page\.$"),
                 (one, "VLAN Missing on a Port", "^leaf-02/swp21 VLAN 102"),
                 ({"open_checks": [], "vlans_missing": 0}, "VLAN Back on the Port", r"^leaf-02/swp21 has the VLANs of its configuration again, and no other link that is up has a finding of Fabric Check\. See the Fabric-Check analysis page\.$"),
                 (two, "VLAN Missing on a Port", "^leaf-02/bond7 VLANs 10-19, leaf-02/swp21 VLAN 102"),
                 ({"open_checks": [], "vlans_missing": 0, "devices_covered": 1}, "VLAN Back on the Port",
                  r"^leaf-02/bond7, leaf-02/swp21 have the VLANs of their configuration again, and .* Only 1 of 2 devices were collected"),
-                ({"open_checks": [link], "mtu_mismatches": 1}, "Fabric Link Mismatches", "^MTU mismatches: 1; "),
-                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"configured vs running MTU: 0\. ")):
+                # The telephone shows the beginning only: "MTU mismatches: 0; speed mismatches: 1; FEC mismatches: 0; ..."
+                ({"open_checks": [["speed-mismatch", link[1]], ["autoneg-mismatch", link[1]]], "speed_mismatches": 1, "autoneg_mismatches": 1}, "Fabric Link Mismatches",
+                 r"^1 speed mismatch \(leaf-01/swp1 ↔ spine-01/swp3\); 1 autoneg mismatch \(leaf-01/swp1 ↔ spine-01/swp3\)\. See"),
+                ({"open_checks": [], "vlans_missing": 0}, "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. ")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
             now = time.time()
             (self.root / "monitor-results/summary/fabric-check-summary.json").write_text(json.dumps(

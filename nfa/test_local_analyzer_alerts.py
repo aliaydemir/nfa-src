@@ -139,7 +139,7 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
             ok, sent, _ = self._run(checker, checker.check_fabric_check_alerts)
             self.assertTrue(ok)
             self.assertEqual(sent["severity"], "CRITICAL")
-            self.assertIn("FEC mismatches: 1", sent["message"])
+            self.assertTrue(sent["message"].startswith("1 FEC mismatch; 2 ports with another MTU than configured. See "), sent["message"])
 
             _write_summary(tmp, "fabric-check-summary.json", {
                 "mtu_mismatches": 0, "speed_mismatches": 0,

@@ -2686,24 +2686,32 @@ try:
         stale = {host for host, v, *_ in candidates if v == vrf and stale_device(host)}
         local = {host for host, v, unconfirmed, _ in candidates
                  if v == vrf and not unconfirmed and host not in stale}
-        attached = [selected]
-        if len(local) > 1:
-            # A stretched VLAN can have multiple local records, even with
-            # different MACs. Only a specific route can disambiguate them,
-            # unless they are the records of one host on several switches.
+
+        def routed_to(switches):
+            """Those that the route of the other end to this address names."""
             via = set()
             if routing_from:
                 route, length = find_best_route(ip, all_data[routing_from]['routes'], vrf)
                 if length > 0 and route_is_usable(route):
                     via = {m.get('ip') or m.get('nexthop')
                            for m in route.get('ecmp_nexthops') or [route]}
-            routed = {host for host in local if via.intersection(all_data[host].get('loopbacks') or [])}
-            if vrf in own:      # a gateway that they share: the first one on the way answers
-                near = {leaf for (source, _), leaves in attachments.items() if source == source_ip for leaf in leaves}
-                attached = sorted(routing_from and near & local or routed or local)
-            else:
-                attached = (list(routed) if len(routed) == 1
-                            else attached_switches(ip, vrf, routed or local))
+            return {host for host in switches if via.intersection(all_data[host].get('loopbacks') or [])}
+
+        if vrf in own:
+            # It does not move, also when the tables of its switch are old. Of a gateway
+            # that several switches share, the first one on the way answers.
+            near = {leaf for (source, _), leaves in attachments.items() if source == source_ip for leaf in leaves}
+            attached = sorted(routing_from and near & own[vrf] or routed_to(own[vrf]) or local or own[vrf])
+            attachments[ip, vrf] = attached
+            return attached[0], vrf
+        attached = [selected]
+        if len(local) > 1:
+            # A stretched VLAN can have multiple local records, even with
+            # different MACs. Only a specific route can disambiguate them,
+            # unless they are the records of one host on several switches.
+            routed = routed_to(local)
+            attached = (list(routed) if len(routed) == 1
+                        else attached_switches(ip, vrf, routed or local))
             if not attached:
                 add_warning('ambiguous_endpoint', 'Several devices report a local endpoint.',
                             ip=ip, vrf=vrf, devices=sorted(local))
@@ -3390,10 +3398,15 @@ try:
             if not vteps and allowed is None and connected_route(route, dest_ip):
                 # In the same VLAN on another switch: bridged, to where its MAC is. That
                 # is a tunnel, or the port to that switch, the peerlink of an MLAG pair.
-                macs = {str(arp.get('mac')).lower() for arp in all_data[start].get('arp') or []
+                seen = {(str(arp.get('mac')).lower(), *re.findall(r'(?:^vlan|\.)(\d+)', str(arp.get('interface')))[:1])
+                        for arp in all_data[start].get('arp') or []
                         if arp.get('ip') == dest_ip and (arp.get('vrf') or 'default') == vrf}
-                learned = [row for row in all_data[start].get('mac') or [] if str(row.get('mac')).lower() in macs]
+                # A virtual gateway has the same MAC in every VLAN. A tunnel entry does not say in which
+                learned = [row for row in all_data[start].get('mac') or [] if any(
+                    str(row.get('mac')).lower() == mac and (not vlan or not row.get('vlan') or str(row['vlan']) == vlan[0])
+                    for mac, *vlan in seen)]
                 vteps = {row['remote_vtep'] for row in learned if row.get('remote_vtep')}
+                vteps = vteps.intersection(all_data[end].get('loopbacks') or []) or vteps
                 allowed = physical_exits(start, {'ecmp_nexthops': [
                     {'interface': row.get('interface')} for row in learned if not row.get('remote')]}) if not vteps else None
             if allowed or not vteps:

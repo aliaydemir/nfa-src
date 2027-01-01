@@ -1641,6 +1641,18 @@ class TracepathResolutionTests(unittest.TestCase):
                         result = f.trace(source, target, vrf)
                         self.assertEqual(hop_devices(result), [source, *between, target], result)
                         self.assertEqual(warning_codes(result), [])
+            # The leaf of the host was not read in the last scan: its gateway is still there, and not on another leaf.
+            # The same virtual MAC in another VLAN, behind another tunnel, is no second way
+            node = f.read("leaf-01")
+            node["mac"].append({"mac": "44:38:39:00:02:52", "interface": "vxlan48", "vlan": "", "remote": True, "remote_vtep": "10.0.0.3"})
+            f.write("leaf-01", node)
+            self.assertEqual(warning_codes(f.trace("10.1.1.10", "10.1.2.252", "red")), [])
+            f.write("leaf-01", {**node, "_collection": {"status": "stale"}})
+            for target, between in (("10.1.2.254", ["leaf-01"]), ("10.1.2.251", ["leaf-01"])):
+                result = f.trace("10.1.1.10", target, "red")
+                self.assertEqual(hop_devices(result), ["10.1.1.10", *between, target])
+                self.assertNotIn("stale_endpoint_conflict", warning_codes(result))
+            f.write("leaf-01", node)
             # From one switch on, as Ask-AI asks
             for target, way in (("10.1.2.252", ["leaf-01", "leaf-02"]), ("10.1.2.251", ["leaf-01"]), ("10.1.2.254", ["leaf-01"])):
                 result = f.run("trace_path", target, "red", "leaf-01")

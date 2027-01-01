@@ -1956,7 +1956,8 @@ class LogAnalyzer:
             for severity, limit in (("critical", 20), ("error", 10), ("warning", 5)):
                 for entry in self._newest_of_each_kind(device, categories.get(severity, []), limit):
                     text = entry.get('message', str(entry)) if isinstance(entry, dict) else str(entry)
-                    msgs.append(f"[{severity.upper()}] {text[:200]}")
+                    # These go to Slack and to the AI
+                    msgs.append(f"[{severity.upper()}] {self._without_secrets(text)[:200]}")
                     at = self.parse_timestamp_to_datetime(text, self.device_clocks.get(device))
                     recent_at.setdefault(device, []).append(round(at.timestamp()) + clock_off.get(device, 0) if at else 0)
             if msgs:

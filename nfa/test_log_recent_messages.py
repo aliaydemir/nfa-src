@@ -109,6 +109,19 @@ class RecentMessagesTests(unittest.TestCase):
         self.assertEqual(summary["recent_messages"]["leaf01"],
                          ["[ERROR] " + error_line(20, 30)] + ["[WARNING] " + line for line in warnings[3:]])
 
+    def test_they_have_no_secret(self):
+        # They go to Slack and to the AI; the page has the lines as they are
+        content = ("__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\n"
+                   "JOURNALCTL_WARNING_LOGS:\n__NFA_LOG_SOURCE_STATUS__:JOURNAL_WARNING:OK\n"
+                   "Dec 04 20:39:01 leaf01 sudo[9]: ops : 1 incorrect password attempt ; COMMAND=/usr/bin/curl -u ops:Example-1 https://192.0.2.9/a\n"
+                   "Dec 04 20:39:02 leaf01 sshd[7]: error: PAM: Authentication failure for illegal user Example-1 from 192.0.2.7\n"
+                   # Cut at 200 characters, before the "@" that tells the password
+                   "Dec 04 20:39:03 leaf01 nvued[3]: ERROR: upload failed: nv action upload system config files startup.yaml " + "x" * 75 + " scp://ops:Example-1" + "y" * 40 + "@192.0.2.9/\n")
+        handed_on = self.summary(content)["recent_messages"]["leaf01"]
+        self.assertEqual(len(handed_on), 3)
+        self.assertNotIn("Example", str(handed_on))
+        self.assertTrue(all("[hidden]" in line for line in handed_on), handed_on)
+
     def test_lines_without_a_readable_time_keep_the_order_they_were_read_in(self):
         # No clock from the device: a syslog stamp has no year and no zone,
         # and is not guessed at.

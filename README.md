@@ -3620,6 +3620,8 @@ above a port without information (`NO INFO`), as on the page.
   somebody tried to log in with when no user has it: now and then that is the password.
 - **Config Drift** says since when a configuration has not changed: `none since` its first
   collection. It said `never`, an hour after the installation as well.
+- **The messages to Slack** that quote a line of the log show `[hidden]` in place of a password or
+  another secret in it, as the exports do since 0.1.87. The page **Logs** has the line as it is.
 - **Logs**: what the time service writes when it starts is no error any more. Six lines of it
   counted as errors of the switch, and were a message in the `immediate` mode, after each start.
 - **Device Configs**: the files in the ZIP have the time at which they were collected. All of them

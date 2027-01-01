@@ -120,6 +120,42 @@ class ConfigDriftAnalyzerTests(unittest.TestCase):
                     result = self._run(tmp, 1003)
                 self.assertEqual((len(result.events), result.new_events), (2, 1))
 
+    def test_the_export_shows_no_secret(self):
+        """It can be read without a login, and the first changed line stood in it as it is in the configuration."""
+        snmp, bgp = "nv set system snmp-server ", "nv set vrf default router bgp neighbor 192.0.2.1 "
+        for line, shown in (
+            (snmp + "readonly-community Example-1 access any", snmp + "readonly-community [hidden]"),
+            (snmp + "readonly-community-v6 Example-1 access any", snmp + "readonly-community-v6 [hidden]"),
+            (snmp + "trap-destination 192.0.2.9 community-password Example-1 version 2c", snmp + "trap-destination 192.0.2.9 community-password [hidden]"),
+            (snmp + "username ops auth-sha Example-1 encrypt-aes Example-2", snmp + "username ops auth-sha [hidden]"),
+            (snmp + "username ops auth-md5 Example-1", snmp + "username ops auth-md5 [hidden]"),
+            (bgp + "password 'Example 1'", bgp + "password [hidden]"),
+            ("nv set system aaa user ops hashed-password '$6$Example'", "nv set system aaa user ops hashed-password [hidden]"),
+            ("nv set system aaa radius server 192.0.2.3 secret Example-1", "nv set system aaa radius server 192.0.2.3 secret [hidden]"),
+            ("nv set system dot1x radius server 192.0.2.3 shared-secret Example-1", "nv set system dot1x radius server 192.0.2.3 shared-secret [hidden]"),
+            ("nv set interface swp1 router ospf authentication md5-key Example-1", "nv set interface swp1 router ospf authentication md5-key [hidden]"),
+            ("nv set system ntp key 5 value Example-1", "nv set system ntp key 5 value [hidden]"),
+            # And what is none
+            ("nv set system security password-hardening state enabled",) * 2,
+            ("nv set router policy community-list CL rule 10 community 65000:100",) * 2,
+            (bgp + "address-family ipv4-unicast community-advertise large on",) * 2,
+            ("nv set interface swp1 router ospf authentication message-digest-key 1",) * 2,
+        ):
+            with self.subTest(line), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "configs/Leaf1.txt"
+                config.parent.mkdir()
+                config.write_text("nv set system\n")
+                self._run(tmp, 1000)
+                config.write_text("nv set system\n" + line + "\n")
+                result = self._run(tmp, 1010)
+                self.assertEqual([row["summary"] for row in result.export_rows()], ["+ " + shown])
+                export = Path(tmp) / "monitor-results/export"
+                for name in ("config-drift.json", "config-drift.csv"):
+                    self.assertEqual("Example" in (export / name).read_text(), False)
+                # An event that an older version has kept
+                result.events[0]["summary"] = "+ " + line
+                self.assertEqual([row["summary"] for row in result.export_rows()], ["+ " + shown])
+
     def test_the_header_names_the_newest_collection(self):
         # "0 changed (24h)" with every scan says nothing about what was changed
         # after the configurations were collected.

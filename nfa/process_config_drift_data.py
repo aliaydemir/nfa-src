@@ -57,6 +57,10 @@ HISTORY_RETENTION_SEC = 90 * 86400   # keep drift events for 90 days
 HISTORY_MAX_EVENTS = 5000            # hard cap regardless of age
 EVENT_DIFF_MAX_LINES = 200           # unified-diff excerpt stored per event
 EXPORT_MAX_EVENTS = 1000             # newest events published in the export
+# What follows one of these words in a command of NVUE is a secret, and the
+# summary of a change is in the export, which needs no login
+SECRET_RE = re.compile(r"(?i)\b((?:[\w-]*-)?(?:password|passwd|secret)|read(?:only|write)-community(?:-v6)?"
+                       r"|md5-key|auth-(?:md5|sha)|encrypt-(?:aes|des)|ntp key \S+ value)\s.*")
 
 # Same filename contract get-configs.sh enforces before publishing.
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._()-]{0,252}$")
@@ -143,6 +147,10 @@ def _diff_stats(previous_lines, current_lines):
     return added, removed, excerpt, truncated
 
 
+def _without_secrets(summary):
+    return SECRET_RE.sub(r"\1 [hidden]", summary) if summary else summary
+
+
 def _first_change_summary(excerpt):
     """First meaningful +/- line of the diff, as a compact event summary."""
     for line in excerpt:
@@ -152,7 +160,7 @@ def _first_change_summary(excerpt):
             text = line[1:].strip()
             if text:
                 sign = line[0]
-                return ("%s %s" % (sign, text))[:160]
+                return _without_secrets(("%s %s" % (sign, text))[:160])
     return "content changed"
 
 
@@ -401,7 +409,8 @@ class ConfigDriftAnalyzer:
                 "lines_added": event.get("added"),
                 "lines_removed": event.get("removed"),
                 "collected_at": _iso(event.get("collected_at")),
-                "summary": event.get("summary"),
+                # An older version kept it as it was
+                "summary": _without_secrets(event.get("summary")),
             })
         return rows
 

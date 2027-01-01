@@ -1219,9 +1219,11 @@ class OpticalAnalyzer:
         channel's bit, so a flag of lane 1 is printed On for channels 2, 4,
         6 and 8.  The measured value and the module's limit are both in the
         dump: a flag that is On while the value is inside that limit is kept
-        as 'module flag set, value in range' at warning level.  Without a
-        value or a valid limit the flag is all the evidence there is and
-        counts as before, as do all SFF-8636/SFF-8472 flags.
+        as 'module flag set, value in range' at warning level.  Of the other
+        modules it is none: their flags are latched, and tell of a moment
+        since they were read the last time, such as the time in which
+        somebody had shut the port.  Without a value or a valid limit the
+        flag is all the evidence there is and counts.
         """
         events = []
         for direction in ('low', 'high'):
@@ -1232,9 +1234,10 @@ class OpticalAnalyzer:
                 exceeded = (value is not None and limit is not None and
                             (value <= limit if direction == 'low' else value >= limit))
                 flagged = flags.get(key) is True
-                if (flag_needs_value and flagged and not exceeded and
+                if (flagged and not exceeded and
                         value is not None and limit is not None):
-                    in_range_flag = in_range_flag or (kind, limit)
+                    if flag_needs_value:
+                        in_range_flag = in_range_flag or (kind, limit)
                     continue
                 if exceeded or flagged:
                     events.append({

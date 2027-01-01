@@ -914,12 +914,12 @@ class DownRowRuleTests(OpticalFileTestCase):
                 self.assertEqual(self.messages(), [
                     "Laser bias lane 2: 212.700 mA; module high alarm "
                     "threshold: 400.000 mA; module flag set, value in range"])
-        # Any other byte is graded by the flag, as SFF-8636 flags are.
+        # Any other byte is graded by the value, as SFF-8636 modules are.
         for byte in ("0x11", "0x0d"):
             with self.subTest(byte):
                 dump = flagged.replace(named, fx.line("Identifier", byte))
                 stats = self.rows([("swp1", "up", dump)])["swp1"]
-                self.assertEqual(stats["health_status"], "critical")
+                self.assertEqual(stats["health_status"], "excellent")
 
 
 class MergedFindingTests(OpticalFileTestCase):

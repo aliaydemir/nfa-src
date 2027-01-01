@@ -456,29 +456,32 @@ class CmisFlagTests(OpticalFileTestCase):
             "Laser bias lane 6: 212.700 mA; module high alarm threshold: "
             "unavailable; module flag is On"])
 
-    def test_sff_8636_flags_behave_as_before(self):
+    # The flags of these modules are latched until somebody reads them. The
+    # first scan after a port was shut and opened again had the flag of the
+    # time without laser beside a healthy value: a critical module.
+    def test_a_latched_flag_of_sff_8636_is_none_beside_a_value_in_range(self):
         tables = {"bias": fx.limits(12.0, 10.0, 2.0, 1.0)}
-        stats = self.rows([("swp1", "up", fx.qsfp(
-            connector="0x0c (MPO Parallel Optic)",
-            types=["100G Ethernet: 100G Base-SR4"],
-            technology="0x00 (850 nm VCSEL)", rx=fx.SR4_RX, tx=fx.SR4_TX,
-            bias=fx.SR4_BIAS, tables=tables,
-            flags={(2, "low_alarm"): True}))])["swp1"]
-        self.assertEqual(stats["health_status"], "critical")
-        self.assertEqual(self.messages(), [
-            "Laser bias lane 2: 6.800 mA; module low alarm threshold: "
-            "1.000 mA; module flag is On"])
+        for bias, health, said in (
+                (fx.SR4_BIAS, "excellent", []),
+                ([fx.SR4_BIAS[0], 0.4, *fx.SR4_BIAS[2:]], "critical",
+                 ["Laser bias lane 2: 0.400 mA; module low alarm threshold: 1.000 mA; module flag is On"])):
+            with self.subTest(health):
+                stats = self.rows([("swp1", "up", fx.qsfp(
+                    connector="0x0c (MPO Parallel Optic)",
+                    types=["100G Ethernet: 100G Base-SR4"],
+                    technology="0x00 (850 nm VCSEL)", rx=fx.SR4_RX, tx=fx.SR4_TX,
+                    bias=bias, tables=tables,
+                    flags={(2, "low_alarm"): True}))])["swp1"]
+                self.assertEqual(stats["health_status"], health)
+                self.assertEqual(self.messages(), said)
 
-    def test_sff_8472_flags_behave_as_before(self):
+    def test_a_latched_flag_of_sff_8472_is_none_beside_a_value_in_range(self):
         tables = {"bias": fx.limits(17.0, 14.0, 2.0, 1.0)}
         stats = self.rows([("swp1", "up", fx.sfp(
             connector="0x07 (LC)", types=["10G Ethernet: 10G Base-SR"],
             dom=(-2.4, -2.2, 6.0, 36.0, 3.29), tables=tables,
             flags={("Laser bias current", "high_alarm"): True}))])["swp1"]
-        self.assertEqual(stats["health_status"], "critical")
-        self.assertEqual(self.messages(), [
-            "Laser bias lane 1: 6.000 mA; module high alarm threshold: "
-            "17.000 mA; module flag is On"])
+        self.assertEqual((stats["health_status"], self.messages()), ("excellent", []))
 
     def test_the_detail_row_explains_the_flag(self):
         self.rows([("swp1", "up", fx.cmis(flags=fx.buggy_cmis_flags(1)))])

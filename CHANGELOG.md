@@ -38,6 +38,9 @@ top. How to update is described in [README.md](README.md#05-update).
   the supply, and not as a broken fan too. When NVUE gave no answer in one scan, the messages held the
   speeds of `sensors` against 3,000 and 4,000 RPM, where healthy fans turn slower on several models
   (SN2201, SN2700, SN3800, SN4600C, SN5600).
+- **Optical**: a port with a QSFP28 or SFP module that was shut and opened again was critical in the next
+  scan, `Laser bias ... module flag is On`, beside a healthy value. These modules keep a flag until
+  somebody reads it. The measured value decides now where the module gives its limits.
 - **A scan** no longer waits for a program that hangs on one switch. An `lldpd` that gives no
   answer held it for three minutes each time, and on Cumulus Linux 5.0 to 5.8 a log or a module that
   cannot be read for up to 27: the `sudo` of these releases cannot be ended from outside.

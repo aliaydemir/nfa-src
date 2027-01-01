@@ -156,6 +156,8 @@ class BGPNeighbor:
     admin_down: bool = False
     # Of a "listen range": not in the configuration, and gone with its host.
     dynamic: bool = False
+    # The peer takes no part in this address family.
+    not_spoken: bool = False
     # From the neighbor detail, None when the collector did not send it: the
     # timers the session runs with and the configured ones (seconds), and
     # why and when the session was last reset.
@@ -538,6 +540,10 @@ class BGPAnalyzer:
                 if parts and parts[0].lower() == "neighbor":
                     continue
                 if len(parts) >= 10:
+                    # In the place of a number: the peer takes no part in this address family, or no
+                    # policy lets the routes in or out. The session is up.
+                    not_spoken = "NoNeg" in parts[9:11]
+                    parts[9:11] = ["0" if part in ("NoNeg", "(Policy)") else part for part in parts[9:11]]
 
                     try:
                         # FRR marks a dynamic (listen-range) neighbor with a
@@ -615,6 +621,7 @@ class BGPAnalyzer:
                             address_family=current_address_family,
                             admin_down=state_reason == "admin",
                             dynamic=parts[0].startswith("*"),
+                            not_spoken=not_spoken,
                         )
                         
                         # A peer can legitimately appear in multiple VRFs and
@@ -751,8 +758,12 @@ class BGPAnalyzer:
         session that never brought any, like that of a firewall which only takes the default
         route, has no number from before, and neither has another neighbor on the same port. Of
         servers and firewalls that share an AS one announces and another one does not, and
-        that changes in a normal week: they count when none of them brings anything.
+        that changes in a normal week: they count when none of them brings anything. The routes of
+        two address families stand for something that is wrong, a port that is down for instance:
+        none is how it should be.
         """
+        if re.search(r"unreach|flowspec", neighbor.address_family or "", re.I):
+            return
         had, host = before.get("prefixes_received") or before.get("prefixes_before"), self.peer_host(neighbor.__dict__)
         source = before.get("prefixes_from") or self.peer_host(before)
         if neighbor.prefixes_received or not had or source and host and host != source:
@@ -769,7 +780,9 @@ class BGPAnalyzer:
             neighbor.no_prefixes_since = now
         neighbor.no_prefixes_look = (None if missed else before.get("no_prefixes_look")) or now
         seen_twice = before.get("no_prefixes") or now - neighbor.no_prefixes_look >= self.SECOND_LOOK_SECONDS
-        neighbor.no_prefixes = bool(seen_twice) and not self._long_without_prefixes(neighbor, now) and not self._others_bring(neighbor, host)
+        # One that does not speak the family any more is another matter than one that has nothing to announce, whatever the others bring
+        neighbor.no_prefixes = bool(seen_twice) and not self._long_without_prefixes(neighbor, now) and (
+            neighbor.not_spoken or not self._others_bring(neighbor, host))
 
     def _others_bring(self, neighbor, host):
         return bool(self.switches) and str(host).lower().partition(".")[0] not in self.switches and bool(
@@ -1006,6 +1019,8 @@ class BGPAnalyzer:
     def _flap_peer_record(self, peer):
         """Session facts for flap detection from one JSON peer entry."""
         state = str(peer.get("state") or "").strip().lower()
+        if state == "noneg":        # since 5.16.1: the session is up, without this address family
+            state = "established"
         uptime_seconds = None
         uptime_msec = peer.get("peerUptimeMsec")
         if isinstance(uptime_msec, (int, float)) and not isinstance(uptime_msec, bool):
@@ -1909,7 +1924,7 @@ class BGPAnalyzer:
             if neighbor.prefixes_before is None:
                 for name in ("prefixes_before", "prefixes_from", "no_prefixes_since", "no_prefixes_look", "no_prefixes", "prefixes_event"):
                     del neighbor_dict[name]
-            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event"):
+            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event", "not_spoken"):
                 if not neighbor_dict[name]:
                     del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:

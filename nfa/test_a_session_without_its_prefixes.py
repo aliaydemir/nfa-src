@@ -43,7 +43,7 @@ class PrefixTests(rules.AlertSite):
             (self.results / folder).mkdir()
         self.clock = 1_750_000_000
 
-    def scan(self, *families, minutes=10, unread=False, again=False, up="01:00:00", number=65211):
+    def scan(self, *families, minutes=10, unread=False, again=False, up="01:00:00", number=65211, names=("IPv4 Unicast", "L2VPN EVPN")):
         """families: {neighbor: prefixes, or a state} for IPv4 and, if given, for EVPN. Returns who is told, with the number before.
         The spines are switches of the inventory; the other neighbors have the AS *number*."""
         self.clock += 60 * minutes
@@ -51,7 +51,7 @@ class PrefixTests(rules.AlertSite):
         if not again:
             path.write_text("".join(SUMMARY.format(family=family, count=len(peers), rows="".join(
                 f"{name}(swp{port}) 4 {65000 if 'spine' in name else number} 100 100 0 0 0 {up} {prefixes} 5 up\n" for port, (name, prefixes) in enumerate(peers.items(), 1)))
-                for family, peers in zip(("IPv4 Unicast", "L2VPN EVPN"), families)))
+                for family, peers in zip(names, families)))
             os.utime(path, (self.clock, self.clock))
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("time.time", lambda: self.clock), \
                 mock.patch.object(process_bgp_data, "read_asset_snapshot", return_value=({LEAF: "FAILED" if unread else "OK", "spine-01.dc1": "OK", "Spine-02": "OK"}, 1.0, True)), \
@@ -104,6 +104,12 @@ class PrefixTests(rules.AlertSite):
         self.scan({**LOST, "spine-02": 1})
         self.assertEqual([self.scan(LOST), self.scan(LOST)], [{}, {"spine-02": 1}])
 
+    def test_routes_that_exist_only_while_something_is_wrong(self):
+        """A leaf of a multiplane fabric announces in "IPv6 Unreachability" the ports that are down: when the servers were back, each leaf had a warning for a week."""
+        for family in ("IPv6 Unreachability", "IPv4 Flowspec"):
+            self.assertEqual([self.scan(GOOD, peers, names=("IPv4 Unicast", family)) for peers in (GOOD, LOST, LOST, LOST)], [{}] * 4, family)
+        self.assertEqual(self.events(), [])
+
     def test_a_session_that_comes_back_empty(self):
         self.scan(GOOD)
         self.scan({**GOOD, "spine-02": "Active"})
@@ -152,6 +158,18 @@ class PrefixTests(rules.AlertSite):
         # Nobody of the cluster is left: the service is gone, or a filter takes all of it
         self.assertEqual([self.scan(nodes(node_1=0)) for _ in range(3)], [{}, {"node-1": 1, "node-3": 1}, {"node-1": 1, "node-3": 1}])
         self.assertEqual(self.scan(nodes(node_1=0, node_2=1)), {})
+
+    def test_a_route_server_that_does_not_speak_the_family_any_more(self):
+        """Two spines of one AS that are not in the inventory. EVPN was taken away on one of them, and as the other brings the routes nobody was told."""
+        both = {"core-a": 412, "core-b": 412}
+        self.scan(both, both)
+        self.assertEqual(self.scan(both, {**both, "core-b": "NoNeg"}), {})
+        for _ in range(3):
+            self.assertEqual(self.scan(both, {**both, "core-b": "NoNeg"}), {"core-b L2VPN": 412})
+        # One that speaks it and announces nothing may be as it should be, and one that never spoke it has lost nothing
+        self.assertEqual(self.scan(both, {**both, "core-b": 412}), {})
+        self.assertEqual([self.scan(both, {**both, "core-b": 0}) for _ in range(3)], [{}] * 3)
+        self.assertNotIn("not_spoken", self.stats["neighbors"][0])
 
     def test_the_firewall_of_a_switch_that_is_dead(self):
         """border-02 waits for its replacement. fw2 behind it "brought some" for days, and nobody heard that fw1 gave nothing any more."""

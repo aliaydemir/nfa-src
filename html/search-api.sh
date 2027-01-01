@@ -3635,7 +3635,8 @@ try:
             entries = []
             # The exit of a small source VRF is an entry only when the
             # receiving VRF shows none of its own.
-            candidates = sorted(set(source_borders) | set(destination_borders) or set(source_exits))
+            candidates = sorted({*source_borders, *destination_borders, *(borders if source_borders else ())}
+                                or set(source_exits))
             leaks = [leaked_route(border) for border in borders]
             name_partial_leak(borders)
             if all(leaks):

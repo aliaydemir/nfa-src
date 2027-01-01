@@ -1316,6 +1316,14 @@ class TracepathResolutionTests(unittest.TestCase):
                 lldp_text([link for link in LINKS if link[:2] != ("border-01", "swp10")]))
             result = f.trace("10.1.1.10", "198.51.100.10", "red")
             self.assertEqual((hop_devices(result)[-3], warning_codes(result)), (["border-01", "border-02"], []))
+            # And into another VRF behind the firewall: both on the way out, and both on the way back
+            f.move_leaf_02_to_blue()
+            for border in ("border-01", "border-02"):
+                f.change(border, blue=dict(ecmp("10.0.0.2"), prefix="10.1.2.0/24"))
+            result = f.trace("10.1.1.10", "10.1.2.10", "red", "blue")
+            gateway = hop_devices(result).index("External Gateway")
+            self.assertEqual((hop_devices(result)[gateway - 1], hop_devices(result)[gateway + 1]),
+                             (["border-01", "border-02"], ["border-01", "border-02"]), result)
             # Its own route decides whether it is one
             f.change("border-01", red=("0.0.0.0/0", None))
             result = f.trace("10.1.1.10", "198.51.100.10", "red")

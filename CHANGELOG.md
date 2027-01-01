@@ -48,6 +48,22 @@ top. How to update is described in [README.md](README.md#05-update).
 - **Download CSV** on the reports whose file begins with lines of notes, as Hardware, Link Flap
   and Logs: they name the Analysis Scope and the switches that were not read. "Rows exported:
   54 of 54" said nothing of the 55th.
+- **What a message says**: of a port that its switch has shut, why (`shut by the switch: link flap
+  protection`); of a service that came back by itself, that it `crashed` and that a cl-support is
+  on the switch; of a BGP session that somebody has shut, on which switch. In the `immediate` mode
+  the message about the two ends of a link begins with what there is, `1 speed mismatch (...)`. It
+  began with `MTU mismatches: 0`, which is all that a telephone shows.
+- **Config Drift and the Timeline** give a changed setting before and after, `mtu 9216 → 9000`, and
+  not the line that went. An event of BGP names the neighbors that went down or came back.
+- **The start page** has a card for ports without their VLAN and, where switches run MLAG, one for
+  its pairs; only **Open Issues** told of both. **Total Interfaces** opens the report that has the
+  number, not always Optical.
+- **Validate** in Fabric Deploy finds two things that NVUE refuses at the apply: a VNI that a switch
+  uses twice, and a member of a bond with a bridge or a VRF of its own.
+- **Setup → Run NFA** says that it waits while another scan runs. It showed `(no output yet)` for up
+  to five minutes.
+- **`send-cmd` and `pping`** end with status 1 when a switch was not reached, so that a script that
+  calls them hears of it. Check the scripts that use them.
 - **Ask-AI**: more forms of a secret are masked in what goes to a cloud provider: the `passphrase`
   of `nv action`, the password that a program takes as an option (`curl -u`, `sshpass -p`,
   `ipmitool -P`) in a command that `sudo` wrote down, the SNMP communities and SNMPv3 keys in the

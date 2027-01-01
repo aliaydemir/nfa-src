@@ -129,7 +129,10 @@ fi
 # A lock file that root left behind cannot be written, but it can be locked.
 { exec 9>"$LOCK_FILE"; } 2>/dev/null || exec 9<"$LOCK_FILE" || exit 1
 if (( LOCK_WAIT_SECONDS > 0 )); then
-    flock -w "$LOCK_WAIT_SECONDS" 9
+    if ! flock -n 9; then
+        log_notice "Another scan is running. This one begins when that has ended, or gives up after $(( (LOCK_WAIT_SECONDS + 59) / 60 )) minutes."
+        flock -w "$LOCK_WAIT_SECONDS" 9
+    fi
     lock_status=$?
 else
     flock -n 9

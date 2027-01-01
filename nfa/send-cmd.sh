@@ -28,6 +28,7 @@ Description:
   Reads commands from '$SCRIPT_DIR/commands' file.
   Lines starting with # are ignored (commented out).
   Executes uncommented commands on all (or filtered) devices.
+  Ends with status 1 when a device was not reached.
 
 Roles:
   Add @role to devices.yaml:  10.10.100.10: Spine1 @spine
@@ -237,4 +238,4 @@ else
     echo ""
 fi
 
-exit 0
+[ ! -s "$TMPDIR/.not-reached" ]     # the exit status, for a script: 1 when a switch was not reached

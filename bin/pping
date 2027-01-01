@@ -64,6 +64,9 @@ show_usage() {
     echo -e "  \e[33m--roles\e[0m       List available roles from devices.yaml"
     echo -e "  \e[33m-h, --help\e[0m    Show this help message"
     echo ""
+    echo -e "\e[96mEXIT STATUS:\e[0m"
+    echo -e "  1 when a device does not answer; in an IP range when none does"
+    echo ""
     echo -e "\e[96mDEFAULT:\e[0m"
     echo -e "  Uses \e[33m$NFA_DIR/devices.yaml\e[0m (fallback: ~/nfa/devices.yaml)"
     echo ""
@@ -135,6 +138,7 @@ generate_ip_range() {
         exit 1
     fi
     
+    range_scan=1
     ip_list=()
     local count=0
     for ((i=start_last; i<=end_last; i++)); do
@@ -354,11 +358,10 @@ last_call() {
     if [[ $char == 'p' || $char == 'P' ]]; then
         # Return to main_loop so main re-runs with the original arguments
         return 0
-    elif [[ $char == 'q' || $char == 'Q' ]]; then
-        exit 0
-    else
-        exit 0
     fi
+    # For a script: 1 when a listed host does not answer. In a range many addresses are free
+    if [[ -n "$range_scan" ]]; then exit $((hosts_up == 0)); fi
+    exit $((hosts_down > 0))
 }
 
 main_loop() {

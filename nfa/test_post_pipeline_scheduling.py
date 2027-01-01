@@ -238,11 +238,14 @@ class RunBehindAnotherRunTests(unittest.TestCase):
     def test_the_schedule_does_not_repeat_the_run_it_waited_for(self):
         completed, ran = self.run_behind_a_full_run()
         self.assertEqual((completed.returncode, ran), (75, []), completed.stderr)
+        self.assertEqual(completed.stdout, "")      # it would be a mail of cron
 
     def test_a_run_by_hand_is_not_left_out(self):
         completed, ran = self.run_behind_a_full_run("-")
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertIn("monitor.sh", ran)
+        # Run NFA in Setup showed "(no output yet)" for up to five minutes
+        self.assertTrue(completed.stdout.startswith("Another scan is running. This one begins when that has ended, or gives up after 1 minutes.\n"), completed.stdout)
 
 
 if __name__ == "__main__":

@@ -1026,7 +1026,7 @@ publish, and while their analysis is switched off; use the index when that state
 | `/pfc-ecn/export_json`, `/pfc-ecn/export_csv` | JSON / CSV | Atomic monitor artifact | Per-port traffic signal/delta/rate data |
 | `/hardware/export_json`, `/hardware/export_csv` | JSON / CSV | Atomic monitor artifact | Per-device platform health |
 | `/log/export_json`, `/log/export_csv` | JSON / CSV | Atomic monitor artifact | Current normalized log findings; `repeats` is how many more lines like a row, differing only in their numbers, its section's window held; what may be a secret, and the name of an unknown user at a login, read `[hidden]` |
-| `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts, the first changed line without the value of a secret) |
+| `/config-drift/export_json`, `/config-drift/export_csv` | JSON / CSV | Atomic monitor artifact | Recent config drift events (detected time, +/- line counts, the first change, a value before and after it, without that of a secret) |
 | `/routes/export_json`, `/routes/export_csv` | JSON / CSV | Atomic monitor artifact | Per device/VRF route-table metrics and anomaly notes |
 | `/fabric-check/export_json`, `/fabric-check/export_csv` | JSON / CSV | Atomic monitor artifact | MTU/speed/config consistency findings per link/port, and ports without a VLAN of their configuration |
 | `/transceiver/export_json`, `/transceiver/export_csv` | JSON / CSV | Atomic transceiver-scan artifact | Firmware/vendor/part/serial inventory, one row per port (module totals in `counts`) |
@@ -1767,7 +1767,7 @@ filter it. The name above the logo is `NFA_HOSTNAME`
 | Figure | What it counts | A click opens |
 |--------|----------------|---------------|
 | **Total Devices** | the devices of the Assets report | Assets |
-| **Total Interfaces** | the largest port count among the Optical, BER and PFC/ECN reports | Optical |
+| **Total Interfaces** | the largest port count among the Optical, BER and PFC/ECN reports | the report that has it |
 | **Overall Health** | one percentage for the fabric, see below | Hardware Health |
 | **Open Issues (all domains)** | everything the analyses flag, warnings included, see below | the list of what it adds up |
 
@@ -1844,13 +1844,13 @@ Shortcuts to **Search**, **Tracepath** and **Topology**; an admin also has
 | **Routes Analysis** | Routes (Fabric-wide), VRFs on Switches, with mgmt, Route Anomalies (24h), Stale Devices | Routes |
 | **BGP Neighbor Analysis** | BGP Devices, Total Neighbors, Established, Down/Problem, Health Ratio | BGP |
 | **EVPN Summary** | Unique VNIs, L2 VNIs, L3 VNIs, Type-2 Routes (MAC/IP), Type-5 Routes (IP Prefix) | the EVPN part of the BGP report |
-| **EVPN Multi-Homing Analysis** | Local Ethernet Segments, Healthy, Inactive / Down, LACP Bypass Active, BGP Inconsistent, Orphan ESI | [EVPN-MH](#02a-evpn-multi-homing-analysis) |
+| **EVPN Multi-Homing Analysis** | Local Ethernet Segments, Healthy, Inactive / Down, LACP Bypass Active, BGP Inconsistent, Orphan ESI, MLAG Pairs with a Problem | [EVPN-MH](#02a-evpn-multi-homing-analysis) |
 | **Duplicate Address Analysis** | Active IP Duplicates, Quiesced IP Duplicates, Confirmed MAC Conflicts | [Duplicates](#02e-duplicate-address-detection) |
 | **Link Flap Detection** | Total Devices, Ports and Bonds, Stable, Problematic, Stability Ratio | Link Flap |
 | **Optical Diagnostics Analysis** | Total Ports, Excellent, Good, Warning, Down, Critical, Unplugged, Unknown | Optical |
 | **BER Analysis** | Total Ports, Excellent, Good, Warning, Critical, Not Graded | BER |
 | **PFC/ECN Analysis** | Ports Checked, Counters Available, Ports Marking ECN, Paused by Peer (PFC RX), Asked Peer to Pause (PFC TX), Ports with Discards | [PFC/ECN](#pfcecn-report), each card with its filter |
-| **Fabric Check Analysis** | Links Checked, MTU Mismatches, Speed Mismatches, Config ≠ Running MTU | Fabric Check |
+| **Fabric Check Analysis** | Links Checked, MTU Mismatches, Speed Mismatches, Config ≠ Running MTU, Ports without their VLAN | Fabric Check |
 
 What each analysis collects is under
 [analysis coverage](#02-analysis-coverage). A card reads `N/A` when its
@@ -1860,7 +1860,7 @@ mismatch card of **Fabric Check** also reads `N/A` when there was nothing to
 compare, for example because no collected configuration sets an MTU. A card
 that counts critical and warning findings together (**Down/Problem**,
 **Problematic**) is red when one of them is critical and orange when all are
-warnings.
+warnings. The card of the MLAG pairs is there when switches run MLAG.
 
 ### Last Updated and refresh
 
@@ -3280,6 +3280,7 @@ send-cmd --roles                   # list available roles
 send-cmd -e                        # edit commands file
 send-cmd -l                        # list commands file
 send-cmd -h                        # show help
+                                   # both end with status 1 when a switch was not reached
 
 # ssh manager (ncurses UI)
 zzh                                # interactive ssh manager
@@ -4830,7 +4831,9 @@ those of all other devices of the inventory. A system MAC, or a loopback IP that
 router ID or a VTEP address, is an error when another device has it as well. A shared
 loopback IP beside an address of its own, such as that of a rendezvous point, is a
 warning. One device with another L3VNI for a VRF than the rest is an error; two groups
-of devices can be two fabrics and get a warning.
+of devices can be two fabrics and get a warning. Two things that NVUE refuses when the
+configuration is applied are errors as well: a VNI that is used twice on a switch, and a
+member of a bond that is in a bridge or a VRF itself.
 
 A save is refused, and nothing is written, when a switch or the fabric cannot use it:
 

@@ -52,7 +52,8 @@ class SendCmdTests(unittest.TestCase):
         self.calls.write_text("")
         result = subprocess.run(["bash", str(SCRIPT), "-f", str(inventory), *arguments], capture_output=True, text=True, timeout=30,
                                 stdin=subprocess.DEVNULL, env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "CALLS": str(self.calls)})
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # A script that goes on after it has to hear that a switch was not reached
+        self.assertEqual(result.returncode, int("Unreachable hosts:" in result.stdout), result.stderr)
         return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
 
     def test_what_changes_a_switch_is_refused_wherever_it_stands(self):
@@ -93,6 +94,19 @@ class SendCmdTests(unittest.TestCase):
         self.assertIn("A\\tB\n", said)      # as the switch wrote it
         self.assertIn("exit status 3\n", said)
         self.assertIn("All hosts are reachable.", said)
+
+    def test_pping_ends_with_1_when_a_switch_does_not_answer(self):
+        def ping(*arguments):
+            return subprocess.run(["bash", str(SCRIPT.parents[1] / "bin/pping"), *arguments], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "NFA_DIR": str(SCRIPT.parent), "NFA_IN_VRF": "1"}).returncode
+        inventory = self.root / "devices.yaml"
+        for devices, code in (((1, 3), 0), ((1, 2), 1), ((2, 4), 1)):       # the stand-in for ping hears no .2 and no .4
+            inventory.write_text("devices:\n" + "".join(f"  192.0.2.{n}: leaf-0{n}\n" for n in devices))
+            with self.subTest(devices=devices):
+                self.assertEqual(ping("-f", str(inventory)), code)
+        self.assertEqual([ping("192.0.2.4"), ping("192.0.2.1")], [1, 0])
+        # Of a range most addresses are free
+        self.assertEqual([ping("192.0.2.1", "192.0.2.5"), ping("192.0.2.4", "192.0.2.4")], [0, 1])
 
     def test_a_command_without_output_says_so(self):
         self.assertIn("(no output)\n", self.send([1], "true"))

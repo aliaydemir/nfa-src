@@ -3643,6 +3643,9 @@ above a port without information (`NO INFO`), as on the page.
   `Operation not permitted`, until the next update of NFA.
 - **Edit Devices** on Assets and **Edit Topology** on LLDP Results ask before they throw away what
   somebody has typed: a click beside the window or in the menu did it without a word.
+- **Timeline**: a BGP update storm is a line when it begins, when it gets critical and when it is
+  over. Each of its sessions wrote one with every scan, 1,152 a day for the eight neighbors of one
+  switch, its end never, and the oldest events of all other sessions went for them.
 - **Assets** shows a switch that was added or moved to another address since the last scan as a row
   without information. The whole page was empty until the next one.
 - **The Console, Commands, Device Details, Device Configs and Telemetry** list a switch that is in

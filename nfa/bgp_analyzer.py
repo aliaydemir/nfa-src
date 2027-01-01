@@ -1337,6 +1337,9 @@ class BGPAnalyzer:
             # without it only re-baselines.  Skipped (re-baseline only) on
             # first sight, counter decrease (session reset), a flap this
             # cycle, or an elapsed window too short to rate meaningfully.
+            for name in ("storm", "calm"):
+                if (baseline or {}).get(name):
+                    new_baseline[name] = baseline[name]
             if record["msg_rcvd"] is not None:
                 # Both ends of the rate interval need subsecond precision.
                 # Rounding just the baseline lowers exact threshold hits.
@@ -1400,18 +1403,42 @@ class BGPAnalyzer:
                             "quiet": quiet,
                             "severity": storm_severity,
                         })
+                    # The Timeline has where it begins, where it gets critical and
+                    # where it ends, at the second quiet sample. A line for each
+                    # sample were 1,152 a day for the eight neighbors of one
+                    # switch, and the events of all others went for them.
+                    storming = baseline.get("storm")
+                    if storm_severity is not None:
+                        new_baseline.pop("calm", None)
+                        if not storming or (storm_severity == "critical" != storming):
+                            new_baseline["storm"] = storm_severity
+                            self.cycle_events.append({
+                                "ts": int(now),
+                                **({"sample_id": sample_id} if sample_id is not None else {}),
+                                "severity": storm_severity,
+                                "device": hostname,
+                                "object": neighbor,
+                                "kind": "bgp-update-storm",
+                                "detail": "BGP update storm: %s vrf %s %s "
+                                          "(%.1f msgs/min received, %.1f above "
+                                          "its quiet rate of %.1f)" % (
+                                              hostname, vrf, neighbor, rate,
+                                              excess, quiet),
+                            })
+                    elif storming and not baseline.get("calm"):
+                        new_baseline["calm"] = 1
+                    elif storming:
+                        del new_baseline["storm"], new_baseline["calm"]
                         self.cycle_events.append({
                             "ts": int(now),
                             **({"sample_id": sample_id} if sample_id is not None else {}),
-                            "severity": storm_severity,
+                            "severity": "info",
                             "device": hostname,
                             "object": neighbor,
-                            "kind": "bgp-update-storm",
-                            "detail": "BGP update storm: %s vrf %s %s "
-                                      "(%.1f msgs/min received, %.1f above "
-                                      "its quiet rate of %.1f)" % (
-                                          hostname, vrf, neighbor, rate,
-                                          excess, quiet),
+                            "kind": "bgp-updates-quiet",
+                            "detail": "BGP update storm over: %s vrf %s %s "
+                                      "(%.1f msgs/min received)" % (
+                                          hostname, vrf, neighbor, rate),
                         })
                 if quiet is not None:
                     new_baseline["msg_floor"] = quiet

@@ -947,6 +947,22 @@ class BgpUpdateStormTests(unittest.TestCase):
             self.analyzer.flap_baselines["tor-a"]["default|swp1"]["msg_floor"],
             delta=0.2)
 
+    def test_a_storm_is_on_the_timeline_when_it_begins_and_when_it_is_over(self):
+        now, received = time.time(), 0
+        self._baseline(msg_rcvd=0, age=9600)
+        told = []
+        #                     quiet     storm          worse  a breath  again   over      quiet
+        for step, rate in enumerate((2, 2, 60, 61, 62, 200, 190, 3, 60, 200, 3, 2, 2, 2)):
+            received += rate * 10
+            self.analyzer.cycle_events.clear()
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now - 9000 + step * 600)
+            told += [(step, e["kind"], e["severity"]) for e in self.analyzer.cycle_events]
+        self.assertEqual(told, [(2, "bgp-update-storm", "warning"), (5, "bgp-update-storm", "critical"),
+                                (11, "bgp-updates-quiet", "info")])
+        # The report and the messages still have each sample of it
+        self.assertEqual(len(self.analyzer.update_storms["tor-a"]), 7)
+
     def test_the_first_rate_measured_only_sets_the_quiet_rate(self):
         # 150 msgs/min in the first interval: there is nothing of the
         # session's own to hold that against, so it is no storm.

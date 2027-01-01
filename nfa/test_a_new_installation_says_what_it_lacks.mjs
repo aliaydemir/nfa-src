@@ -54,6 +54,18 @@ test('LLDP Results calls a report that was never made by that name, and has its 
     }
 });
 
+test('a check that compared no port sends nobody to Assets who does not have that page', () => {
+    for (const [cable, said] of [[false, ' Assets names the switches that did not answer.'], [true, '']]) {
+        const page = load(`let allConnections, scopedConnections, scopeHosts = null, p2pDesignStatus, xcvrInvStatus, selectedDevices = [], currentFilter = 'ALL', totalConnections, successConnections, failedConnections,
+            warningConnections, noInfoConnections; function parseLLDPReportData() { return []; } function updateSummaryCards() {} function setupSummaryCardEvents() {} function renderConnectionsTable() {} function populateDeviceList() {} function initDeviceSearch() {}`
+            + slice(read('lldp.html'), '        function parseAndDisplayLLDPData(data) {', '        function showFallbackContent(error) {'), { NFAAuth: { inCableCheck: () => cable, isCable: () => cable } });
+        const cell = element();
+        page.one('lldp-data').insertRow = () => ({ insertCell: () => cell });
+        vm.runInContext("parseAndDisplayLLDPData('')", page.context);
+        assert.equal(cell.textContent, 'Collection complete. No ports matched the cabling plan or connected managed devices.' + said);
+    }
+});
+
 test('Fabric Config says it in the list of the devices, which went on loading', async () => {
     const source = slice(read('fabric-config.html'), '        async function loadDevices() {', '        // Render device list');
     const open = async body => {

@@ -80,6 +80,10 @@ test('Predictive does not call a scan well that read no port', async () => {
     assert.deepEqual((await open(200, 834)).slice(0, 2), ['No predictive warnings or critical risks detected in the latest snapshot.', 'empty-row ok']);
     assert.deepEqual((await open(200, 0)).slice(0, 2), ['The last scan read no port; no risk assessment is available.', 'empty-row']);
     assert.match((await open(404, 0))[2], /^No scan yet\. Add devices under Assets/);
+    // The same answer on a server that is scanned: Predictive is switched off there
+    const page = load(source, { window: {}, fetch: async url => ({ ok: !url.includes('predictive'), status: url.includes('predictive') ? 404 : 200 }) });
+    await vm.runInContext('loadData()', page.context);
+    assert.equal(page.one('meta-line').textContent, 'The last scan made no report of this analysis. It may be switched off in Setup.');
     assert.equal((await open(502, 0))[2], 'Predictive results could not be read (HTTP 502)');
 });
 
@@ -91,10 +95,27 @@ test('the start page says it where the time of the last scan stands', () => {
         return page.one('last-updated-time').textContent;
     };
     assert.equal(shown({}), 'N/A — no scan yet. Add devices under Assets → Edit Devices');
-    assert.equal(shown({ marker: { status: 'collecting' } }), 'N/A — collection in progress; showing previous report');
-    assert.equal(shown({ marker: { status: 'stale' } }), 'N/A — latest collection failed; showing previous report');
+    // The first scan, while it runs and when it failed: there is no previous report
+    assert.equal(shown({ marker: { status: 'collecting' } }), 'N/A — collection in progress');
+    assert.equal(shown({ marker: { status: 'stale' } }), 'N/A — latest collection failed');
     assert.equal(shown({ answered: false }), 'N/A');
-    assert.match(read('start.html'), /textContent = neverScanned\(pipelineState\) \? 'N\/A' : criticalIssues;/);
+    const scanned = { manifest: { completed_at: '2027-01-01T02:00:13Z' }, manifestValid: true };
+    assert.match(shown({ ...scanned, marker: { status: 'collecting' } }), / — collection in progress; showing previous report$/);
+
+    // Nor are the reports that it does not have yet counted as open issues
+    const rest = load('let pipelineState, criticalIssues = 15;' + slice(read('start.html'), '        function neverScanned(state) {', '        // Show the report generation time')
+        + slice(read('start.html'), '        function whyNotCurrent(', '        // Open issues with their breakdown')
+        + 'function count() {' + slice(read('start.html'), "            document.getElementById('critical-issues').textContent = criticalIssues;", '            // Color code the health percentage') + '}');
+    const counted = state => {
+        rest.one('critical-tooltip').textContent = 'the breakdown';
+        rest.context.state = { answered: true, manifest: null, marker: null, ...state };
+        vm.runInContext('pipelineState = state; count()', rest.context);
+        return [rest.one('critical-issues').textContent, rest.one('critical-tooltip').textContent];
+    };
+    assert.deepEqual(counted({}), ['N/A', 'Not counted: no collection has finished yet']);
+    assert.deepEqual(counted({ marker: { status: 'collecting' } }), ['N/A', 'Not counted: a collection is running']);
+    assert.deepEqual(counted({ marker: { status: 'stale' } }), ['N/A', 'Not counted: the last collection did not finish']);
+    assert.deepEqual(counted(scanned), [15, 'the breakdown']);
 });
 
 test('Assets says it below its table: a notification would lie on Edit Devices', async () => {

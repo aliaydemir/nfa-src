@@ -1854,7 +1854,9 @@ page was opened. What follows it says what is happening:
 | `NFA does not answer; showing previous report` | the page does not reach the NFA server; it asks again every few seconds |
 | `NFA does not answer, so the cards show N/A` | the same for longer than the freshness window: this says nothing about the switches |
 
-Before the first collection of a new install the time is `N/A`.
+Until the first collection of a new install has finished there is no report to
+show: the time is `N/A`, with `no scan yet`, `collection in progress` or
+`latest collection failed` behind it, and **Open Issues** is `N/A` as well.
 
 This page and the analysis reports show their times on the clock of your
 browser, whatever time zone the server is in. A log line keeps the time of

@@ -889,13 +889,18 @@
                     nothingRead = !((bf.physical && bf.physical.total) || (bf.congestion && bf.congestion.total));
                     buildTableRows();
                 } catch (err) {
+                    // Where a scan has published its results, this one analysis was left out of it
+                    var missing = Boolean(err) && err.message === 'HTTP 404';
+                    var scanned = missing && await fetch('/monitor-results/.nfa-current.json', { cache: 'no-store' })
+                        .then(function (answer) { return answer.ok; }, function () { return false; });
                     if (loadData.current !== request) return;
                     window.nfaPredictive = {unavailable: true};
                     loadFailed = true;
                     document.querySelectorAll('.metric[id^="kpi-"]').forEach(function (el) {
                         el.textContent = '\u2014';
                     });
-                    metaEl.textContent = err && err.message === 'HTTP 404' ? 'No scan yet. Add devices under Assets → Edit Devices; the predictions appear after the first scan.'
+                    metaEl.textContent = scanned ? 'The last scan made no report of this analysis. It may be switched off in Setup.'
+                        : missing ? 'No scan yet. Add devices under Assets → Edit Devices; the predictions appear after the first scan.'
                         : 'Predictive results could not be read (' + (err && err.message ? err.message : 'error') + ')';
                     allRows = [];
                     buildTableRows();

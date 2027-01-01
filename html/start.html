@@ -1176,9 +1176,9 @@
             if (!stays && dashboardRenderedGeneration) requestDashboardRefresh();
         }
 
-        // A new installation: nothing was published yet, and no scan is running or has failed.
+        // A new installation: no scan has published anything yet. The first one may be running, or have failed.
         function neverScanned(state) {
-            return Boolean(state.answered && !state.manifest && !state.marker);
+            return Boolean(state.answered && !state.manifest);
         }
 
         // Show the report generation time, not the viewer's current clock.
@@ -1187,7 +1187,7 @@
             const reportDate = completedAt ? new Date(completedAt) : null;
             let formattedDate = reportDate && !Number.isNaN(reportDate.getTime())
                 ? reportDate.toLocaleString('sv-SE')
-                : neverScanned(state) ? 'N/A — no scan yet. Add devices under Assets → Edit Devices' : 'N/A';
+                : neverScanned(state) && !state.marker ? 'N/A — no scan yet. Add devices under Assets → Edit Devices' : 'N/A';
             // A report past its freshness limit still has a time. "N/A" alone
             // hid both when the last collection finished and why every card
             // went to N/A.
@@ -1203,7 +1203,7 @@
                     + ' — last completed collection' + (age ? ', ' + age : '')
                     + '; not current, so the cards show N/A';
             }
-            const shown = outdated ? '' : '; showing previous report';
+            const shown = outdated || neverScanned(state) ? '' : '; showing previous report';
             if (state.marker && state.marker.status === 'collecting') {
                 formattedDate += ' — collection in progress' + shown;
             } else if (state.marker && state.marker.status === 'stale') {
@@ -3154,8 +3154,12 @@
                 : pipelineNotCurrent ? 'Not calculated: ' + whyNotCurrent(pipelineState)
                 : unavailableDomainNames.length ? 'Not calculated: no current report of ' + unavailableDomainNames.join(', ')
                 : 'Not calculated: nothing was measured yet';
-            // The reports that a new installation does not have yet are no issues
-            document.getElementById('critical-issues').textContent = neverScanned(pipelineState) ? 'N/A' : criticalIssues;
+            document.getElementById('critical-issues').textContent = criticalIssues;
+            if (neverScanned(pipelineState)) {
+                // The reports that a new installation does not have yet are no issues
+                document.getElementById('critical-issues').textContent = 'N/A';
+                document.getElementById('critical-tooltip').textContent = 'Not counted: ' + whyNotCurrent(pipelineState);
+            }
             
             // Color code the health percentage
             const healthElement = document.getElementById('overall-health');

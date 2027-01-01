@@ -564,7 +564,7 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('const DASHBOARD_STATUS_POLL_MILLISECONDS = 5000;', page)
         self.assertIn('it also reads them every two minutes', said)
         self.assertIn('}, 120000);', page)
-        shown = "const shown = outdated ? '' : '; showing previous report';"
+        shown = "const shown = outdated || neverScanned(state) ? '' : '; showing previous report';"
         self.assertIn(shown, page)
         for note, code in (
                 ('`collection in progress; showing previous report`', "' — collection in progress' + shown"),

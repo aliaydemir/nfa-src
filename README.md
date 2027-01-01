@@ -3636,6 +3636,8 @@ above a port without information (`NO INFO`), as on the page.
   it half of the memory: the upload put two copies there, and two on the disk. It takes three now,
   all on the disk. For an image of 2 GB or more the page says where to copy it by hand; it said
   `Unexpected token '<'` after the upload. Who leaves the page during an upload is asked first.
+- **cl-support** and captures: a download from a switch goes on as long as something arrives. It
+  ended after two minutes, so that a large bundle never came over a slow line.
 - **Search** finds a part of a MAC address as other vendors write it, `4d69`, `0a8e.54a6` or
   `44-38-39`.
 - **The boxes that look for a switch** take a name with a blank at its end, as it comes out of a

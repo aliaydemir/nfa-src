@@ -13442,6 +13442,7 @@ try:
         # switch that was installed again stands in front of the reason. No
         # password is ever sent here, so ssh went on after that warning, too.
         '-o', 'LogLevel=ERROR', '-o', 'UserKnownHostsFile=/dev/null',
+        '-o', 'ServerAliveInterval=30',
         f'{ssh_user}@{device_ip}',
         f'cat -- {shlex.quote(file_path)}'
     ]
@@ -13454,17 +13455,24 @@ try:
         # read timeout, which cuts the request at 60s on large cl-support
         # bundles. Emit JSON-whitespace keepalive bytes while the transfer
         # streams to the staging file; the leading newlines are ignored by
-        # the client's response.json(). The 120s cap stays.
+        # the client's response.json(). The 120s cap is for a line on which
+        # nothing arrives: a large bundle over a slow one needs longer.
         proc = subprocess.Popen(ssh_command, stdout=output, stderr=errput)
-        deadline = time.monotonic() + 120
+        arrived, deadline = 0, time.monotonic() + 120
         while True:
             try:
                 proc.wait(timeout=10)
                 break
             except subprocess.TimeoutExpired:
+                size = os.fstat(output.fileno()).st_size
+                if size > arrived:
+                    arrived, deadline = size, time.monotonic() + 120
                 if time.monotonic() >= deadline:
-                    proc.kill()
-                    proc.wait()
+                    try:
+                        proc.kill()
+                        proc.wait()
+                    except PermissionError:
+                        pass        # sudo may belong to root; ssh ends by itself
                     raise
                 sys.stdout.write('\n')
                 sys.stdout.flush()

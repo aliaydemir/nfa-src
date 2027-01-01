@@ -462,10 +462,21 @@ class AssetsInventorySaveTests(unittest.TestCase):
         self.assertEqual({row["device_name"]: row["role"] for row in payload["rows"]}["leaf-01"],
                          "leaf")
 
-    def test_a_moved_device_still_waits_for_the_next_collection(self):
-        with self.assertRaisesRegex(self.api.AssetReportError, "inventory is newer"):
-            self.payload('devices:\n  10.0.0.9: "leaf-01"\n'
-                         '  10.0.0.2: "leaf-02"\n')
+    def told(self, devices_yaml):
+        return {row["device_name"]: (row["ip_address"], row["status"], row["model"])
+                for row in self.payload(devices_yaml)["rows"]}
+
+    def test_a_moved_device_waits_for_the_next_collection_and_the_others_do_not(self):
+        self.assertEqual(self.told('devices:\n  10.0.0.9: "leaf-01"\n  10.0.0.2: "leaf-02"\n'),
+                         {"leaf-01": ("10.0.0.9", "NO-INFO", "No-Info"), "leaf-02": ("10.0.0.2", "OK", "MSN3700")})
+
+    def test_one_switch_more_does_not_empty_the_page(self):
+        self.assertEqual(self.told('devices:\n  10.0.0.1: "leaf-01"\n  10.0.0.2: "leaf-02"\n  10.0.0.3: "leaf-03 @leaf"\n'),
+                         {"leaf-01": ("10.0.0.1", "OK", "MSN3700"), "leaf-02": ("10.0.0.2", "OK", "MSN3700"),
+                          "leaf-03": ("10.0.0.3", "NO-INFO", "No-Info")})
+        self.assertEqual(self.told('devices:\n  10.0.0.2: "leaf-02"\n'), {"leaf-02": ("10.0.0.2", "OK", "MSN3700")})
+        with self.assertRaisesRegex(self.api.AssetReportError, "other devices"):
+            self.payload('devices:\n  10.0.0.3: "leaf-03"\n')
 
     def test_a_dns_name_is_not_another_address(self):
         """The report has the address behind it, so every save emptied the page."""
@@ -517,12 +528,6 @@ class AssetsInventorySaveTests(unittest.TestCase):
         self.assertIsNone(rows["leaf-03"]["last_seen_epoch"])
         self.assertEqual(rows["leaf-01"]["last_seen"], "2026-07-01 08:00:00")
         self.assertAlmostEqual(payload["created_epoch"], created, delta=1.5)
-
-    def test_an_added_device_is_named(self):
-        with self.assertRaisesRegex(self.api.AssetReportError, "missing=leaf-03"):
-            self.payload('devices:\n  10.0.0.1: "leaf-01"\n'
-                         '  10.0.0.2: "leaf-02"\n'
-                         '  10.0.0.3: "leaf-03"\n')
 
 
 class ConsoleLoginUserTests(unittest.TestCase):

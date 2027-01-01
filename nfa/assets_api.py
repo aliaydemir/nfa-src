@@ -228,28 +228,36 @@ def load_assets_payload(
             }
         )
 
-    expected = set(inventory)
-    if seen != expected:
-        missing = sorted(expected - seen)
-        unexpected = sorted(seen - expected)
-        detail = []
-        if missing:
-            detail.append("missing=" + ",".join(missing[:10]))
-        if unexpected:
-            detail.append("unexpected=" + ",".join(unexpected[:10]))
-        raise AssetReportError(
-            "Assets device set does not match inventory"
-            + (": " + "; ".join(detail) if detail else "")
-        )
-
-    if inventory_newer and any(
-        address_family(address) and address != row["ip_address"]
-        for row in rows
-        for address in (inventory[row["device_name"]]["address"],)
-    ):
-        # Same devices, but at least one was collected at another address. The
-        # report has the address behind a DNS name, so a name tells nothing.
-        raise AssetReportError("inventory is newer than the Assets report")
+    if seen.isdisjoint(inventory):
+        raise AssetReportError("Assets report is of other devices than the inventory")
+    # The list was changed after the last collection. One switch more, or one at
+    # another address, emptied the whole page until the next one: it is a row
+    # without information, and what has left the list is left out. The report
+    # has the address behind a DNS name, so a name tells nothing.
+    waiting = set(inventory) - seen
+    if inventory_newer:
+        waiting |= {
+            row["device_name"]
+            for row in rows
+            if row["device_name"] in inventory
+            and address_family(inventory[row["device_name"]]["address"])
+            and inventory[row["device_name"]]["address"] != row["ip_address"]
+        }
+    rows = [row for row in rows if row["device_name"] in inventory and row["device_name"] not in waiting]
+    rows += [
+        {
+            "device_name": name,
+            "ip_address": inventory[name]["address"],
+            **dict.fromkeys(("mac_address", "serial_number"), "No-Info"),
+            "role": inventory[name]["role"],
+            **dict.fromkeys(("model", "release", "uptime"), "No-Info"),
+            "status": "NO-INFO",
+            "last_seen": "Never",
+            "last_seen_epoch": None,
+            "sudo_password_required": False,
+        }
+        for name in sorted(waiting)
+    ]
 
     return {
         "success": True,

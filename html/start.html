@@ -1589,6 +1589,8 @@
                 warning: 0,
                 noInfo: 0,
                 noInfoByDevice: {},
+                failedPorts: [],
+                warningPorts: [],
                 unread: [],
                 planned: new Set(),
                 unavailable: false,
@@ -1631,14 +1633,15 @@
                 if (parts[1] !== 'No-Info' || portStatus !== 'N/A') read.add(currentDevice);
                 const localPort = parts[0].trim().toLowerCase();
                 summary.planned.add(`${currentDevice.toLowerCase()} ${localPort}`);
-                if (localPort === 'none' || localPort === 'n/a') summary.failed++;
+                const port = `${currentDevice} ${parts[0]}`;
+                if (localPort === 'none' || localPort === 'n/a') summary.failed = summary.failedPorts.push(`${currentDevice} to ${parts[2]}`);
                 else if (parts[1] === 'Pass') summary.successful++;
                 else if (parts[1] === 'No-Info') {
                     summary.noInfo++;
                     noInfoRows.push([currentDevice, parts[2].toLowerCase()]);
                 }
-                else if (portStatus === 'DOWN') summary.failed++;
-                else summary.warning++;
+                else if (portStatus === 'DOWN') summary.failed = summary.failedPorts.push(port);
+                else summary.warning = summary.warningPorts.push(port);
             }
             // A switch whose LLDP was not read, because lldpd has stopped there, says nothing of
             // any port. That is one issue, and so are the ports of others that lead to it.
@@ -1813,8 +1816,9 @@
             }
 
             const summaryData = summaryJsonBaseState(payload);
-            summaryData.criticalNames = list(dataType === 'hardware' ? 'critical_devices' : 'critical_names');
-            summaryData.warningNames = list('warning_names');
+            const kind = dataType === 'hardware' ? 'devices' : 'names';
+            summaryData.criticalNames = list('critical_' + kind);
+            summaryData.warningNames = list('warning_' + kind);
 
             if (dataType === 'evpn') {
                 if (String(payload.route_coverage || '').toLowerCase() === 'partial') {
@@ -2262,6 +2266,7 @@
                         // One line of many switches is one issue
                         summaryData.issues = logSummaryData.issues || {};
                         summaryData.sharedLines = Array.isArray(logSummaryData.shared_lines) ? logSummaryData.shared_lines : [];
+                        summaryData.deviceCounts = logSummaryData.device_counts || {};
                         const coverage = logSummaryData.coverage || {};
                         const coverageCount = value => Array.isArray(value) ? value.length : Number(value);
                         summaryData.coverageExpected = coverageCount(coverage.expected_devices);
@@ -2700,8 +2705,11 @@
             // Which reports or switches stand behind a number that names none
             const neverSeen = assetsData.neverSeen || [];
             const few = names => names.slice(0, 5).concat(names.length > 5 ? `and ${names.length - 5} more` : []);
-            const shared = severity => few((logData.sharedLines || []).filter(line => line.severity === severity)
-                .map(line => `${line.devices} switches: ${line.message.length > 80 ? line.message.slice(0, 80) + '…' : line.message}`));
+            const wrote = severity => {
+                const shared = (logData.sharedLines || []).filter(line => line.severity === severity)
+                    .map(line => `${line.devices} switches: ${line.message.length > 80 ? line.message.slice(0, 80) + '…' : line.message}`);
+                return few(shared.length ? shared : Object.entries(logData.deviceCounts || {}).filter(([, counts]) => counts[severity]).map(([device]) => device));
+            };
             const pairs = severity => few((evpnMhData.mlagOpen || []).filter(pair => pair.severity === severity)
                 .map(pair => pair.switches.join(' / ')));
             const named = {
@@ -2710,22 +2718,29 @@
                 'MLAG Critical': pairs('critical'),
                 'MLAG Warning': pairs('warning'),
                 'Optical Critical': few(opticalData.criticalNames || []),
+                'Optical Warning': few(opticalData.warningNames || []),
                 'BER Critical': few(berData.criticalNames || []),
+                'BER Warning': few(berData.warningNames || []),
+                'Link Flap Critical': few(flapData.criticalNames || []),
+                'Link Flap Warning': few(flapData.warningNames || []),
                 'Hardware Critical': few(hardwareData.criticalNames || []),
+                'Hardware Warning': few(hardwareData.warningNames || []),
                 'Active IP Duplicates': few(dupData.activeIps || []),
                 'Partial Analyses': partialDomainNames,
                 'Unavailable Analyses': unavailableDomainNames,
                 'Assets Failed': few([...silent].filter(name => !neverSeen.includes(name))),
                 'Assets No Information': few(neverSeen),
+                'LLDP Failed Ports': few(lldpData.failedPorts || []),
+                'LLDP Warning Ports': few(lldpData.warningPorts || []),
                 'LLDP No Information': few((lldpData.unread || []).filter(name => !silent.has(name))),
                 'Ports Shut by the Switch': few(lldpData.shutPorts || []),
                 'Route Anomalies': few(routesData.lostRoutes || []),
                 'Ports without their VLAN': few(fabricCheckData.vlanPorts || []),
                 'Possible Loops': few(dupData.loops || []),
                 'Switches with Isolated VNIs': few(evpnData?.isolatedVnis || []),
-                'Log Critical': shared('critical'),
-                'Log Error': shared('error'),
-                'Log Warning': shared('warning')
+                'Log Critical': wrote('critical'),
+                'Log Error': wrote('error'),
+                'Log Warning': wrote('warning')
             };
             return Object.entries(criticalBreakdown).map(([source, count]) => ({
                 source, count, critical: CRITICAL_SOURCES.has(source), names: count > 0 ? named[source] || [] : [],

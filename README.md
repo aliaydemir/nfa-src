@@ -3568,6 +3568,15 @@ above a port without information (`NO INFO`), as on the page.
   holds `/etc/nfa.conf` open under its lock keeps nobody out any more; until it is closed the
   exports need a login and Cable Check is off.
 
+### NFA 0.1.88 upgrade notes
+
+- **The start page**: the lines of **Open Issues** name the first five of what they count: BGP
+  sessions, pairs of MLAG, failed cables, critical and weak ports, switches with a broken part
+  and those that wrote the log lines. Most of them were a number.
+- **Fabric Deploy** calls no change synchronized that was generated and never deployed. Once the
+  page was loaded again it did, until the next Config Scan. It knows from the first Config Scan
+  after the update on, also the nightly one, which generated file was compared.
+
 ## [06] dependency management
 
 `install.sh` checks and installs nginx, fcgiwrap, ISC DHCP components and the

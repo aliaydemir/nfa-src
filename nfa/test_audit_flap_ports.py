@@ -507,6 +507,7 @@ class SubInterfaceTests(FlapSiteTestCase):
         summary = self.summary()
         self.assertEqual(summary["problematic_ports"], 1)
         self.assertEqual(summary["warning_ports"], 1)
+        self.assertEqual((summary["critical_names"], summary["warning_names"]), ([], [f"{self.A} swp6"]))
         self.assertEqual(summary["stable_ports"], 1)
         self.assertEqual(summary["stability_percent"], 50.0)
         self.assertEqual(self.timeline_objects(), [(self.A, "swp6")])

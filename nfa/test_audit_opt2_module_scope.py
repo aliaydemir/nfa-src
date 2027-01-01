@@ -278,6 +278,7 @@ class SummaryInputTests(OpticalFileTestCase):
         # Per port, as the cards and the row filters count.
         self.assertEqual(summary["critical"], 4)
         self.assertEqual(summary["critical_names"], [f"leaf2 swp3s{lane}" for lane in range(4)])     # the messages name them
+        self.assertEqual(len(summary["warning_names"]), summary["warning"])
         self.assertEqual(summary["unplugged"], 4)
         self.assertIn('id="critical-ports">4</div>', page)
         self.assertIn('id="unplugged-ports">4</div>', page)

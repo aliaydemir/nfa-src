@@ -413,7 +413,8 @@ def process_carrier_transition_files(data_dir="monitor-results/flap-data"):
     }
     flap_analyzer._atomic_json_write(
         os.path.join(result_dir, "summary", "flap-summary.json"),
-        flap_summary_payload,
+        {**flap_summary_payload, **{f"{grade}_names": sorted(port["port"].replace(":", " ", 1) for port in summary[f"{grade}_ports"][:500])
+                                    for grade in ("critical", "warning")}},
     )
 
     # Public machine-readable export: same rows the HTML table embeds

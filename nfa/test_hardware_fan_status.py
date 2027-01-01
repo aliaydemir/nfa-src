@@ -226,7 +226,7 @@ class FanPipelineTests(unittest.TestCase):
         self.assertEqual(rows[0]['fan_status_detail'], 'FAN3/1: absent')
         recorded = json.loads((results / 'hardware_history.json').read_text())
         self.assertEqual(recorded['hardware_history']['inetsw2'][-1]['overall_grade'], 'CRITICAL')
-        self.assertEqual(json.loads((results / 'summary/hardware-summary.json').read_text())['critical_devices'], ['inetsw2'])
+        self.assertEqual([summary['critical_devices'], summary['warning_devices']], [['inetsw2'], []])
 
     def test_history_rpm_cannot_hide_current_stopped_or_missing_sensors(self):
         history = {'fans': {'Chassis Fan Drawer-3': 10320}}

@@ -117,7 +117,7 @@ test('a deploy is no issue, a broken pair of MLAG switches is one', () => {
 
 test('a number says which sessions, pairs, ports, switches or addresses it counts', () => {
     const { context } = shell(), reader = vm.createContext({});
-    vm.runInContext(cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
+    vm.runInContext(cut('        function formatFlapStabilityPercent(', '        // JSON-first dashboard reads') + cut('        function summaryJsonNumber(', '        async function fetchDashboardSummaryJson('), reader);
     const current = { collection_status: 'current', coverage_expected: 10, coverage_current: 10 };
     const names = (domain, key, payload, source) => {
         const row = context.openIssues(reports([], { [key]: reader.summaryDataFromDomainJson(domain, { ...current, ...payload }) })).find(row => row.source === source);
@@ -130,14 +130,30 @@ test('a number says which sessions, pairs, ports, switches or addresses it count
     assert.deepEqual(names('bgp', 'bgpData', named, 'BGP Warning'), [2, ...sessions(1)]);     // two address families of one session
     assert.deepEqual(names('bgp', 'bgpData', bgp, 'BGP Critical'), [8]);                      // written by an earlier version
     const ports = { total_ports: 9, excellent: 8, good: 0, warning: 0, critical: 1, down: 0, unplugged: 0, unknown: 0 };
-    for (const [domain, source] of [['optical', 'Optical Critical'], ['ber', 'BER Critical']])
-        assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical_names: ['leaf-1 swp3'] }, source), [1, 'leaf-1 swp3']);
-    assert.deepEqual(names('hardware', 'hardwareData', { total_devices: 10, critical: 1, critical_devices: ['leaf-4'] }, 'Hardware Critical'), [1, 'leaf-4']);
+    for (const [domain, source] of [['optical', 'Optical'], ['ber', 'BER']]) {
+        assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical_names: ['leaf-1 swp3'] }, source + ' Critical'), [1, 'leaf-1 swp3']);
+        assert.deepEqual(names(domain, domain + 'Data', { ...ports, critical: 0, warning: 1, warning_names: ['leaf-1 swp4'] }, source + ' Warning'), [1, 'leaf-1 swp4']);
+    }
+    const flaps = { total_ports: 9, critical_ports: 1, warning_ports: 1, critical_names: ['leaf-1 swp5'], warning_names: ['leaf-1 swp6'] };
+    assert.deepEqual(names('flap', 'flapData', flaps, 'Link Flap Critical'), [1, 'leaf-1 swp5']);
+    assert.deepEqual(names('flap', 'flapData', flaps, 'Link Flap Warning'), [1, 'leaf-1 swp6']);
+    const broken = { total_devices: 10, critical: 1, critical_devices: ['leaf-4'], warning: 1, warning_devices: ['leaf-5'] };
+    assert.deepEqual(names('hardware', 'hardwareData', broken, 'Hardware Critical'), [1, 'leaf-4']);
+    assert.deepEqual(names('hardware', 'hardwareData', broken, 'Hardware Warning'), [1, 'leaf-5']);
     const segments = { total_es: 1, healthy_es: 1, inactive_es: 0, bypass_es: 0, bypass_issue_es: 0, critical_es: 0, warning_es: 0, inconsistent_es: 0, orphan_es: 0,
         mlag_critical: 1, mlag_warning: 1, mlag_open: [{ switches: ['leaf-1', 'leaf-2'], severity: 'critical' }, { switches: ['leaf-3', 'leaf-4'], severity: 'warning' }] };
     assert.deepEqual(names('evpn-mh', 'evpnMhData', segments, 'MLAG Critical'), [1, 'leaf-1 / leaf-2']);
     assert.deepEqual(names('evpn-mh', 'evpnMhData', segments, 'MLAG Warning'), [1, 'leaf-3 / leaf-4']);
     assert.deepEqual(names('duplicate', 'dupData', { confirmed_ip_active: 1, active_ips: ['192.0.2.7 in VLAN 10'] }, 'Active IP Duplicates'), [1, '192.0.2.7 in VLAN 10']);
+
+    // The cables from their report, and the switches whose lines the logs count
+    const head = 'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status';
+    const lldpData = context.summarizeLldpReport(`Created on 2026-12-29 10-00-00\n======= leaf-1 =======\n${head}\nswp1 Fail x y None None DOWN\nswp2 Fail x y z y UP\nswp3 Pass x y x y UP\n`
+        + `======= leaf-2 =======\n${head}\nNone Fail x y None None UP`);
+    const logData = { critical: 1, error: 3, warning: 0, deviceCounts: { 'leaf-1': { critical: 1, error: 1, warning: 0 }, 'leaf-2': { critical: 0, error: 2, warning: 0 } } };
+    const rows = Object.fromEntries(context.openIssues(reports([], { lldpData, logData })).map(row => [row.source, [row.count, ...row.names]]));
+    assert.deepEqual([rows['LLDP Failed Ports'], rows['LLDP Warning Ports']], [[2, 'leaf-1 swp1', 'leaf-2 to x'], [1, 'leaf-1 swp2']]);
+    assert.deepEqual([rows['Log Critical'], rows['Log Error'], rows['Log Warning']], [[1, 'leaf-1'], [3, 'leaf-1', 'leaf-2'], [0]]);
 });
 
 test('segments of which one switch was not read leave the card its numbers', () => {

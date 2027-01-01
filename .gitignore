@@ -18,3 +18,7 @@ docs/
 outputs/
 .venv-ruamel-distro/
 html/guide/*.md
+# What the programs of nfa/ write when somebody runs them in the checkout
+nfa/monitor-results/
+nfa/lldp-results/
+nfa/alert-states/

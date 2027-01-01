@@ -104,6 +104,14 @@ class SampleKeyTests(unittest.TestCase):
         self.assertTrue(commented, "the NetQ example is no longer a comment")
         self.assertTrue(placeholders, "the NetQ example no longer uses the placeholders")
 
+    @unittest.skipUnless((ROOT / ".git").exists(), "only a checkout knows what is in the repository")
+    def test_no_report_of_a_run_is_in_the_repository(self):
+        """0.1.86 came with an empty Hardware report: a program had been run in the checkout."""
+        made = ("monitor-results/", "lldp-results/", "alert-states/", "fabric-tables/")
+        names = [str(path.relative_to(ROOT / "nfa")) for path in _sample_files()]
+        self.assertIn("monitor.sh", names)
+        self.assertEqual([name for name in names if name.startswith(made)], [])
+
 
 if __name__ == "__main__":
     unittest.main()

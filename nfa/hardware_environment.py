@@ -3,6 +3,7 @@
 PSU efficiency describes the supplies that still deliver power. It cannot
 establish whether other supplies failed or the redundancy policy is satisfied.
 """
+import json
 import math
 import re
 from pathlib import Path
@@ -460,6 +461,94 @@ def parse_services(content):
         result["issues"].sort(key=lambda issue: list(SERVICES).index(kind(issue["name"])))
         result["grade"] = min((i["severity"] for i in result["issues"]), key=("CRITICAL", "WARNING").index)
         result["summary"] = "; ".join(i["message"] for i in result["issues"])
+    elif result["complete"]:
+        result["grade"] = "EXCELLENT"
+    return result
+
+
+# Reasons of "nv show system health" that NFA judges itself, and "process", which repeats one of the others
+JUDGED_HERE = {"routing", "nvue", "lldpd", "rsyslog", "process", "disk", "var-log", "memory", "cpu", "transceiver"}
+SECOND_LOOK_SECONDS = 240
+
+
+def own_verdict(content):
+    """{reason: its words} when the switch calls its own health "Not OK", without what NFA judges itself; None without an answer.
+
+    What is left are services that no page knows (the one that turns the fans up as it gets hot) and the ASIC. A
+    virtual switch has few of these services, and up to 5.17 calls each of them a fault. A switch cooled by liquid
+    has no fans to control, which 5.16 and 5.17 call one as well.
+
+    A voltage says nothing: NVUE calls rails "failed" on healthy switches of at least seven models. The chips of the
+    SN3700's supplies have no such limit, those of SN2700, SN2410 and SN2740 give a limit of 0 V, and SN5400, SN5600
+    and SN5600D read one of their processor wrong at the start (known issues 5409916 and 5358735). Of the parts NVUE
+    writes the names in capitals, of the services in small letters.
+    """
+    section, closed, _ = content.partition("===SYSTEM_HEALTH_START===")[2].partition("===SYSTEM_HEALTH_END===")
+    try:
+        answer = json.loads(section)
+        if not closed or answer["status"].upper() not in ("OK", "NOT OK"):
+            return None
+        # 5.10 to 5.12 follow the light of the switch, and have issues beside an "OK"
+        reasons = {} if answer["status"].upper() == "OK" else {name: str(row["issue"]) for name, row in (answer.get("issues") or {}).items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    virtual = re.search(r"^PLATFORM_VIRT:\s*(\S+)", content, re.M)
+    if virtual and virtual[1] not in ("none", "unknown"):
+        return {}
+    block = NAMES_ONLY.sub("", content.partition(START)[2].partition(END)[0])
+    kinds = {row[0]: row[1].lower() for row in map(environment_row, block.splitlines()) if row}
+    uptime = re.search(r"^UPTIME_SECONDS:(\d+)", content, re.M)
+    stopped = {issue["name"] for issue in parse_services(content)["issues"]}
+    found = {}
+    for name, state in reasons.items():
+        # A part of the switch, by the table of the same scan or by its name
+        if (name in JUDGED_HERE or name != "ASIC" and (name in kinds or re.search(r"[A-Z]|psu|fan|temp|sensor|leak|led\b", name))
+                or name == "hw-management-tc" and "fan" not in kinds.values()):
+            continue
+        reset = re.fullmatch(r"Not OK\[\((.*)\)\]", state)
+        # Why it started the last time stands in a register until it starts again
+        if reset and uptime and int(uptime[1]) > 86400:
+            continue
+        if name == "forwarding":
+            # switchd or the SDK below it. NVUE gives the state of switchd for both: "active (running) since ..."
+            if "switchd" not in stopped:
+                found[name] = f"sx_sdk is {state}" if state.isalpha() else "sx_sdk is not running"
+        else:
+            found[name] = f"{name}: {reset[1]}" if reset else f"{name} is {state}" if name not in kinds and state.isalpha() else f"{name}: {state}"
+    return found
+
+
+def follow_own_verdicts(samples, before, expected=()):
+    """{switch: {"open": {reason: [first, last look]}, "over": {reason: when}}} after this scan.
+
+    *samples*: {switch: (time, text)}. A reason counts once two scans in a row have seen it, and is "over" for a
+    day, for who told it. Of a switch that was not read what counts stays; what was seen once begins anew.
+    """
+    kept = {}
+    for host in {*before, *samples}:
+        was = before.get(host) or {}
+        opened, over = was.get("open") or {}, was.get("over") or {}
+        at, reasons = (samples[host][0], own_verdict(samples[host][1])) if host in samples else (None, None)
+        if reasons is None:
+            opened = {name: looks for name, looks in opened.items() if looks[1] - looks[0] >= SECOND_LOOK_SECONDS}
+        else:
+            over = {name: when for name, when in {**over, **dict.fromkeys(opened, at)}.items() if name not in reasons and at - when < 86400}
+            opened = {name: [opened.get(name, [at])[0], at] for name in reasons}
+        if (opened or over) and (host in samples or not expected or host in expected):
+            kept[host] = {"open": opened, "over": over}
+    return kept
+
+
+def judge_own_verdict(content, seen=None):
+    """The reasons of own_verdict() that count, in the shape of the other parts. *seen*: what follow_own_verdicts() keeps of the switch."""
+    reasons, seen = own_verdict(content), seen or {"open": {}, "over": {}}
+    counts = [name for name, (first, last) in seen["open"].items() if last - first >= SECOND_LOOK_SECONDS and name in (reasons or ())]
+    result = {"verdicts": [{"name": name} for name in (*counts, *seen["over"])], "unread": [{"name": name} for name in seen["open"] if name not in counts],
+              "issues": [{"kind": "verdict", "name": name, "severity": "WARNING", "message": "The switch says: " + reasons[name]} for name in sorted(counts)],
+              "grade": None, "complete": reasons is not None, "summary": "The switch calls itself healthy"}
+    if result["issues"]:
+        result["grade"] = "WARNING"
+        result["summary"] = "The switch says: " + "; ".join(reasons[name] for name in sorted(counts))
     elif result["complete"]:
         result["grade"] = "EXCELLENT"
     return result

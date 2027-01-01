@@ -262,7 +262,13 @@ is now in the group `www-data`, and a shell that was open before is not.
   `neighmgrd`, `rsyslog` and the DHCP relay of each VRF (`dhcrelay@RED`) a warning. One
   that somebody has switched off is not missed, and neither is `clagd` on a switch without
   MLAG. `nvued` and `lldpd` are a warning as well when they run and do not answer: no
-  configuration can be applied then, and the ports of the switch have no neighbors
+  configuration can be applied then, and the ports of the switch have no neighbors. From
+  Cumulus Linux 5.10 on a switch judges its own health (`nv show system health`). When two
+  scans in a row find it "Not OK" for a reason that has no row here, that is a warning with
+  the reason: `The switch says: hw-management-tc is inactive`, the service that turns the fans
+  up as the switch gets hot, or an ASIC that started again because it was too hot, for a day. It says
+  nothing of a voltage: NVUE calls rails of healthy switches failed on several models.
+  Of a virtual switch nothing is taken, as half of these services do not run there
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
@@ -3971,7 +3977,7 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **network**: bgp neighbors, MLAG pairs, critical EVPN Multihoming segments, VNIs that reach no other switch, possible loops, excessive link flaps, optical health, and BER
 - **routes**: a VRF that lost its BGP routes or disappeared, and a route table that shrank
 - **fabric check**: the two ends of a link with different MTU, speed or FEC, a port without a VLAN of its configuration, and a switch in maintenance mode (a warning)
-- **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`)
+- **system**: normalized 5-minute CPU load per core, disk usage, a clock that is not synchronized, and a service (`frr`, `switchd`, `nvued`, `lldpd`, `clagd`, `neighmgrd`, `rsyslog`, a DHCP relay) that is not running, or hangs (`nvued`, `lldpd`), and what the switch itself calls "Not OK" (`nv show system health`) when nothing else here does
 - **topology**: LLDP validation mismatches
 - **logs**: critical, error, and warning system log findings
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage

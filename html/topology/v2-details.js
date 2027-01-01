@@ -139,7 +139,7 @@
             const device = mark(row.device, 'hardware');
             if (device) {
                 device.hardware = { health: upper(row.health), memory: row.memory_pct, cpu: row.cpu_temp_c,
-                                    stopped: /not (running|started)/.test(text(row.services)) ? text(row.services) : '' };
+                                    stopped: text(row.services) === 'All services run' ? '' : text(row.services) };
             }
         });
 

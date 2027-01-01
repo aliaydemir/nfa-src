@@ -26,7 +26,7 @@ from pathlib import Path
 try:
     from . import bgp_thresholds
     from .hardware_environment import (
-        held_grade, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
+        held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
     )
     from .hardware_fans import evaluate_fan_health
@@ -38,7 +38,7 @@ try:
 except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
     from hardware_environment import (
-        held_grade, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
+        held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
     )
     from hardware_fans import evaluate_fan_health
@@ -1417,6 +1417,17 @@ class NFAAlerts:
             self.send_stateful_notification(
                 title, message, severity, device, alert_type, state, after=told_now)
 
+    _own_verdicts = None
+
+    def _own_verdict(self, device, hardware_data):
+        """What the switch says of its own health, with what the Hardware page knows of the scan before."""
+        if self._own_verdicts is None:
+            try:
+                self._own_verdicts = json.loads((self.monitor_results / "own-verdicts.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._own_verdicts = {}
+        return judge_own_verdict(hardware_data, self._own_verdicts.get(device))
+
     def check_system_alerts(self, device):
         """Check system metrics that are collected with hardware telemetry."""
         if not self.config.get('alert_types', {}).get('system_alerts', True):
@@ -1452,6 +1463,8 @@ class NFAAlerts:
                                    'Switch Disk or Clock', 'Switch Disk and Clock Recovered')
         self.check_component_alert(device, parse_services(hardware_data), 'services', (('service', 'services'),),
                                    'Switch Service', 'Switch Services Recovered')
+        self.check_component_alert(device, self._own_verdict(device, hardware_data), 'own_verdict', (('verdict', 'verdicts'),),
+                                   'Switch Health', 'Switch Health Recovered')
 
         # Grade and notify on the same normalized 5-minute load used by the
         # hardware report. Absolute load is retained only as message context.
@@ -2883,7 +2896,7 @@ class NFAAlerts:
         "asic_temp", "ber_health", "bgp_neighbors", "bgp_session_flaps",
         "bgp_update_storm", "cpu_fault_cores", "cpu_load_per_core", "cpu_temp",
         "device_reboot", "fan_speed", "link_flaps", "memory_usage",
-        "optical_health", "power_supply", "reachability", "sensor_alarm",
+        "optical_health", "own_verdict", "power_supply", "reachability", "sensor_alarm",
         "service_restart", "services", "system_logs", "upkeep",
     )
 
@@ -3459,8 +3472,8 @@ class NFAAlerts:
                     self.monitor_results / "hardware-data" / f"{device}_hardware.txt", getattr(self, "run_manifest", None))
             except (OSError, OverflowError, RuntimeError, TypeError, ValueError):
                 continue        # not read in this scan
-            for issue in parse_services(data)["issues"] + parse_upkeep(data)["issues"]:
-                if issue["kind"] in ("service", "clock"):
+            for issue in parse_services(data)["issues"] + parse_upkeep(data)["issues"] + self._own_verdict(device, data)["issues"]:
+                if issue["kind"] in ("service", "clock", "verdict"):
                     found.setdefault((issue["severity"], issue["message"]), []).append(device)
         return found
 

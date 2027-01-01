@@ -28,7 +28,7 @@ from report_time import local_time
 from hardware_environment import (
     DEFAULT_METRIC_THRESHOLDS, DISK_LIMITS, finite_threshold as _finite_number, held_grade, last_grades,
     metric_thresholds,
-    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_services, read_upkeep,
+    parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_services, read_upkeep, follow_own_verdicts, judge_own_verdict,
 )
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
@@ -262,6 +262,8 @@ def threshold_reference_rows():
         "<td>Not synchronized, or no time service, for 30 minutes</td><td>&mdash;</td></tr>"
         "<tr><td>Services</td><td>Those that start with the switch run</td><td>&mdash;</td>"
         "<td>nvued, lldpd, clagd, neighmgrd, rsyslog or a DHCP relay is not running, or nvued or lldpd does not answer</td><td>frr or switchd is not running</td></tr>"
+        "<tr><td>What the switch says itself</td><td>Its own health is OK (<code>nv show system health</code>)</td><td>&mdash;</td>"
+        "<td>Not OK in two scans in a row, for a service or the ASIC that has no row of its own here</td><td>&mdash;</td></tr>"
     )
     rows.append(
         "<tr><td>PSU State / Redundancy</td>"
@@ -984,6 +986,37 @@ def _sys_watchdog_timeline_event(host, event):
     }
 
 
+OWN_VERDICTS_FILE = "monitor-results/own-verdicts.json"
+_own_verdicts = {}      # of this run, as the file has them: the alerts take the same
+
+
+def _own_verdict(device_name):
+    try:
+        with open(f"monitor-results/hardware-data/{device_name}_hardware.txt", encoding="utf-8", errors="replace") as handle:
+            return judge_own_verdict(handle.read(), _own_verdicts.get(device_name))
+    except OSError:
+        return judge_own_verdict("")
+
+
+def _look_at_own_verdicts(raw_files, expected):
+    """Take what the switches of this scan say of themselves (``nv show system health``) beside the scan before."""
+    try:
+        with open(OWN_VERDICTS_FILE, encoding="utf-8") as handle:
+            before = json.load(handle)
+    except (OSError, ValueError):
+        before = {}
+    samples = {}
+    for path in raw_files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                samples[os.path.basename(path).removesuffix("_hardware.txt")] = (int(os.fstat(handle.fileno()).st_mtime), handle.read())
+        except OSError:
+            continue
+    _own_verdicts.clear()
+    _own_verdicts.update(follow_own_verdicts(samples, before, expected))
+    _atomic_write(OWN_VERDICTS_FILE, json.dumps(_own_verdicts, separators=(",", ":")) + "\n")
+
+
 def _disk_grades(grades):
     return {name.partition(" ")[2]: grade for name, grade in grades.items() if name.startswith("disk ")}
 
@@ -995,7 +1028,8 @@ def _hardware_problems(device_name, power_status, fan_health, grades):
     upkeep = read_upkeep(path, _disk_grades(grades))
     for evidence, kinds in ((power_status, {"psu": "psus", "redundancy": "redundancy", "led": "leds"}),
                             (fan_health, {"fan": "fans"}), (read_sensor_alarms(path), {"sensor": "sensors"}),
-                            (upkeep, {"disk": "disks", "clock": "clocks"}), (read_services(path), {"service": "services"})):
+                            (upkeep, {"disk": "disks", "clock": "clocks"}), (read_services(path), {"service": "services"}),
+                            (_own_verdict(device_name), {"verdict": "verdicts"})):
         for issue in evidence["issues"]:
             found[f"{issue['kind']} {issue['name']}"] = (issue["severity"].lower(), issue["message"])
         unread.update(f"{kind} {row['name']}" for kind in kinds for row in evidence.get("unread", ()))
@@ -1213,6 +1247,8 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
     services_grade = read_services(f"monitor-results/hardware-data/{device_name}_hardware.txt")["grade"]
     if services_grade in ("WARNING", "CRITICAL"):
         health_grades.append(services_grade)
+    if _own_verdict(device_name)["issues"]:
+        health_grades.append("WARNING")
     told.update({f"disk {disk['name']}": "EXCELLENT" for disk in upkeep["disks"]})
     told.update({f"disk {issue['name']}": issue["severity"] for issue in upkeep["issues"] if issue["kind"] == "disk"})
 
@@ -1346,6 +1382,7 @@ def generate_hardware_html(collection_unavailable=False):
                 'uptime': 'N/A'
             }
     print(f"Analyzing {len(latest_devices)} devices from the current collection")
+    _look_at_own_verdicts([os.path.join(hardware_data_dir, name) for name in current_device_files], asset_snapshot[0] if asset_snapshot else ())
     
     # Calculate summary
     summary = {
@@ -1880,10 +1917,11 @@ def generate_hardware_html(collection_unavailable=False):
         if clock_problem:
             watchdog_bits.append(clock_problem)
         services = read_services(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
+        own = _own_verdict(device_name)
         # How full a disk is stands in its column; that it takes no file any more would stand nowhere
         unwritable = [issue for issue in upkeep["issues"] if issue["kind"] == "disk" and issue["name"].endswith((" files", " mount"))]
         stopped_services = "".join(
-            f'<div class="stopped-service {issue["severity"].lower()}">{html.escape(issue["message"])}</div>' for issue in services["issues"] + unwritable)
+            f'<div class="stopped-service {issue["severity"].lower()}">{html.escape(issue["message"])}</div>' for issue in services["issues"] + unwritable + own["issues"])
         disk_used = max((disk["used"] for disk in upkeep["disks"] if "used" in disk), default=None)
         disk_title = ", ".join([f"{disk['name']} {disk['used']}%" for disk in upkeep["disks"] if "used" in disk] + [issue["message"] for issue in unwritable])
         disk_grades = {told.get(f"disk {disk['name']}") for disk in upkeep["disks"]}
@@ -1951,7 +1989,8 @@ def generate_hardware_html(collection_unavailable=False):
             "clock": clock_problem or ("synchronized" if upkeep["clocks"] else None),
             "rebooted": watchdog_reboot,
             "service_restarts": watchdog_restarts,
-            "services": services["summary"] if services["complete"] else None,
+            "services": "; ".join([services["summary"]] * bool(services["issues"]) + [own["summary"]] * bool(own["issues"]))
+                        or (services["summary"] if services["complete"] else None),
         }
 
         html_content += f"""

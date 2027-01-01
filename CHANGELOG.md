@@ -9,6 +9,9 @@ top. How to update is described in [README.md](README.md#05-update).
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are
   a disk that became read-only and one that has no room for more files, though `df` says that it has.
+- **Hardware** also reads what a switch says of its own health (`nv show system health`, Cumulus Linux 5.10
+  and later) and gives the reasons that no other row has, as a warning once two scans in a row see them:
+  a service that turns the fans up, reads the sensors or watches the memory, and the ASIC.
 - **Fabric Check** names a switch in maintenance mode, and since when (`nv set maintenance unit`, Cumulus
   Linux 5.13 and later): the others route around it while its sessions stay up, so that no page said why
   a spine carried nothing. It is a warning when two scans in a row see it, and stands in the summary,

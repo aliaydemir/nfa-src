@@ -3156,7 +3156,7 @@ EOF
     # hw-management thermal reads add 8 (ASIC) + 4 (CPU) bounds, and the
     # deadline-shared thermal fallback sweeps add 3 more (a 2-bound deadline
     # plus one in-flight read).
-    local BOUNDED_CMD_COUNT=69
+    local BOUNDED_CMD_COUNT=70
     # Umbrella must cover every per-section budget it forwards plus the sum
     # of the per-command bounds and fixed slack, so a wedged-but-reachable
     # device finishes as a bounded slow collection instead of being killed
@@ -3218,7 +3218,8 @@ EOF
         # To read a module can crash switchd on Cumulus Linux 5.11.0 to 5.11.4
         # (NVIDIA issue 4683602, fixed in 5.11.5). NVUE reads it as well when it
         # is asked for the PFC/ECN counters of a port.
-        _nfa_no_optics=$(sed -n "s/^DISTRIB_RELEASE=//p" /etc/lsb-release 2>/dev/null | tr -d "\"" | head -n 1)
+        _nfa_release=$(sed -n "s/^DISTRIB_RELEASE=//p" /etc/lsb-release 2>/dev/null | tr -d "\"" | head -n 1)
+        _nfa_no_optics=$_nfa_release
         case "$READ_OPTICS_ON_5_11 $_nfa_no_optics" in
             "false 5.11."[0-4]|"false 5.11."[0-4].*) ;;
             *) _nfa_no_optics="" ;;
@@ -4434,6 +4435,16 @@ EOF
             echo "__NFA_HARDWARE_SOURCE_STATUS__:PLATFORM_FANS:UNAVAILABLE"
         fi
         echo "__NFA_PLATFORM_FANS_END__"
+        # What the switch says of its own health, and why: Cumulus Linux 5.10 and
+        # later. Not when nvued gave no answer a moment ago.
+        case "$_nfa_release" in
+            5.1[0-9]*|5.[2-9][0-9]*|[6-9].*)
+                if [ "${_environment_status:-1}" -eq 0 ]; then
+                    echo "===SYSTEM_HEALTH_START==="
+                    _nfa_run_bounded nv show system health -o json 2>/dev/null
+                    echo "===SYSTEM_HEALTH_END==="
+                fi ;;
+        esac
         echo "HARDWARE_HEALTH:"
         if command -v sensors >/dev/null 2>&1; then
             _hardware_output=$(_nfa_run_bounded sensors 2>/dev/null)

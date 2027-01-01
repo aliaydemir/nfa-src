@@ -115,8 +115,8 @@ class SearchApiFixesTests(unittest.TestCase):
 
     # ── live get-mac bond_ports enrichment ──
 
-    def _run_mac_parser(self, payload, search="", **environment):
-        func = extract_heredoc_function(self.api, "get_mac_table")
+    def _run_mac_parser(self, payload, search="", function="get_mac_table", **environment):
+        func = extract_heredoc_function(self.api, function)
         parser = extract_python_heredoc(func)
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as handle:
             handle.write(parser)
@@ -144,6 +144,20 @@ class SearchApiFixesTests(unittest.TestCase):
         self.assertEqual(by_iface["bond10"].get("bond_ports"), ["swp1", "swp2"])
         self.assertNotIn("bond_ports", by_iface["swp5"])
         self.assertEqual(data["warnings"], [])
+
+    def test_a_mac_address_is_found_in_the_spelling_of_other_vendors(self):
+        """One switch is asked itself; the search in all devices took them already."""
+        mac = "44:38:39:0a:8e:54"
+        for function, payload in (("get_mac_table", f"{mac} dev swp5 vlan 200 master br_default\n"),
+                                  ("get_arp_table", f"10.44.38.39 dev vlan200 lladdr {mac} REACHABLE\n---VRF_MAP---\n---IFACE_VRF---\n"),
+                                  ("get_vtep_table", f"{mac} dev vxlan48 dst 192.0.2.4 src_vni 4001 self extern_learn\n")):
+            for search, found in (("8e54", 1), ("0A8E", 1), ("4438.390a.8e54", 1), ("4438390a8e54", 1), ("44-38-39-0a-8e-54", 1), ("44-38-39", 1), ("4438.39", 1),
+                                  ("38:39", 1), ("443839123456", 0), ("54a6", 0), ("443839", 0), ("4438.38", 0)):
+                with self.subTest(function, search=search):
+                    data = self._run_mac_parser(payload, search, function)
+                    self.assertEqual((data["success"], len(data["entries"])), (True, found), data)
+        data = self._run_mac_parser("44:38:39:00:11:22 dev swp5 vlan 200 master br_default\n", "443839001122")
+        self.assertEqual(len(data["entries"]), 1)       # digits only, and all of them
 
     def test_live_mac_table_tolerates_missing_bond_map(self):
         payload = "aa:bb:cc:dd:ee:01 dev bond10 vlan 100 master br_default\n"

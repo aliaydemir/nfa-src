@@ -199,6 +199,11 @@ import sys
 
 raw = sys.stdin.read()
 search = sys.argv[1].lower()
+# A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
+mac_part = (re.sub(r'[.-]', '', search)
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+def in_mac(mac):
+    return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
 # Split FDB output from the bond membership map appended by the remote script.
 sections = raw.split('---BOND_MAP---', 1)
@@ -259,7 +264,7 @@ for line in output.strip().split('\n'):
 
         # Apply search filter
         if search:
-            if search in mac.lower() or search in iface.lower() or search in vlan.lower():
+            if in_mac(mac) or search in iface.lower() or search in vlan.lower():
                 entries.append(entry)
         else:
             entries.append(entry)
@@ -341,6 +346,11 @@ import sys
 
 output = sys.stdin.read()
 search = sys.argv[1].lower()
+# A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
+mac_part = (re.sub(r'[.-]', '', search)
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+def in_mac(mac):
+    return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
 # Parse sections. Both delimiters are emitted by the remote command; missing
 # delimiters mean the response was incomplete and must not look like an empty
@@ -423,7 +433,7 @@ for line in arp_lines:
         }
 
         if search:
-            if (search in ip_addr.lower() or search in mac.lower() or
+            if (search in ip_addr.lower() or in_mac(mac) or
                 search in iface.lower() or search in vrf.lower()):
                 entries.append(entry)
         else:
@@ -474,10 +484,16 @@ get_vtep_table() {
     # Keep SSH output on stdin so device-controlled text is never Python source.
     printf '%s' "$ssh_output" | python3 /dev/fd/3 "$search" 3<<'PYTHON'
 import json
+import re
 import sys
 
 output = sys.stdin.read()
 search = sys.argv[1].lower()
+# A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
+mac_part = (re.sub(r'[.-]', '', search)
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+def in_mac(mac):
+    return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
 entries = []
 vtep_summary = {}  # VTEP IP -> {vni_count, mac_count}
@@ -535,7 +551,7 @@ for line in output.strip().split('\n'):
             "state": state,
             "type": entry_type
         }
-        if not search or search in vtep_ip.lower() or search in vni.lower() or search in mac.lower():
+        if not search or search in vtep_ip.lower() or search in vni.lower() or in_mac(mac):
             entries.append(entry)
     else:
         parse_error_count += 1

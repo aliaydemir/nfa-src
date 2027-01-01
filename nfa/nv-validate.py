@@ -224,7 +224,43 @@ class NVUEValidator:
             
             self._validate_set_block(item['set'], f"[{idx}].set")
         
+        self._check_what_nvue_refuses()
         return ValidationResult(filename, self.issues)
+    
+    def _check_what_nvue_refuses(self):
+        """Two things that are right each for itself, and that NVUE refuses together when the configuration is applied."""
+        def entries(value):
+            return [(name, entry) for name, entry in value.items() if isinstance(entry, dict)] if isinstance(value, dict) else []
+        
+        used = {}       # VNI -> where
+        for name, domain in entries(self._setting('bridge', 'domain')):
+            offset = domain.get('vlan-vni-offset')
+            for vlan, settings in entries(domain.get('vlan')):
+                for vni in settings.get('vni') if isinstance(settings.get('vni'), dict) else ():
+                    if vni == 'auto':
+                        if not isinstance(offset, int) or not str(vlan).isdigit():
+                            continue
+                        vni = offset + int(vlan)
+                    used.setdefault(str(vni), []).append(f"bridge.domain.{name}.vlan.{vlan}")
+        for name, vrf in entries(self._setting('vrf')):
+            evpn = vrf.get('evpn')
+            for vni in evpn['vni'] if isinstance(evpn, dict) and isinstance(evpn.get('vni'), dict) else ():
+                used.setdefault(str(vni), []).append(f"vrf.{name}.evpn")
+        for vni, places in used.items():
+            if len(places) > 1:
+                self.add_error(places[0], f"VNI {vni} is used {len(places)} times on this switch: by {', '.join(places)}",
+                             "Each VLAN and each VRF needs a VNI of its own, or NVUE refuses the configuration")
+        
+        interfaces = dict(entries(self._setting('interface')))
+        for bond, config in interfaces.items():
+            members = config['bond'].get('member') if isinstance(config.get('bond'), dict) else None
+            for member in members if isinstance(members, dict) else ():
+                port = interfaces.get(member) or {}
+                vrf = port['ip'].get('vrf') if isinstance(port.get('ip'), dict) else None
+                own = 'bridge' if port.get('bridge') else f'VRF {vrf}' if vrf not in (None, 'default', 'auto') else None
+                if own:
+                    self.add_error(f"interface.{member}", f"Member of {bond}, and in a {own} itself",
+                                 f"Set it on {bond} only, or NVUE refuses the configuration")
     
     def _is_on(self, config: Dict) -> bool:
         """Whether a feature is on: "enable: on" up to Cumulus 5.14, "state: enabled" since 5.15."""

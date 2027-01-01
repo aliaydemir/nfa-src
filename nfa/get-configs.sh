@@ -834,7 +834,7 @@ root_run mkdir -p "$WEB_CONFIG_DIR"
 WEB_CONFIG_DIR=$(guard_child_path "$WEB_ROOT" "$WEB_CONFIG_DIR" "web config directory") || exit 1
 PUBLISHED_COUNT=$(publish_flat_staging \
     "$STAGING_DIR" "$WEB_CONFIG_DIR" true "$NFA_USER" www-data) || exit 1
-root_run chmod 775 "$WEB_CONFIG_DIR"
+root_run chmod 770 "$WEB_CONFIG_DIR"
 
 # Use PROJECT_DIR from configuration or discover a compatible project.  Unlike
 # the previous implementation, the project configs directory is never removed;

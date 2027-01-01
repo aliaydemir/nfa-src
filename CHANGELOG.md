@@ -101,6 +101,10 @@ top. How to update is described in [README.md](README.md#05-update).
   after the update on, also the nightly one, which generated file was compared.
 - **The container** keeps the time of the last LLDP report when it starts. The **Wiring** pages
   showed that of the start until the next check.
+- **Other accounts of the server** cannot read the configurations of the switches, the raw logs and
+  the reports any more. `configs`, `hstr`, `monitor-results`, `generated_config_folder` and
+  `downloads` below `/var/www/html` belong to NFA's account and the group `www-data`. A backup
+  script that reads them with another account needs that group: `sudo usermod -aG www-data <account>`.
 - **The web server** gives out no file below a hidden name beside the pages, except
   `/.well-known/`. A scan puts its reports and the logs of the switches together in such a folder,
   under a name that nobody can guess, and no login was asked for it.

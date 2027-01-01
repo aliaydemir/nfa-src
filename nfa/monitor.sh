@@ -1517,7 +1517,8 @@ publish_monitor_results_stage() (
 normalize_web_stage_permissions() {
     local stage_dir=$1
     if ! "${NFA_PRIV[@]}" chown -R "${NFA_USER:-$(whoami)}:www-data" "$stage_dir" ||
-       ! "${NFA_PRIV[@]}" find "$stage_dir" -type d -exec chmod 775 {} + ||
+       ! "${NFA_PRIV[@]}" find "$stage_dir" -mindepth 1 -type d -exec chmod 775 {} + ||
+       ! "${NFA_PRIV[@]}" chmod 770 "$stage_dir" ||
        ! "${NFA_PRIV[@]}" find "$stage_dir" -type f -exec chmod 664 {} +; then
         return 1
     fi

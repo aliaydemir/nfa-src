@@ -62,7 +62,13 @@ first_installation() {
         wrong "what the Fabric Editor needs was not downloaded" ~/downloads.log
     # The groups of this shell are older than the installation.
     sudo -H -u "$USER" nfa > ~/run.log 2>&1 || true
-    [ -s /var/www/html/monitor-results/bgp-analysis.html ] && ok "the first run made its reports" || wrong "the first run made no report" ~/run.log
+    sudo test -s /var/www/html/monitor-results/bgp-analysis.html && ok "the first run made its reports" || wrong "the first run made no report" ~/run.log
+    # Closed to the other accounts of the server, and open to the web server
+    for folder in configs hstr monitor-results generated_config_folder; do
+        ! sudo -u nobody ls "/var/www/html/$folder" > /dev/null 2>&1 || wrong "every account of this server can read $folder"
+    done
+    [ "$(ask -o /dev/null -w '%{http_code}' "$site/monitor-results/bgp-analysis.html")" = 200 ] &&
+        ok "the reports are for whoever has signed in" || wrong "the web server cannot read the reports"
 }
 
 project() {   # project FOLDER: an Ansible project as its owner has it

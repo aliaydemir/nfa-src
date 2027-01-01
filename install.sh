@@ -6226,8 +6226,11 @@ sudo install -d -o "$NFA_USER" -g www-data -m 2770 "$WEB_ROOT/.locks"
 sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/hstr" "$WEB_ROOT/configs" \
     "$WEB_ROOT/monitor-results" "$WEB_ROOT/topology" \
     "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads"
-sudo chmod 775 "$WEB_ROOT/hstr" "$WEB_ROOT/configs" "$WEB_ROOT/monitor-results" \
-    "$WEB_ROOT/topology" "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads"
+sudo chmod 775 "$WEB_ROOT/topology" "$WEB_ROOT/provision-uploads"
+# What the web server hands out after a login only (to ZTP: for a switch) is not
+# for the other accounts of this server either: switch configurations, raw logs.
+sudo chmod 770 "$WEB_ROOT/hstr" "$WEB_ROOT/configs" "$WEB_ROOT/monitor-results" \
+    "$WEB_ROOT/generated_config_folder"
 republish_provision_image_links "$WEB_ROOT" || true
 # Migrate locks created by older releases as 0600/0640. The setgid directory
 # keeps future CLI/AI and www-data lock inodes in the same shared group.

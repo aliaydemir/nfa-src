@@ -13408,7 +13408,11 @@ if not device_ip:
 
 # Create downloads directory
 download_dir = os.path.join(web_root, 'downloads')
-os.makedirs(download_dir, exist_ok=True)
+os.makedirs(download_dir, mode=0o770, exist_ok=True)
+try:
+    os.chmod(download_dir, 0o770)       # of an earlier version: open to every account of the server
+except OSError:
+    pass
 
 # Sweep stale local copies before staging a new one (mirrors the 60-min
 # remote /tmp sweep in the capture actions): cl-support bundles are tens to

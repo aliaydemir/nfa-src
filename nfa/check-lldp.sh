@@ -1213,7 +1213,7 @@ echo "Publishing LLDP generation..."
 # Match the installer's ownership for this web-served archive. A plain mkdir
 # leaves a recreated directory as root:root, which locks both the collector and
 # the web UI out of it; install -d also repairs an already-wrong mode in place.
-"${NFA_PRIV[@]}" install -d -o "$NFA_USER" -g www-data -m 775 "$WEB_ROOT/hstr" || exit 1
+"${NFA_PRIV[@]}" install -d -o "$NFA_USER" -g www-data -m 770 "$WEB_ROOT/hstr" || exit 1
 if [[ -f "$WEB_ROOT/problems-lldp_results.ini" ]]; then
     # Name the archive after the archived report's own "Created on" header so
     # the label archive.html renders matches the content; fall back to the

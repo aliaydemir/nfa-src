@@ -3791,8 +3791,8 @@ curl -fsS -b jar 'http://<host>/configs/<device>.txt'
 
 The [machine-readable exports](#02j-machine-readable-exports-public-api) stay
 public until they are [closed](#close-the-exports). The Guide (`/guide.html` and
-the three files it reads under `/guide/`) always is: it is this README and the
-Docker guide, which say nothing about the installation. A link to one of the
+the four files it reads under `/guide/`) always is: it is this README, the
+Docker guide and the changelog, which say nothing about the installation. A link to one of the
 four directories that is followed from another site (chat, wiki, web mail)
 arrives without the session cookie (`SameSite=Strict`): the login page appears
 and then leads to `/`. A bookmark or a typed address works. The session check
@@ -3803,6 +3803,11 @@ answered the check within 60 seconds. The **Commands** page and the Verify
 step of **Fabric Migration** run three device commands at a time, so four
 people can use them at once before they occupy the twelve default workers;
 with one to three workers (Docker: `NFA_FCGI_WORKERS`) one is enough.
+
+On the server itself these directories below `/var/www/html`, and
+`generated_config_folder` with the configurations for ZTP, are open to the account
+NFA is installed with and to the group `www-data`, and closed to all others. A
+backup script of another account needs that group: `sudo usermod -aG www-data <account>`.
 
 A login that arrives over TLS gets the session cookie with the `Secure` flag,
 and the client then sends it to `https://` addresses only; a login over plain

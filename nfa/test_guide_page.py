@@ -246,7 +246,7 @@ class ReadmeTests(unittest.TestCase):
 
     def test_the_readme_names_it_among_what_is_public(self):
         public = flat(README[README.index("### login-protected paths:"):README.index("### login attempt limit:")])
-        self.assertIn("The Guide (`/guide.html` and the three files it reads under `/guide/`) always is", public)
+        self.assertIn("The Guide (`/guide.html` and the four files it reads under `/guide/`) always is", public)
 
 
 if __name__ == "__main__":

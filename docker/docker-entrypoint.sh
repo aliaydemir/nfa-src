@@ -885,6 +885,8 @@ for dir in "$MONITOR_SOURCE_DIR" \
     chown -R nfa:www-data "$dir"
     chmod 775 "$dir"
 done
+# As install.sh does: a volume of the host may be open to its other accounts.
+chmod 770 /var/www/html/hstr /var/www/html/configs /var/www/html/monitor-results
 
 # The LLDP check publishes its report and the topology map into the web root,
 # which an update and a new container both replace. Until the next check the
@@ -941,6 +943,7 @@ PROVISION_UPLOAD_DIR=/var/www/html/provision-uploads
 mkdir -p "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR"
 chown -R nfa:www-data "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR"
 find "$GENERATED_CONFIGS_DIR" "$PROVISION_UPLOAD_DIR" -type d -exec chmod 775 {} +
+chmod 770 "$GENERATED_CONFIGS_DIR"
 find "$GENERATED_CONFIGS_DIR" -type f -exec chmod 664 {} +
 find "$PROVISION_UPLOAD_DIR" -type f -exec chmod 664 {} +
 
@@ -1093,7 +1096,7 @@ done
 # ─── Generated configs dir + serial mapping (ZTP config resolution) ───
 mkdir -p /var/www/html/generated_config_folder
 chown nfa:www-data /var/www/html/generated_config_folder
-chmod 775 /var/www/html/generated_config_folder
+chmod 770 /var/www/html/generated_config_folder
 if [ ! -f /var/www/html/serial-mapping.txt ]; then
     printf '# Serial → Hostname mapping for ZTP config resolution\n# Format: SERIAL_NUMBER  HOSTNAME\n\n' > /var/www/html/serial-mapping.txt
 fi

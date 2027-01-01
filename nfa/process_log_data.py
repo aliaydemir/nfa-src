@@ -125,6 +125,9 @@ class LogAnalyzer:
             r'\bfrrcsm: \.+ got start mode ',
             # A login in the very second in which logrotate turns this file over, on the first of a month at midnight: a scan is one
             r'\bsshd\b.*\bpam_lastlog\S*: unable to open /var/log/btmp: no such file',
+            # What ntpsec says of the configuration that NVUE writes for it, at each start of a switch
+            r'\bntpd\b.*: config: restrict (?:notrap|nopeer) ignored',
+            r'\bntpd\b.*: statistics directory \S+ does not exist or is unwriteable, error no such file',
         ]
         
         # Patterns to completely ignore (not even counted as info)

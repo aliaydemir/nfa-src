@@ -235,6 +235,14 @@ class SyslogPriorityFieldTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.analyzer.categorize_log_line("Jan 01 00:00:01 leaf01 sshd[2988935]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
 
+    def test_the_start_of_the_time_service_is_no_error(self):
+        """Six errors for each switch that starts: ntpsec drops two words of the configuration that NVUE writes."""
+        for text, severity in (("CONFIG: restrict notrap ignored", "info"), ("CONFIG: restrict nopeer ignored", "info"),
+                               ("statistics directory /var/log/ntpsec/ does not exist or is unwriteable, error No such file or directory", "info"),
+                               ("CONFIG: line 12 column 9 syntax error, unexpected T_String", "error")):
+            with self.subTest(text=text):
+                self.assertEqual(self.analyzer.categorize_log_line("Jan 01 09:11:08 leaf01 ntpd[4087361]: " + text, "JOURNALCTL_PRIORITY_LOGS"), severity)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),

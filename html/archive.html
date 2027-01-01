@@ -358,10 +358,37 @@
                 });
         }
 
-        function displayDiff(oldText, newText) {
-            const oldLines = oldText.split('\n');
-            const newLines = newText.split('\n');
+        // A row names its port and not its switch: that is the heading above it.
+        function sectionsOf(text) {
+            const sections = new Map([['', []]]);
+            let rows = sections.get('');
+            text.split('\n').forEach(line => {
+                const heading = /^=+ (.+) =+$/.exec(line);
+                if (heading) {
+                    rows = sections.get(heading[1]) || [];
+                    sections.set(heading[1], rows);
+                }
+                rows.push(line);
+            });
+            return sections;
+        }
 
+        function displayDiff(oldText, newText) {
+            const before = sectionsOf(oldText), after = sectionsOf(newText);
+            const order = [...after.keys()];
+            // A switch that only the older report has stands where it stood there
+            [...before.keys()].forEach((name, at, names) => {
+                if (!after.has(name)) order.splice(order.indexOf(names[at - 1]) + 1, 0, name);
+            });
+
+            const fragment = document.createDocumentFragment();
+            order.forEach(name => appendSectionDiff(fragment, before.get(name) || [], after.get(name) || []));
+            const element = document.getElementById('diffAlani');
+            element.innerHTML = '';
+            element.appendChild(fragment);
+        }
+
+        function appendSectionDiff(fragment, oldLines, newLines) {
             const counts = new Map();
             oldLines.forEach(line => counts.set(line, (counts.get(line) || 0) + 1));
             const added = newLines.map(line => {
@@ -383,9 +410,6 @@
                 return true;
             });
 
-            const element = document.getElementById('diffAlani');
-            element.innerHTML = '';
-            const fragment = document.createDocumentFragment();
             const appendLine = (prefix, line, colorClass) => {
                 const span = document.createElement('span');
                 span.className = colorClass;
@@ -414,7 +438,6 @@
                     i++;
                 }
             }
-            element.appendChild(fragment);
         }
 
         function displayLLDPResults(results) {

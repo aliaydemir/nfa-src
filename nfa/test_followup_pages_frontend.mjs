@@ -120,6 +120,14 @@ test('Commands waits for a switch that still answers another command, and goes t
     assert.deepEqual(ended.went, ['login']);
 });
 
+test('Commands selects what its list shows for a name that was pasted with a blank', () => {
+    const page = commandsPage(() => ({}));
+    vm.runInContext("allHostnames = ['leaf-1', 'spine-1']; devicesByGroup = { leafs: ['leaf-1'] };", page.context);
+    page.element('deviceSearch').value = 'Leaf-1 ';
+    assert.deepEqual([...vm.runInContext('allFilteredNames()', page.context)], ['leaf-1']);
+    assert.deepEqual([...vm.runInContext("groupFilteredNames('leafs')", page.context)], ['leaf-1']);
+});
+
 test('the Command Runner of Details shows what came before a deadline, and the end of a long failure', async () => {
     const source = askSwitch() + fragment(read('html/device.html'), '        async function runCommand(cmd) {', '        function runVrfCommand(');
     const run = async (answers, status = 200) => {

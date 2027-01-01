@@ -266,7 +266,7 @@ function renderTargetList(filter = '') {
 function filterDevices() { renderTargetList(document.getElementById('deviceSearch').value); }
 
 // Current search term + the device lists that are actually SHOWN (so bulk toggles match the display).
-function searchTerm() { const el = document.getElementById('deviceSearch'); return (el ? el.value : '').toLowerCase(); }
+function searchTerm() { const el = document.getElementById('deviceSearch'); return (el ? el.value : '').trim().toLowerCase(); }
 function groupFilteredNames(group) { const f = searchTerm(); return (devicesByGroup[group] || []).filter(n => n.toLowerCase().includes(f)); }
 function allFilteredNames() { const f = searchTerm(); return f ? allHostnames.filter(n => n.toLowerCase().includes(f)) : allHostnames.slice(); }
 

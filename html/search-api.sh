@@ -3552,6 +3552,11 @@ try:
             if adjacent is None:
                 # The gateway may sit on an SVI, outside the LLDP graph.
                 return True
+            if not adjacent:
+                # Or on a port, without LLDP: then it is a neighbor of the border there
+                return any(arp.get('ip') == gateway and arp.get('interface') == member.get('interface')
+                           and str(arp.get('state')).upper() not in ('FAILED', 'INCOMPLETE')
+                           for arp in all_data[border].get('arp') or [])
             return any(map_to_fabric_name(peer) not in all_data for peer in adjacent)
 
         def routed_exits(leaves, address, vrf):
@@ -3592,6 +3597,11 @@ try:
                         exits.add(leaf)
             return sorted(exits)
 
+        def leads_out(border):
+            route, _ = find_best_route(dest_ip, all_data[border].get('routes', {}), src_vrf)
+            return route_is_usable(route) and any(
+                external_exit(border, hop) for hop in route.get('ecmp_nexthops') or [route])
+
         def egress_candidates(borders):
             # A source FIB can select just one of the inferred exits. A
             # missing LLDP attachment must not redirect us to its sibling.
@@ -3599,7 +3609,7 @@ try:
             nhs.append(source_route.get('nexthop'))
             owners = {owner for nh in nhs if nh for owner in loopback_owners(nh)}
             matching = [b for b in borders if b in owners]
-            if matching:
+            if matching or any(leads_out(owner) and (dest_is_external or get_tier(owner) not in (1, 2)) for owner in owners):
                 # The route names its exits itself. One whose firewall LLDP does not show
                 # today is left out above; its own route is looked at below.
                 borders = sorted(owners)
@@ -3614,13 +3624,7 @@ try:
                 return []
             # A default route identifies a possible border. Its winning
             # route for this address overrides that general inference.
-            rejected = set()
-            for border in borders:
-                route, _ = find_best_route(dest_ip, all_data[border].get('routes', {}), src_vrf)
-                if not route_is_usable(route) or not any(
-                        external_exit(border, hop)
-                        for hop in route.get('ecmp_nexthops') or [route]):
-                    rejected.add(border)
+            rejected = {border for border in borders if not leads_out(border)}
             if rejected:
                 add_warning('border_route_rejected',
                             'A border has no usable route for the destination.',

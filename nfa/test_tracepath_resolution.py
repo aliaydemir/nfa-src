@@ -1333,6 +1333,28 @@ class TracepathResolutionTests(unittest.TestCase):
             result = f.trace("10.1.1.10", "198.51.100.10", "red")
             self.assertEqual((hop_devices(result)[-3], warning_codes(result)), ("border-02", ["border_route_rejected"]))
 
+    def test_a_firewall_at_a_port_of_the_border_needs_no_lldp(self):
+        """Only one behind a VLAN was an exit. The border was missing and had "no usable route", or the trace had none at all."""
+        for hidden in (("border-01",), ("border-01", "border-02")):
+            for port in ("swp10", "swp10.100"):
+                with self.subTest(hidden, port=port), Fabric() as f:
+                    (Path(f.env["WEB_ROOT"]) / "lldp_results.ini").write_text(
+                        lldp_text([link for link in LINKS if not ("fw-01" in link and (link[0] in hidden or link[2] in hidden))]))
+                    def neighbor(border, firewall, state):
+                        tables = f.read(border)
+                        tables["arp"] = [row for row in tables["arp"] if row["ip"] != firewall] + [
+                            {"ip": firewall, "mac": "00:09:0f:09:00:01", "interface": port, "vrf": "red", "state": state}]
+                        f.write(border, tables)
+                    for border, firewall in (("border-01", "203.0.113.1"), ("border-02", "203.0.113.5")):
+                        f.change(border, red={"prefix": "0.0.0.0/0", "nexthop": firewall, "interface": port, "protocol": "bgp", "metric": "20"})
+                        neighbor(border, firewall, "REACHABLE")
+                    result = f.trace("10.1.1.10", "198.51.100.10", "red")
+                    self.assertEqual((hop_devices(result)[-3], warning_codes(result)), (["border-01", "border-02"], []))
+                    # The port has lost it
+                    neighbor("border-01", "203.0.113.1", "FAILED")
+                    result = f.trace("10.1.1.10", "198.51.100.10", "red")
+                    self.assertEqual((hop_devices(result)[-3], warning_codes(result)), ("border-02", ["border_route_rejected"]))
+
     def test_a_port_that_delivers_nothing_to_the_host_is_named(self):
         """The switch had shut it, or it had lost the VLAN: the tables still name the host, and the path was whole."""
         with Fabric() as f:

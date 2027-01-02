@@ -2776,9 +2776,15 @@
             URL.revokeObjectURL(a.href);
         }
         
+        // The lines of a table of NVUE. Cumulus Linux 5.0 to 5.3 writes "+ swp1" for the
+        // first line of an entry and "  swp1" for the others.
+        function tableLines(output) {
+            return String(output || '').split('\n').map(line => line.replace(/^\+ /, ''));
+        }
+
         function populatePortList(output) {
             const ports = [];
-            const lines = output.split('\n');
+            const lines = tableLines(output);
             lines.forEach(line => {
                 // Match swp interfaces (swp1s0, swp10, etc.)
                 const match = line.match(/^(swp\S+)\s+/);
@@ -2811,9 +2817,9 @@
                 
                 if (data.success) {
                     const vrfs = [];
-                    const lines = String(data.output || '').split('\n');
+                    const lines = tableLines(data.output);
                     lines.forEach(line => {
-                        const match = line.match(/^(\S+)\s+/);
+                        const match = line.match(/^(\S+)/);
                         if (match && !match[1].startsWith('-') && match[1] !== 'vrf' && match[1] !== 'Name' && match[1] !== '==') {
                             vrfs.push(match[1]);
                         }
@@ -2855,7 +2861,7 @@
                 
                 if (data.success) {
                     const bonds = [];
-                    const lines = String(data.output || '').split('\n');
+                    const lines = tableLines(data.output);
                     lines.forEach(line => {
                         // Every data row of "nv show interface bonds" is a
                         // bond, whatever it is called (peerlink, po1): the
@@ -3064,7 +3070,7 @@
                     replaceSelectOptions(datalist, [{ value: 'any', label: 'any (all interfaces)' }]);
                     
                     // Parse output - extract valid interface names only
-                    const lines = data.output.trim().split('\n');
+                    const lines = tableLines(data.output);
                     const interfaces = [];
                     
                     // Valid interface name patterns (vlan80, vlan80-v0, vlan4000_l3, etc.)
@@ -3081,7 +3087,7 @@
                         const iface = parts[0];
                         
                         // Only add if it matches valid interface pattern
-                        if (iface && validPatterns.test(iface)) {
+                        if (iface && validPatterns.test(iface) && !interfaces.includes(iface)) {
                             interfaces.push(iface);
                         }
                     }

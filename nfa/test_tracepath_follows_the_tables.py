@@ -305,10 +305,35 @@ class GatewaysElsewhereTests(unittest.TestCase):
             with self.subTest(target=target):
                 result = net.trace(WEB1, target, "red")
                 self.assertEqual((way(result), warning_codes(result)), (right, []))
-        # In one VLAN its leaves only bridge. They are no spines
+        # LLDP does not show one of its two cables: that leaf was the switch of the server
+        cable = ("access-01", "swp51", "leaf-01", "swp9")
+        net.cables.remove(cable)
+        for answer in (net.trace, net.alone):
+            self.assertEqual(way(answer(WEB1, DB2, "red")), f"access-01 > {WEST} > {MIDDLE} > {EAST}")
+            self.assertEqual(way(answer(DB2, WEB1, "red")), f"{EAST} > {MIDDLE} > {WEST} > access-01")
+        net.cables.append(cable)
+        # LLDP does not run on it at all. Every address is behind some port of it then
         attach(net, WEB2, 10, dict.fromkeys(LEAVES[2:], "bond1"))
+        net.tables["access-01"]["mac"].append(dict(mac="00:00:5e:01:0a:0c", interface="swp51", vlan="10"))
+        with_lldp, net.cables = net.cables, [cable for cable in net.cables if "access-01" not in cable]
+        self.assertEqual(way(net.trace(WEB2, WEB1, "red")), f"{EAST} > {MIDDLE} > {WEST}")
+        net.cables = with_lldp
+        # In one VLAN its leaves only bridge. They are no spines
+        net.tables["access-01"]["mac"].pop()
         result = net.trace(WEB1, WEB2, "red")
         self.assertEqual([(hop["device"], hop.get("label")) for hop in result["path"][2:4]], [("Transit (2 devices)", "Transit"), ("Spine (2 devices)", "Spine")])
+
+    def test_two_blocks_over_a_core(self):
+        """Access, distribution and core without a host in LLDP: nobody knows which layer is which, and no name is guessed."""
+        net = Net(["acc-1:swp51 dist-1:swp1", "dist-1:swp51 core-1:swp1", "dist-3:swp51 core-1:swp3", "acc-3:swp51 dist-3:swp1"],
+                  {"acc-1": "10.0.0.1", "dist-1": "10.0.0.2", "core-1": "10.0.0.3", "dist-3": "10.0.0.4", "acc-3": "10.0.0.5"})
+        for access, dist, vlan in (("acc-1", "dist-1", 10), ("acc-3", "dist-3", 30)):
+            net.gateway(dist, vlan, f"10.1.{vlan}.1", "default")
+            net.spread(f"10.1.{vlan}.0/24", [dist])
+            net.host(f"10.1.{vlan}.10", vlan, {access: "swp7", dist: "swp1"}, entries={dist: "default"})
+        result = net.trace("10.1.10.10", "10.1.30.10", "default")
+        self.assertEqual((way(result), warning_codes(result)), ("acc-1 > dist-1 > core-1 > dist-3 > acc-3", []))
+        self.assertEqual([hop.get("label") for hop in result["path"][1:-1]], [None, "Gateway", "Transit", "Transit", None])
 
     def test_access_switches_below_a_distribution_pair(self):
         """It was "dist-01, dist-02, local switching": the switch of the server was never named."""
@@ -998,6 +1023,21 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
                 row.update(mac="00:00:5e:aa:00:16", state="REACHABLE")
         net.tables["leaf-01"]["mac"][-1]["mac"] = "00:00:5e:aa:00:16"
         self.assertEqual(way(net.alone("10.1.10.16", DB1, "red")), f"{EAST} > {MIDDLE} > {WEST}")
+
+    def test_both_switches_of_a_host_with_multihoming(self):
+        """No peerlink and no common address. The VLAN is in this rack only, and LLDP has the same server at both."""
+        net = tenant()
+        net.gateway("leaf-02", 10, "10.1.10.1")
+        net.overlay("leaf-02", "red", "10.1.20.0/24", "leaf-03")
+        net.cables += [("leaf-01", "swp6", "web-9", "eth0"), ("leaf-02", "swp6", "web-9", "eth1")]
+        net.host("10.1.10.19", 10, {"leaf-01": "bond6", "leaf-02": "bond6"})
+        for right in (WEST, "leaf-01"):
+            net.tables["leaf-02"]["_collection"]["status"] = "stale"
+            self.assertEqual(way(net.trace("10.1.10.19", DB2, "red")), f"{right} > {MIDDLE} > leaf-03")
+            net.cables[-1] = ("leaf-02", "swp6", "web-8", "eth1")      # another machine: it was there before
+        # Without LLDP of the server the route to it has both switches
+        net.overlay("leaf-03", "red", "10.1.10.19", "leaf-01", "leaf-02")
+        self.assertEqual(way(net.trace("10.1.10.19", DB2, "red")), f"{WEST} > {MIDDLE} > leaf-03")
 
     def test_a_gateway_that_did_not_answer(self):
         """It routes as before. Off, it does not."""

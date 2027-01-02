@@ -3031,16 +3031,32 @@ try:
         # One row of a tunnel names the VLAN, another one the far end
         return {(port, end) for port, end in found if end != ''} or found
 
+    def switches_at(device, port, mac, vlan):
+        """The switches behind a port that has a MAC address. Where LLDP shows nobody, the other one of an MLAG
+        pair says it: the same access switch is at both."""
+        found = beyond(device, port)
+        if not (found or neighbors_behind(device, port) or port.startswith('peerlink')):
+            pair = {fabric_names.get(name) for name in bond_peers.get(base(device), ())} | {
+                owner for address in all_data[device].get('loopbacks') or () for owner in loopback_owners(address)}
+            for other in pair - {device, None}:
+                for its_port, end in learned(other, mac, vlan):
+                    found |= beyond(other, its_port) if end is None and not its_port.startswith('peerlink') else set()
+        return found - {device}
+
     def plugged_in(mac, vlan):
         """{switch: port} where a MAC address is behind a port that leads to no other switch."""
-        return {device: port for device in sorted(all_data)
-                for port, end in sorted(learned(device, mac, vlan), key=str)
-                if end is None and not (beyond(device, port) or port.startswith('peerlink'))}
+        found = {device: port for device in sorted(all_data)
+                 for port, end in sorted(learned(device, mac, vlan), key=str)
+                 if end is None and not (port.startswith('peerlink') or switches_at(device, port, mac, vlan))}
+        # A switch without any neighbor in LLDP does not tell its uplinks from its other ports
+        sure = [device for device in found if lldp_neighbors.get(base(device))]
+        return {device: port for device, port in found.items()
+                if not sure or device in sure or any(paired(device, other) for other in sure)}
 
     def unread_behind(mac, vlan):
         """The switches without tables that others have a MAC address behind."""
         return {base(peer) for device in sorted(all_data) for port, end in learned(device, mac, vlan) if end is None
-                for peer in beyond(device, port) if no_tables(peer)}
+                for peer in switches_at(device, port, mac, vlan) if no_tables(peer)}
 
     def gone(device):
         """Whether a switch that has not answered is off or cut off: it had routes to the loopbacks of others
@@ -3063,17 +3079,24 @@ try:
         return base(other) in bond_peers.get(base(device), ()) or bool(
             set(all_data[device].get('loopbacks') or ()).intersection(all_data[other].get('loopbacks') or ()))
 
-    def still_behind(device, mac, vlan):
-        """Whether those that have answered have a MAC address behind this switch, or know of no other place."""
+    def still_behind(device, mac, vlan, ip, vrfs):
+        """Whether those that have answered have a host behind this switch, or know of no other place."""
         elsewhere = False
+        machine = {name for port, end in learned(device, mac, vlan) if end is None for name in neighbors_behind(device, port)}
         for other in sorted(all_data):
             for port, end in learned(other, mac, vlan) if other != device and not stale_device(other) else ():
-                leads_to = set(loopback_owners(end) if end else switches_behind(other, port) if end is None else ())
-                if device in leads_to:
+                there = set(loopback_owners(end) if end else switches_behind(other, port) if end is None else ())
+                if device in there:
                     return True
-                # At a port of its own, unless the two are an MLAG pair
-                elsewhere |= bool(end and leads_to) or end is None and not (beyond(other, port) or paired(device, other))
-        return not elsewhere
+                # At a port of its own, unless the two are an MLAG pair or LLDP shows one machine at both
+                elsewhere |= bool(end and there) or end is None and not (
+                    beyond(other, port) or paired(device, other) or machine & neighbors_behind(other, port))
+        # With EVPN multihoming the route to the host has the VTEPs of all its switches
+        return not elsewhere or any(
+            length == 32 and device in loopback_owners(member.get('ip') or member.get('nexthop'))
+            for other in sorted(all_data) if other != device and not stale_device(other)
+            for vrf in vrfs for route, length in [best_route(other, vrf, ip)] if route
+            for member in route.get('ecmp_nexthops') or [route])
 
     def missed(device, ip, vrf):
         """'lost' when a switch cannot reach a host in its VLAN for certain, else 'unknown'.
@@ -3119,8 +3142,9 @@ try:
         vlan = vlans.pop() if len(vlans) == 1 else ''
         ports = plugged_in(mac, vlan)
         # The tables of a switch that did not answer are old. The others know whether the host still is there
+        vrfs = sorted({arp.get('vrf') or 'default' for _, arp in entries})
         ports = {device: port for device, port in ports.items()
-                 if not stale_device(device) or not gone(device) and still_behind(device, mac, vlan)} or ports
+                 if not stale_device(device) or not gone(device) and still_behind(device, mac, vlan, ip, vrfs)} or ports
         entries = [entry for entry in entries if not gone(entry[0]) or entry[0] in ports] or entries
         if not ports:
             # A routed port has no MAC table, and its rows age before a neighbor entry does
@@ -3233,7 +3257,7 @@ try:
                 return [(0, ('route', device, owners[device]) if then[0] == 'route' else ('tunnel', device, *then[1:]))]
             for port, end in sorted(learned(device, mac, vlan), key=str):
                 if end is None:
-                    peers = beyond(device, port)
+                    peers = switches_at(device, port, mac, vlan)
                     steps += ([(1, ('bridge', peer, *rest)) for peer in sorted(peers)]
                               or [('unknown', f'{device} has {address} behind {port}, where no scanned switch is')
                                   if owner or port.startswith('peerlink') else ('end', (port, then[1]))])
@@ -3679,7 +3703,7 @@ try:
         # hop mixes switches that route the traffic with others that pass it on
         unclear = [text for text in missing if not (
             text.startswith(('a longer way', 'NFA has no tables of')) or text.endswith('is not read by NFA'))]
-        whole = not unclear and all(len({bool(names) for names in level.values()}) == 1 for level in levels)
+        whole = all(len({bool(names) for names in level.values()}) == 1 for level in levels)
         if inside and dst_vrf_hint and dst_vrf_hint != vrfs[1]:
             notes.append(('destination_vrf_corrected', f'The traffic arrives in VRF {vrfs[1]}, not in the selected VRF.',
                           {'requested_vrf': dst_vrf_hint, 'detected_vrf': vrfs[1]}))
@@ -3690,7 +3714,8 @@ try:
                           {'device': dest_ip, 'role': 'endpoint_dst', 'indent': 0}],
                     vrf_display=vrf_display if known or inside else f'{vrfs[0]} -> external',
                     inter_vrf=inside and leaves, egress_resolved=not (beyond or dark_end) if leaves else None, dest_device=inside,
-                    whole=whole, longer=bool(missing), gaps=all('where LLDP shows no neighbor' in text for text in unclear), notes=notes, places=[(source_ip, vrfs[0], seat(source_ip, from_vrf, only=bool(from_vrf))),
+                    whole=whole and not unclear, longer=bool(missing),
+                    gaps=whole and bool(unclear) and all('where LLDP shows no neighbor' in text for text in unclear), notes=notes, places=[(source_ip, vrfs[0], seat(source_ip, from_vrf, only=bool(from_vrf))),
                                          (dest_ip, vrfs[1], there)]), None, missing
 
     def ask_tables():
@@ -4114,8 +4139,9 @@ try:
         for leaf in leaves:
             for arp in all_data[leaf].get('arp') or []:
                 if arp.get('ip') == ip and (arp.get('vrf') or 'default') == vrf and not unresolved(arp):
-                    places = learned(leaf, str(arp['mac']).lower(), vlan_of(arp.get('interface')))
-                    if not places or any(end is None and not beyond(leaf, port) for port, end in places):
+                    where = str(arp['mac']).lower(), vlan_of(arp.get('interface'))
+                    places = learned(leaf, *where)
+                    if not places or any(end is None and not switches_at(leaf, port, *where) for port, end in places):
                         return False
         return bool(host and host['ports'] and not set(leaves).intersection(host['ports']))
 
@@ -4897,8 +4923,8 @@ try:
         name for hop in answer['path'] if hop['role'] in ('source', 'border', 'destination')
         for name in hop.get('devices') or [hop['device']]}.difference(
         name for hop in path for name in hop.get('devices') or [hop['device']])
-    if answer and not route_leak_info and (others or answer['whole'] and (not same or doubts and not answer['longer'])):
-        publish_tables(answer)
+    if answer and (others or answer['whole'] and (not same or doubts and not answer['longer'])):
+        publish_tables(dict(answer, route_leak=route_leak_info))
     named = json.dumps(warnings[warnings_before:])
     lost = [text for text, gone in reasons.items() if gone
             and not ('no usable route' in text and f'"{text.split()[0]}"' in named)

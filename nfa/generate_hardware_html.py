@@ -30,6 +30,7 @@ from hardware_environment import (
     metric_thresholds,
     parse_memory_usage, parse_temperatures, read_platform_environment, read_sensor_alarms, read_services, read_upkeep, follow_own_verdicts, judge_own_verdict,
 )
+import supply_bays
 from hardware_fans import FAN_COHORT_RATIO_THRESHOLDS, FAN_LIMIT_TOLERANCE, grade_fans_relative, read_fan_health
 from collection_freshness import (
     is_current_collection,
@@ -998,7 +999,18 @@ def _own_verdict(device_name):
         return judge_own_verdict("")
 
 
-def _look_at_own_verdicts(raw_files, expected):
+_empty_bays = supply_bays.EmptyBays({}, "tracking.yaml")     # of this run, as the file has them: the alerts take the same
+
+
+def _look_at_bays(samples, expected, updated):
+    """Which bays for a power supply never had one, or are marked as empty."""
+    global _empty_bays
+    known = supply_bays.follow(supply_bays.read("monitor-results"), samples, expected, updated)
+    _atomic_write("monitor-results/" + supply_bays.FILE, json.dumps(known, separators=(",", ":")) + "\n")
+    _empty_bays = supply_bays.EmptyBays(known, "tracking.yaml")
+
+
+def _look_at_own_verdicts(raw_files, expected, updated=True):
     """Take what the switches of this scan say of themselves (``nv show system health``) beside the scan before."""
     try:
         with open(OWN_VERDICTS_FILE, encoding="utf-8") as handle:
@@ -1015,6 +1027,7 @@ def _look_at_own_verdicts(raw_files, expected):
     _own_verdicts.clear()
     _own_verdicts.update(follow_own_verdicts(samples, before, expected))
     _atomic_write(OWN_VERDICTS_FILE, json.dumps(_own_verdicts, separators=(",", ":")) + "\n")
+    _look_at_bays(samples, expected, updated)
 
 
 def _disk_grades(grades):
@@ -1196,6 +1209,14 @@ def sys_watchdog_annotations(host_state, now=None):
     return reboot_text, restarts_text
 
 
+def overall_grade_is_quiet(device_name, device_data, power_status, fan_health, told):
+    """Whether nothing but an empty bay for a supply makes the switch a warning: no message counts it."""
+    loud = supply_bays.loud(power_status), supply_bays.loud(fan_health)
+    if loud[0] is power_status and loud[1] is fan_health:
+        return False
+    return calculate_device_health_grade(device_name, device_data, *loud, dict(told)) in ("EXCELLENT", "GOOD")
+
+
 def calculate_device_health_grade(device_name, device_data, power_status=None, fan_health=None, told=None):
     """Calculate overall health grade for a device based on our thresholds
 
@@ -1219,7 +1240,7 @@ def calculate_device_health_grade(device_name, device_data, power_status=None, f
 
     if power_status is None:
         power_status = read_platform_environment(
-            f"monitor-results/hardware-data/{device_name}_hardware.txt")
+            f"monitor-results/hardware-data/{device_name}_hardware.txt", _empty_bays.of(device_name))
     if power_status["grade"]:
         health_grades.append(power_status["grade"])
     if not power_status["complete"] and not platform_is_virtual:
@@ -1382,7 +1403,8 @@ def generate_hardware_html(collection_unavailable=False):
                 'uptime': 'N/A'
             }
     print(f"Analyzing {len(latest_devices)} devices from the current collection")
-    _look_at_own_verdicts([os.path.join(hardware_data_dir, name) for name in current_device_files], asset_snapshot[0] if asset_snapshot else ())
+    _look_at_own_verdicts([os.path.join(hardware_data_dir, name) for name in current_device_files], asset_snapshot[0] if asset_snapshot else (),
+                          updated=bool(hardware_history))
     
     # Calculate summary
     summary = {
@@ -1392,16 +1414,20 @@ def generate_hardware_html(collection_unavailable=False):
         'critical_devices': [],
         'unknown_devices': []
     }
+    quiet_devices = []
     
     # Count devices with current hardware files
     current_device_count = len(current_device_files)
     
     for device_name, device_data in latest_devices.items():
         # Use our own health calculation instead of JSON's overall_grade
+        empty = _empty_bays.of(device_name)
         power_status = read_platform_environment(
-            os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
-        fan_health = read_fan_health(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"))
+            os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"), empty)
+        fan_health = read_fan_health(os.path.join(hardware_data_dir, f"{device_name}_hardware.txt"), empty)
         told = last_grades(hardware_history.get(device_name), limits_then, HARDWARE_THRESHOLDS)
+        if overall_grade_is_quiet(device_name, device_data, power_status, fan_health, told):
+            quiet_devices.append(device_name)
         overall_grade = calculate_device_health_grade(device_name, device_data, power_status, fan_health, told)
         device_info = {
             'device': device_name,
@@ -1616,6 +1642,7 @@ def generate_hardware_html(collection_unavailable=False):
         .detail-card h4 {{ color: #76b900; font-size: 12px; text-transform: uppercase; margin-bottom: 8px; }}
         .kv {{ display: grid; grid-template-columns: 140px 1fr; gap: 8px; padding: 3px 0; border-bottom: 1px solid #333; font-size: 12px; }}
         .kv span:first-child {{ color: #999; }}
+        .bay-btn {{ background: #3c3c3c; color: #ddd; border: 1px solid #555; border-radius: 4px; font-size: 11px; padding: 2px 8px; margin-left: 6px; cursor: pointer; }}
         .fan-list {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
         .fan-list th, .fan-list td {{ border: 1px solid #3a3a3a; padding: 4px 8px; text-align: left; }}
         .fan-list th {{ background: #333; color: #76b900; }}
@@ -1979,6 +2006,8 @@ def generate_hardware_html(collection_unavailable=False):
             "psu_in": round(psu_in_w, 1) if psu_in_w is not None else None,
             "psu_out": round(psu_out_w, 1) if psu_out_w is not None else None,
             "power_status": power_status,
+            "bays": [{"name": bay, "empty": bay in _empty_bays.of(device_name), "marked": bay in _empty_bays.marked(device_name)}
+                     for bay in supply_bays.without_a_supply(power_status, fan_health)],
             "power_applicable": power_applicable,
             "fans": fan_details,
             "fan_health": fan_health,
@@ -2176,6 +2205,14 @@ def generate_hardware_html(collection_unavailable=False):
             if (power.complete === false && d.power_applicable !== false) {
                 powerCard += '<div class="kv"><span>Coverage</span><span>Power status could not be fully verified</span></div>';
             }
+            (d.bays || []).forEach(function(bay) {
+                // An operator sees it, and an admin can say it
+                const say = localStorage.getItem('nfa_role') === 'admin' && (!bay.empty || bay.marked)
+                    ? ' <button type="button" class="bay-btn" data-device="' + hwEsc(d.device) + '" data-bay="' + hwEsc(bay.name) + '" data-empty="' + !bay.empty
+                        + '" onclick="event.stopPropagation(); markBay(this)">' + (bay.empty ? 'A supply belongs there' : 'Empty on purpose') + '</button>' : '';
+                powerCard += '<div class="kv"><span>' + hwEsc(bay.name) + ' bay</span><span>' + (bay.marked ? 'marked as empty' : bay.empty ? 'never had a supply' : 'its supply is gone, or it is empty')
+                    + say + '</span></div>';
+            });
             powerCard += '</div>';
 
             return '<td colspan="11"><div class="detail-panel">'
@@ -2184,6 +2221,21 @@ def generate_hardware_html(collection_unavailable=False):
                 + '<div class="detail-card"><h4>Sensors &amp; Resources</h4>' + sensorRows + '</div>'
                 + fanCard + powerCard
                 + '</div></div></td>';
+        }
+
+        async function markBay(button) {
+            const data = button.dataset;
+            button.disabled = true;
+            try {
+                const reply = await fetch('/provision-api.sh?action=save-tracking', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ hostname: data.device, bay: data.bay, empty: data.empty === 'true' }) });
+                const answer = await reply.json();
+                if (!answer.success) throw new Error(answer.error || 'It was not saved');
+                button.replaceWith(document.createTextNode(' ' + answer.message));
+            } catch (error) {
+                button.disabled = false;
+                alert('Not saved: ' + (error.message || error));
+            }
         }
 
         function toggleHwDetails(row) {
@@ -2788,6 +2840,7 @@ def generate_hardware_html(collection_unavailable=False):
             # For the messages and the start page, none of hundreds
             "critical_devices": sorted(info["device"] for info in summary["critical_devices"][:500]),
             "warning_devices": sorted(info["device"] for info in summary["warning_devices"][:500]),
+            "quiet_warnings": len(quiet_devices),       # for an empty bay alone
         }) + "\n",
     )
 

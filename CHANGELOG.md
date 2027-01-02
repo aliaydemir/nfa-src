@@ -166,6 +166,10 @@ opens Prometheus from another machine).
   had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
   been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
   **Scan and apply** or **Scan only**.
+- **Hardware** knows a bay that never had a power supply from one whose supply is gone. A switch that runs with one supply on
+  purpose was critical for good, `PSU2/FAN: absent`: it is a warning of the page now, and no message goes out. NFA
+  remembers which bays had a supply, and one that is pulled or dies is critical at once, as before. **After this update** the
+  bays that are empty already stay critical until an admin opens the row of the switch and presses **Empty on purpose**.
 - **Ask-AI** with one switch of forty that had been off for weeks: every answer had the confidence `low`, the hourly analysis
   compared itself with the state of before that, and no finding was ever resolved. A scan is complete now when nothing is
   missing but what silent switches have. Their names stand in the line of the confidence, and their findings stay open.

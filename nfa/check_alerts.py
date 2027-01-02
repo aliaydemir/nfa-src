@@ -24,7 +24,7 @@ from collections import Counter, namedtuple
 from pathlib import Path
 
 try:
-    from . import bgp_thresholds, not_as_configured
+    from . import bgp_thresholds, not_as_configured, supply_bays
     from .hardware_environment import (
         held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
@@ -39,6 +39,7 @@ try:
 except ImportError:  # Direct script execution has no package context.
     import bgp_thresholds
     import not_as_configured
+    import supply_bays
     from hardware_environment import (
         held_grade, judge_own_verdict, last_grades, metric_thresholds, parse_memory_usage, parse_platform_environment, parse_sensor_alarms,
         parse_services, parse_temperatures, parse_upkeep,
@@ -1157,7 +1158,7 @@ class NFAAlerts:
         
         thresholds = self.config.get('thresholds', {}).get('hardware', {})
 
-        self.check_power_supply_alert(device, parse_platform_environment(hardware_data))
+        self.check_power_supply_alert(device, supply_bays.loud(parse_platform_environment(hardware_data, self._empty_bays_of(device))))
         
         self._check_hardware_metrics(device, hardware_data, thresholds)
         self.check_fan_alert(device, hardware_data, thresholds)
@@ -1331,8 +1332,16 @@ class NFAAlerts:
                                    (('psu', 'psus'), ('redundancy', 'redundancy'), ('led', 'leds')),
                                    'Power Supply / Redundancy', 'Power Supplies Recovered')
 
+    def _empty_bays_of(self, device):
+        """The bays for a power supply that are empty on purpose, as the Hardware page of this scan has them."""
+        if self._bays is None:
+            self._bays = supply_bays.EmptyBays(supply_bays.read(self.monitor_results), self.script_dir / "tracking.yaml")
+        return self._bays.of(device)
+
+    _bays = None
+
     def check_fan_alert(self, device, hardware_data, thresholds):
-        fans = evaluate_fan_health(hardware_data, thresholds)
+        fans = supply_bays.loud(evaluate_fan_health(hardware_data, thresholds, self._empty_bays_of(device)))
         self.check_component_alert(device, fans, 'fan_speed', (('fan', 'fans'),),
                                    'Fan State / Speed', 'Fans Recovered')
 
@@ -3207,7 +3216,7 @@ class NFAAlerts:
                         if hw_data is not None:
                             self._check_hardware_metrics(device, hw_data, hw_thresholds, enabled)
                             if "fan_critical_failure" in enabled:
-                                fans = evaluate_fan_health(hw_data, hw_thresholds)
+                                fans = supply_bays.loud(evaluate_fan_health(hw_data, hw_thresholds, self._empty_bays_of(device)))
                                 last_fan = self.get_alert_state(device, "fan_speed") or ""
                                 if (fans.get('grade') == 'CRITICAL' or last_fan.startswith(
                                         ('CRITICAL', 'WARNING'))
@@ -3514,6 +3523,11 @@ class NFAAlerts:
         # A missing or malformed report is unknown evidence, not a healthy zero.
         total_devices = len(devices)
         hardware_stats = self.get_stats_from_html("hardware-analysis.html")
+        # A switch with an empty bay for a supply is a warning of its page and none of a message
+        quiet = min(int((self._load_domain_summary("hardware-summary.json") or {}).get("quiet_warnings") or 0), hardware_stats.get('warnings') or 0)
+        if quiet:
+            hardware_stats = hardware_stats.copy()
+            hardware_stats.update(warnings=hardware_stats['warnings'] - quiet, good=(hardware_stats.get('good') or 0) + quiet)
         log_stats = self.get_log_stats_from_json()
         bgp_stats = self.get_stats_from_html("bgp-analysis.html")
         asset_stats = self.get_asset_stats(devices)

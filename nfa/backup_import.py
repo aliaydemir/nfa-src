@@ -125,6 +125,7 @@ TRACKING_METADATA_LIMITS = {
     "changed_at": 253,
     "changed_by": 253,
     "note": 1000,
+    "empty_bays": 400,
 }
 
 

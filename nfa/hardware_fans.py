@@ -152,8 +152,11 @@ def _fan_rows(table):
         yield parts
 
 
-def evaluate_fan_health(content, thresholds=None):
+def evaluate_fan_health(content, thresholds=None, empty_bays=()):
     """Use current NVUE presence/state before RPM; never use historical fans.
+
+``empty_bays``: bays that never had a supply, or that somebody has marked as empty (supply_bays.py). Their
+fan is a warning that is ``quiet``: on the page, and in no message.
 
 The detailed table supplies speed and platform limits. The parent environment
 table is a state fallback. Any explicit failure wins over a conflicting OK or
@@ -271,8 +274,13 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         grade = row['grade']
         reason = f"{name}: {row['state']}"
         state = row['state']
+        bay = re.match(r'PSU\d+', name, re.I)
+        quiet = state in ABSENT_STATES and bool(bay) and bay[0].upper() in empty_bays
         if row['optional']:
             grade = None
+        elif quiet:
+            grade = 'WARNING'
+            reason += ', an empty bay'
         elif state in BAD_STATES | ABSENT_STATES or state == 'low' and row.get('rpm') is None:
             grade = 'CRITICAL'      # "low" without a speed can be a fan that stands still
         elif state in OUT_OF_LIMITS and grade != 'CRITICAL':
@@ -305,7 +313,7 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         if grade:
             grades.append(grade)
         if grade in ('WARNING', 'CRITICAL'):
-            issues.append({'kind': 'fan', 'name': name, 'severity': grade, 'message': reason})
+            issues.append({'kind': 'fan', 'name': name, 'severity': grade, 'message': reason, **({'quiet': True} if quiet and not row['optional'] else {})})
     grade = max(grades, key=GRADE_PRIORITY.get) if grades else None
     if not complete and grade not in ('WARNING', 'CRITICAL'):
         grade = None
@@ -314,9 +322,9 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
             'summary': summary, 'collection_status': 'current' if complete else 'partial' if rows else 'unavailable'}
 
 
-def read_fan_health(path):
+def read_fan_health(path, empty_bays=()):
     try:
-        return evaluate_fan_health(Path(path).read_text(encoding='utf-8', errors='replace'))
+        return evaluate_fan_health(Path(path).read_text(encoding='utf-8', errors='replace'), empty_bays=empty_bays)
     except OSError:
         return evaluate_fan_health('')
 

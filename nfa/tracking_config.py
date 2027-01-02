@@ -32,6 +32,7 @@ DEFAULT_STATE = "commissioning"
 VALID_STATES = frozenset((DEFAULT_STATE, "handed_over"))
 MAX_SWITCHES = 10000
 MAX_NOTE_LENGTH = 1000
+MAX_BAYS_LENGTH = 400
 MAX_IDENTITY_LENGTH = 253
 MAX_TRACKING_BYTES = 10 * 1024 * 1024  # Keep in sync with standalone backup_import.
 
@@ -242,7 +243,7 @@ def _parse_tracking(raw: bytes) -> Dict[str, Any]:
             raise TrackingValidationError(
                 f"tracking.yaml entry for {hostname!r} must be a mapping"
             )
-        supported_entry_fields = {"state", "changed_at", "changed_by", "note"}
+        supported_entry_fields = {"state", "changed_at", "changed_by", "note", "empty_bays"}
         unexpected_entry_fields = [
             key for key in raw_entry if key not in supported_entry_fields
         ]
@@ -261,6 +262,7 @@ def _parse_tracking(raw: bytes) -> Dict[str, Any]:
             ("changed_at", MAX_IDENTITY_LENGTH),
             ("changed_by", MAX_IDENTITY_LENGTH),
             ("note", MAX_NOTE_LENGTH),
+            ("empty_bays", MAX_BAYS_LENGTH),
         ):
             value = _optional_metadata_text(
                 raw_entry.get(field), f"{field} for {hostname!r}", maximum=maximum
@@ -667,6 +669,8 @@ def save_tracking(
             }
             if transition_note is not None:
                 transition["note"] = transition_note
+            if previous and previous.get("empty_bays"):
+                transition["empty_bays"] = previous["empty_bays"]
             updated[hostname] = transition
 
         content = _serialize_tracking(updated)
@@ -686,6 +690,55 @@ def save_tracking(
         return _build_payload(devices_raw, content.encode("utf-8"))
 
 
+def _bays(text: str) -> Dict[str, float]:
+    """{"PSU2": when it was marked} of "PSU2=2027-01-02T15:00:00Z"."""
+    found = {}
+    for bay, at in re.findall(r"(PSU\d{1,2})=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", text):
+        try:
+            found[bay] = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+    return found
+
+
+def empty_bays(tracking_path: Any) -> Dict[str, Dict[str, float]]:
+    """{switch in small letters: {bay: when somebody marked it as empty}}; nothing from a file that cannot be read."""
+    try:
+        switches = _parse_tracking(_read_bytes(Path(tracking_path), missing_ok=True))["switches"]
+    except TrackingConfigError:
+        return {}
+    return {host.casefold(): _bays(entry["empty_bays"]) for host, entry in switches.items() if entry.get("empty_bays")}
+
+
+def mark_bay(
+    devices_path: str, tracking_path: str, *, hostname: Any, bay: Any, empty: Any,
+    changed_at: Optional[str] = None, file_group: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Mark one bay for a power supply as empty on purpose, or take the mark away. The rest of the file stays."""
+    if not isinstance(bay, str) or not re.fullmatch(r"PSU\d{1,2}", bay):
+        raise TrackingValidationError("bay must be a power supply, such as PSU2")
+    if not isinstance(empty, bool):
+        raise TrackingValidationError("empty must be true or false")
+    changed_at = changed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tracking = _resolve_tracking_write_target(Path(tracking_path))
+    with _exclusive_lock(Path(str(tracking) + ".lock")):
+        devices_raw = _read_bytes(Path(devices_path))
+        inventory = _parse_devices(devices_raw)
+        if hostname not in [device["hostname"] for device in inventory]:
+            raise TrackingValidationError(f"Unknown switch hostname: {hostname!r}")
+        switches = _inventory_entries(inventory, _read_bytes(tracking, missing_ok=True))
+        entry = dict(switches.get(hostname) or {"state": DEFAULT_STATE})
+        marks = dict(re.findall(r"(PSU\d{1,2})=(\S+)", entry.pop("empty_bays", "")))
+        marks.pop(bay, None)
+        if empty:
+            marks[bay] = changed_at
+        if marks:
+            entry["empty_bays"] = " ".join(f"{name}={at}" for name, at in sorted(marks.items()))
+        switches[hostname] = entry
+        _atomic_write(tracking, _serialize_tracking(switches), file_group=file_group)
+    return {"success": True, "message": f"{bay} of {hostname} is {'marked as empty' if empty else 'expected to have a supply'} from the next scan on"}
+
+
 def _save_cli_payload(args: argparse.Namespace) -> Dict[str, Any]:
     try:
         request = json.load(sys.stdin)
@@ -702,6 +755,9 @@ def _save_cli_payload(args: argparse.Namespace) -> Dict[str, Any]:
             "error": "JSON body must be an object",
         }
     try:
+        if "bay" in request:
+            return mark_bay(args.devices, args.tracking, hostname=request.get("hostname"), bay=request["bay"],
+                            empty=request.get("empty"), file_group=args.file_group)
         payload = save_tracking(
             args.devices,
             args.tracking,

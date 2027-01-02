@@ -195,7 +195,7 @@ is now in the group `www-data`, and a shell that was open before is not.
 ## [02] analysis coverage
 
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset. 
-  A session that is `NOT UP YET` is none of them: no scan has seen it up, nor FRR, and its port has had no link since the
+  A session that is `NOT UP YET` (`WAITING` in the export) is none of them: no scan has seen it up, nor FRR, and its port has had no link since the
   switch started, as the one to a switch that comes next month. It counts as no problem; with a link, or once it was up, it is
   one. A session that somebody has shut on one switch is a warning there and at the other end, which says where
   (`Shut down on leaf-03`); for a switch that has no session with another switch left in that VRF it is critical, unless the
@@ -258,7 +258,12 @@ is now in the group `www-data`, and a shell that was open before is not.
   A fan outside its limits is a warning: one that the switch itself calls `low` or
   `high`, and one that it calls `ok` and that runs more than 30 % outside of them, the
   most a switch tolerates. One that stands still, is bad or missing, or turns at less
-  than half of its lowest speed or of the speed of the others, is critical. The efficiency is
+  than half of its lowest speed or of the speed of the others, is critical. A bay without a
+  power supply is critical by its fan when NFA has seen a supply in it, for it was pulled or
+  has died. One that never had any is a warning of this page and goes out in no message: no
+  release of Cumulus Linux says that a bay is empty on purpose. On a server that was updated
+  from NFA 0.1.89 or earlier nobody knows that for the bays that were empty then: open the row of the switch and
+  press **Empty on purpose** once. The mark ends by itself when a supply is put in. The efficiency is
   judged where a supply reports it and delivers at least a fifth of its rating;
   below that it stands on the page only, and is empty in the export.
   Temperature sensors that the switch calls `high` are a warning, `critical`
@@ -3931,7 +3936,8 @@ States beyond the health grades:
   most.
 - **Unplugged**: a port that delivered diagnostics before now reads empty
   with its link down. That is told for a week, and not at all once the module,
-  by its serial number, is in another port of the fabric.
+  by its serial number, has come to another port of the fabric. The other end of an active
+  optical cable prints the same number and was there before, so it does not count.
 - **Not in use** (`unused` in the files): the port has a module and no link, and
   that is no fault. Somebody has shut it on the switch, or it has never had a link:
   not since the switch started, and not in any scan before. The column with the

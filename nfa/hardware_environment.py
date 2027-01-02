@@ -167,8 +167,11 @@ def parse_temperatures(content, *, cpu_cores=None, partial=None):
     return cpu, asic
 
 
-def parse_platform_environment(content):
+def parse_platform_environment(content, empty_bays=()):
     """Parse only the bounded current sample; unknown data never means OK.
+
+``empty_bays``: the bays without a supply that are none of a supply that is gone (supply_bays.py). The
+amber light of the switch that they bring is ``quiet``: on the page, and in no message.
 
 Explicit failures still count when a command returns partial output. A healthy
 verdict needs a complete section, successful command and recognized PSU states.
@@ -251,10 +254,13 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
             issue("psu", row, "CRITICAL", f"{row['name']}: {state}")
         elif state in {"warning", "warn"}:
             issue("psu", row, "WARNING", f"{row['name']}: {row['detail']}")
-        elif state != "ok" and not (state in ABSENT_STATES and policies_ok):
+        elif state != "ok" and not (state in ABSENT_STATES and (policies_ok or row["name"].upper() in empty_bays)):
             known = False
 
     absent = [row["name"] for row in result["psus"] if row["state"] in ABSENT_STATES]
+    if not result["psus"]:      # 5.0 to 5.5 list none
+        absent = sorted(empty_bays)
+    only_empty = bool(absent) and {name.upper() for name in absent} <= set(empty_bays) and not issues
     for row in result["leds"]:
         state = row["state"]
         # Up to 5.8 NVUE writes "bad" for every colour but green, amber too. A
@@ -263,6 +269,8 @@ Empty optional slots are allowed only with an affirmative redundancy verdict.
             issue("led", row, "CRITICAL", f"{row['name']} LED: {state}")
         elif state in {"bad", "amber", "orange", "yellow", "warning", "warn"}:     # 5.13 says orange
             issue("led", row, "WARNING", f"{row['name']} LED: {state}" + (f" ({', '.join(absent)} absent)" if absent else ""))
+            if only_empty:
+                issues[-1]["quiet"] = True
         elif state not in {"green", "ok"}:
             known = False
 
@@ -595,8 +603,8 @@ def read_sensor_alarms(path):
         return parse_sensor_alarms("")
 
 
-def read_platform_environment(path):
+def read_platform_environment(path, empty_bays=()):
     try:
-        return parse_platform_environment(Path(path).read_text(encoding="utf-8", errors="replace"))
+        return parse_platform_environment(Path(path).read_text(encoding="utf-8", errors="replace"), empty_bays)
     except OSError:
         return parse_platform_environment("")

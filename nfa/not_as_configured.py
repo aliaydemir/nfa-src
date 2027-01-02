@@ -22,17 +22,23 @@ except ImportError:  # Source-tree imports used by unit tests.
 # check: (its name on the page, one of it in a message, several)
 CHECKS = {
     "address-missing": ("Address missing on the interface", "address missing on its interface", "addresses missing on their interfaces"),
+    "interface-shut": ("Interface shut by hand", "interface shut by hand", "interfaces shut by hand"),
+    "gateway-mac": ("Gateway with another MAC address", "gateway with another MAC address than configured", "gateways with another MAC address than configured"),
     "rule-by-hand": ("Firewall rule typed by hand", "firewall rule typed by hand", "firewall rules typed by hand"),
     "route-by-hand": ("Route typed by hand", "route typed by hand", "routes typed by hand"),
     "kernel-setting": ("Kernel setting differs from its file", "kernel setting that differs from its file", "kernel settings that differ from their files"),
     "frr-differs": ("FRR runs something else than its file", "part of FRR that differs from its file", "parts of FRR that differ from their files"),
     "host-elsewhere": ("Own host routed to another switch", "switch that routes its own hosts elsewhere", "switches that route their own hosts elsewhere"),
+    "mlag-priority": ("MLAG priority differs from its file", "MLAG priority that differs from its file", "MLAG priorities that differ from their files"),
+    "arp-suppression": ("ARP suppression is off", "VXLAN interface without its ARP suppression", "VXLAN interfaces without their ARP suppression"),
+    "other-name": ("Switch calls itself by another name", "switch that calls itself by another name", "switches that call themselves by another name"),
     "file-by-hand": ("File changed by hand", "file changed by hand", "files changed by hand"),
     "not-saved": ("Saved configuration differs from the applied one", "switch that has not saved what is applied", "switches that have not saved what is applied"),
 }
 # The parts of a switch's answer: the check that each is for, and the number of values in a row of it
-PARTS = {"addresses": ("address-missing", 3), "rules": ("rule-by-hand", 2), "routes": ("route-by-hand", 4), "settings": ("kernel-setting", 3),
-         "frr": ("frr-differs", 3), "files": ("file-by-hand", 2), "saved": ("not-saved", 1)}
+PARTS = {"addresses": ("address-missing", 3), "shut": ("interface-shut", 1), "gateways": ("gateway-mac", 3), "rules": ("rule-by-hand", 2),
+         "routes": ("route-by-hand", 4), "settings": ("kernel-setting", 3), "frr": ("frr-differs", 3), "mlag": ("mlag-priority", 2),
+         "suppression": ("arp-suppression", 1), "name": ("other-name", 2), "files": ("file-by-hand", 2), "saved": ("not-saved", 1)}
 ROUTING = {"net.ipv4.ip_forward": "IPv4", "net.ipv6.conf.all.forwarding": "IPv6"}
 # FRR prints these whenever they are set, and sets none of them itself. Of another line that its file has and it does not print,
 # nobody can tell at the first look whether it was taken away: a default is not printed either, nor what a neighbor has from its group
@@ -101,6 +107,33 @@ def _addresses(rows):
                    f"{port} {address}, and no {port}")
 
 
+def _shut(rows):
+    for port, in rows:
+        yield (port, "critical", port, "shut", "up", "the configuration starts it and somebody has shut it: nothing passes there", port)
+
+
+def _gateways(rows):
+    for port, runs, wanted in rows:
+        yield (port, "critical", port, runs, wanted, "the virtual gateway has another hardware address than its configuration and the other switches: a host that"
+               " moves between them goes on sending to the one that it knows", f"{port} has {runs}, its file says {wanted}")
+
+
+def _mlag(rows):
+    for runs, wanted in rows:
+        yield ("MLAG priority", "warning", "MLAG", runs, wanted, "typed with clagctl: the two switches may have changed their roles, and the next start of"
+               " clagd takes it away", f"{runs}, its file says {wanted}")
+
+
+def _suppression(rows):
+    for port, in rows:
+        yield (port, "warning", port, "off", "on", "the switch answers no ARP request itself any more: each of them goes to every leaf of its VNIs", port)
+
+
+def _name(rows):
+    for runs, wanted in rows:
+        yield ("hostname", "warning", "hostname", runs, wanted, "its log lines have another name than the switch, on the log server too", f"{runs}, its file says {wanted}")
+
+
 def _rules(rows):
     for rule, drops in rows:
         at = re.search(r" (?:-i|-o|--physdev-in|--logical-in) (\S+)", rule) or re.search(r" -[AP] (\S+)", rule)
@@ -141,7 +174,8 @@ def _frr(rows):
                f"{context}: " + (f"runs {runs}, its file " + (f"has {file}" if file else "has not") if runs else f"does not run {file}"))
 
 
-MAKE = {"addresses": _addresses, "rules": _rules, "routes": _routes, "settings": _settings, "files": _files, "frr": _frr}
+MAKE = {"addresses": _addresses, "shut": _shut, "gateways": _gateways, "rules": _rules, "routes": _routes, "settings": _settings, "files": _files,
+        "frr": _frr, "mlag": _mlag, "suppression": _suppression, "name": _name}
 
 
 def _saved(rows, more):

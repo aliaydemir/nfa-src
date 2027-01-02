@@ -262,14 +262,16 @@ is now in the group `www-data`, and a shell that was open before is not.
   judged where a supply reports it and delivers at least a fifth of its rating;
   below that it stands on the page only, and is empty in the export.
   Temperature sensors that the switch calls `high` are a warning, `critical`
-  ones and a leak of the coolant are critical. A disk (`/` or `/var`) is a
+  ones and a leak of the coolant are critical. A disk (`/` or `/var`, and `/run`, which
+  is memory and without which no service starts) is a
   warning from 90 % and critical from 95 %, the limits the switch has for its
   own log, of its space and of the number of its files (inodes): when those are used
   up no log is written and no configuration saved, and `df` says that there is room. A
   disk that became read-only, as the kernel does with one that has errors, is critical: the
   switch goes on forwarding, and starts with an old configuration or not at all. A
   clock that is not synchronized, or that no time service sets, is a
-  warning after 30 minutes. A service that starts with the switch and is not running
+  warning after 30 minutes, which says how far it is from the clock of this server
+  ("3 minutes ahead"), from one minute on. A service that starts with the switch and is not running
   stands there by name: `frr` and `switchd` are critical, `nvued`, `lldpd`, `clagd`,
   `neighmgrd`, `rsyslog` and the DHCP relay of each VRF (`dhcrelay@RED`) a warning. One
   that somebody has switched off is not missed, and neither is `clagd` on a switch without
@@ -422,11 +424,16 @@ compares itself with its own files, which takes it a fraction of a second:
 | Finding | Severity | What is compared |
 |---|---|---|
 | Address missing on the interface | critical | the `address` lines of `/etc/network/interfaces` with what an interface has that is up |
+| Interface shut by hand | critical | the interfaces that `/etc/network/interfaces` starts (`auto`) and does not want down (`link-down yes`), with what somebody has shut since (`ip link set swp5 down`); not while the switch is in maintenance mode |
+| Gateway with another MAC address | critical | the address after `address-virtual` with the one that the gateway of the VLAN has: a host that moves to another switch goes on sending to the one that it learned |
 | Firewall rule typed by hand | critical when it drops packets, else a warning | the rules of `iptables`, `ip6tables` and `ebtables` with the policy files in `/etc/cumulus/acl/policy.d` |
 | Route typed by hand | critical when it drops packets (`blackhole`), else a warning | the routes that no protocol has added, with `/etc/network/interfaces` and `/etc/rc.local`; not those of the VRF `mgmt` |
 | Kernel setting differs from its file | critical when the switch routes no IPv4 or IPv6 any more, else a warning | `ip_forward`, the forwarding of IPv6 and the two settings that spread the traffic over equal paths, with `/etc/sysctl.d` |
 | FRR runs something else than its file | a warning, critical for a route that drops | what FRR runs with `/etc/frr/frr.conf`, by FRR's own comparison |
 | Own host routed to another switch | a warning | a host at a port of the switch whose address a route of BGP sends to another one, from the tables of the fabric scan |
+| MLAG priority differs from its file | a warning | the priority that `clagd` runs with (`clagctl priority`) with `clagd-priority`: the two switches may have changed their roles |
+| ARP suppression is off | a warning | a VXLAN interface that answers no ARP request itself, and whose configuration does not say `bridge-arp-nd-suppress off`: each request goes to every leaf of the VNI |
+| Switch calls itself by another name | a warning | the name of the running switch with `/etc/hostname`: the lines that it sends to the log server carry the other one. Not where the DHCP server gives the name |
 | File changed by hand | a warning | the files that NVUE writes with the checksum in their head, and `frr.conf` when `write` in vtysh has replaced it; the change counts when its service or the switch starts again, and the next apply takes it away |
 | Saved configuration differs from the applied one | a warning | `nv config diff startup applied`: the next start of the switch loads the saved one |
 

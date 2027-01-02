@@ -106,6 +106,93 @@ def addresses():
     return {"read": compared, **few(rows)}
 
 
+def stanzas():
+    """{interface: its lines in the configuration, as [the first word with hyphens, the others]}, and the interfaces that it starts."""
+    found, started, current = {}, set(), None
+    for words in interface_lines():
+        if words[0] == "auto":
+            started.update(words[1:])
+        elif words[0] == "iface":
+            current = found.setdefault(words[1], [])
+        elif current is not None:
+            current.append([words[0].replace("_", "-")] + words[1:])
+    return found, started
+
+
+def links(*more):
+    return {row["ifname"]: row for row in json.loads(said("ip", "-j", "link", "show", *more))}
+
+
+def shut():
+    """Interfaces that the configuration starts and that somebody has shut: the configuration looks right, and nothing passes."""
+    maintenance = "/etc/cumulus/maintenance.conf"
+    if os.path.isfile(maintenance) and re.search(r'"mode": *"enabled"', text(maintenance)):
+        raise ValueError("NVUE shuts ports itself")
+    (found, started), there = stanzas(), links()
+    meant = {name for name, lines in found.items() if ["link-down", "yes"] in lines}
+    compared = sorted(name for name in started - meant if name in there)
+    return {"read": len(compared), **few([[name] for name in compared if "UP" not in there[name]["flags"]])}
+
+
+def whole(address):
+    """0:0:5e:0:1:1 as 00:00:5e:00:01:01."""
+    return ":".join(part.zfill(2) for part in address.lower().split(":"))
+
+
+def gateways():
+    """Virtual gateways whose hardware address is not that of the configuration. The hosts behind the switch learn it, and one that
+    moves to another leaf goes on sending to it."""
+    found, _started = stanzas()
+    there, rows, compared = links(), [], 0
+    for name, lines in found.items():
+        wanted = {whole(line[1]) for line in lines if line[0] == "address-virtual" and re.fullmatch("([0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}", line[1])}
+        runs = {row["address"] for at, row in there.items() if row.get("link") == name and at.startswith(name + "-v") and "UP" in row["flags"]}
+        if wanted and runs:
+            compared += 1
+            if wanted - runs:
+                rows.append([name, " ".join(sorted(runs - wanted)) or "none", " ".join(sorted(wanted - runs))])
+    return {"read": compared, **few(rows)}
+
+
+def suppression():
+    """VXLAN interfaces that do not answer ARP requests themselves, though nobody has configured that: each request goes to every leaf."""
+    found, _started = stanzas()
+    rows, compared = [], 0
+    # Without a line it is on, by the policy of Cumulus Linux, and NVUE writes one for "off" alone. A bridge of 802.1ad has
+    # it off, and a policy of the site may say so as well
+    if (any("802.1ad" in line for lines in found.values() for line in lines)
+            or any("arp-nd-suppress" in text(path) for path in glob.glob("/etc/network/ifupdown2/policy.d/*.json"))):
+        return {"read": 0, **few([])}
+    for path in sorted(glob.glob("/sys/class/net/*/brport/neigh_suppress")):
+        name = path.split("/")[4]
+        lines = found.get(name, [])
+        if any(line[0].startswith("vxlan-") or line[0] == "bridge-vlan-vni-map" for line in lines) and ["bridge-arp-nd-suppress", "off"] not in lines:
+            compared += 1
+            if text(path).strip() == "0":
+                rows.append([name])
+    return {"read": compared, **few(rows)}
+
+
+def mlag():
+    """The priority of MLAG that runs beside that of the configuration: it decides which switch of the pair is primary."""
+    lines = [line for lines in stanzas()[0].values() for line in lines if line[0].startswith("clagd-")]
+    if not any(line[0] == "clagd-peer-ip" for line in lines) or any(line[0] == "clagd-args" and "priority" in " ".join(line) for line in lines):
+        return {"read": 0, **few([])}
+    wanted = next((line[1] for line in lines if line[0] == "clagd-priority" and line[1:]), "32768")     # the one that clagd takes without a line
+    runs = str(json.loads(said("clagctl", "-j"))["status"]["ourPriority"])
+    return {"read": 1, **few([[runs, wanted]] if runs != wanted else [])}
+
+
+def name(root="/etc"):
+    """The name that the switch writes before each line of its log, where it is not the one of its configuration."""
+    hook = os.path.join(root, "dhcp/dhclient-exit-hooks.d/dhcp-sethostname")
+    if os.path.isfile(hook) and re.search('^SETHOSTNAME="?yes', text(hook), re.M):
+        return {"read": 0, **few([])}       # the DHCP server gives it one
+    wanted = [line.strip() for line in text(os.path.join(root, "hostname")).splitlines() if line.strip() and not line.startswith("#")][0]
+    runs = os.uname().nodename
+    return {"read": 1, **few([[runs, wanted]] if runs.lower().partition(".")[0] != wanted.lower().partition(".")[0] else [])}
+
+
 def files(root="/etc"):
     """Files that NVUE wrote, with the sum of their content in the third line, and somebody changed afterwards."""
     read, rows = 0, []
@@ -349,7 +436,7 @@ def saved():
 def main():
     os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C", LANGUAGE="")
     answer = {"now": int(time.time())}
-    for part in (addresses, files, rules, routes, settings, frr, saved) if os.path.isdir("/etc/cumulus") else ():
+    for part in (addresses, shut, gateways, suppression, mlag, name, files, rules, routes, settings, frr, saved) if os.path.isdir("/etc/cumulus") else ():
         try:
             answer[part.__name__] = part()
         except Exception:       # an older tool, a file that is not there: this part was not read

@@ -74,6 +74,24 @@ class CollectorTests(unittest.TestCase):
         both = self.DF.replace("/dev/sda6 3714240 644364 2860724 19% /var", "/dev/sda4 8154588 7746859 0 100% /")
         self.assertIn("DISK_USE: / 100\nDISK_FILES: / 100\nCLOCK: no none\n", self.collect(df=both, timedatectl="no", ps="systemd 99"))
 
+    def test_the_memory_that_the_services_start_in(self):
+        df = self.DF + "\ntmpfs 1624932 1478688 146244 91% /run"
+        self.assertIn("DISK_USE: /var 19\nDISK_USE: /run 91\n", self.collect(df=df, timedatectl="yes", ps="ntpd 9"))
+        script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"df -P[ki] / /var /run 2>", script)), 2)
+
+    def test_how_far_the_clock_is_from_the_one_of_the_server(self):
+        script = (SCRIPT_DIR / "monitor.sh").read_text(encoding="utf-8")
+        lines = re.search(r"        _clock_ahead=.*\n        _clock_ahead=.*\n", script)[0]
+        for offset, shell in ((190, "bash"), (-7200, "sh"), (0, "sh")):
+            # The local shell ends the single quotes of the script for the time of the server
+            command = lines.replace("$(($(date +%s)", f"$(($(date +%s) + {offset}")
+            said = subprocess.run(["bash", "-c", f"{shell} -c '{command}echo \"$_clock_ahead\"'"], capture_output=True, text=True, check=True).stdout
+            self.assertAlmostEqual(int(said), offset, delta=5)
+        self.assertEqual(self.collect(df="", timedatectl="no", ps="systemd 99"), "CLOCK: no none\n")
+        with mock.patch.dict(os.environ, {"_clock_ahead": "190"}):
+            self.assertEqual(self.collect(df="", timedatectl="no", ps="systemd 99"), "CLOCK: no none\nCLOCK_AHEAD: 190\n")
+
     def test_a_command_that_fails_says_nothing_about_the_switch(self):
         self.assertEqual(self.collect(df="", timedatectl="", ps=""), "CLOCK: unknown unknown\n")
 
@@ -148,6 +166,20 @@ class VerdictTests(unittest.TestCase):
                 if not message:
                     self.assertEqual((found["summary"], found["clocks"]), ("Disk OK", []))
 
+    def test_how_far_the_clock_is_off(self):
+        for ahead, off in ((59, None), (-59, None), (60, "1 minute ahead"), (-190, "3 minutes behind"), (7199, "119 minutes ahead"), (7200, "2 hours ahead"),
+                           (-86400, "24 hours behind"), (3 * 86400, "3 days ahead"), (-1_800_000_000, "20833 days behind")):
+            lines = f"CLOCK_AHEAD: {ahead}\n"
+            [stopped] = parse_upkeep(sample(service="none") + lines)["issues"]
+            [running] = parse_upkeep(sample(synced="no") + lines)["issues"]
+            self.assertEqual((stopped["message"], running["message"]),
+                             ("no time service sets the clock" + (f", which is {off}" if off else ""), "the clock is not synchronized" + (f" and {off}" if off else "")))
+            self.assertEqual((stopped["what"], stopped["off"]), ("no time service sets the clock", off))
+            self.assertEqual(parse_upkeep(sample() + lines)["issues"], [])       # one that is synchronized is right, whatever this server has
+
+    def test_a_memory_disk_that_is_full(self):
+        self.assertEqual([issue["message"] for issue in parse_upkeep(sample() + "DISK_USE: /run 91\n")["issues"]], ["disk /run (in memory) is 91% full"])
+
     def test_a_sample_of_an_older_collector_says_nothing(self):
         found = parse_upkeep("MEMORY_INFO:\nCPU_CORES: 4\n")
         self.assertEqual((found["grade"], found["complete"], found["issues"]), (None, False, []))
@@ -194,7 +226,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(details["leaf-full"]["disks"], "/ 39%, /var 96%")
         self.assertIn('<td title="/ 39%, /var 96%">96%<span class="status-dot critical"', page)
         self.assertIn('leaf-clock<span class="status-dot warning" title="no time service sets the clock">', page)
-        self.assertIn("<td>Disk Usage (/ and /var), space and number of files</td><td>&lt; 90%</td>", page)
+        self.assertIn("<td>Disk Usage (/, /var and /run, which is memory), space and number of files</td><td>&lt; 90%</td>", page)
         self.assertEqual({(event["device"], event["object"], event["severity"], event["detail"])
                           for event in events if event["kind"] == "hardware-problem"},
                          {("leaf-full", "/var", "critical", "disk /var is 96% full"),
@@ -207,6 +239,18 @@ class PageTests(unittest.TestCase):
         titles = re.search(r"const headers = \[(.*?)\];", page, re.S)[1].split(",\n")
         cells = re.findall(r"^\s+cells\[(\d+)\]", page, re.M)
         self.assertEqual((len(titles), titles[-1].strip().strip("'"), cells), (12, "Reported", head))       # the last one is why, from the details of the row
+
+
+class SummaryTests(rules.AlertSite):
+    def test_clocks_that_are_off_by_different_times_are_one_line(self):
+        """The number changes with each scan: in the words of the line each scan would have been news."""
+        folder = self.root / "monitor-results" / "hardware-data"
+        folder.mkdir(exist_ok=True)
+        for name, ahead in (("leaf-01", 190), ("leaf-02", -7300), ("leaf-03", 5)):
+            (folder / f"{name}_hardware.txt").write_text(sample(service="none") + f"CLOCK_AHEAD: {ahead}\n")
+        checker = self.alerts()
+        self.assertEqual(checker._stopped_services(["leaf-01", "leaf-02", "leaf-03"]), {("WARNING", "no time service sets the clock"): ["leaf-01", "leaf-02", "leaf-03"]})
+        self.assertEqual(checker.clocks_off, {"leaf-01": "3 minutes ahead", "leaf-02": "2 hours behind"})
 
 
 class AlertTests(rules.AlertSite):

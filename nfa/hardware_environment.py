@@ -334,6 +334,15 @@ LIMIT_MARGIN = 3
 CLOCK_PATIENCE_SECONDS = 30 * 60
 
 
+def time_off(seconds):
+    """"3 minutes ahead" for 190, "2 hours behind" for -7300, None below a minute: the login takes some seconds."""
+    for length, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if abs(seconds) >= length * (2 if length > 60 else 1):
+            count = abs(seconds) // length
+            return f"{count} {unit}{'s' if count > 1 else ''} {'ahead' if seconds > 0 else 'behind'}"
+    return None
+
+
 def held_grade(grade, told, value, warning, critical, share=0):
     """``grade``, or the worse one of the last sample while ``value`` is still near the limit that gave it.
 
@@ -370,7 +379,9 @@ def parse_upkeep(content, told=None):
     the result. The disks are judged without it: how full each is ("/var"),
     how many of its files it can still have ("/var files") and whether it can
     be written at all ("/var mount"). ``told``: the grades that the disks had
-    in the last sample.
+    in the last sample. ``what`` and ``off`` of a clock: its message without, and
+    alone, how far it is from the clock of this server, which is another number
+    with each scan.
     """
     result = {"disks": [], "clocks": [], "unread": [], "issues": [], "grade": None, "complete": False,
               "summary": "Disk OK"}
@@ -381,7 +392,7 @@ def parse_upkeep(content, told=None):
         result["disks"].append({"name": name, "used": int(used)})
         if severity:
             result["issues"].append({"kind": "disk", "name": name, "severity": severity,
-                                     "message": f"disk {name} is {used}% full"})
+                                     "message": f"disk {name} {'(in memory) ' if name == '/run' else ''}is {used}% full"})
     for name, used in re.findall(r"^DISK_FILES: (\S+) (\d+)$", content, re.M):
         severity = held_grade(
             next((grade for limit, grade in DISK_LIMITS if int(used) >= limit), None),
@@ -408,7 +419,10 @@ def parse_upkeep(content, told=None):
             elif synced == "no" and service not in ("unknown", "ptp4l", "phc2sys"):
                 message = "the clock is not synchronized"
         if message:
-            result["issues"].append({"kind": "clock", "name": "clock", "severity": "WARNING", "message": message})
+            ahead = re.search(r"^CLOCK_AHEAD: (-?\d{1,12})$", content, re.M)
+            off = time_off(int(ahead[1])) if ahead else None
+            result["issues"].append({"kind": "clock", "name": "clock", "severity": "WARNING", "what": message, "off": off,
+                                     "message": message + (f", which is {off}" if off and service == "none" else f" and {off}" if off else "")})
         if message or (synced == "yes" and service not in ("none", "unknown")):
             result["clocks"].append({"name": "clock"})
             result["summary"] = "Disk and clock OK"

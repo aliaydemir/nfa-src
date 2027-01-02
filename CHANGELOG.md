@@ -156,6 +156,12 @@ opens Prometheus from another machine).
     the cabling, the maps, the Timeline and in the messages. It read `Local Port is DOWN`, and a new cable does not help there.
   - **MLAG**: a pair whose second switch was never seen is a warning, `border-01 has never seen its peer`. When their
     peerlink has a link the two are there and do not find each other: that stays critical.
+- **Fabric Check** finds five more things that a switch does otherwise than it is configured, each after two scans: an
+  interface that somebody has shut by hand (critical), a virtual gateway with another MAC address (critical), another
+  MLAG priority than the one of the configuration, a VXLAN interface whose ARP suppression was switched off, and a switch
+  that calls itself by another name than its configuration, under which its log lines arrive.
+- **Hardware** judges `/run` like the disks: it is memory, and no service starts when it is full. And a clock that no time
+  service sets says how far it is off, `3 minutes ahead`.
 
 ## NFA 0.1.89 upgrade notes
 

@@ -3477,11 +3477,11 @@ class NFAAlerts:
     SUMMARY_ISSUES = 25
 
     def _stopped_services(self, devices):
-        """{("CRITICAL", "frr is not running"): [switches]}, and the same for the clocks.
+        """{("CRITICAL", "frr is not running"): [switches]}, and the same for the clocks; how far they are off goes into clocks_off.
 
         These are states: one more on another switch is news, unlike one more value near its limit.
         """
-        found = {}
+        found, self.clocks_off = {}, {}
         for device in sorted(devices):
             try:
                 data = read_stable_pipeline_file(
@@ -3490,7 +3490,9 @@ class NFAAlerts:
                 continue        # not read in this scan
             for issue in parse_services(data)["issues"] + parse_upkeep(data)["issues"] + self._own_verdict(device, data)["issues"]:
                 if issue["kind"] in ("service", "clock", "verdict"):
-                    found.setdefault((issue["severity"], issue["message"]), []).append(device)
+                    found.setdefault((issue["severity"], issue.get("what", issue["message"])), []).append(device)
+                if issue.get("off"):
+                    self.clocks_off[device] = issue["off"]
         return found
 
     def send_summary_alert(self, devices, *, include_schedule=True,
@@ -3585,7 +3587,8 @@ class NFAAlerts:
         
         stopped = self._stopped_services(devices)
         for (severity, what), names in stopped.items():
-            (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(new_first(names, what + ' on {}'))}")
+            named_first = [f"{name} ({self.clocks_off[name]})" if "clock" in what and name in self.clocks_off else name for name in new_first(names, what + ' on {}')]
+            (critical_issues if severity == "CRITICAL" else warning_issues).append(f"{what} on {self._names_text(named_first)}")
 
         # Each critical line and each port that flaps by its name, what nobody was told of first:
         # as numbers a second one was told at nine in the morning

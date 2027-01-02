@@ -155,6 +155,116 @@ class AddressTests(unittest.TestCase):
             self.missing("%for number in range(2, 5):\niface vlan${number}\n  address 10.${number}.0.1/24\n%endfor\n")
 
 
+class ShutTests(unittest.TestCase):
+    def shut(self, text=INTERFACES, files=None, **changed):
+        return ask("shut", {"/etc/network/interfaces": text, **(files or {})}, ip=links(eth0=link("eth0"), **changed))
+
+    def test_an_interface_that_somebody_shut(self):
+        self.assertEqual(self.shut(), {"read": 5, **NOTHING})
+        self.assertEqual(rows(self.shut(vlan102=link("vlan102", up=False))), [["vlan102"]])
+        # One without a cable is up and has no carrier
+        no_cable = {**link("swp5"), "flags": ["NO-CARRIER", "BROADCAST", "MULTICAST", "UP"], "operstate": "DOWN"}
+        self.assertEqual(rows(self.shut(swp5=no_cable)), [])
+
+    def test_one_that_is_meant_to_be_down(self):
+        down = {"swp5": link("swp5", up=False)}
+        self.assertEqual(rows(self.shut(INTERFACES + "    link-down yes\n", **down)), [])
+        self.assertEqual(rows(self.shut(INTERFACES.replace("auto swp5", ""), **down)), [])
+        self.assertEqual(rows(self.shut(INTERFACES, swp5=None)), [])        # a part of the switch that is not there
+
+    def test_a_switch_in_maintenance_mode(self):
+        for mode, answer in (("disabled", [["swp5"]]), ("enabled", None)):
+            files = {"/etc/cumulus/maintenance.conf": json.dumps({"maintenance_units": [{"interfaces": "swp1-64", "mode": mode, "name": "all-interfaces"}]}, indent=4)}
+            if answer is None:
+                with self.assertRaises(ValueError):
+                    self.shut(files=files, swp5=link("swp5", up=False))
+            else:
+                self.assertEqual(rows(self.shut(files=files, swp5=link("swp5", up=False))), answer)
+
+
+class GatewayTests(unittest.TestCase):
+    def other(self, text=INTERFACES, mac="00:00:5e:00:01:01", **changed):
+        table = {"vlan102_v0": {**link("vlan102-v0", on="vlan102"), "address": mac}, **changed}
+        return ask("gateways", {"/etc/network/interfaces": text}, ip=links(**table))
+
+    def test_the_address_that_the_hosts_learn(self):
+        self.assertEqual(self.other(), {"read": 1, **NOTHING})
+        self.assertEqual(rows(self.other(mac="00:00:5e:00:01:99")), [["vlan102", "00:00:5e:00:01:99", "00:00:5e:00:01:01"]])
+
+    def test_the_same_one_written_otherwise(self):
+        self.assertEqual(rows(self.other(INTERFACES.replace("00:00:5e:00:01:01", "0:0:5E:0:1:1"))), [])
+
+    def test_two_gateways_on_one_interface(self):
+        text = INTERFACES.replace("    vlan-raw-device br_default\n", "    vlan-raw-device br_default\n    address-virtual 00:00:5e:00:01:02 10.16.0.1/24\n")
+        second = {**link("vlan102-v1", on="vlan102"), "address": "00:00:5e:00:01:02"}
+        self.assertEqual(rows(self.other(text, vlan102_v1=second)), [])
+        self.assertEqual(rows(self.other(text, vlan102_v1={**second, "address": "00:00:5e:00:01:77"})), [["vlan102", "00:00:5e:00:01:77", "00:00:5e:00:01:02"]])
+
+    def test_a_gateway_that_is_down_or_none(self):
+        """The part of the addresses and the one of the shut interfaces tell those."""
+        self.assertEqual(self.other(vlan102_v0=None)["read"], 0)
+        self.assertEqual(self.other(vlan102_v0={**link("vlan102-v0", on="vlan102", up=False), "address": "00:00:5e:00:01:99"})["read"], 0)
+        self.assertEqual(self.other(INTERFACES.replace("address-virtual 00:00:5e:00:01:01 10.15.50.1/24 2001:DB8::1/64", "address-virtual-ipv6-addrgen off"))["read"], 0)
+
+
+class SuppressionTests(unittest.TestCase):
+    VXLAN = INTERFACES + "auto vxlan48\niface vxlan48\n    bridge-vlan-vni-map 10=10 20=20\n    bridge-learning off\n"
+
+    def off(self, state="0", text=VXLAN, **files):
+        port = "/sys/class/net/{}/brport/neigh_suppress"
+        return ask("suppression", {"/etc/network/interfaces": text, port.format("vxlan48"): state + "\n", port.format("swp7"): "0\n", **files})
+
+    def test_who_answers_the_arp_requests(self):
+        self.assertEqual(self.off("1"), {"read": 1, **NOTHING})     # and a port of a server never does
+        self.assertEqual(rows(self.off()), [["vxlan48"]])
+        self.assertEqual(rows(self.off(text=self.VXLAN.replace("bridge-vlan-vni-map 10=10 20=20", "vxlan-id 10"))), [["vxlan48"]])
+
+    def test_where_it_is_off_on_purpose(self):
+        self.assertEqual(rows(self.off(text=self.VXLAN + "    bridge-arp-nd-suppress off\n")), [])
+        self.assertEqual(rows(self.off(text=self.VXLAN + "iface br_qinq\n    bridge-vlan-protocol 802.1ad\n")), [])
+        policy = {"/etc/network/ifupdown2/policy.d/site.json": '{"bridge": {"module_globals": {"bridge-vxlan-arp-nd-suppress": "no"}}}'}
+        self.assertEqual(rows(self.off(**policy)), [])
+
+
+class MlagTests(unittest.TestCase):
+    PEERLINK = INTERFACES + "auto peerlink.4094\niface peerlink.4094\n    clagd-peer-ip linklocal\n    clagd-priority 1000\n    clagd-sys-mac 44:38:39:BE:EF:AA\n"
+
+    def priority(self, runs, text=PEERLINK):
+        return ask("mlag", {"/etc/network/interfaces": text}, clagctl=json.dumps({"status": {"ourPriority": runs}}))
+
+    def test_the_priority_that_somebody_typed(self):
+        self.assertEqual(self.priority(1000), {"read": 1, **NOTHING})
+        self.assertEqual(rows(self.priority(3000)), [["3000", "1000"]])
+        # clagd's own one, without a line
+        without = self.PEERLINK.replace("    clagd-priority 1000\n", "")
+        self.assertEqual([rows(self.priority(value, without)) for value in (32768, 1000)], [[], [["1000", "32768"]]])
+
+    def test_where_it_is_not_asked(self):
+        self.assertEqual(ask("mlag", {"/etc/network/interfaces": INTERFACES})["read"], 0)       # no MLAG, and no call of clagctl
+        self.assertEqual(self.priority(4096, self.PEERLINK.replace("clagd-priority 1000", "clagd-args --priority 4096"))["read"], 0)
+        with self.assertRaises(OSError):
+            ask("mlag", {"/etc/network/interfaces": self.PEERLINK})     # clagd does not run
+
+
+class NameTests(unittest.TestCase):
+    def name(self, runs, file="leaf-02\n", hook='SETHOSTNAME="no"\n'):
+        files = {"/etc/hostname": file, "/etc/dhcp/dhclient-exit-hooks.d/dhcp-sethostname": hook}
+        with mock.patch.object(own_state.os, "uname", lambda: mock.Mock(nodename=runs)):
+            return ask("name", files)
+
+    def test_a_switch_that_calls_itself_by_the_name_of_another(self):
+        self.assertEqual(self.name("leaf-02"), {"read": 1, **NOTHING})
+        self.assertEqual(rows(self.name("leaf-03")), [["leaf-03", "leaf-02"]])
+
+    def test_a_domain_and_capitals_are_no_other_name(self):
+        self.assertEqual(rows(self.name("leaf-02", "Leaf-02.example.net\n")), [])
+        self.assertEqual(rows(self.name("leaf-02.example.net")), [])
+
+    def test_a_name_from_the_dhcp_server(self):
+        for hook in ('SETHOSTNAME="yes"\n', "SETHOSTNAME=yes\n"):
+            self.assertEqual(self.name("leaf-03", hook=hook)["read"], 0)
+
+
 class FileTests(unittest.TestCase):
     HEAD = "{0} Auto-generated by NVUE!\n{0} Any local modifications will prevent NVUE from re-generating this file.\n{0} md5sum: {1}\n"
 
@@ -680,6 +790,13 @@ class FindingTests(unittest.TestCase):
                  ("frr-differs", "critical", "ip route 10.9.0.0/16", "ip route 10.9.0.0/16 blackhole", "none", "ip route 10.9.0.0/16: runs ip route 10.9.0.0/16 blackhole, its file has not"),
                  ("frr-differs", "warning", "router bgp 65001", "neighbor swp1 shutdown", "none", "router bgp 65001: runs neighbor swp1 shutdown, its file has not"),
                  ("frr-differs", "warning", "router bgp 65001 vrf BLUE", "none", "router bgp 65001 vrf BLUE", "router bgp 65001 vrf BLUE: does not run router bgp 65001 vrf BLUE")),
+                ({"shut": [[["vlan3601_l3"], ["swp5"]], 0]},
+                 ("interface-shut", "critical", "vlan3601_l3", "shut", "up", "vlan3601_l3"), ("interface-shut", "critical", "swp5", "shut", "up", "swp5")),
+                ({"gateways": [[["vlan102", "00:00:5e:00:01:99", "00:00:5e:00:01:01"]], 0]},
+                 ("gateway-mac", "critical", "vlan102", "00:00:5e:00:01:99", "00:00:5e:00:01:01", "vlan102 has 00:00:5e:00:01:99, its file says 00:00:5e:00:01:01")),
+                ({"mlag": [[["3000", "1000"]], 0]}, ("mlag-priority", "warning", "MLAG", "3000", "1000", "3000, its file says 1000")),
+                ({"suppression": [[["vxlan48"]], 0]}, ("arp-suppression", "warning", "vxlan48", "off", "on", "vxlan48")),
+                ({"name": [[["leaf-03", "leaf-01"]], 0]}, ("other-name", "warning", "hostname", "leaf-03", "leaf-01", "leaf-03, its file says leaf-01")),
                 ({"files": [[["/etc/cumulus/switchd.conf", 7]], 0]}, ("file-by-hand", "warning", "/etc/cumulus/switchd.conf", "changed", None, "/etc/cumulus/switchd.conf")),
                 ({"saved": [[["nv set interface swp5 link mtu 9000"]], 0]}, ("not-saved", "warning", "startup.yaml", "not as applied", None, "nv set interface swp5 link mtu 9000")),
                 ({"saved": [[["nv set a"], ["nv set b"], ["nv set c"], ["nv set d"]], 8]}, ("not-saved", "warning", "startup.yaml", "not as applied", None, "nv set a, nv set b, nv set c (+9 more)")),

@@ -53,9 +53,11 @@
                           'not-the-same': 'Not as on the other switches', 'used-twice': 'Also of another switch',
                           'address-missing': 'Address missing', 'rule-by-hand': 'Firewall rule typed by hand', 'route-by-hand': 'Route typed by hand',
                           'kernel-setting': 'Kernel setting differs from its file', 'frr-differs': 'FRR differs from its file',
-                          'host-elsewhere': 'Own host routed to another switch', 'file-by-hand': 'File changed by hand', 'not-saved': 'Applied and not saved' };
+                          'host-elsewhere': 'Own host routed to another switch', 'file-by-hand': 'File changed by hand', 'not-saved': 'Applied and not saved',
+                          'interface-shut': 'Interface shut by hand', 'gateway-mac': 'Gateway with another MAC address', 'mlag-priority': 'MLAG priority differs from its file',
+                          'arp-suppression': 'ARP suppression is off', 'other-name': 'Switch calls itself by another name' };
     // On one port, and not about the whole switch
-    const ON_A_PORT = /-mismatch$|^(vlan|address)-missing$|^rule-by-hand$|^host-elsewhere$/;
+    const ON_A_PORT = /-mismatch$|^(vlan|address)-missing$|^rule-by-hand$|^host-elsewhere$|^interface-shut$/;
     const few = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
     const LEVEL_RANK = { unknown: 0, ok: 1, info: 1, warn: 2, crit: 3 };
     const LEVEL_LABEL = { ok: 'ok', warn: 'warning', crit: 'critical', unknown: 'no analysis data' };

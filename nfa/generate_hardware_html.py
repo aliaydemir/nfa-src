@@ -256,7 +256,7 @@ def threshold_reference_rows():
         )
     (critical, _), (warning, _) = DISK_LIMITS
     rows.append(
-        f"<tr><td>Disk Usage (/ and /var), space and number of files</td><td>&lt; {warning}%</td><td>&mdash;</td>"
+        f"<tr><td>Disk Usage (/, /var and /run, which is memory), space and number of files</td><td>&lt; {warning}%</td><td>&mdash;</td>"
         f"<td>&ge; {warning}% and &lt; {critical}%</td><td>&ge; {critical}%, or a disk that is read-only</td></tr>"
         "<tr><td>Clock</td><td>Set by a time server</td><td>&mdash;</td>"
         "<td>Not synchronized, or no time service, for 30 minutes</td><td>&mdash;</td></tr>"

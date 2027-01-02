@@ -3175,6 +3175,9 @@ EOF
         # distinction between "SSH never established a remote shell" and
         # "collection started remotely, then failed".
         printf "__NFA_REMOTE_CONNECTED__\n"
+        # How far the clock of the switch is ahead of the one of this server, with the seconds that the login took
+        _clock_ahead="'"$(date +%s)"'"
+        _clock_ahead=$(($(date +%s) - _clock_ahead))
         HOSTNAME_VAR="'"$hostname"'"
         SKIP_OPTICAL="'"$SKIP_OPTICAL"'"
         SKIP_L1="'"$SKIP_L1"'"
@@ -4663,14 +4666,15 @@ NFA_OPTICAL
             echo "No CPU info"
         fi
         echo "CPU_CORES: $(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 0)"
-        # The file systems a switch writes to, and who sets its clock. The kernel
+        # The file systems a switch writes to (/run is memory, and no service starts
+        # when it is full), and who sets its clock. The kernel
         # calls a clock synchronized for nine hours after the time service has
         # stopped, so the service is looked for as well, with its age in seconds.
-        _nfa_run_bounded env LC_ALL=C df -Pk / /var 2>/dev/null |
+        _nfa_run_bounded env LC_ALL=C df -Pk / /var /run 2>/dev/null |
             awk "NR > 1 && !seen[\$6]++ {print \"DISK_USE: \" \$6, \$5 + 0}"
         # Space is one limit of a disk, the number of its files another: when that is reached no log is
         # written and no configuration saved, and df says that there is room. btrfs has no such number.
-        _nfa_run_bounded env LC_ALL=C df -Pi / /var 2>/dev/null |
+        _nfa_run_bounded env LC_ALL=C df -Pi / /var /run 2>/dev/null |
             awk "NR > 1 && \$5 ~ /^[0-9]+%\$/ && !seen[\$6]++ {print \"DISK_FILES: \" \$6, \$5 + 0}"
         # The kernel makes a disk with errors read-only, and the switch goes on forwarding with what it has
         # in memory. One that /etc/fstab wants so has no errors.
@@ -4683,6 +4687,7 @@ NFA_OPTICAL
             \$1 ~ /^(ntpd|chronyd|systemd-timesyn|ptp4l|phc2sys)\$/ && !name {name = \$1; age = \$2}
             END {print name ? name \" \" age : NR ? \"none\" : \"unknown\"}")
         echo "CLOCK: ${_clock_synced:-unknown} $_clock_service"
+        [ -z "$_clock_ahead" ] || echo "CLOCK_AHEAD: $_clock_ahead"
         # System watchdog sub-section (reboot + service-restart detection).
         # It lives INSIDE the HARDWARE_DATA markers because
         # collection_bundle.py validates a fixed top-level section layout;

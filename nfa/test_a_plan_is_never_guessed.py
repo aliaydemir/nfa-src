@@ -144,6 +144,14 @@ class PortTests(unittest.TestCase):
             issue, = ai_generate.validate_p2p(plan)["issues"]
             self.assertEqual((issue["kind"], issue["count"], [issue["message"]]), ("port-not-read", 2, unread))
             self.assertIn("leaf01 %s/1, leaf01 %s/49" % (slot, slot), issue["message"])
+        # A stack of Catalyst switches: one such port of the out-of-band network stopped the whole plan
+        for port in ("1/0/24", "2/0/1", "1/1/48"):
+            plan, unread = self.plan(("leaf01", "48", "oob01", port), ("leaf01", "49", "spine01", "1")), []
+            self.assertEqual(self.dot(plan, unread=unread), ['"leaf01":"swp48" -- "oob01":"%s"' % port, '"leaf01":"swp49" -- "spine01":"swp1"'])
+            self.assertEqual((ai_generate.validate_p2p(plan)["issues"], unread), ([], []))
+        for port in ("1/0", "1/1/0"):       # a lane that somebody counts from 0
+            with self.assertRaisesRegex(ValueError, "numbers start at 1"):
+                self.dot(self.plan(("leaf01", port, "spine01", "1")))
         # Eight lanes are the most that a port has
         eight = self.plan(*(("leaf01", "1/%d" % lane, "srv%02d" % lane, "eth1") for lane in range(1, 9)))
         self.assertEqual(self.dot(eight, scope="full")[7], '"leaf01":"swp1s7" -- "srv08":"eth1"')
@@ -176,9 +184,9 @@ class PreviewTests(unittest.TestCase):
         preview = self.run_api("generate-topology", QS_SCOPE="sw-to-sw", QS_MODE="preview")
         self.assertIn('"leaf01":"swp49" -- "spine01":"swp1"', preview["preview"])
         self.assertIn('"leaf01":"swp50" -- "n9k-1":"1/49"', preview["preview"])
-        self.assertEqual(len(preview["warnings"]), 2, preview["warnings"])
-        self.assertIn("go to topology.dot as they are: n9k-1 1/49. Write 33, 33/1 or swp33s0", preview["warnings"][0])
-        self.assertIn("1 of the 3 switches in the plan are not in devices.yaml: n9k-1", preview["warnings"][1])
+        # The port of another make can be compared as it is; on a switch of its own NFA says more
+        self.assertEqual(len(preview["warnings"]), 1, preview["warnings"])
+        self.assertIn("1 of the 3 switches in the plan are not in devices.yaml: n9k-1", preview["warnings"][0])
 
 
 if __name__ == "__main__":

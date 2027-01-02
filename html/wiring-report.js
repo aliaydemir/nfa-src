@@ -428,6 +428,8 @@ function resolvePortMapJs(records, livePorts) {
     groups.forEach(group => {
         const ownY = Math.max.apply(null, group.entries.map(e => e.y));
         const ownZ = Math.max.apply(null, group.entries.map(e => e.z));
+        // Unit, slot and port of another make, 1/0/24 and 1/1/48 (ai_p2p._fit_breakout_ports)
+        if (Math.max(ownY, ownZ) > 8 || group.entries.some(e => !e.y || !e.z)) return;
         const devLive = live.get(group.dev);
         const liveTop = devLive && devLive.has(group.x) ? devLive.get(group.x) : null;
         const fit = subsPerGroupJs(ownY, ownZ, liveTop, deviceMaxZ.get(group.dev));

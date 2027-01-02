@@ -1675,6 +1675,10 @@ def _fit_breakout_ports(conns, live_ports=None):
     for (dev, x), entries in groups.items():
         own_y = max(entry[0] for entry in entries)
         own_z = max(entry[1] for entry in entries)
+        # 1/0/24 and 1/1/48 are the unit, the slot and the port of another make: no port has
+        # a lane 0 or more than eight of them
+        if max(own_y, own_z) > _BREAKOUT_STEPS[-1] or any(0 in entry[:2] for entry in entries):
+            continue
         live_top = live.get(dev, {}).get(x)
         # Sub-ports per group are decided per port: by the port's own rows
         # when only one breakout fits them, else by the live sub-ports of

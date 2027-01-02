@@ -50,6 +50,22 @@ class OnePortTests(unittest.TestCase):
                 found = judge([f"leaf01:swp1 far:{planned}"], {"leaf01": [peer("swp1", name, port_id, description)]})
                 self.assertEqual(found["leaf01", "swp1"], right)
 
+    def test_a_name_of_several_words(self):
+        """No spelling of the plan was right for it: "Wrong Device: Expected Core-Switch-1, Got Unknown"."""
+        for planned in ("Core-Switch-1", "core_switch_1"):
+            self.assertEqual(judge([f"leaf01:swp1 {planned}:1/1/24"], {"leaf01": [peer("swp1", "Core Switch 1", "local 24", "1/1/24")]})["leaf01", "swp1"],
+                             ("Pass", planned, "1/1/24"))
+        self.assertEqual(judge(["leaf01:swp1 core-2:24"], {"leaf01": [peer("swp1", "Core Switch 1", "ifname 1/1/24")]})["leaf01", "swp1"][:2], ("Fail", "Unknown"))
+
+    def test_the_number_of_a_port_alone(self):
+        """A plan has 1/0/24 for Gi1/0/24, and an Aruba says no more than 1/1/24 itself."""
+        self.check(("1/0/24", "far", "ifname Gi1/0/24", "uplink to leaf01", ("Pass", "far", "1/0/24")),
+                   ("1/0/24", "far", "local GigabitEthernet1/0/24", "", ("Pass", "far", "1/0/24")),
+                   ("1/49", "far", "ifname Ethernet1/49", "", ("Pass", "far", "1/49")),
+                   ("GigabitEthernet1/1/24", "far", "ifname 1/1/24", "", ("Pass", "far", "GigabitEthernet1/1/24")),
+                   ("1/0/24", "far", "ifname Gi1/0/23", "", ("Fail", "far", "Gi1/0/23")),
+                   ("Te1/1/4", "far", "ifname Gi1/1/4", "", ("Fail", "far", "Gi1/1/4")))
+
     def test_a_port_that_its_maker_calls_by_a_text_of_its_own(self):
         """lldpmgrd of SONiC sends its alias as "local", ACI its port, Junos a number. The description is whatever somebody has typed."""
         self.check(("etp1", "far", "local etp1", "leaf01:swp1", ("Pass", "far", "etp1")),

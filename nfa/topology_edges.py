@@ -442,6 +442,12 @@ def port_words(port: Optional[str]) -> tuple[str, str]:
     return kind, number
 
 
+def is_same_port(planned: Optional[str], heard: Optional[str]) -> bool:
+    """A plan often has the number alone, 1/0/24 for GigabitEthernet1/0/24, and some makes say no more."""
+    (kind, number), (other, its) = port_words(planned), port_words(heard)
+    return number == its and (kind == other or "/" in number and not (kind and other))
+
+
 def disputed_ports(advertised_ports, resolver):
     """Find ports claimed by multiple peers without a unique return observation."""
     incoming = {}
@@ -717,6 +723,9 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
         )
         # CDP, which a Nexus speaks when LLDP is off, puts the serial number behind the name
         raw_device = re.sub(r"\([A-Z]{3}[A-Z0-9]{8}\)$", "", sys_name_match.group(1).strip()) if sys_name_match else ""
+        # A plan can write "Core Switch 1" with dashes only
+        words = raw_device.split()
+        raw_device = next((name for name in ("-".join(words), "_".join(words)) if len(words) > 1 and resolver.is_known(name)), raw_device)
         # devices.yaml and the aggregate schema both require one hostname token.
         # Preserve the neighbor as Unknown in validation, but never serialize a
         # prose/malformed SysName into multiple report columns.
@@ -745,7 +754,7 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
         planned = sorted(own_plan.get(port_key(interface_match.group(1)), ()))
         # RouterOS puts the bridge in front, "bridge/sfp28-1"
         spelled = [*names, *(tail for name in names for tail in [name.rpartition("/")[2]] if tail != name and tail[0:1].isalpha())]
-        meant = next((port for port in planned for name in spelled if port_words(port) == port_words(name)), None)
+        meant = next((port for port in planned for name in spelled if is_same_port(port, name)), None)
         if not meant and local_id and planned:
             # Nobody can tell a port that its maker counts in another way from a wrong one
             names = [name for name in names if port_words(name)[0] in {port_words(port)[0] for port in planned}]

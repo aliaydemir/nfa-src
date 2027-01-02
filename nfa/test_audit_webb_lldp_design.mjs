@@ -129,6 +129,13 @@ test('a neighbor on the wrong breakout leg is a Mismatch once the precise sub-po
         actualDevice: 'LEAF-01', actualPort: 'swp1s1' }).code, 'mismatch');
 });
 
+test('unit, slot and port of another make are no breakout', () => {
+    const p = page();
+    p.design([cable('leaf-01', 'swp47', 'oob-01', '1/0/24'), cable('leaf-01', 'swp48', 'oob-02', '1/1/48'), cable('leaf-01', 'swp49', 'oob-02', '1/1/1')]);
+    p.report(reportText([pass('leaf-01', 'swp47', 'oob-01', '1/0/24'), pass('leaf-01', 'swp48', 'oob-02', '1/1/48'), pass('leaf-01', 'swp49', 'oob-02', '1/1/1')]));
+    for (const port of ['swp47', 'swp48', 'swp49']) assert.equal(p.status(find(p, 'leaf-01', port)).code, 'match', port);
+});
+
 test('a neighbor that says nothing to compare is no Mismatch', () => {
     const p = page();
     const rows = [['swp1', 'srv-01', 'None', 'None', 'UP'], ['swp2', 'srv-02', 'Unknown', 'Unknown', 'UP'], ['swp3', 'esx-01', 'esx-01', 'Unknown', 'UP'],

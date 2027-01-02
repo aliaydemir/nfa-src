@@ -1792,7 +1792,8 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
   is the network card of a server, whose firmware speaks LLDP by itself (start
   `lldpd` on the server), and `its port has no interface name` is the right device,
   such as ESXi or a router that sends the description of its port. The plan can
-  name a port in the long or the short form of its maker, `Ethernet1/49` or `Eth1/49`.
+  name a port in the long or the short form of its maker, `Ethernet1/49` or `Eth1/49`,
+  or by its number, `1/49`. A device whose name has blanks stands there with dashes.
   In the plan of two sites a switch is `leaf01.ams`, as in the list of devices; what
   it calls itself may leave the site out.
   The cards count Total,
@@ -2368,8 +2369,9 @@ Fabric Migration enrichment.
 (`swp64s1`), `port/sub` counted from 1 (`64/2` is `swp64s1`, `64/1` also
 answers for an unsplit `swp64`, and is that port in a generated `topology.dot`
 where the last LLDP run lists it unsplit) or the port number alone (`64` is `swp64`).
-No port has more than eight lanes: `1/49` is port 49 in slot 1 of another make and
-stays as it is.
+No port has more than eight lanes or a lane 0: `1/49`, `1/0/24` and `1/1/48` are unit,
+slot and port of another make and stay as they are. LLDP compares them with the number in
+`Ethernet1/49` and `Gi1/0/24`.
 A hyphen between the numbers reads as the slash: `64-2` is `64/2` and
 `31-2-1` is `31/2/1`. The design keeps the port as the workbook wrote it. A
 port that is not made of numbers alone (`BF3-1`, `eth1-2`) is left as it is,

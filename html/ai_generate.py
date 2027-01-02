@@ -44,9 +44,9 @@ import ai_ipam  # noqa: E402
 
 _WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 _SWP_CAGE = re.compile(r"swp(\d+)(s\d+)?")
-# Names that LLDP never reports: 33.1 of any device, Ethernet33/1 of a Cumulus switch
-_ODD_PORT = re.compile(r"\d+[.:]\d+|\d+(?:/\d+){1,2}")
-_ODD_SWITCH_PORT = re.compile(r"(?:ethernet|eth|et|port|p|e)\d+(?:[/.:]\d+)+", re.IGNORECASE)
+# Names that LLDP never reports: 33.1 of any device, Ethernet33/1 and 1/49 of a Cumulus switch
+_ODD_PORT = re.compile(r"\d+[.:]\d+")
+_ODD_SWITCH_PORT = re.compile(r"(?:ethernet|eth|et|port|p|e)\d+(?:[/.:]\d+)+|\d+(?:/\d+){1,2}", re.IGNORECASE)
 
 
 def _clean(value):
@@ -54,9 +54,12 @@ def _clean(value):
 
 
 def _checked_port(port):
-    """Breakout columns in a cabling sheet start at 1, OS lane suffixes at 0."""
+    """Breakout columns in a cabling sheet start at 1, OS lane suffixes at 0.
+
+    1/0/24 is no breakout: a stack of Catalyst switches counts its ports so, as Gi1/0/24.
+    """
     low = ai_p2p._port_text(port)
-    if re.fullmatch(r"\d+(?:/\d+){1,2}", low) and any(
+    if re.fullmatch(r"\d+(?:/\d+){1,2}", low) and not re.fullmatch(r"\d+/0/0*[1-9]\d*", low) and any(
             not field.strip('0') for field in low.split('/')[1:]):
         raise ValueError(f'Invalid breakout {port!r}. Group and lane numbers start at 1.')
     return low
@@ -82,6 +85,8 @@ def _os_port(port):
     # (resolve_port_map covers every named three-part endpoint first) but kept
     # aligned with its singleton fitting: lane = (Y-1)*max(1,Z) + (Z-1).
     match = re.match(r"^(\d+)/(\d+)/(\d+)$", low)
+    if match and not int(match.group(2)):
+        return raw
     if match:
         y, z = int(match.group(2)), int(match.group(3))
         return "swp%ss%d" % (match.group(1), (y - 1) * max(1, z) + (z - 1))

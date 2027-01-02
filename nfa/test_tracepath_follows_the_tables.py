@@ -604,6 +604,29 @@ class TheTablesAloneTests(unittest.TestCase):
                 self.assertEqual(way(net.alone(WEB1, "198.51.100.7", "red")),
                                  f"leaf-01 > {MIDDLE} > border-01 > (External Network)" if far_end else "leaf-01 > border-01 > (External Network)")
 
+    def test_an_mlag_pair_that_has_lost_its_peer(self):
+        """border-02 has shut its port to the firewall and reaches it over the peerlink. It still "had" the way out."""
+        net = tenant()
+        net.cables.append(("border-01", "swp49", "border-02", "swp49"))
+        net.cables.remove(("border-02", "swp3", "fw", "eth2"))
+        for name in BORDERS:
+            table = net.tables[name]
+            net.gateway(name, 200, "10.9.9.1")
+            table["bonds"] = {"peerlink": ["swp49"], "bond_fw": ["swp3"]}
+            table["routes"]["red"] = [row for row in table["routes"]["red"] if row["prefix"] != "0.0.0.0/0"]
+            net.route(name, "red", "0.0.0.0/0", ("10.9.9.9", "vlan200"))
+            net.neighbor(name, "10.9.9.9", "vlan200")
+            table["mac"].append(dict(mac="00:00:5e:00:fe:01", vlan="200", interface="bond_fw" if name == "border-01" else "peerlink"))
+        net.tables["border-02"]["addresses"].append(dict(ip="10.7.7.7", interface="red", vrf="red"))
+        for answer in (net.alone, net.trace):
+            self.assertEqual(way(answer("10.7.7.7", "198.51.100.7", "red")), "border-02 > border-01 > (External Network)")
+        # An address that both have: one of them knows the way to the host, the other one sends it to the firewall
+        net.tables["border-02"]["routes"]["red"] = [row for row in net.tables["border-02"]["routes"]["red"] if row["prefix"] != "10.1.10.0/24"]
+        result = net.alone("10.9.9.1", WEB1, "red")
+        self.assertEqual(way(result), f"border-01 > {MIDDLE} > leaf-01")
+        self.assertIn("border-01 also sends it to 10.9.9.9", messages(result))
+        self.assertNotIn("path_not_confirmed", warning_codes(net.trace("10.9.9.1", WEB1, "red")))
+
     def test_a_vrf_with_another_name_at_the_other_end_of_a_cable(self):
         net = Net(["a:swp10 b:swp10", "a:swp1 x:eth0", "b:swp1 y:eth0"], {"a": "10.0.0.1", "b": "10.0.0.2"})
         for name, other, vrf, mine, theirs in (("a", "b", "red", "10.1.1", "10.1.2"), ("b", "a", "customer", "10.1.2", "10.1.1")):

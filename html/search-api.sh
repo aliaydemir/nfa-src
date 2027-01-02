@@ -3273,6 +3273,10 @@ try:
         ends = ends or not doors and {state: ports for state, ports in dark.items() if state[0] == 'route'}
         if not ends:
             return None, None, {text: gone for texts in lost.values() for text, gone in texts.items()}
+        # Where the target is counts before a nearer place where some of it is handed to a machine
+        arrived = {state: ports for state, ports in ends.items() if any(not via for _, via in ports)}
+        aside = {f'{state[1]} also sends it to {via}': False for state, ports in ends.items() if arrived for _, via in ports if via}
+        ends = arrived or ends
         length = min(reached[state] for state in ends)
 
         def closure(states, graph):
@@ -3294,7 +3298,7 @@ try:
         for state in sorted(shown, key=str):
             level = levels[reached[state]].setdefault(state[1], [])
             level += [state[2]] if state[0] == 'route' and state[2] not in level else []
-        missing = {text: gone for state in shown for text, gone in lost.get(state, {}).items()}
+        missing = {**aside, **{text: gone for state in shown for text, gone in lost.get(state, {}).items()}}
         onward_of = closure([*starts, *shown], after)
         for state in onward_of - arrives:
             missing.update(lost.get(state, {}))
@@ -3304,7 +3308,8 @@ try:
                 missing[f'a part of it comes back to {then[1]}'] = True
         if longer:
             missing[f"a longer way leads over {', '.join(sorted(longer))}"] = False
-        return (levels, {(state[1], *end) for state in ends if reached[state] == length for end in ends[state]},
+        return (levels, {(state[1], *end) for state in ends if reached[state] == length for end in ends[state]
+                         if not (arrived and end[1])},
                 dict(sorted(missing.items())))
 
     def announcers(ip, vrf):
@@ -3383,8 +3388,6 @@ try:
         there = None if holders(dest_ip) else seat(dest_ip, to_vrf)
         inside = bool(holders(dest_ip) or there and there['ports']) or any(not via for _, _, via in ends)
         leaves, dark_end = all(via for _, _, via in ends), not inside and all(map(no_tables, levels[-1]))
-        if not leaves:
-            missing.update({f'{device} also sends it to {via}': False for device, _, via in ends if via})
 
         def hops(levels, routes_at, vrf, target):
             """One hop for the switches of each level, from where a host is plugged in."""
@@ -3446,6 +3449,7 @@ try:
                 {(device, name) for device, names in back[-1].items() for name in names}, dest_ip, to_vrf)
             if not entry or not entry[0] or all(via for _, _, via in entry[3]):
                 last = path[-1]['devices']
+                missing = {text: gone for text, gone in missing.items() if not text.startswith('a longer way')}
                 return None, error, {**missing, f"{', '.join(last)} {'send' if len(last) > 1 else 'sends'} it to "
                                                 f"{', '.join(machines)}, which is no switch of NFA": True}
             missing.update(entry[4])

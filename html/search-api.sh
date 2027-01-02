@@ -3168,11 +3168,15 @@ try:
         found = {}
         for device in sorted(all_data):
             for arp in all_data[device].get('arp') or []:
-                if arp.get('ip') == ip and (arp.get('vrf') or 'default') == vrf and not (unresolved(arp) or stale_device(device)):
-                    mac = str(arp['mac']).lower()
-                    found[mac] = found.get(mac) or sorted(plugged_in(mac, vlan_of(arp.get('interface'))))
-        found = [f"{mac} on {', '.join(devices)}" for mac, devices in sorted(found.items()) if devices]
-        return f"{ip} has more than one MAC address in VRF {vrf}, {' and '.join(found)}." if len(found) > 1 else ''
+                name = arp.get('vrf') or 'default'
+                if arp.get('ip') == ip and name == (vrf or name) and not (unresolved(arp) or stale_device(device)):
+                    mac, macs = str(arp['mac']).lower(), found.setdefault(name, {})
+                    macs[mac] = macs.get(mac) or sorted(plugged_in(mac, vlan_of(arp.get('interface'))))
+        for name, macs in sorted(found.items()):
+            places = [f"{mac} on {', '.join(devices)}" for mac, devices in sorted(macs.items()) if devices]
+            if len(places) > 1:
+                return f"{ip} has more than one MAC address in VRF {name}, {' and '.join(places)}."
+        return ''
 
     def routers(host, ip, vrf):
         """{(switch, VRF)} with the network of a host on an interface of their own, its own switch first."""
@@ -3514,7 +3518,7 @@ try:
                     f"{ip} is behind VTEP {', '.join(far)}, which no scanned switch has": True}, None
             starts = own or announcers(ip, vrf)
             if not starts:
-                twice = doubled(ip, vrf or 'default')
+                twice = doubled(ip, vrf)
                 return None, None, None, None, {}, twice and f'Cannot tell which way is meant: {twice}'
             return (*follow_from(starts, target, target_vrf), None)
         gates = routers(host, ip, vrf)

@@ -967,7 +967,8 @@ class TenantsWithOneAddressTests(unittest.TestCase):
         result = net.trace(DB1, "10.1.10.50", "red")
         self.assertEqual(way(result), f"{EDGE} > {MIDDLE} > {EAST}")
         self.assertEqual([(row["code"], row["message"]) for row in result["warnings"]], [("ambiguous_endpoint", both + " This is the way to one of them.")])
-        self.assertEqual(net.trace("10.1.10.50", DB1, "red")["error"], "Cannot tell which way is meant: " + both)
+        for vrf in ("red", ""):
+            self.assertEqual(net.trace("10.1.10.50", DB1, vrf)["error"], "Cannot tell which way is meant: " + both)
         # A switch that did not answer has an old entry: no second machine
         for name in LEAVES[:2]:
             net.tables[name]["_collection"]["status"] = "stale"

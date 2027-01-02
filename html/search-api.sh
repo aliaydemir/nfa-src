@@ -3585,6 +3585,9 @@ try:
         def hops(levels, routes_at, vrf, target):
             """(one hop for the switches of each level, from where a host is plugged in, the VRF at the end)."""
             found = []
+            # Below the last one that routes the switches bridge to the host: it is the gateway of that VLAN
+            last = max((number for number, level in enumerate(levels) if any(level.values())), default=0)
+            gateways = {routes_at, last} if inside and last < len(levels) - 1 else {routes_at}
             for number, level in enumerate(levels):
                 names, routing = sorted(level), sorted(name for name in level if level[name])
                 vrf = ' or '.join(sorted({level[name][0] for name in routing})) or vrf
@@ -3594,7 +3597,7 @@ try:
                         len(levels) > 3 and all(get_tier(name) == 0 and get_lldp_neighbors(name) & known_hosts for name in names))):
                     route, _ = best_route(routing[0], level[routing[0]][0], target)
                     hop.update({key: (route or {}).get(key, '') for key in ('prefix', 'nexthop', 'protocol')},
-                               role='border', label='Gateway' if number == routes_at else 'Border Leaf')
+                               role='border', label='Gateway' if number in gateways else 'Border Leaf')
                 found.append(hop)
                 vrf = ' or '.join(sorted({level[name][-1] for name in routing})) or vrf
             return found, vrf
@@ -3946,6 +3949,8 @@ try:
             message, details = error, {}
         reasons = [text for text in reasons if error or source_device or 'has no usable route' not in text]
         if reasons:
+            # It is in the fabric: a switch has it behind another one
+            message = message.partition(' If it is outside the fabric')[0]
             add_warning('way_breaks_off', 'The tables lead no further: ' + '; '.join(reasons) + '.')
         emit_trace_error(message, **details)
 

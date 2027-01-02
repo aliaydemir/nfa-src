@@ -1205,7 +1205,9 @@
             }
             const unavailable = error || (!groups.length && 'No path returned.');
             if (!unavailable) {
-                if (data.egress_resolved === false || path.some(hop => hop?.role === 'external')) {
+                if (path.some(hop => hop?.label === 'Not read by NFA')) {
+                    warnings.push('The path ends at a switch that NFA has no tables of.');
+                } else if (data.egress_resolved === false || path.some(hop => hop?.role === 'external')) {
                     warnings.push('The external segment is outside the fabric scan.');
                 }
                 if (data.path_basis !== 'cached-fib-active-lldp-inference' ||

@@ -1121,6 +1121,7 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
     def test_an_access_switch_below_a_pair_of_which_one_was_never_read(self):
         """LLDP shows the access switch below both, and the unread one was taken for the switch of the server."""
         net = attach(everywhere(cables=["access-01:swp51 leaf-01:swp9", "access-01:swp52 leaf-02:swp9"]), WEB2, 10, dict.fromkeys(LEAVES[2:], "bond1"))
+        attach(net, DB2, 20, dict.fromkeys(LEAVES[2:], "bond2"))
         net.tables["access-01"] = dict(net.tables["spine-01"], routes={"default": [
             dict(prefix="10.9.9.0/24", nexthop="", interface="lo", protocol="kernel", metric="")]}, loopbacks=[], mac=[], arp=[])
         attach(net, WEB1, 10, dict.fromkeys(LEAVES[:2], "bond9"))
@@ -1131,6 +1132,9 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
         del net.tables["leaf-02"]
         result = net.trace(WEB2, WEB1, "red")
         self.assertEqual((way(result), warning_codes(result)), (f"{EAST} > {MIDDLE} > {WEST} > access-01", ["switch_not_read"]))
+        # Over its leaf, which routes into the VLAN of the server
+        result = net.trace(DB2, WEB1, "red")
+        self.assertEqual([(hop["device"], hop.get("label")) for hop in result["path"][3:5]], [("leaf-01", "Gateway"), ("access-01", None)])
         # Nor the access switch itself: it is in the list of devices, or LLDP names a machine like any other
         net.listed = [*PAIRS, *SPINES, "access-01"]
         del net.tables["access-01"]
@@ -1145,6 +1149,13 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
         for name in LEAVES[:2]:
             del net.tables[name]
         result = net.trace(WEB1, "10.1.10.99", "red")
+        self.assertIn(f"{WEB1} is behind VTEP 10.0.1.12, which no scanned switch has", messages(result))
+        # With a gateway on every switch nobody takes the host for its own. It is not "outside the fabric" either
+        net = attach(attach(everywhere(), WEB1, 10, dict.fromkeys(LEAVES[:2], "bond1")), WEB2, 10, dict.fromkeys(LEAVES[2:], "bond1"))
+        for name in LEAVES[:2]:
+            del net.tables[name]
+        result = net.trace(WEB1, WEB2, "red")
+        self.assertEqual(result["error"], f"Source IP {WEB1} not found in any device.")
         self.assertIn(f"{WEB1} is behind VTEP 10.0.1.12, which no scanned switch has", messages(result))
 
     def test_a_spine_and_a_border_that_were_never_read(self):

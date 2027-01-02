@@ -196,11 +196,11 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         row['states'].append(state.lower())
         row.update(rpm=_number(rpm), min_rpm=_number(minimum), max_rpm=_number(maximum), direction=direction)
 
-    # An empty bay of a supply has no fan, and NVUE calls the fan absent as well when the supply has no mains. The supply
-    # has a row of its own that says so. (The row about the redundancy that would call it optional comes in no release
-    # but when the redundancy is lost.)
+    # Explicitly optional, absent PSU slots do not have fans to monitor. Without the row that calls it optional nobody
+    # can tell a bay that was always empty from one whose supply was pulled, or died, a minute ago: the fan is all
+    # that makes that critical at once.
     power = parse_platform_environment(content)
-    optional_psus = {p['name'].upper() for p in power['psus'] if p['state'] in ABSENT_STATES | BAD_STATES}
+    optional_psus = {p['name'].upper() for p in power['psus'] if power['complete'] and p['state'] in ABSENT_STATES}
     sensor_rpms = {}
     counts = {}
     chip = ''
@@ -272,9 +272,6 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         state = row['state']
         if row['optional']:
             grade = None
-        elif state in ABSENT_STATES and not power['psus'] and re.match(r'PSU\d+', name, re.I):
-            grade = 'WARNING'       # 5.0 to 5.5 have no row for a supply: its fan is all that tells of it
-            reason += ' (no supply in the bay, or one without mains)'
         elif state in OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES:
             grade = 'CRITICAL'
         elif state in ('warn', 'warning') and grade != 'CRITICAL':

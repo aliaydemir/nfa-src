@@ -36,13 +36,10 @@ not reached) and **Overall Health** (the figure can fall).
   file of the image has expired, which was an error on every switch with NTP. The same goes for a
   look at port 22 by a monitoring system, `ptp4l` when a server restarts, SNMP on a switch without
   PoE, and what `smond` and `rsyslog` say before the other services are up.
-- **Hardware**: a switch with an empty bay for a power supply was critical for good, by the fan of
-  the supply that is not there, and sent a message at once. The amber light of the switch stays a
-  warning and names the supply: `SYSTEM LED: amber (PSU2 absent)`. Cumulus Linux 5.0 to 5.5 list no
-  supplies: there the absent fan is the warning. A supply without mains is critical as before, but
-  told once, as the supply, and not as a broken fan too. When NVUE gave no answer in one scan, the
-  messages held the speeds of `sensors` against 3,000 and 4,000 RPM, where healthy fans turn slower
-  on several models (SN2201, SN2700, SN3800, SN4600C, SN5600).
+- **Hardware**: the amber light of a switch names the power supply that is not there,
+  `SYSTEM LED: amber (PSU2 absent)`. When NVUE gave no answer in one scan, the messages held the
+  speeds of `sensors` against 3,000 and 4,000 RPM, where healthy fans turn slower on several models
+  (SN2201, SN2700, SN3800, SN4600C, SN5600).
 - **Optical**: a port with a QSFP28 or SFP module that was shut and opened again was critical in the
   next scan, `Laser bias ... module flag is On`, beside a healthy value. These modules keep a flag
   until somebody reads it. The measured value decides now where the module gives its limits.

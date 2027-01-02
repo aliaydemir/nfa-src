@@ -59,7 +59,7 @@ class LldpqMarkerTests(ApiFixture):
         start = probe.index('; ', probe.index('NFA_BASE_HASH')) + 2
         checks = probe[start:probe.index("printf 'NFA_HOSTNAME")]
         checks = checks.replace('/etc/lldpq-', f'{self.switch_etc}/lldpq-')
-        checks = checks.replace('/var/run/', f'{self.switch_etc}/').replace('/tmp/nfa-ztp.', f'{self.switch_etc}/nfa-ztp.')
+        checks = checks.replace('/var/run/', f'{self.switch_etc}/').replace('/tmp/nfa-ztp.', f'{self.switch_etc}/nfa-ztp.').replace('/var/lib/cumulus/ztp/', f'{self.switch_etc}/')
         self.assertNotIn('sudo ', checks)
         return self.real_run(['bash', '-c', self.systemctl() + checks], capture_output=True,
                              text=True, check=True).stdout
@@ -331,6 +331,18 @@ class LldpqMarkerTests(ApiFixture):
             folder.rmdir()
             self.scan()
             self.assertEqual(len(self.ztp_disable_commands()), 1)
+            # Between two tries of a script that fails, as with a configuration that NVUE refuses: ZTP was switched
+            # off there, and the switch stayed without its configuration. So ztp writes the state (5.0 to 5.19)
+            self.commands.clear()
+            state = '[STATUS]\nztp = enabled\n\n[Most Recent]\nversion = 1.0\nresult = {}\nmethod = ZTP DHCP\nurl = http://192.0.2.1/cumulus-ztp.sh\n\n'
+            (self.switch_etc / 'ztp_state.log').write_text(state.format('Script Failure'))
+            entry = self.scan()
+            self.assertEqual((entry['post_provision_overall'], entry['ztp_failed'], self.ztp_disable_commands()), ('waiting', True, []))
+            self.assertIn('The ZTP script has failed', entry['post_provision_error'])
+            (self.switch_etc / 'ztp_state.log').write_text(state.format('failure') + '[Older]\nresult = Script Failure\n')    # no script was found
+            self.assertFalse(self.scan()['ztp_failed'])
+            self.assertEqual(len(self.ztp_disable_commands()), 1)
+            (self.switch_etc / 'ztp_state.log').write_text(state.format('Script Failure'))
         folder.mkdir()      # left behind by a script that was killed
         self.commands.clear()
         self.live_ztp = 'disabled'

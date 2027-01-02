@@ -48,6 +48,8 @@ website that were opened).
   names differ in capitals alone. On a switch that is configured by files that overwrites its interfaces and FRR, and
   elsewhere it applies what somebody else has staged. Neither happens any more, and a name with a domain is set
   without it. The actions of a Scan are for every switch of Inventory, not only for new ones, and the page says so.
+- **Provision → Discover**: a new switch whose ZTP script has failed says `ZTP failed` and is left to ZTP. A **Scan** between
+  two of its tries switched ZTP off there, the row said `Just Now`, and the switch stayed without its configuration.
 - **Provision → Upgrade** refuses a switch that is configured by Linux files and not by NVUE. Precheck said `OK`, for
   every switch from Cumulus Linux 5.9 on has a `startup.yaml`, and the installer takes only that along: **the switch
   came back without its interfaces and its routing**, with `eth0` by DHCP.

@@ -4508,7 +4508,9 @@ service for years when NFA comes to it: switch them off before the first **Scan*
 a fabric if it has shell files or a ZTP of its own.
 
 None of them is applied while the ZTP script of NFA still works on the switch;
-its row says **ZTP runs**. Scan again when it has finished.
+its row says **ZTP runs**. Scan again when it has finished. A switch whose ZTP script has
+failed says **ZTP failed** and is left alone as well: ZTP starts the script again and again, and
+switching it off would leave the switch without its configuration.
 
 The hostname is set with NVUE, without the domain, for NVUE takes none. A switch whose
 name differs in capitals or in the domain alone keeps it. NFA does not set it, and says why, when

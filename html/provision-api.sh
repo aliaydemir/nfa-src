@@ -3348,6 +3348,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         # Our script has its folder while it works.
         + ztp_at_work +
         "test -z \"$ztp\" || ! ls -d /tmp/nfa-ztp.* >/dev/null 2>&1 || echo NFA_ZTP_SCRIPT=1; "
+        # Between two tries: ztp notes how the script has ended, and starts a failed one again.
+        "test -z \"$ztp\" || ! awk '/^\\[/ { on = /Most Recent/ } on && tolower($0) ~ /^result.*script failure/ { bad = 1 } END { exit !bad }' "
+        "/var/lib/cumulus/ztp/ztp_state.log 2>/dev/null || echo NFA_ZTP_FAILED=1; "
         # Not "ztp -s": it prints this word too, and leaves an empty
         # folder in the /tmp of the switch each time it is asked.
         f"if test -f {ZTP_STATE_FILE}; then "
@@ -3386,7 +3389,8 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                 'base_hash': '' if bad_hash else base_hash,
                 'base_marker_invalid': bad_hash,
                 'ztp_unverified': values.get('NFA_ZTP_DISABLED') == 'unknown',
-                'ztp_script_runs': values.get('NFA_ZTP_SCRIPT') == '1',
+                'ztp_script_runs': '1' in (values.get('NFA_ZTP_SCRIPT'), values.get('NFA_ZTP_FAILED')),
+                'ztp_failed': values.get('NFA_ZTP_FAILED') == '1',
                 # Modern installs also touch the aggregate marker. Never
                 # let that compatibility file hide a damaged manifest.
                 'legacy_base': not bad_hash and values.get('NFA_LEGACY_BASE') == '1',
@@ -3520,6 +3524,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             'base_marker_invalid': bool(probe.get('base_marker_invalid')),
             'ztp_unverified': bool(probe.get('ztp_unverified')),
             'ztp_script_runs': bool(probe.get('ztp_script_runs')),
+            'ztp_failed': bool(probe.get('ztp_failed')),
             'legacy_base': bool(probe.get('legacy_base')),
             'ztp_disabled': bool(probe.get('ztp_disabled')),
             'ztp_folders_swept': swept.get(ip, ''),
@@ -3756,7 +3761,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
                 entry, block_pending=True
             )
             if entry['ztp_script_runs']:
-                entry['post_provision_error'] = 'ZTP is still at work on this switch. Scan again when it has finished.'
+                entry['post_provision_error'] = (
+                    'The ZTP script has failed on this switch, and ZTP tries it again. On the switch: sudo journalctl -u ztp'
+                    if entry['ztp_failed'] else 'ZTP is still at work on this switch. Scan again when it has finished.')
             post_results[entry['ip']] = 'waiting' if entry['identity_verified'] else 'failed'
             post_action_results[entry['ip']] = actions
         if provisioned_entries:

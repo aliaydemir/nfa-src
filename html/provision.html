@@ -4450,7 +4450,7 @@ function renderPostProvisionBadge(device) {
     const completedActions = Object.values(actions)
         .filter(status => status === 'success' || status === 'already').length;
     if (device.post_provision_overall === 'waiting') {
-        return `<span class="badge badge-info" style="font-size:10px;" title="${escHtml(device.post_provision_error)}">ZTP runs</span>`;
+        return `<span class="badge badge-${device.ztp_failed ? 'error' : 'info'}" style="font-size:10px;" title="${escHtml(device.post_provision_error)}">ZTP ${device.ztp_failed ? 'failed' : 'runs'}</span>`;
     }
     if (device.post_provision_overall === 'failed' || failedActions.length > 0) {
         const label = completedActions > 0 && failedActions.length > 0 ? 'Partial' : 'Failed';

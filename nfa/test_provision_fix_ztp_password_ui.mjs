@@ -261,6 +261,8 @@ test('a switch whose ZTP script still works has not failed, and a failure names 
     const waits = context.renderPostProvisionBadge({ ...device, ztp_script_runs: true, post_provision: 'failed', post_provision_overall: 'waiting',
         post_provision_error: 'ZTP is still at work', post_provision_actions: { base_config: 'blocked', ztp_disable: 'blocked' } });
     assert.match(waits, /title="ZTP is still at work">ZTP runs</);
+    assert.match(context.renderPostProvisionBadge({ ...device, ztp_failed: true, post_provision_overall: 'waiting', post_provision_error: 'The ZTP script has failed', post_provision_actions: {} }),
+        /badge-error".*title="The ZTP script has failed">ZTP failed</);
     const failed = { post_provision_overall: 'failed', post_provision_error: 'No answer', post_provision_actions: { ztp_disable: 'failed' } };
     assert.match(context.renderPostProvisionBadge({ ...device, ...failed }), /title="No answer">Failed</);
     assert.match(context.renderPostProvisionBadge({ ...device, ...failed, identity_verified: false, identity_error: 'MAC mismatch' }), /title="MAC mismatch"/);

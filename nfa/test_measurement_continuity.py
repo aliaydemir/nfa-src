@@ -414,6 +414,6 @@ class EventIdentityTests(AlertSiteTestCase):
         self.assertEqual(poll(1420, "default"), [])
         # A long throttle delays delivery until the next sample. The
         # second drop must still be visible then, even with new_events=0.
-        self.assertEqual(poll(1460, "blue", interval=1455), [])
-        self.assertEqual(poll(1470, "blue", interval=1455)[0][0], "CRITICAL")
+        self.assertEqual(poll(1460, "blue", interval=1457), [])
+        self.assertEqual(poll(1470, "blue", interval=1457)[0][0], "CRITICAL")
         self.assertEqual(poll(1480, "blue"), [])

@@ -10,6 +10,8 @@ top. How to update is described in [README.md](README.md#05-update).
   that somebody typed, and the description was taken for the port. The plan decides now which of them is
   meant, and the long and the short form of a name are one: `Ethernet1/49` and `Eth1/49`, `Gi1/0/1`. A Nexus
   that speaks CDP sends its serial number behind the name, `n9k-1(FDO21120ABC)`.
+- **Messages**: with a shortest time of 30 minutes between two of them and a scan every 10, every second one went out
+  after 40 minutes: the third scan had ended some seconds early. A tenth less than the setting, five minutes at most, is enough now.
 - **Two sites with the same host names** in one NFA: with `leaf01.ams` and `leaf01.fra` in the list of devices
   and switches that call themselves `leaf01`, every cable was wrong and an unplanned one stood nowhere. A name
   without a domain is the switch of the same site. So is one with the DNS domain behind it,

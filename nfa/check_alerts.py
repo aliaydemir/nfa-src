@@ -883,6 +883,15 @@ class NFAAlerts:
 
         return self._delivery_due(device, alert_type, current_state, last_state)
 
+    def _repeat_seconds(self):
+        """The shortest time between two messages of one kind: a tenth less than it is set to, five minutes at most.
+
+        Scans do not take equally long: every second one that came three scans after the last
+        message, for 30 minutes, was some seconds early and waited for the next scan.
+        """
+        seconds = self.get_frequency_seconds('min_interval_minutes', 30)
+        return seconds - min(seconds / 10, 300)
+
     def _delivery_due(self, device, alert_type, current_state, last_state):
         """Check delivery timing separately from the observed transition."""
 
@@ -892,9 +901,8 @@ class NFAAlerts:
         escalated = (self._state_severity_rank(current_state) >
                      self._state_severity_rank(last_state))
         if not escalated:
-            min_interval = self.get_frequency_seconds('min_interval_minutes', 30)
             last_delivery = self._read_marker_time(device, alert_type, "timestamp")
-            if self._within(last_delivery, min_interval):
+            if self._within(last_delivery, self._repeat_seconds()):
                 return False
 
         # A failed webhook remains pending, but rapid/manual invocations should not
@@ -5078,7 +5086,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if not escalated and self._within(
                     self._read_marker_time(
                         "network_summary", "last_summary", "timestamp"),
-                    self.get_frequency_seconds('min_interval_minutes', 30)):
+                    self._repeat_seconds()):
                 return False
             return True
             

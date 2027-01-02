@@ -722,6 +722,22 @@ class ComesAndGoesTests(Site):
             self.assertEqual([checker.should_send_summary_alert("other", due=due, include_schedule=schedule) for due in (True, False) for schedule in (True, False)],
                              [True, True, True, False])
 
+    def test_the_third_scan_comes_after_thirty_minutes(self):
+        """It ends some seconds earlier or later than the first one. Every second summary waited for the fourth, ten minutes more."""
+        for minutes, due in ((20, False), (26, False), (28, True), (29.9, True), (30.1, True)):
+            with self.subTest(minutes):
+                for path in (self.root / "alert-states").glob("*"):
+                    path.unlink()
+                self.scan(0, isolated("leaf-03"))
+                checker = check_alerts.NFAAlerts(self.root)
+                checker.due_summary_slot = checker.due_weekly_slot = lambda: None
+                with mock.patch("time.time", lambda: self.start + 60 * minutes):
+                    self.assertEqual(checker.should_send_summary_alert("other", due=True, severity_rank=0), due)
+                    checker.config["frequency"]["min_interval_minutes"] = 60
+                    self.assertFalse(checker.should_send_summary_alert("other", due=True, severity_rank=0))
+                    checker.config["frequency"]["min_interval_minutes"] = 0
+                    self.assertTrue(checker.should_send_summary_alert("other", due=True, severity_rank=0))
+
     def test_the_weekly_report_keeps_its_title(self):
         """The routes that come and go were there on Monday at 9:00 and away in the last message, and the report was one of many."""
         for minute in range(0, 70, 10):

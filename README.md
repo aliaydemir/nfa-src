@@ -3542,11 +3542,12 @@ For CMIS modules (QSFP-DD, OSFP, QSFP112) a per-channel bias flag counts as
 an alarm only together with a measured value beyond the corresponding limit:
 `ethtool` can print a channel flag on the wrong channels, so a flag that is
 On while the lane's bias is inside the module's limit is reported as
-`module flag set, value in range` at Warning. For SFF-8636 and SFF-8472 modules
-(QSFP28, SFP28 and older) the value alone decides: their flags are latched until
-somebody reads them, and the first scan after a port was shut and opened again
-still has the flag of the time without laser. Without a measured value or a valid
-limit a flag that is On counts for every module.
+`module flag set, value in range` at Warning. Of SFF-8636 and SFF-8472 modules
+(QSFP28, SFP28 and older) a low flag is none beside a value in range: their flags
+are latched until somebody reads them, and the first scan after a port was shut and
+opened again still has the flag of the time without laser. A high flag counts, as of
+an ageing laser that draws too much between two scans. Without a measured value or a
+valid limit a flag that is On counts for every module.
 
 For example, an MMS4X00-NM-T reporting a 100 mA low alarm, 120 mA low warning,
 480 mA high warning and 500 mA high alarm accepts a reading around 339 mA.

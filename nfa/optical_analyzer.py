@@ -1220,10 +1220,11 @@ class OpticalAnalyzer:
         6 and 8.  The measured value and the module's limit are both in the
         dump: a flag that is On while the value is inside that limit is kept
         as 'module flag set, value in range' at warning level.  Of the other
-        modules it is none: their flags are latched, and tell of a moment
-        since they were read the last time, such as the time in which
-        somebody had shut the port.  Without a value or a valid limit the
-        flag is all the evidence there is and counts.
+        modules a low one is none: their flags are latched, and tell of a
+        moment since they were read the last time, such as the time in which
+        somebody had shut the port.  A high one counts: an ageing laser
+        draws too much between two scans, and no shut port does.  Without a
+        value or a valid limit the flag is all the evidence there is.
         """
         events = []
         for direction in ('low', 'high'):
@@ -1234,7 +1235,7 @@ class OpticalAnalyzer:
                 exceeded = (value is not None and limit is not None and
                             (value <= limit if direction == 'low' else value >= limit))
                 flagged = flags.get(key) is True
-                if (flagged and not exceeded and
+                if (flagged and not exceeded and (flag_needs_value or direction == 'low') and
                         value is not None and limit is not None):
                     if flag_needs_value:
                         in_range_flag = in_range_flag or (kind, limit)

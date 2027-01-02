@@ -475,13 +475,20 @@ class CmisFlagTests(OpticalFileTestCase):
                 self.assertEqual(stats["health_status"], health)
                 self.assertEqual(self.messages(), said)
 
+    # A shut port leaves a low flag. An ageing laser draws too much between two
+    # scans, and the flag is all that tells of it: a high one counts.
     def test_a_latched_flag_of_sff_8472_is_none_beside_a_value_in_range(self):
         tables = {"bias": fx.limits(17.0, 14.0, 2.0, 1.0)}
-        stats = self.rows([("swp1", "up", fx.sfp(
-            connector="0x07 (LC)", types=["10G Ethernet: 10G Base-SR"],
-            dom=(-2.4, -2.2, 6.0, 36.0, 3.29), tables=tables,
-            flags={("Laser bias current", "high_alarm"): True}))])["swp1"]
-        self.assertEqual((stats["health_status"], self.messages()), ("excellent", []))
+        for flag, health, said in (
+                ("low_alarm", "excellent", []),
+                ("high_alarm", "critical", ["Laser bias lane 1: 6.000 mA; module high alarm threshold: "
+                                            "17.000 mA; module flag is On"])):
+            with self.subTest(flag):
+                stats = self.rows([("swp1", "up", fx.sfp(
+                    connector="0x07 (LC)", types=["10G Ethernet: 10G Base-SR"],
+                    dom=(-2.4, -2.2, 6.0, 36.0, 3.29), tables=tables,
+                    flags={("Laser bias current", flag): True}))])["swp1"]
+                self.assertEqual((stats["health_status"], self.messages()), (health, said))
 
     def test_the_detail_row_explains_the_flag(self):
         self.rows([("swp1", "up", fx.cmis(flags=fx.buggy_cmis_flags(1)))])

@@ -1562,7 +1562,7 @@ test('tab navigation preserves the script, serial and DHCP drafts without a save
     assert.equal(h.element('ztpEditor').value, 'custom');
     assert.equal(h.run('serialMappings[0].serial'), 'SN22');
     assert.equal(h.element('lease').value, 7200);
-    assert.deepEqual(calls, ['load-ztp-tab', 'get-dhcp-config']);
+    assert.deepEqual(calls, ['load-ztp-tab', 'get-dhcp-config', 'get-dhcp-config']);       // the second one counts the free addresses
 });
 
 test('an oversized IPv6 discovery range is rejected without sending a request', async () => {

@@ -4757,7 +4757,7 @@ page.
 
 Manage the DHCP server for automated IP assignment to new switches:
 
-- **DHCP Pools**: up to 8 pools, each its own card with name, subnet, netmask, dynamic range, gateway, DNS, domain, ZTP provision URL and lease time
+- **DHCP Pools**: up to 8 pools, each its own card with name, subnet, netmask, dynamic range, gateway, DNS, domain, ZTP provision URL and lease time. Beside the name stands how much room is left, `12 of 40 addresses free`, orange at 0: a new switch gets no address then. One switch can hold two of them, one of ONIE and one of Cumulus Linux, until the first lease ends
 - **Interface Selection**: dropdown with detected interfaces and their IPs
 - **Current Bindings**: read-only view of the MAC-to-IP reservations currently rendered from `dhcpd.hosts`, with the pool each reservation falls into
 - **Service Control**: Start / Restart / Stop buttons with live status indicator. A server that was started here also starts with the host, a stopped one does not; after an installation it is off
@@ -4867,6 +4867,7 @@ Manage the Zero Touch Provisioning script (`cumulus-ztp.sh`):
 - **Quick Settings**: target OS version, default password, and under **Image server IP** the address of this NFA server as the switches reach it. The script gets the serial mapping, the configurations and the images from there over plain HTTP; a web server of your own in that field has no mapping, and a redirect to HTTPS stops the script as well
 - **Apply to Script**: auto-generates full ZTP template or updates existing script via regex
 - **OS Image**: upload/delete Cumulus Linux `.bin`, `.img`, or `.iso` images for ZTP OS upgrades. An upload takes up to 2 GB; copy a larger image into `/var/www/html/provision-uploads` on the server and reload the page. When an OS upgrade is started, generic ONIE serving aliases (`onie-installer-x86_64`, `onie-installer-x86_64-mlnx`, `onie-installer`) are auto-created/refreshed in the web root pointing at the selected image, so ONIE's HTTP waterfall discovery finds it across Spectrum platforms
+- **A switch without Cumulus Linux**, which comes with ONIE alone: NFA does not install it by itself. At its console, `onie-stop` and then `onie-nos-install http://<nfa>/cumulus-linux-5.14.0-mlx-amd64.bin`, with the image of **Use for ZTP**; ZTP does the rest when it has started
 - **Serial Mapping**: map device serial numbers to inventory identity for ZTP
 - **Generated Configs**: upload, synchronize and delete generated per-switch NVUE YAML configurations. A file stays when its switch is removed from Inventory, and ZTP gives it to the next switch with that name; **Del** beside its name removes it
 - **Script Editor**: collapsible Monaco-style editor with Reload/Save

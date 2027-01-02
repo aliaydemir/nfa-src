@@ -1729,6 +1729,7 @@ function onTabSwitch(tab) {
     }
     if (tab === 'dhcpd') {
         if (!dhcpConfigLoaded) loadDHCPConfig();
+        else countFreeAddresses();
         loadDHCPHosts();
         updateDhcpLiveBtn();
         restartDhcpLogTimer();
@@ -2524,6 +2525,21 @@ function dhcpPoolCell(label, field, value, placeholder, handler, hint) {
             </div>`;
 }
 
+function dhcpFreeHtml(p) {
+    return `<span data-free style="font-size: 11px; color: ${p.free ? '#888' : '#ff9800'};" title="${p.free || !p.addresses ? '' : 'A new switch gets no address here. Make the range longer, or wait for a lease to end.'}">${p.addresses ? `${p.free} of ${p.addresses} addresses free` : ''}</span>`;
+}
+
+// What is free now. What somebody is typing in the cards stays.
+async function countFreeAddresses() {
+    const data = await apiCall('get-dhcp-config');
+    if (!data.success || data.revision !== _dhcpRevision) return;
+    dhcpPoolCards().forEach(card => {
+        const shown = card.querySelector('[data-free]');
+        // By its range: a card can have been removed, or its range typed anew, and nobody has saved that yet
+        if (shown) shown.outerHTML = dhcpFreeHtml((data.pools || []).find(pool => ['range_start', 'range_end'].every(field => pool[field] === dhcpPoolField(card, field))) || {});
+    });
+}
+
 function dhcpPoolCardHtml(index, pool) {
     const p = pool || {};
     const isPrimary = index === 0;
@@ -2546,6 +2562,7 @@ function dhcpPoolCardHtml(index, pool) {
             <span data-field="nameLabel" style="font-size: 13px; font-weight: 600; color: #d4d4d4;">${escHtml(name)}</span>
             ${badge}
             <span data-field="ztpBadge" ${dhcpZtpBadgeAttrs(!!url)}>ZTP: ${url ? 'on' : 'off'}</span>
+            ${dhcpFreeHtml(p)}
             ${isPrimary ? '' : '<button class="btn btn-danger btn-sm" style="margin-left: auto;" onclick="removeDHCPPool(this)">Remove</button>'}
         </div>
         ${callout}
@@ -2837,6 +2854,7 @@ async function saveDHCPConfig() {
                     !savedDiscovery.form.discovery_range) {
                 rememberDiscovery(savedDiscovery.form, data.automatic_discovery_range);
             }
+            await countFreeAddresses();
             showToast(data.message || 'DHCP config saved & server restarted', 'success');
         } else {
             showToast('Save failed: ' + (data.error || 'Unknown error'), 'error');
@@ -5831,6 +5849,7 @@ function noteZtpTarget() {
     const saved = document.getElementById('ztpEditor').ztpSaved || '';
     document.getElementById('ztpTargetNote').textContent = ztpPlaceholder(saved) || saved.includes('why_it_keeps_its_release')
         ? ztpTargetNote(document.getElementById('ztpTargetOS').value.trim())
+        : !saved.includes('CUMULUS_TARGET_RELEASE') ? ''        // the own script of a site, which installs no release
         : 'The saved script takes each new switch with a later release down to its target, also a model that this release does not know. ' +
             (ztpTemplateNeedsUpgrade(saved) || withModelCheck(saved) !== saved ? 'Press Apply to Script, then Save.'
                 : 'Somebody has changed it there, and NFA cannot add the check: empty the editor, press Apply to Script, and bring your own lines in again.');
@@ -6066,8 +6085,9 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     // Show editor to see changes
     if (!scriptEditorVisible) toggleScriptEditor();
     document.getElementById('ztpEditor').value = content;
+    const unchecked = !content.includes('why_it_keeps_its_release');
     showToast('Quick settings applied to script' + (faults && !needsUpgrade
-        ? `, and the script repaired, which ${faults}` : '') + ' (unsaved — click Save)', 'info');
+        ? `, and the script repaired, which ${faults}` : '') + ' (unsaved — click Save)' + (unchecked ? '. The check of the model is not in it: see the note below the target release' : ''), 'info');
     if (afterApply) afterApply();
     return true;
 }

@@ -5952,6 +5952,7 @@ def action_get_dhcp_config():
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         error_json(f'Could not load DHCP configuration. Reload before editing. {exc}')
     pools, config_error = parse_dhcp_pools(content)
+    count_free_addresses(pools)
 
     # The flat keys mirror pool 1 so a page loaded before multi-pool support
     # still shows the primary pool instead of nothing.
@@ -6364,6 +6365,31 @@ def parse_dhcp_leases(filepath):
         seen[l['ip']] = l
     
     return sorted(seen.values(), key=lambda x: x['ip'])
+
+def count_free_addresses(pools):
+    """Give each pool that has a range ``addresses`` and ``free``: how many a switch that nobody knows can still get.
+
+    Taken is what has a lease that has not ended, what dhcpd has left alone because something answered there
+    (abandoned), and what Inventory has reserved. When the leases cannot be read there is no number.
+    """
+    try:
+        os.stat(os.path.dirname(DHCP_LEASES_FILE) + '/.')
+        leases = parse_dhcp_leases(DHCP_LEASES_FILE)
+        taken = {binding['ip'] for binding in parse_dhcp_hosts(get_dhcp_hosts_path(), strict=False)}
+    except (OSError, ValueError):
+        return
+    now = time.strftime('%Y/%m/%d %H:%M:%S', time.gmtime())       # the lease file is in UTC
+    taken.update(lease['ip'] for lease in leases
+                 if lease['state'] == 'abandoned' or lease['state'] == 'active' and (not lease['end'] or lease['end'] > now))
+    for pool in pools:
+        try:
+            first, last = (int(ipaddress.IPv4Address(pool[key])) for key in ('range_start', 'range_end'))
+            inside = {int(ipaddress.IPv4Address(ip)) for ip in taken if ':' not in ip}
+        except (KeyError, ValueError):
+            continue
+        pool['addresses'] = last - first + 1
+        pool['free'] = pool['addresses'] - sum(first <= ip <= last for ip in inside)
+
 
 def action_dhcp_leases():
     leases = parse_dhcp_leases(DHCP_LEASES_FILE)

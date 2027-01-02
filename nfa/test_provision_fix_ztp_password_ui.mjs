@@ -242,7 +242,12 @@ test('a new model keeps a release that knows it, by one list in the script and b
     const saved = harness(old);
     saved.context.applyQuickSettings();
     assert.equal(saved.editor(), current);
-    assert.match(saved.events.at(-1).message, /the script repaired, which takes a new model down to a release that does not know it/);
+    assert.match(saved.events.at(-1).message, /the script repaired, which takes a new model down to a release that does not know it \(unsaved — click Save\)$/);
+    // Where somebody has changed the install step NFA cannot put it in. "Applied" was all that the button said
+    const changed = harness(old.replace('function init_ztp(){', 'function my_own(){ :; }\nfunction init_ztp () {'));
+    changed.context.applyQuickSettings();
+    assert.ok(!changed.editor().includes('STAYS'));
+    assert.match(changed.events.at(-1).message, /applied to script.*The check of the model is not in it: see the note below the target release$/);
     assert.equal(h.context.ztpScriptFaults(current), '');
     for (const script of ['#!/bin/bash\necho custom\n', old.replace('function init_ztp(){', 'function my_own(){')]) assert.equal(h.context.withModelCheck(script), script);
     // Which models that are stands beside the target
@@ -256,6 +261,44 @@ test('a new model keeps a release that knows it, by one list in the script and b
     h.element('ztpTargetOS').value = '5.10.0';
     h.context.noteZtpTarget();
     assert.match(h.element('ztpTargetNote').textContent, /taken down to 5\.10\.0\./);
+    // A script that was saved before does not do that: after an update the note said it all the same
+    for (const [script, then] of [[old, /Press Apply to Script, then Save\.$/], [old.replace('function init_ztp(){', 'function my_own(){'), /Press Apply to Script, then Save\.$/],
+        [old.replace('if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then', 'if [[ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]]; then'), /Somebody has changed it there, and NFA cannot add the check: empty the editor/]]) {
+        h.element('ztpEditor').ztpSaved = script;
+        h.context.noteZtpTarget();
+        assert.match(h.element('ztpTargetNote').textContent, /^The saved script takes each new switch with a later release down to its target, also a model/);
+        assert.match(h.element('ztpTargetNote').textContent, then);
+    }
+    for (const [script, then] of [['#!/bin/bash\n# CUMULUS-AUTOPROVISIONING\nnv config replace /tmp/own.yaml\n', /^$/], ['', /taken down to 5\.10\.0\./]]) {
+        h.element('ztpEditor').ztpSaved = script;
+        h.context.noteZtpTarget();
+        assert.match(h.element('ztpTargetNote').textContent, then);
+    }
+});
+
+test('the free addresses of a pool are counted again after a save and when the tab is opened', async () => {
+    const h = harness(savedScript(HASHED_LINE));
+    const shown = { outerHTML: h.context.dhcpFreeHtml({ free: 0, addresses: 40 }) };
+    assert.match(shown.outerHTML, /#ff9800.*Make the range longer.*>0 of 40 addresses free</);
+    assert.doesNotMatch(h.context.dhcpFreeHtml({}), /addresses|Make the range/);
+    const card = (net, place) => ({ querySelector: name => name === '[data-free]' ? place : { value: `192.0.2.${net + (name.includes('end') ? 9 : 0)}` } });
+    h.context.dhcpPoolCards = () => [card(10, shown)];
+    vm.runInContext("_dhcpRevision = 'r2'; apiCall = async () => ({ success: true, revision: answered, pools: [[10, 60], [30, 0], [50, 7]].map(([net, free]) => " +
+        "({ range_start: `192.0.2.${net}`, range_end: `192.0.2.${net + 9}`, free, addresses: 100 })) })", h.context);
+    h.context.answered = 'r3';      // somebody else has changed the pools: the cards are of another state
+    await h.context.countFreeAddresses();
+    assert.match(shown.outerHTML, />0 of 40/);
+    h.context.answered = 'r2';
+    await h.context.countFreeAddresses();
+    assert.match(shown.outerHTML, /#888.*>60 of 100 addresses free</);
+    // The second card was removed and the range of another one typed anew, and nobody has saved yet: the last one had the number of the second pool
+    const last = { outerHTML: '' }, typed = { outerHTML: '' };
+    h.context.dhcpPoolCards = () => [card(10, shown), card(50, last), card(70, typed)];
+    await h.context.countFreeAddresses();
+    assert.match(last.outerHTML, />7 of 100 addresses free</);
+    assert.doesNotMatch(typed.outerHTML, /addresses free/);
+    assert.match(page, /else countFreeAddresses\(\);/);
+    assert.match(page, /await countFreeAddresses\(\);\n\s*showToast\(data\.message \|\| 'DHCP config saved/);
 });
 
 test('a config that takes the login of NFA away is named after the upload, the synchronization and before a deployment', async () => {

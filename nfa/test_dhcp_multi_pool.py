@@ -212,7 +212,7 @@ class Emitted(BaseException):
 API_NAMES = (
     'MAX_DHCP_POOLS', 'DHCP_POOL_NAME_MAX_LENGTH', 'DHCP_POOL_NAME_MARKER',
     'DHCP_POOL_NAME_MARKER_PATTERN', 'DHCP_POOL_NAME_CHARSET',
-    'DEFAULT_DHCP_LEASE_TIME', 'DHCP_CONF_PREAMBLE',
+    'DEFAULT_DHCP_LEASE_TIME', 'DHCP_CONF_PREAMBLE', 'parse_dhcp_leases', 'count_free_addresses',
     'ip_range_to_list', 'get_dhcp_hosts_path', 'FOREIGN_DHCP_HEADING', 'DHCP_HOST_PATTERN', 'parse_dhcp_hosts',
     'has_dhcp_reservation', '_option_of_another_server', 'foreign_dhcp_hosts',
     'generate_dhcp_hosts', 'dhcp_hosts_bindings_unlocked',
@@ -344,6 +344,7 @@ class ApiFixture(unittest.TestCase):
             "hashlib": hashlib, "ipaddress": ipaddress, "socket": socket,
             "subprocess": subprocess, "shutil": shutil, "urlparse": urlparse,
             "DHCP_CONF_FILE": str(self.conf),
+            "DHCP_LEASES_FILE": str(self.conf_dir / "dhcpd.leases"),
             "DHCP_HOSTS_FILE": str(self.hosts),
             "DHCP_HOSTS_ALT": str(self.conf_dir / "dhcpd.host"),
             "ISC_DHCP_DEFAULT_FILE": str(self.isc_default),
@@ -1080,6 +1081,51 @@ class FlatReservationFileTests(ApiFixture):
         self.api["annotate_bindings_with_pool"](bindings)
         self.assertEqual([entry["pool"] for entry in bindings],
                          ["Pool-1", "VLAN 11", ""])
+
+
+class FreeAddressTests(ApiFixture):
+    """More new switches than addresses: those that are left over get none, and only the log of the server said so."""
+
+    def free(self, leases=None, *pools, reserved=()):
+        self.conf.write_text(self.render(*(pools or (self.primary(),))))
+        self.hosts.write_text("".join(f"host h{n} {{hardware ethernet aa:bb:cc:dd:ee:{n:02x}; fixed-address {ip};}}\n" for n, ip in enumerate(reserved)))
+        if leases is not None:
+            def lease(ip, state, hours):
+                ends = "never" if hours is None else time.strftime("%w %Y/%m/%d %H:%M:%S", time.gmtime(time.time() + hours * 3600))
+                return (f"lease {ip} {{\n  starts 6 2027/01/02 08:00:00;\n  ends {ends};\n  binding state {state};\n  next binding state free;\n"
+                        "  hardware ethernet aa:bb:cc:00:00:01;\n}\n")
+            (self.conf_dir / "dhcpd.leases").write_text("authoring-byte-order little-endian;\n" + "".join(lease(*row) for row in leases))
+        exec(extract_source('action_get_dhcp_config'), self.api)
+        with self.assertRaises(Emitted) as loaded:
+            self.api['action_get_dhcp_config']()
+        return [(pool.get("free"), pool.get("addresses")) for pool in loaded.exception.payload["pools"]]
+
+    def test_what_a_new_switch_can_still_get(self):
+        self.assertEqual(self.free([]), [(40, 40)])
+        first = "192.168.100.210"
+        for state, hours, free in (("active", 1, 39), ("active", None, 39), ("active", -1, 40), ("free", -1, 40), ("abandoned", -1, 39), ("expired", -1, 40), ("released", 1, 40)):
+            self.assertEqual(self.free([(first, state, hours)]), [(free, 40)], (state, hours))
+        # The file is a journal: the last word about an address counts
+        self.assertEqual(self.free([(first, "active", 1), (first, "free", -1)]), [(40, 40)])
+        self.assertEqual(self.free([("192.168.100.50", "active", 1), ("192.168.100.249", "active", 1)]), [(39, 40)])
+
+    def test_a_pool_that_is_full(self):
+        everyone = [(f"192.168.100.{last}", "active", 5) for last in range(210, 250)]
+        self.assertEqual(self.free(everyone, self.primary(), self.relayed()), [(0, 40), (101, 101)])
+
+    def test_a_reservation_inside_the_range(self):
+        self.assertEqual(self.free([("192.168.100.211", "active", 1)], reserved=("192.168.100.211", "192.168.100.212", "192.168.100.20")), [(38, 40)])
+
+    def test_nothing_is_said_without_a_range_or_the_leases(self):
+        self.assertEqual(self.free([], self.primary(range_start="", range_end="")), [(None, None)])
+        self.assertEqual(self.free(None), [(40, 40)])       # the server never ran
+        self.api["DHCP_LEASES_FILE"] = str(self.root / "no-such-folder/dhcpd.leases")
+        self.assertEqual(self.free(None), [(None, None)])
+
+    def test_the_card_says_it(self):
+        page = (ROOT / "html/provision.html").read_text()
+        self.assertIn("return `<span data-free style=\"font-size: 11px; color: ${p.free ? '#888' : '#ff9800'};\"", page)
+        self.assertIn("${p.free} of ${p.addresses} addresses free` : ''}</span>`", page)
 
 
 class DhcpConfigSaveTests(ApiFixture):

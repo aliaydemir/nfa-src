@@ -130,7 +130,7 @@ RT/RD mismatches drop routes silently: when a route exists at the origin but not
         """### KB mlag — MLAG (clagd) health checks
 `clagctl status` (or `nv show mlag`): verify in order:
 1) Peerlink up and healthy; 2) backup IP active — the peer's loopback or management address, reached without the peerlink (over mgmt, or over the routed uplinks); 3) roles agreed: exactly one primary;
-4) bonds listed as dual-connected — a bond in 'conflicts' or single-connected means the pair disagrees (clag-id mismatch, LACP system-id, or member down);
+4) bonds listed as dual-connected — a bond in 'conflicts' means the pair disagrees (clag-id mismatch, LACP system-id). A single-connected one has lost its link to one of the two switches (cable, port or the server), and one that is down on both has lost its server, or waits for one that is not there yet: no disagreement;
 5) conflict list: VLAN or MTU mismatch on the peerlink/bonds is the most common silent breaker.
 Failure modes: peerlink loss WITH backup-ip down = split brain (both primary, duplicate MACs/ARP flaps). After reboot, clagd init-delay keeps bonds proto-down briefly — normal, not a fault.
 Cross-check `cat /proc/net/bonding/<bond>`: the LACP partner system id must be identical on both MLAG members.""",

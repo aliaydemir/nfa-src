@@ -5,10 +5,12 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.90 upgrade notes
 
-Five of these ask for a look before or after the update: **What is not there yet** (something that has died can
-stand among it), **Hardware** (an empty bay for a power supply needs one click), **ZTP** (one click, for a switch
-whose model the target release does not know), **Provision → Scan** (it asks now) and **The telemetry stack** (who
-opens Prometheus from another machine).
+One of these asks for a look **before** the update: **The telemetry stack** (a browser, a Grafana or an NFA on another
+machine, more than 30 GB of metrics, and NFA in a container). After it look at **What is not there yet** (something that
+has died can stand among it), **Hardware** (an empty bay for a power supply needs one click), **ZTP** (one click, for a
+switch whose model the target release does not know), **Cabling workbooks** (upload those with patch panels again) and
+**Provision → Scan** (it asks now). In the first scans after the update messages say `Recovered` of what these rules no longer count, such as
+`CPU Temperature Recovered` at 88 °C, `LLDP Topology Recovered` or `MLAG Pairs Recovered`: nobody has repaired anything.
 
 - **LLDP**: a right cable to another maker's device was a `Port Mismatch` or a `Wrong Device`. A switch with
   SONiC, Cisco ACI or Onyx and a router with Junos send a port in words of their own beside the description
@@ -18,14 +20,18 @@ opens Prometheus from another machine).
 - **Messages**: with a shortest time of 30 minutes between two of them and a scan every 10, every second one went out
   after 40 minutes: the third scan had ended some seconds early. A tenth less than the setting, five minutes at most, is enough now.
 - **A scan** reads the modules of a switch with one `sudo`. One for each port wrote some 200 lines into `auth.log` of a
-  switch with 64 ports, and as many into `syslog`, every ten minutes: after three days the logins of people were gone.
+  switch with 64 ports, and as many into `syslog`, every ten minutes: after three days the logins of people were gone. What a watch over the logins sees now
+  is `sh /tmp/nfa-monitor.XXXXXXXX/optical.sh` with the rights of root, once in each scan.
 - **Telemetry → Enable** leaves a switch alone that sends its telemetry to a collector of the site. VRF, encryption and
-  interval are one for all destinations: its VRF `default` became `mgmt`, 5 seconds became 30, and TLS went.
+  interval are one for all destinations: its VRF `default` became `mgmt`, 5 seconds became 30, and TLS went. Where
+  **Enable** was pressed for such a switch before, that is still so, and the switch sends to both: set the three again as the
+  collector of the site needs them, and choose that switch neither in **Enable** nor in **Disable**, which change or end both.
 - **A new installation with telemetry on a server without a way to `get.docker.com`** ended one step before its end, with
   cron already running. It says that Docker is missing now, and goes on. And Docker that the installer fetches keeps
   its images as Docker does by itself: with `vfs` they took 4.6 GB instead of 0.8. Where an earlier version has written
-  `{"storage-driver": "vfs"}` and nothing else uses this Docker, delete `/etc/docker/daemon.json`, restart Docker, and
-  run `./install.sh --enable-telemetry` again.
+  `{"storage-driver": "vfs"}` and nothing else uses this Docker, and the server reaches the internet: run
+  `sudo docker compose down --rmi all` in `~/nfa/telemetry` (without it the 4.6 GB stay on the disk; the metrics are kept),
+  delete `/etc/docker/daemon.json`, restart Docker, and run `./install.sh --enable-telemetry` again.
 - **Docker for the telemetry is not installed where it would do harm**: a new Docker takes `172.17.0.0/16` and the networks
   behind it, and switches or administrators with an address there were not reached any more; on a node of Kubernetes its
   packages replace the `containerd` of the node. The installer says so and goes on without. And where a port of the stack is
@@ -39,13 +45,15 @@ opens Prometheus from another machine).
 - **The uninstallation** names a DHCP server of NFA that goes on. It did not end, but for the message "incomplete", where
   Docker is installed for something else and switched off.
 - **The uninstallation** takes `www-data` and the account of NFA out of the group `docker` again, in which NFA had put
-  them for the telemetry: it is as good as root, for every website of that server. Where an earlier version did
-  that, it says so and names the command.
+  them for the telemetry: it is as good as root, for every website of that server. Of an earlier version it does not know
+  who has put them there: it names the command for `www-data`, and the account of NFA stays in the group.
 - **An update keeps `telemetry/docker-compose.yaml`** when it was changed. Whoever had closed the ports of Prometheus there, as
   the manual advises, had them open again after each update. The file of the new version stands beside it.
 - **An Ansible project in git**: a `git pull` in a shell that was open since before the installation took the group of the
   project from its folders, and what came next belonged to the group of its maker.
 - **Container**: the logs of its web server grew for as long as it lives. Over 20 MiB they are cut to their last 5 MiB each night.
+- **Exports**: optical `health` can be `unused` now, and BGP `health` can be `WAITING`, where both said `down` or `CRITICAL`. The
+  counts have `unused` and `waiting_neighbors`: without them the others no longer add up to the total, on the start page as well.
 - The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,
   what that costs in the log of the switch, which pages change something there, and what stays.
 - **Logs**: an SN2410 or SN2700 was critical at each start, for its SATA ports without a disk, `SATA link down (SStatus 0 ...)`.
@@ -103,7 +111,8 @@ opens Prometheus from another machine).
   cables in one row only the first was read, without a word, or one cable was made from `Switch A` to `Switch B`:
   the card of the upload names the columns that are not read. A second table below the first one was lost when its
   columns stand elsewhere, and a table of ports there that is no cabling, with their VLANs or their addresses, made
-  cables that nobody has. Upload such a workbook again.
+  cables that nobody has. Upload such a workbook again, with one cable in each row: a table `Server`, `Switch A`, `Port A`,
+  `Switch B`, `Port B` is not read at all any more.
 - **VLAN Report** with an Ansible inventory in YAML, whose groups NFA does not read: every VLAN of a group had
   "0 devices" and counted as unused, and Delete said that no device has it while it took it from the group. The
   report and the dialog name the file of the group now. A VLAN with an IPv6 gateway only was "L2 Only", the IPv6
@@ -119,10 +128,13 @@ opens Prometheus from another machine).
   with 3 of 10 switches silent it is 73%. The others alone had made it 96%.
 - **The telemetry stack** answers on the server itself alone: Prometheus (9090), Alertmanager (9093) and the ports 4318
   and 8889 were open on every address, without a login and past `ufw`, and who reached 9090 could read and delete every
-  metric. 4317 stays open for the switches, and the pages of NFA see no difference. **Who opens Prometheus in a browser on
-  another machine**, or reads it from an NFA there, needs a tunnel or an address in front of the port, see
-  [README.md](README.md#ports-reference). And Prometheus keeps 30 days or 30 GB, what is reached first; the size had no
-  limit. A `docker-compose.yaml` that you have changed stays as it is, in both.
+  metric. 4317 stays open for the switches, and the pages of NFA see no difference where `PROMETHEUS_URL` in `/etc/nfa.conf`
+  is `http://localhost:9090`, as NFA writes it. **Who reads Prometheus from another machine**, in a browser, with Grafana or
+  with an NFA there, needs a tunnel or a second line for the port, see [README.md](README.md#ports-reference). And Prometheus
+  keeps 30 days or 30 GB, what is reached first; the size had no limit, and what is above it is deleted when the update starts
+  the stack. A `docker-compose.yaml` that you have changed stays as it is, in both: change it before the update to keep more.
+  **Beside an NFA in a container** nothing of this happens by itself: its ports stay open until you take over the lines
+  `ports` and `retention.size`, see [DOCKER.md](DOCKER.md#streaming-telemetry).
 - **MLAG**: a bond that is down on both switches of a pair, or on the only one that answers, prepared for a server that is not
   there yet, is no warning any more: it stands in the row of the pair as `DOWN ON BOTH`. Down on one of the two stays a warning, and so does one
   that was up since the switches started or in the last week, and one whose cables have a link: its server is gone, or
@@ -135,36 +147,43 @@ opens Prometheus from another machine).
   - an optical port with a module and no link is **Not in Use** where somebody has shut it or nothing was ever
     connected to it, and no longer `Down`, a warning for good. Once it has had a link it is `Down` as before, and so is
     one that gets enough light for a link: the other end is there, and FEC or speed do not agree.
-  - a module that was unplugged is told for a week, and not once it is in another port.
-  - the log line of a bond that loses a link (`link status definitely down`) is a warning and no message goes out at once:
-    every server that restarts writes it. The line of the last link (`running without any active interface`) is one, too.
+  - a module that was unplugged is told for a week, and not once it is in another port. One that was pulled long ago stands
+    there for one more week after this update.
+  - the log line of a bond that loses a link (`link status definitely down`) is a warning on the page, and no message goes out
+    for it: every server that restarts writes it. The line of the last link (`running without any active interface`) is one, too.
     Where the bonds of three servers or more go within ten minutes, as with a rack without power, they stay critical,
     and so do the peerlink of an MLAG pair and a bond to other switches that loses its last link.
-- **What is not there yet, and what somebody has shut on purpose,** is no outage any more. A fabric that is built piece by
-  piece has the plan and the configuration before the cables, and its start page was red for weeks. **After this update**
-  look once at **Never Connected** on the start page, at **Not in Use** on Optical and at `NOT UP YET` on BGP: what had died
-  before NFA kept a memory of it, and whose switch has started again since, looks like something that is still to come.
+- **What is not there yet** is no outage any more, and neither is a session or a module that somebody has shut. A fabric that
+  is built piece by piece has the plan and the configuration before the cables, and its start page was red for weeks.
+  **After this update** look once at what had died before NFA kept a memory of it, and whose switch has started again since:
+  it looks like something that is still to come. It stands under **Never Connected** on the start page (with the pointer on the
+  card the names of the ports), under **Not in Use** on Optical, as `NOT UP YET` on
+  BGP (sort by **Health**, they come last), and on the MLAG page as `DOWN ON BOTH` in the row of a pair whose number of dual bonds is
+  not full, or as a pair that `has never seen its peer`. And a server that was silent over LLDP before the update counts as one
+  that never spoke: look at **No Information** in LLDP Results. The CSV files of these pages from before the update say what was red.
   - **BGP**: a session that never came up, at a port that has had no link so far, is `NOT UP YET`, which is no problem. A
     session that is shut on one switch is a warning at both ends, and the other end says where; for a switch that has no session
     with another switch left it stays critical, unless the ones that have shut it go on with the others: it was taken out
-    itself then. A server that speaks BGP and is switched off is critical for a day, then a warning.
+    itself then. A neighbor that is no switch of the inventory is critical for a day, then a warning: a server that is switched
+    off, and a firewall or the router of a provider as well. One that tells no name over BGP, as most routers, stays critical.
   - **LLDP**: the ports of the plan that had no link so far are counted apart on the start page (**Never Connected**) and in the
     messages. Results, the matrix and Cable Check show them as missing, as before. A server of the plan that does not speak LLDP
     is no issue there either, unless it has spoken in the last week. A new cable that gets light, or is a copper cable plugged at both
     ends, and has no link is a failed one and no cable that is still to come.
   - a port that is shut in the configuration of its switch says so, `administratively down on the switch`, on the pages of
-    the cabling, the maps, the Timeline and in the messages. It read `Local Port is DOWN`, and a new cable does not help there.
+    the cabling, the maps, the Timeline and, as `(administratively down)`, in the messages. It read `Local Port is DOWN`, and a new
+    cable does not help there. A cable of the plan that had a link stays a failed one, and critical, also when its port is shut.
   - **MLAG**: a pair whose second switch was never seen is a warning, `border-01 has never seen its peer`. When their
     peerlink has a link the two are there and do not find each other: that stays critical.
 - **Fabric Check** finds five more things that a switch does otherwise than it is configured, each after two scans: an
-  interface that somebody has shut by hand (critical), a virtual gateway with another MAC address (critical), another
+  interface that somebody has shut by hand, with `ip link set` and not in the configuration (critical), a virtual gateway with another MAC address (critical), another
   MLAG priority than the one of the configuration, a VXLAN interface whose ARP suppression was switched off, and a switch
   that calls itself by another name than its configuration, under which its log lines arrive.
 - **Hardware** judges `/run` like the disks: it is memory, and no service starts when it is full. And a clock that no time
   service sets says how far it is off, `3 minutes ahead`.
 - **Provision → Scan** asks before it changes a switch. It wrote Base Config to every switch of Inventory that NFA reaches and
   had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
-  been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
+  been running for years, that was all of it: what it replaced lies beside it as `FILE.before-nfa`. It looks first now, names the switches and what it would do on each, and offers
   **Scan and apply** or **Scan only**.
 - **Hardware** knows a bay that never had a power supply from one whose supply is gone. A switch that runs with one supply on
   purpose was critical for good, `PSU2/FAN: absent`: it is a warning of the page now, and no message goes out. NFA
@@ -175,17 +194,23 @@ opens Prometheus from another machine).
   missing but what silent switches have. Their names stand in the line of the confidence, and their findings stay open.
 - **Assets** marks a switch whose `cumulus` still has the password that it was shipped with, and one where only NVUE still has
   it, so that the next `nv config apply` would bring it back: NFA up to 0.1.88 left switches with Cumulus Linux 5.9 and later so
-  after ZTP. No password and no hash leaves the switch, and no message goes out.
-- **Provision → Upgrade** never takes both switches of an MLAG pair at once. With two or more at a time, and with the second right
-  behind the first, the servers of the pair had no network for some minutes. Precheck names the pairs, and the second
-  waits until it sees the first again and no server hangs on it alone. Not tried with real switches.
+  after ZTP. Only an admin sees `factory password` there. **On a switch that is configured by files**,
+  `/etc/network/interfaces` and FRR, neither `nv config apply` nor `passwd` alone: both make NVUE write over them. What to do
+  there stands in [README.md](README.md#assets). The switch reads its `/etc/shadow` for this in each scan; no password and no
+  hash leaves it, and no message goes out.
+- **Provision → Upgrade** does not take both switches of an MLAG pair at once, where `clagd` of both answers. With two or more
+  at a time, and with the second right behind the first, the servers of the pair had no network for some minutes. Precheck names
+  the pairs, and says where `clagd` gives no answer: take such a switch and its peer one after the other, as with EVPN
+  multihoming. The second waits until it sees the first again and no server hangs on it alone. Not tried with real switches.
 - **Provision → DHCP Server** shows how many addresses of a pool are free, `12 of 40 addresses free`. With more new switches than
   addresses the last ones got none, and only the log of the DHCP server said so.
 - **ZTP** takes no switch down to a release that does not know its model. The target release is one for all: an SN5610 that
   came with 5.14 into a fabric of 5.9 was taken down to 5.9 and would have started without its ports. It keeps its release now
   and says why. The same goes for a model that NVIDIA's list of minimum releases does not have, such as the SN5640 and the
   SN4600C. Such a switch needs a configuration that its release takes, see [README.md](README.md#ztp-tab).
-  Not tried on a real switch. **A script that you have saved needs it**: open **Provision → ZTP**, press **Apply to Script** and **Save**.
+  Not tried on a real switch. **A script of NFA that you have saved needs it**: open **Provision → ZTP** and read what stands below
+  the target release. Press **Apply to Script** and **Save** where it says so; where somebody has changed the script there, NFA
+  cannot add it, and the text says what to do. Leave a script of your own alone: **Apply to Script** would replace it.
 
 ## NFA 0.1.89 upgrade notes
 

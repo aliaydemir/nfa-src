@@ -199,8 +199,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   switch started, as the one to a switch that comes next month. It counts as no problem; with a link, or once it was up, it is
   one. A session that somebody has shut on one switch is a warning there and at the other end, which says where
   (`Shut down on leaf-03`); for a switch that has no session with another switch left in that VRF it is critical, unless the
-  switches that have shut it go on with the others: then it was taken out itself. A neighbor that is no switch of the inventory, such as a server that speaks BGP, is critical for
-  a day and a warning after that.
+  switches that have shut it go on with the others: then it was taken out itself. A neighbor that is no switch of the inventory, such as a server that speaks BGP, a firewall or the
+  router of a provider, is critical for a day and a warning after that. One that tells no name over BGP, as most routers, stays critical.
 - **sessions without BFD**: an established session whose BFD is down (`BFD DOWN` beside its state) is a
   warning once two scans in a row see it. Something drops the packets of BFD: the session ended once, came
   back without it and looks as before, but when the neighbor dies that is noticed after the hold time only.
@@ -1788,7 +1788,10 @@ status: what needs root there is not read, and its reports stay partial. One
 that does not answer says when its neighbors still see it over LLDP: it runs,
 and what is broken is its management link or its login. `factory password` stands there when
 `cumulus` still has the password that the switch was shipped with, and `factory password in NVUE` when
-only NVUE still has it: the next `nv config apply` would give it back to the account. The
+only NVUE still has it: the next `nv config apply` would give it back to the account. Set another one with
+`nv set system aaa user cumulus password`, `nv config apply` and `nv config save`. **Not so on a switch that is configured by
+files** (`/etc/network/interfaces`, FRR): NVUE writes over them when it applies, and `passwd` makes it apply as well. Put
+`PASSWORD_NVUE_SYNC=no` into `/etc/default/nvued` there first, and then run `sudo passwd cumulus`. The
 switch itself looks that up and says where it is; neither a password nor its hash leaves it. This stands
 on this page alone, for admins: it is no finding of another one and goes out in no message.
 **Download CSV** saves the table. An
@@ -1835,7 +1838,8 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
   Port, Status (`FAILED`, `WARNING`, `NO INFO`, `SUCCESS`) and Connection
   Health, and the rack and U position of both ends where a
   [rack mapping](#rack--unit-mapping) is loaded. Under a `DOWN` stands why,
-  when the switch holds the port down itself: `shut by the switch: BPDU guard`.
+  when the switch holds the port down itself, `shut by the switch: BPDU guard`, or when somebody has shut it
+  there, `administratively down on the switch`.
   A cable is wrong when its far end says another name or port than the plan, and
   `NO INFO` when it says nothing that can be compared: `The neighbor sends no name`
   is the network card of a server, whose firmware speaks LLDP by itself (start
@@ -1937,7 +1941,7 @@ filter it. The name above the logo is `NFA_HOSTNAME`
 **Overall Health** is the average of eight shares, each the part of a
 population that has no critical finding: devices that answered (Assets),
 LLDP connections that did not fail (of those that were ever plugged), BGP neighbors, Ethernet segments
-(EVPN-MH), optical ports (unplugged ports and ports without diagnostics are
+(EVPN-MH), optical ports (unplugged ports, ports that are not in use and ports without diagnostics are
 left out), BER ports, link-flap ports and devices (Hardware). Warnings do not
 lower it, except in Assets, where every device that is not successful does.
 Log messages are not part of it. The result is rounded down, and it stays at
@@ -1953,8 +1957,8 @@ from 70% and red below.
 it adds up, and every line leads to its page:
 
 - Assets and LLDP: failed, warning and no-information rows. A port of the plan that has had no link so far, whose cable
-  nobody has plugged yet, is counted apart (**Never Connected**) and is no issue, and neither is a server of the plan
-  that is there and has not spoken LLDP for a week. The pages of the cabling show both as before: what is missing there is looked for
+  nobody has plugged yet, is counted apart (**Never Connected**, with the pointer on the card their names) and is no issue, and neither is a server of the plan
+  that is there and has not spoken LLDP for a week, or not since the update to 0.1.90. The pages of the cabling show both as before: what is missing there is looked for
 - Ports that their switch has shut (BPDU guard, link flap protection) and that are not in the
   plan. One of the plan is a failed row of LLDP
 - BGP, BER, Link Flap and Hardware: critical and warning
@@ -3212,19 +3216,20 @@ seconds. Transceiver scans use their own lock and minimum interval.
 
 ### what NFA does on a switch
 
-NFA has no agent there. It logs in by SSH with its key and runs commands. By itself it only reads:
+NFA has no agent there. It logs in by SSH with its key and runs commands. By itself it only reads (but for the empty folders
+`/tmp/ztp-home-*` of NFA 0.1.66 to 0.1.82, which Discover takes away once):
 
 | When | Logins | What |
 |---|---|---|
-| each collection, every 10 minutes | 3 | Assets: serial number and model (`dmidecode`), release, uptime. LLDP: `lldpctl`, state, speed, FEC, MTU and VLANs of the ports, and what the switch does otherwise than its own files say (firewall rules, routes, FRR, files of NVUE, `nv config diff`). Monitor: tables of FRR (`vtysh`), the counters of each port (`nv show interface PORT counters qos`), the modules (`ethtool -m`), `l1-show`, sensors, the journal of the last three hours |
+| each collection, every 10 minutes | 3 | Assets: serial number and model (`dmidecode`), release, uptime. LLDP: `lldpctl`, state, speed, FEC, MTU and VLANs of the ports, and what the switch does otherwise than its own files say (interfaces, virtual gateways, MLAG, its name, firewall rules, routes, FRR, files of NVUE, `nv config diff`), and whether `cumulus` still has the password of the factory (`/etc/shadow`, read on the switch alone). Monitor: tables of FRR (`vtysh`), the counters of each port (`nv show interface PORT counters qos`), the modules (`ethtool -m`), `l1-show`, sensors, the journal of the last three hours |
 | Fabric Scan, every 5 minutes and after a collection | 1 | MAC, ARP and route tables, without `sudo` |
 | every 12 hours | 2 | the saved configuration, `/etc/nvue.d/startup.yaml` and `nv config show -o commands` |
-| Discover, where it runs by itself | 1 | serial number, MAC address, name, and the marks that NFA has left |
+| Discover, every 5 minutes where it has a range | 1, and a connection to port 22 | serial number, MAC address, name, and the marks that NFA has left |
 | a BGP update storm | 1 | the BGP table of one of the switches, four times within ten seconds |
 | a critical finding, where Ask-AI is set up | 1 | two reading commands on up to three switches, once an hour at most |
 
 The programs that need root run with `sudo -n`, some 40 calls in each collection, one of them for all
-modules together. What the switch notes about that is more than what NFA asks: a leaf with 20 ports
+modules together (`sh /tmp/nfa-monitor.*/optical.sh` in `auth.log`). What the switch notes about that is more than what NFA asks: a leaf with 20 ports
 writes about 1,300 lines into its journal, 500 to 600 each by NVUE and by the audit of Cumulus Linux.
 Nearly all of them come from the question for each port: a longer schedule or `SKIP_PFC_ECN=true` makes
 them fewer. Where TACACS+ accounts for every program that an account starts, a collection with another
@@ -3944,7 +3949,7 @@ States beyond the health grades:
   action says which of the two. It counts neither as an issue nor in the health
   figure. Once it has had a link, or gets enough light for one (the other end is there,
   and FEC or speed do not agree), a port without one is **Down**; where the other
-  end is gone for good, shut the port.
+  end is gone for good, shut the port in its configuration (shut by hand it is a finding of **Fabric Check**).
 
 A power side the module does not monitor is not graded: when TX (or RX) power
 reads no light (0 mW) on every channel of the module while the link is up,
@@ -4316,7 +4321,8 @@ Docker. To set it yourself, add `"storage-driver": "vfs"` to `/etc/docker/daemon
 are no longer shown. LLDPq versions up
 to 4.2.x wrote the file also for a Docker installation that was already there
 and had none. On such a host the file stays; to return to the default driver,
-delete it and restart Docker (the telemetry images are then pulled again).
+run `sudo docker compose down --rmi all` in `~/nfa/telemetry`, delete it, restart Docker and start the stack again (its
+images are then pulled again, the metrics stay). Without the first step the old copies stay under `/var/lib/docker/vfs`.
 `--disable-telemetry` does not touch the file.
 
 **disable — native install:**
@@ -4443,7 +4449,8 @@ telemetry-directory/
 ```
 
 The three images have fixed versions, the ones the release was tried with; an
-update of NFA brings newer ones and starts the stack again with them. A server
+update of NFA brings newer ones and starts the stack again with them, unless you have changed
+`docker-compose.yaml`: then take them over from `docker-compose.yaml.new`. A server
 without internet needs them first (`docker pull` and `docker save` on another
 machine, then `docker load`); until then the running stack goes on as it is.
 
@@ -4477,9 +4484,10 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 None of them asks for a login, and Docker opens a port past `ufw`. 4317, which the switches need, is open on
 every address of the server; the others answer on the server itself alone, at `127.0.0.1`, where NFA reads
 them. To see the screens of Prometheus on your own machine, open a tunnel, `ssh -L 9090:127.0.0.1:9090 <server>`,
-and then `http://localhost:9090`. To open a port for others, write their way in front of it in
-`~/nfa/telemetry/docker-compose.yaml`, such as `"192.0.2.10:9090:9090"`, and run `sudo docker compose up -d` there: who
-can reach 9090 can read every metric and, by the admin API of Prometheus, delete them. An update keeps that file when
+and then `http://localhost:9090`. To open a port for others, add a line for them below it in
+`~/nfa/telemetry/docker-compose.yaml`, such as `- "192.0.2.10:9090:9090"`, and run `sudo docker compose up -d` there. The line
+with `127.0.0.1` has to stay: without it the Telemetry page, the maps and Ask-AI get no metrics, unless `PROMETHEUS_URL` names
+the other address. Who can reach 9090 can read every metric and, by the admin API of Prometheus, delete them. An update keeps that file when
 you have changed it, and puts the one of the new version beside it as `docker-compose.yaml.new`: look at the
 versions of the images there.
 
@@ -4488,7 +4496,8 @@ versions of the images there.
 Prometheus keeps them for 30 days, or up to 30 GB where that is reached first: the oldest go then. Calculated, not
 measured: 0.3 to 0.7 GB for each switch and 30 days, so the limit counts from some 50 to 100 switches on. To keep
 more, raise `--storage.tsdb.retention.size` in `~/nfa/telemetry/docker-compose.yaml` and run `sudo docker compose up -d`
-there.
+there. NFA up to 0.1.89 had no such limit: write the line into that file before the update to 0.1.90, which keeps a changed
+file, or what is above 30 GB is deleted with it.
 
 ### pre-configured alerts
 - **HighInterfaceErrors**: more than 10 errors/sec for 5 minutes
@@ -4509,7 +4518,9 @@ links that are down are watched by the collection of NFA, not by telemetry.
 
 VRF, encryption and interval are settings for all destinations of a switch. **Enable** leaves a switch
 alone that sends its telemetry somewhere else and not to NFA, and names that address. To send it to NFA
-too, add it there: `nv set system telemetry export otlp grpc destination ADDRESS`, and apply.
+too, add it there: `nv set system telemetry export otlp grpc destination ADDRESS`, and apply. The collector of NFA takes no
+encryption: a switch that encrypts cannot send to both. Choose such a switch neither in **Enable** nor in **Disable** after
+that: the first sets the three for both again, the second ends both.
 
 ### safe disable behavior
 
@@ -5026,9 +5037,10 @@ or Base Config selection. When deploying Base Config after the upgrade,
 all standard files must be present and nonempty. A change to the files
 after queuing stops deployment. Check the switch before retrying.
 
-The two switches of an MLAG pair never go at the same time, whatever the batch size: the
+The two switches of an MLAG pair do not go at the same time, whatever the batch size: the
 servers behind them would have no network. Precheck names the pairs among the chosen
-switches, by what `clagd` says. The second one waits until the first has its new release, and until it
+switches, by what `clagd` of both says. Where `clagd` of a switch gives no answer, Precheck says so: choose it and its
+peer one after the other. The second one waits until the first has its new release, and until it
 sees the first again and has no bond up alone that both had before: after a start `clagd` holds the bonds
 down for three minutes, and one can have no link any more with the new release. A server that is
 off has no link on either and holds up nothing. The queue goes on with other switches meanwhile. When

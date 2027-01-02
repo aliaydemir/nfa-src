@@ -274,7 +274,8 @@ def threshold_reference_rows():
     )
     rows.append(
         "<tr><td>Fan Presence / State</td><td>Reported fans OK</td><td>&mdash;</td>"
-        f"<td>Reported warning</td><td>Absent or failed fan, stopped fan, or RPM more than {FAN_LIMIT_TOLERANCE:.0%} outside reported limits</td></tr>"
+        f"<td>Reported warning, <code>low</code> or <code>high</code>, or RPM more than {FAN_LIMIT_TOLERANCE:.0%} outside reported limits</td>"
+        "<td>Absent or failed fan, stopped fan, or one at less than half of its lowest speed or of the speed of the others</td></tr>"
     )
     return "\n".join(rows)
 

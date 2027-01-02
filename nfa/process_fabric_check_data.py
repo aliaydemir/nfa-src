@@ -1438,7 +1438,9 @@ __COVERAGE_BANNER__
       which is up (critical), a route or a firewall rule typed by hand (critical when it drops packets), a kernel
       setting (critical when the switch routes nothing any more), a line that FRR runs and its file does not have
       or the other way round, a file that was changed after NVUE wrote it, a configuration that was applied and not
-      saved, and a host at a port of the switch that it routes to another one. Every switch compares itself with its
+      saved, a host at a port of the switch that it routes to another one, an interface that somebody has shut by
+      hand (critical), a virtual gateway with another MAC address (critical), another MLAG priority, a VXLAN interface
+      without its ARP suppression, and a switch that calls itself by another name. Every switch compares itself with its
       own files at each scan; lines with a password, a secret or a key do not leave it. Two scans in a row have to see
       it. A file that NVUE was told to <code>ignore</code> is left out, and all of them with <code>overwrite controlled</code>
       (<code>nv set system config apply</code>).

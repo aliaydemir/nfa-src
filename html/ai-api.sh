@@ -5862,7 +5862,7 @@ Fields: hostname, ip, mac (mgmt), serial, model (e.g. "SN5600"), release (Cumulu
 - status "ok" = responding. Anything else = problem.
 - Very short uptime (< 1 hour) = device recently rebooted — investigate why.
 
-## fabric-tables/hostname.json (per device, updated every minute)
+## fabric-tables/hostname.json (per device, updated every five minutes)
 - arp[]: {{ip, mac, interface, vrf}} — interface="eth0" = mgmt plane.
 - mac[]: {{mac, interface, vlan, type}} — type="dynamic" = learned, "static" = configured.
 - routes: {{vrf: [{{prefix, nexthop, interface, protocol}}]}} — protocol="bgp" = learned via BGP.

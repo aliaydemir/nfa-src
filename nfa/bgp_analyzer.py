@@ -4162,6 +4162,9 @@ class BGPAnalyzer:
                 </thead>
                 <tbody>
                     <tr><td>Critical Down Time</td><td>__BGP_DOWN_THRESHOLD__</td><td>Shorter non-established periods remain warnings</td></tr>
+                    <tr><td>Not Up Yet</td><td>never up, and no link at its port so far</td><td>A session that waits for its other end is no problem. With a link it is one</td></tr>
+                    <tr><td>Shut Down</td><td>at one of the two ends</td><td>A warning at both. Critical for a switch that has no session with another switch left, unless the ones that have shut it go on with the others</td></tr>
+                    <tr><td>Neighbor outside the Inventory</td><td>1 day</td><td>A server that speaks BGP, a firewall or a provider: critical on its first day, a warning after that</td></tr>
                     <tr><td>Session Flaps</td><td>__BGP_FLAPS_THRESHOLD__</td><td>Drops of a session in the last hour. One that is up again is a warning in the table</td></tr>
                     <tr><td>Update Storm</td><td>__BGP_STORM_THRESHOLD__</td><td>Updates a minute above the lowest rate of the session, and three times its usual one</td></tr>
                     <tr><td>High Queue Depth</td><td>__BGP_QUEUE_THRESHOLD__</td><td>Processing delays or congestion</td></tr>

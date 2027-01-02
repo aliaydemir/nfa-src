@@ -2338,7 +2338,9 @@ sudo docker exec nfa cat /etc/nfa.conf
 sudo docker logs nfa
 ```
 
-The stack does not follow an update of the NFA image. Take over new versions of
+The stack does not follow an update of the NFA image. One that was copied from NFA 0.1.89 or earlier has 4318, 8889,
+9090 and 9093 open on every address, and no limit for the size of the metrics, until you change the lines `ports` and
+`--storage.tsdb.retention.size` as described above. Take over new versions of
 its images from `docker-compose.yaml` of the source, and the settings of the
 collector and the alerts when a release changes them. Since 0.1.87 the collector
 forgets a switch that is silent for 90 seconds, and not after five minutes, and

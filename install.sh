@@ -3589,6 +3589,25 @@ keep_own_files() {
         done | xargs -0r cp "$how" --parents -t "$new" --' _ "$new" "$how" "${left_out[@]}"
 }
 
+# The package starts the DHCP server at once and with every boot, also with a dhcpd.conf that was left
+# here. Whether this host gives out addresses is decided in Provision: what a package brings stays off.
+# install_packages apt|apt-get PACKAGE...
+install_packages() {
+    local program=$1 status=0
+    local -a fresh=()
+    shift
+    [[ " $* " != *" isc-dhcp-server "* ||
+       "$(dpkg-query -W -f='${db:Status-Abbrev}' isc-dhcp-server 2>/dev/null)" == ii* ]] ||
+        fresh=(isc-dhcp-server.service isc-dhcp-server6.service)
+    ((${#fresh[@]} == 0)) || sudo systemctl mask --runtime "${fresh[@]}" >/dev/null 2>&1 || true
+    sudo "$program" install -y "$@" || status=$?
+    if ((${#fresh[@]})); then
+        sudo systemctl unmask --runtime "${fresh[@]}" >/dev/null 2>&1 || true
+        sudo systemctl disable "${fresh[@]}" >/dev/null 2>&1 || true
+    fi
+    return "$status"
+}
+
 update_package_lists() {
     local said try
     echo "  Reading the package lists..."
@@ -3966,10 +3985,6 @@ systemd-analyze systemd
 DEPENDENCIES
 
     if command -v python3 >/dev/null 2>&1; then
-        if ! sudo -H -u "$NFA_USER" python3 -m pip --version >/dev/null 2>&1; then
-            missing_commands+=" python3-pip"
-            packages+=" python3-pip"
-        fi
         if ! sudo -H -u "$NFA_USER" python3 -c 'import yaml' >/dev/null 2>&1; then
             missing_commands+=" python3-yaml"
             packages+=" python3-yaml"
@@ -4000,7 +4015,7 @@ DEPENDENCIES
     update_package_lists
     # Word splitting is intentional: packages contains only fixed literals
     # selected from the table above, never configuration or user input.
-    sudo apt-get install -y $packages || {
+    install_packages apt-get $packages || {
         echo "[!] Could not install required runtime dependencies; the existing runtime was not changed" >&2
         return 1
     }
@@ -4029,7 +4044,6 @@ setfacl acl
 dhcpd isc-dhcp-server
 systemd-analyze systemd
 DEPENDENCIES
-    sudo -H -u "$NFA_USER" python3 -m pip --version >/dev/null 2>&1 || return 1
     sudo -H -u "$NFA_USER" python3 -c 'import yaml' >/dev/null 2>&1 || return 1
     sudo -H -u "$NFA_USER" python3 -c 'import ruamel.yaml' >/dev/null 2>&1 || return 1
     sudo -H -u "$NFA_USER" python3 -c 'import requests' >/dev/null 2>&1 || return 1
@@ -5482,7 +5496,7 @@ ask_about_another_website() {
     local response=y
     [[ -z "${_another_website_accepted:-}" ]] || return 0
     echo "  [!] This server has another website: $1."
-    echo "      NFA takes port 80, and a website there answers only to its own server_name then."
+    echo "      ${2:-NFA takes port 80, and a website there answers only to its own server_name then.}"
     echo "      NFA also gives administrator rights to www-data, the account that websites run as."
     echo "      A server of its own is the better place for NFA."
     if [[ "$AUTO_YES" != "true" ]]; then
@@ -5491,6 +5505,22 @@ ask_about_another_website() {
     fi
     [[ "$response" =~ ^[Yy]$ ]] || { echo "  NFA was not installed."; return 1; }
     _another_website_accepted=true
+}
+
+apache_sites() {
+    # What Apache serves here besides the page it comes with. Many packages bring an Alias in conf-enabled
+    # (Nagios, phpMyAdmin), and /var/www/html says nothing about those.
+    local file packaged names=""
+    for file in /etc/apache2/{sites,conf}-enabled/*.conf; do
+        [[ -e "$file" ]] || continue
+        case "${file##*/}" in
+            charset.conf|javascript-common.conf|localized-error-pages.conf|other-vhosts-access-log.conf|security.conf|serve-cgi-bin.conf) continue ;;
+        esac
+        packaged=$(dpkg-query -W -f='${Conffiles}\n' apache2 2>/dev/null | awk -v f="$(readlink -f "$file")" '$1 == f { print $2 }')
+        [[ -z "$packaged" ]] || ! md5sum --status -c <<< "$packaged  $file" 2>/dev/null || continue
+        names+="${names:+, }$(basename "$file" .conf)"
+    done
+    [[ -z "$names" ]] || printf 'Apache with %s' "$names"
 }
 
 keep_changed_nginx_site() {
@@ -5632,6 +5662,8 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         ask_about_another_website "$_OTHER_WEBSITE (its files stay as they are, NFA uses $WEB_ROOT)" || exit 1
     fi
     if programs_on_port_80 | grep -qx apache2; then
+        _apache_sites=$(apache_sites)
+        [[ -z "$_apache_sites" ]] || ask_about_another_website "$_apache_sites" "Apache has to stop for NFA, and what it serves goes off with it." || exit 1
         echo "  [!] Apache2 is running on port 80!"
         echo "  NFA uses nginx as web server."
         echo ""
@@ -5654,9 +5686,12 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         fi
     fi
 
+    # Asked before the packages: after a "no" nothing of NFA is on this host
+    ! command -v nginx >/dev/null 2>&1 || nginx_takes_nfa_site || exit 1
+
     step "Installing required packages..."
     update_package_lists
-    sudo apt install -y nginx fcgiwrap python3 python3-pip python3-yaml python3-ruamel.yaml python3-requests util-linux bsdextrautils \
+    install_packages apt nginx fcgiwrap python3 python3-yaml python3-ruamel.yaml python3-requests util-linux bsdextrautils \
         openssh-client sshpass iproute2 iputils-ping procps curl unzip acl isc-dhcp-server git || {
         echo "[!] Package installation failed"
         echo "    Try running: sudo apt --fix-broken install"
@@ -8068,6 +8103,9 @@ if [[ "$INSTALL_MODE" == "update" && "${_dhcp_status:-}" == 10 ]] && \
    systemctl is-active --quiet isc-dhcp-server 2>/dev/null && \
    ! sudo grep -qE '^INTERFACESv4="?[^"[:space:]]' /etc/default/isc-dhcp-server 2>/dev/null; then
     echo "  [!] A DHCP server runs on this host and gives out addresses, but no interface was set for it in Provision. If nobody wants it: Provision -> DHCP Server -> Stop"
+elif [[ "$INSTALL_MODE" == "update" && "${_dhcp_status:-}" == 11 ]] && systemctl is-active --quiet isc-dhcp-server 2>/dev/null; then
+    echo "  [!] A DHCP server runs on this host with a dhcpd.conf that is not from NFA. Up to 0.1.88 the installation of NFA"
+    echo "      started it where its package was new. If nobody wants it: sudo systemctl disable --now isc-dhcp-server"
 fi
 
 echo ""

@@ -3647,3 +3647,9 @@ else
 fi
 echo "  systemctl status nginx       # nginx state (if you kept it)"
 echo "  crontab -l; cat /etc/crontab # no NFA lines"
+# The installer stops Apache when it is on port 80. Nobody was told how to get it back.
+if package_is_installed apache2 && ! systemctl is-active --quiet apache2 2>/dev/null; then
+    echo ""
+    echo "Apache is on this server and off. If it was stopped for NFA, this brings it back:"
+    echo "  sudo systemctl disable --now nginx; sudo systemctl enable --now apache2"
+fi

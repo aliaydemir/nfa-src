@@ -82,7 +82,8 @@ class DhcpServerStaysOffTests(unittest.TestCase):
                 ("update", 10, True, "", True),
                 ("update", 10, True, "eth0", False),        # set up in Provision
                 ("update", 10, False, "", False),
-                ("update", 11, True, "", False),            # not a configuration of NFA
+                ("update", 11, True, "", None),             # not a configuration of NFA
+                ("update", 11, False, "", False),
                 ("fresh", 10, True, "", False)):
             with self.subTest(mode=mode, status=status, active=active, interface=interface), \
                     tempfile.NamedTemporaryFile("w") as defaults:
@@ -98,6 +99,11 @@ class DhcpServerStaysOffTests(unittest.TestCase):
                 asked = set(ran.read_text().split("\n")[:-1]) if ran.exists() else set()
                 ran.unlink(missing_ok=True)
                 self.assertEqual((shown.returncode, shown.stderr), (0, ""))
+                if named is None:
+                    # Up to 0.1.88 the package of a new installation started it with what lay there
+                    self.assertIn("with a dhcpd.conf that is not from NFA", shown.stdout)
+                    self.assertIn("If nobody wants it: sudo systemctl disable --now isc-dhcp-server", shown.stdout)
+                    continue
                 self.assertEqual("Provision -> DHCP Server -> Stop" in shown.stdout, named)
                 self.assertEqual(len(shown.stdout.strip().split("\n")), 1, "one line")
                 self.assertLessEqual(asked, {"is-active --quiet isc-dhcp-server"}, "it touches nothing")

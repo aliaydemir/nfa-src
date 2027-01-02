@@ -211,7 +211,7 @@ class InstallBesideAnotherSiteTests(unittest.TestCase):
     def test_an_apache_on_another_port_is_left_alone(self):
         start = INSTALL.index("    if programs_on_port_80 | grep -qx apache2; then")
         block = INSTALL[start:INSTALL.index("\n    fi\n", start) + 8]
-        stops = f'AUTO_YES=true\n{block}\necho "stop: ${{_stop_apache:-no}}"'
+        stops = f'AUTO_YES=true\napache_sites() {{ :; }}\n{block}\necho "stop: ${{_stop_apache:-no}}"'
         self.assertIn("stop: true\n", self.port_80(["apache2"], then=stops).stdout)
         result = self.port_80(["nginx"], ("apache2", "nginx"), then=stops)
         self.assertEqual((result.returncode, result.stdout), (0, "stop: no\n"), result.stderr)
@@ -309,8 +309,9 @@ class InstallBesideAnotherSiteTests(unittest.TestCase):
             (first, "port_80_can_be_had || exit 1"),
             (first, 'if [[ -n "$_OTHER_WEBSITE" ]]; then'),
             (first, "_stop_apache=true"),
-            (first, "sudo apt install -y nginx"),
-            (first, "nginx_takes_nfa_site || exit 1"),
+            (first, "! command -v nginx >/dev/null 2>&1 || nginx_takes_nfa_site || exit 1"),
+            (first, "install_packages apt nginx"),
+            (first, "\n    nginx_takes_nfa_site || exit 1"),
             (first, "sudo systemctl stop apache2"),
             (first, "MONACO_DIR="),
             (first, "sudo cp -r etc/* /etc/"),

@@ -3734,7 +3734,8 @@ try:
             emit_trace_error(
                 f"Source IP {source_ip} is a switch loopback in VRF default, not in VRF {vrf_hint}."
             )
-        no_way(f"Source IP {source_ip} not found in any device.")
+        no_way(f"Source IP {source_ip} not found in any device. "
+               "If it is outside the fabric, trace the way to it: swap source and destination.")
 
     # VRF resolution starts with the source. Destination lookup must use the
     # destination hint, not the source hint, to handle overlapping address

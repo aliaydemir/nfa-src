@@ -58,7 +58,7 @@ FEC mode must match the link partner: 100G-CR4/SR4 = RS-FEC(528); 200G/400G PAM4
 - Remote fault: the FAR end reports its own failure; troubleshoot the peer port, not this one.
 - Unsupported cable: module not accepted; check `sudo decode-syseeprom` and platform compatibility notes.
 - Calibration failure: hardware/firmware level; retry, then RMA path.
-Timeline: `sudo journalctl -k -g 'Link is' -n 100 --no-pager` shows flap history. Admin-down shows state DOWN with no carrier events — do not chase it as a fault.""",
+Flaps: `nv show interface --view=carrier-stats` (since 5.11) has the ups and downs of every port and the time of the last one; the kernel log has no line for a front port. Admin-down shows state DOWN with no carrier events — do not chase it as a fault.""",
     ),
     (
         "pfc-ecn",

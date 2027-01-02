@@ -43,7 +43,8 @@ PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "optical": (
         ("transceivers", "nv show platform transceiver"),
         ("interfaces", "nv show interface"),
-        ("carrier-log", "sudo journalctl -k -g 'Link is' --since -24h -r -n 100 --no-pager"),
+        # The kernel has no line for a front port that goes down ("Link is Down" is the PHY of eth0)
+        ("carrier-stats", "nv show interface --view=carrier-stats"),
     ),
     "mtu-path": (
         ("links-mtu", "ip link show"),
@@ -210,12 +211,6 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "kind": "clean",
             "pattern": r"(?im)\b(?:vendor|cable-type|identifier)\b",
             "signal": "transceiver inventory readable",
-        },
-        {
-            "section": "carrier-log",
-            "kind": "warn",
-            "pattern": r"Link is [Dd]own",
-            "signal": "link-down kernel events in the last day",
         },
     ),
     "mtu-path": (

@@ -161,8 +161,8 @@ class ModulesTests(unittest.TestCase):
 
     def test_the_optical_pack_says_what_it_does_not_see(self):
         """The list of a switch has no alarms: of a module without light it said "clean", with high confidence."""
-        def verdict(modules, carrier=""):
-            sections = {"transceivers": modules, "interfaces": "swp1  up  up  400G\n", "carrier-log": carrier}
+        def verdict(modules):
+            sections = {"transceivers": modules, "interfaces": "swp1  up  up  400G\n", "carrier-stats": "swp1  up  1  0  1  2026/12/10 18:00:22.205\n"}
             return ai_audit_packs.analyze("optical", "".join(f"===SECTION {name}===\n{body}===RC {name} 0===\n" for name, body in sections.items()))
 
         listed = ("Transceiver  Identifier  Vendor name  Vendor PN  Vendor SN\n-----------  ----------  -----------  ---------  ---------\n"
@@ -176,7 +176,6 @@ class ModulesTests(unittest.TestCase):
                   "    high-alarm-threshold    : 75.0 C\n    alarm                   : {}\n")
         self.assertEqual([verdict(detail.format(alarm))[key] for alarm in ("Off", "high") for key in ("verdict", "confidence", "limitations")],
                          ["CLEAN_OR_REVIEW", "high", [], "WARNING", "medium", []])
-        self.assertEqual(verdict(listed, "swp1: Link is Down\n")["verdict"], "WARNING")
 
     def test_a_healthy_switch_has_no_warning(self):
         """Every switch had one for its hardware: the kernel's lines of the start stay for months ("fail to add MMCONFIG

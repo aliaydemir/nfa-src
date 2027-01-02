@@ -2205,6 +2205,7 @@ test('changing DHCP updates automatic scan scope but keeps manual ranges and uns
                 configured_discovery_range:manual,discovery_range:manual || '192.168.100.10-192.168.100.249'};
             if (action === 'save-dhcp-config') return {success:true,automatic_discovery_range:changed};
             assert.equal(action,'discovery-start');
+            assert.deepEqual([...payload.approved], []);        // it looks first
             scans.push(payload.discovery_range);
             return {success:false,error:'fixture'};
         };

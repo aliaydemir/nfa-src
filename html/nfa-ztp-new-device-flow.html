@@ -393,7 +393,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
     <div class="steps">
         <div class="step decision">
             <div class="step-title">Check: device is "Provisioned" + has inventory binding + toggles enabled?</div>
-            <div class="step-desc">All three conditions must be true, in a scan started with the Scan button. Toggles: <span class="step-code">AUTO_BASE_CONFIG</span>, <span class="step-code">AUTO_ZTP_DISABLE</span>, <span class="step-code">AUTO_SET_HOSTNAME</span> (in nfa.conf).</div>
+            <div class="step-desc">All three conditions must be true, in a scan started with the Scan button, which names the switches and asks before it changes them. Toggles: <span class="step-code">AUTO_BASE_CONFIG</span>, <span class="step-code">AUTO_ZTP_DISABLE</span>, <span class="step-code">AUTO_SET_HOSTNAME</span> (in nfa.conf).</div>
         </div>
         <div class="step decision">
             <div class="step-title">Check: marker file exists? <span class="step-code">/etc/nfa-base-deployed</span></div>
@@ -549,7 +549,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <strong>Phase 3:</strong> Discovery finds it as <span style="color:#4caf50;">Provisioned</span> + <span style="color:#42a5f5;">Not in Inventory</span>.<br>
             <strong>Phase 4:</strong> <span style="color:#f44336;">Post-provision SKIPPED</span> — <span class="step-code">has_binding</span> is false. No base config, no hostname set, no marker.<br>
             <strong>Action needed:</strong> Admin adds the device to inventory (Export or Add Binding), then either:<br>
-            &nbsp;&nbsp;• Click Scan in the Discover tab (post-provision runs; a scheduled scan only looks), or<br>
+            &nbsp;&nbsp;• Click Scan in the Discover tab and answer "Scan and apply" (a scheduled scan only looks), or<br>
             &nbsp;&nbsp;• Use Base Config tab to deploy manually.<br>
             <span style="color:#888; font-size:11px;">Code: action_subnet_scan() line 1128 — <code>if e['device_type'] == 'provisioned' and e['has_binding']</code></span>
         </div>
@@ -606,7 +606,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
             <strong>When:</strong> DHCP runs on a separate server (e.g., Infoblox, Windows DHCP). NFA only does discovery + monitoring.<br>
             <strong>Setup:</strong> Stop DHCP on NFA host (Provision → DHCP Stop). DHCP status shows red dot.<br>
             <strong>Phases 1–2:</strong> Handled by external DHCP/ZTP infrastructure.<br>
-            <strong>Phases 3–7:</strong> Work exactly the same — discovery scans the subnet and classifies devices; the post-provision actions run for devices with bindings when you click Scan.<br>
+            <strong>Phases 3–7:</strong> Work exactly the same — discovery scans the subnet and classifies devices; the post-provision actions run for devices with bindings when you click Scan and answer "Scan and apply".<br>
             <strong>Inventory:</strong> Admin adds devices manually (Add Binding or Bulk Import) with DHCP=off. <span class="step-code">dhcpd.hosts</span> is not used.<br>
             <span style="color:#888; font-size:11px;">DHCP checkbox in Inventory controls whether an entry is written to dhcpd.hosts. Off = static/external.</span>
         </div>

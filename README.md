@@ -4638,7 +4638,11 @@ operator review. Use **Base Config** for a deliberate new deployment.
 ### Post-Provision Automation
 
 The three optional actions run in a scan that somebody starts with **Scan**, never
-in a scheduled one. Before any mutation, NFA verifies the responding device
+in a scheduled one. **Scan** looks first. When it finds switches that it would change, it
+names them, and what it would do on each, and asks once: **Scan and apply** scans again and
+sets these switches up, **Scan only** leaves every one as it is. A switch that answers
+only after the question is not touched; the next question names it. Before any mutation, NFA
+verifies the responding device
 identity against the Inventory record. Each action has its own verified completion
 state:
 
@@ -4649,8 +4653,8 @@ state:
 | Set hostname | The switch calls itself by the name in Inventory |
 
 They are for every IPv4 switch of Inventory that lets NFA in, also for one that has been in
-service for years when NFA comes to it: switch them off before the first **Scan** of such
-a fabric if it has shell files or a ZTP of its own.
+service for years when NFA comes to it: answer **Scan only** in such a fabric if it has shell
+files or a ZTP of its own, or switch the actions off for good.
 
 None of them is applied while the ZTP script of NFA still works on the switch;
 its row says **ZTP runs**. Scan again when it has finished. A switch whose ZTP script has
@@ -5070,7 +5074,7 @@ New switch powers on
       - Ping OK → reachable
       - SSH key auth OK → Provisioned
       - Verify serial/MAC/IP identity against Inventory
-      - Started with Scan: run each enabled, incomplete post-provision action:
+      - Started with Scan, once its question is answered: run each enabled, incomplete post-provision action:
           - Deploy and verify Base Config manifest
           - Disable and verify ZTP state
           - Set and verify hostname target

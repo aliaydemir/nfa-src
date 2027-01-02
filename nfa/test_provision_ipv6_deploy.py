@@ -1603,10 +1603,34 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertFalse(self.action('action_discovery_start', current)['reused'])
         self.assertTrue(self.action('action_discovery_start', current)['reused'])
         self.assertEqual(self.action('action_discovery_start', old)['error_code'], 'revision_conflict')
+        # One that may change other switches is another scan
+        self.assertEqual(self.action('action_discovery_start', dict(current, approved=['leaf-01']))['error_code'], 'discovery_busy')
         settings.write_text('AUTO_BASE_CONFIG=false\n')
         new = dict(view(), discovery_range='192.0.2.77')
         self.assertEqual(self.action('action_discovery_start', new)['error_code'], 'discovery_busy')
         launch.assert_called_once()
+
+    def test_a_scan_knows_which_switches_somebody_agreed_to(self):
+        settings = self.root / 'nfa.conf'
+        settings.write_text('DISCOVERY_RANGE=192.0.2.11\n')
+        self.api.update(NFA_CONF_FILE=str(settings), launch_discovery_worker=mock.Mock())
+        _values, revision = self.api['read_nfa_conf_values'](with_revision=True)
+        start = dict(apply_post_provision=True, settings_revision=revision, discovery_range='192.0.2.11')
+        for wrong in ('leaf-01', [1], ['x' * 300], ['leaf-01'] * 1501, {'leaf-01': True}):
+            self.assertIn('approved must be', self.action('action_discovery_start', dict(start, approved=wrong))['error'])
+        for approved in ([], ['leaf-01']):
+            scan = self.api['run_subnet_scan'] = mock.Mock(return_value={'entries': []})
+            job = self.action('action_discovery_start', dict(start, approved=approved))['job']
+            self.api['run_discovery_worker'](job['id'])
+            self.assertEqual(scan.call_args.kwargs['approved'], approved)
+        # A page that was open over an update knows nothing of it: it changed every switch without a question
+        scan = self.api['run_subnet_scan'] = mock.Mock(return_value={'entries': []})
+        self.api['run_discovery_worker'](self.action('action_discovery_start', start)['job']['id'])
+        self.assertEqual(scan.call_args.kwargs['approved'], [])
+        # Nor does the way in from before there were jobs, which no page uses
+        scan.reset_mock()
+        self.action('action_subnet_scan', {})
+        self.assertEqual(scan.call_args.kwargs['approved'], [])
 
     def test_manual_scan_recovery_and_policy_change_do_not_grant_writes(self):
         settings = self.root / 'nfa.conf'

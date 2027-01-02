@@ -875,7 +875,7 @@
             </div>
             <div>
                 <div class="section-title" style="font-size: 13px; margin-bottom: 8px;">Post-Provision Actions</div>
-                <div class="section-desc" style="margin-bottom: 8px; font-size: 11px;">Run by the <strong>Scan</strong> button on every IPv4 switch of Inventory that lets NFA in and was verified: Base Config and Disable ZTP where that was not done yet, also on a switch that has been in service for years, and the hostname where the switch has another one. A scheduled scan only looks. For IPv6, use Base Config or Upgrade explicitly.</div>
+                <div class="section-desc" style="margin-bottom: 8px; font-size: 11px;">Run by the <strong>Scan</strong> button on every IPv4 switch of Inventory that lets NFA in and was verified: Base Config and Disable ZTP where that was not done yet, also on a switch that has been in service for years, and the hostname where the switch has another one. It names these switches and asks before it changes one. A scheduled scan only looks. For IPv6, use Base Config or Upgrade explicitly.</div>
                 <div style="display: flex; flex-direction: column; gap: 6px;">
                     <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: #ccc;">
                         <input type="checkbox" id="autoBaseConfig" checked> Deploy Base Config (sw-base files)
@@ -4177,6 +4177,36 @@ function discoveryPollMayRetry(data) {
     return !/discovery job/i.test(data.error || '');
 }
 
+// The switches that a scan found something to do on, and has not touched.
+function askToApply(found) {
+    // A scan ends when it ends: the button of another question that stands there must not become this one
+    if (document.getElementById('confirm-modal').classList.contains('visible')) {
+        setTimeout(() => askToApply(found), 1000);
+        return;
+    }
+    const switches = count => `${count} switch${count === 1 ? '' : 'es'}`;
+    const names = {
+        base_config: device => escHtml(device.hostname),
+        ztp_disable: device => escHtml(device.hostname),
+        hostname: device => `${escHtml(device.calls_itself || 'no name')} &rarr; ${escHtml(device.hostname)}`,
+    };
+    let before = '';
+    const lines = [['base_config', 'Base Config (the shell files of NFA) on'], ['ztp_disable', 'ZTP switched off on'],
+        ['hostname', 'Another hostname on']].map(([action, text]) => {
+        const concerned = found.filter(device => device.actions.includes(action));
+        if (!concerned.length) return '';
+        const list = concerned.map(names[action]).join(', ');
+        const shown = list === before ? 'the same' : list;
+        before = list;
+        return `<span style="display:block;margin-top:12px;"><strong>${text} ${switches(concerned.length)}</strong><br>${shown}</span>`;
+    }).join('');
+    showConfirmModal(`Change ${switches(found.length)}?`,
+        `<span style="display:block;text-align:left;max-height:50vh;overflow:auto;">The scan has changed nothing so far. It can set up what it found, ` +
+        `new switches and those that have been in service for years alike:${lines}` +
+        `<span style="display:block;margin-top:12px;">For some of them alone: <strong>Scan only</strong>, then the tab <strong>Base Config</strong>.</span></span>`,
+        () => runSubnetScan(found.map(device => device.hostname)), 'Scan and apply', 'Scan only');
+}
+
 function trackDiscoveryJob(jobId, interactive) {
     if (!jobId) return;
     discoveryJobId = jobId;
@@ -4222,6 +4252,7 @@ function trackDiscoveryJob(jobId, interactive) {
         resetDiscoveryButton();
         if (job.status === 'success' && job.result) {
             applyDiscoveryResult(job.result, interactive);
+            if (interactive && (job.result.would_change || []).length) askToApply(job.result.would_change);
         } else if (interactive) {
             const msg = job.error || 'Unknown discovery failure';
             document.getElementById('discoveredBody').innerHTML = `<tr><td colspan="9" style="color:#f44336;padding:20px;">Scan failed: ${escHtml(msg)}</td></tr>`;
@@ -4388,7 +4419,8 @@ function offerDhcpRestart() {
         () => _dhcpServiceAction('restart'), 'Restart', 'Skip');
 }
 
-async function runSubnetScan() {
+// Without names it looks, and what it would change on a switch is asked (askToApply).
+async function runSubnetScan(approved = []) {
     if (_scanInProgress) { showToast('Scan already in progress...', 'info'); return; }
     if (!discoverySettingsRevision || discoverySaving || !savedDiscovery) {
         showToast('Wait for discovery settings to load or reload the page.', 'error');
@@ -4418,6 +4450,7 @@ async function runSubnetScan() {
     
     const data = await apiCall('discovery-start', {
         apply_post_provision: true,
+        approved,
         settings_revision: discoverySettingsRevision,
         discovery_range: savedDiscovery.effective,
     });

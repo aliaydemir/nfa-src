@@ -162,6 +162,10 @@ opens Prometheus from another machine).
   that calls itself by another name than its configuration, under which its log lines arrive.
 - **Hardware** judges `/run` like the disks: it is memory, and no service starts when it is full. And a clock that no time
   service sets says how far it is off, `3 minutes ahead`.
+- **Provision → Scan** asks before it changes a switch. It wrote Base Config to every switch of Inventory that NFA reaches and
+  had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
+  been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
+  **Scan and apply** or **Scan only**.
 
 ## NFA 0.1.89 upgrade notes
 

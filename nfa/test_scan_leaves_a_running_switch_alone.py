@@ -109,6 +109,50 @@ class HostnameTests(markers.LldpqMarkerTests):
         self.assertEqual(self.scan("leaf-07"), ("success", "", ["leaf-07"]))
         self.assertEqual(self.scan("leaf-07.example.com"), ("success", "", ["leaf-07"]))
 
+    def asked(self, approved, wanted="leaf-07"):
+        """(what is named, what was done, the commands that change a switch) of a scan of leaf-07, a switch that is called dc1-leaf-01 and was never set up"""
+        self.api["load_canonical_inventory_bindings"] = lambda: [{"hostname": wanted, "ip": markers.SWITCH, "mac": "-", "role": "leaf", "dhcp": True, "inv_status": "active"}]
+        self.api["_deploy_to_device"] = mock.Mock(return_value={"success": True})
+        sent = []
+
+        def run(command, **_kwargs):
+            if "ssh" not in command:
+                return subprocess.CompletedProcess(command, 1, "", "")
+            if "NFA_OK" in command[-1]:
+                return subprocess.CompletedProcess(command, 0, "NFA_OK\nNFA_SERIAL=SERIAL1\nNFA_MGMT_MAC=aa:bb:cc:dd:ee:10\nNFA_HOSTNAME=dc1-leaf-01\n", "")
+            sent.extend(name for name, words in (("ztp", "sudo -n ztp -d"), ("name", "nv set system hostname")) if words in command[-1])
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        self.api["ssh_sweep"] = markers.answers(run)
+        with mock.patch("subprocess.run", side_effect=run), mock.patch("socket.create_connection", side_effect=OSError("blocked")), \
+                contextlib.redirect_stderr(open(os.devnull, "w")):
+            result = self.api["run_subnet_scan"](approved=approved)
+        return result["would_change"], result["entries"][0].get("post_provision_actions"), sent + ["base"] * self.api["_deploy_to_device"].call_count
+
+    def test_what_nobody_has_agreed_to_is_named_and_not_done(self):
+        named = [{"hostname": "leaf-07", "ip": markers.SWITCH, "calls_itself": "dc1-leaf-01", "actions": ["base_config", "ztp_disable", "hostname"]}]
+        for approved in ([], ["leaf-08"]):
+            self.assertEqual(self.asked(approved), (named, None, []))
+        done = {"base_config": "success", "ztp_disable": "success", "hostname": "success"}
+        for approved in (["leaf-07"], None):        # None: a job of before the update
+            self.assertEqual(self.asked(approved), ([], done, ["ztp", "name", "base"]))
+
+    def test_only_what_is_switched_on_is_named(self):
+        self.settings.write_text(f"DISCOVERY_RANGE={markers.SWITCH}\nAUTO_BASE_CONFIG=false\nAUTO_SET_HOSTNAME=false\n")
+        [row], _done, sent = self.asked([])
+        self.assertEqual((row["actions"], sent), (["ztp_disable"], []))
+        self.settings.write_text(f"DISCOVERY_RANGE={markers.SWITCH}\nAUTO_BASE_CONFIG=false\nAUTO_SET_HOSTNAME=false\nAUTO_ZTP_DISABLE=false\n")
+        self.assertEqual(self.asked([]), ([], None, []))
+
+    def test_a_name_that_cannot_be_set_is_no_question(self):
+        """It was asked at every scan, and could never be done."""
+        self.settings.write_text(f"DISCOVERY_RANGE={markers.SWITCH}\nAUTO_BASE_CONFIG=false\nAUTO_ZTP_DISABLE=false\n")
+        named, actions, sent = self.asked([], "LEAF_07")
+        self.assertEqual((named, actions["hostname"], sent), ([], "blocked", []))
+        self.settings.write_text(f"DISCOVERY_RANGE={markers.SWITCH}\nAUTO_BASE_CONFIG=false\n")
+        [row], actions, sent = self.asked([], "LEAF_07")
+        self.assertEqual((row["actions"], actions, sent), (["ztp_disable"], None, []))
+
     def test_a_name_that_cannot_be_set_says_why(self):
         self.assertEqual(self.scan("LEAF_07"), ("blocked", "Hostname: NVUE takes no underscore, LEAF_07 cannot be set.", []))
         self.assertEqual(self.scan("leaf-07", (5, "warning\nThis switch is configured by files.\n")), ("failed", "Hostname: This switch is configured by files.", ["leaf-07"]))

@@ -3121,11 +3121,13 @@ def ssh_sweep(targets, command, timeout=10):
             yield json.loads(line)
 
 
-def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None):
+def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None, approved=None):
     """Full subnet discovery: ping all IPs in range, ARP for MACs, SSH probe for classification,
     post-provision actions (sw-base, ztp disable, hostname set) for newly provisioned devices.
     heartbeat, when given, is called between scan phases so the discovery
-    worker's liveness record stays fresh during long scans."""
+    worker's liveness record stays fresh during long scans. approved: the hostnames that somebody
+    was shown and agreed to; any other switch with an action to do is left alone and is named in
+    the result as would_change. None: all of them."""
     
     from addressing import normalize_address, address_family
 
@@ -3573,6 +3575,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     except Exception:
         available_base_files, current_base_manifest = [], ''
 
+    would_change = []
     if apply_post_provision and (auto_base or auto_ztp or auto_host):
         def pending_post_provision_actions(entry):
             # Discovery is allowed to finish a genuinely new/incomplete
@@ -3623,6 +3626,14 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
             and e.get('identity_verified') and not e['ztp_script_runs']
             and has_pending_post_provision_action(e)
         ]
+        if approved is not None:
+            # A name with an underscore cannot be set: nothing to ask, the row of the switch says it
+            possible = {e['ip']: [name for name, is_pending in pending_post_provision_actions(e).items()
+                                  if is_pending and not (name == 'hostname' and '_' in e['hostname'].partition('.')[0])] for e in provisioned_entries}
+            would_change = [
+                {'hostname': e['hostname'], 'ip': e['ip'], 'calls_itself': e['actual_hostname'], 'actions': possible[e['ip']]}
+                for e in provisioned_entries if possible[e['ip']] and e['hostname'] not in approved]
+            provisioned_entries = [e for e in provisioned_entries if not possible[e['ip']] or e['hostname'] in approved]
         # The ZTP script lets us in before it applies the configuration. To
         # disable ZTP, or to set the hostname, would stop it half way.
         blocked_entries = [
@@ -3819,6 +3830,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
         },
         "post_provision_overall_results": post_results if 'post_results' in dir() else {},
         "post_provision_action_results": post_action_results if 'post_action_results' in dir() else {},
+        "would_change": would_change,
         "warning": warning,
     }
 
@@ -3828,7 +3840,7 @@ def action_subnet_scan():
     try:
         ensure_discovery_jobs_dir()
         with exclusive_file_lock(os.path.join(DISCOVERY_JOBS_DIR, '.scan.lock')):
-            result_json(run_subnet_scan())
+            result_json(run_subnet_scan(approved=[]))      # no page comes this way, and nobody was asked
     except Exception as exc:
         error_json(str(exc))
 
@@ -4088,7 +4100,8 @@ def start_discovery_job(trigger='manual', apply_post_provision=True, *, approval
         active = list_discovery_jobs(unfinished_only=True)
         if active:
             current = max(active, key=lambda item: int(item.get('created_at', 0)))
-            if trigger == 'manual' and current.get('apply_post_provision', True) != apply_post_provision:
+            if trigger == 'manual' and (current.get('apply_post_provision', True) != apply_post_provision
+                                        or apply_post_provision and current.get('approved') != (approval or {}).get('approved')):
                 result_json({'success': False, 'error_code': 'discovery_busy',
                              'error': 'A scan with different automatic actions is running. '
                                       'Wait for it to finish and start your scan again.'})
@@ -4126,6 +4139,8 @@ def start_discovery_job(trigger='manual', apply_post_provision=True, *, approval
         }
         if apply_post_provision:
             job.update(settings_revision=revision, discovery_range=effective)
+            if (approval or {}).get('approved') is not None:
+                job['approved'] = approval['approved']
         with discovery_job_lock(job['id']):
             save_discovery_job(job)
         try:
@@ -4186,7 +4201,7 @@ def run_discovery_worker(job_id):
             with exclusive_file_lock(os.path.join(DISCOVERY_JOBS_DIR, '.scan.lock')):
                 apply = job.get('apply_post_provision', True)
                 result = run_subnet_scan(apply, heartbeat=refresh_heartbeat,
-                                         approval=job if apply else None)
+                                         approval=job if apply else None, approved=job.get('approved'))
             with discovery_job_lock(job_id):
                 job = load_discovery_job(job_id)
                 job['status'] = 'success'
@@ -4224,6 +4239,11 @@ def action_discovery_start():
             error_json('Invalid JSON data')
         if not isinstance(apply_actions, bool):
             error_json('apply_post_provision must be true or false')
+    # Nobody has agreed to anything where it is missing: a page that was open over an update sends none
+    approved = data.setdefault('approved', [])
+    if not (isinstance(approved, list) and len(approved) <= 1500
+            and all(isinstance(name, str) and len(name) <= 253 for name in approved)):
+        error_json('approved must be a list of hostnames')
     job, reused = start_discovery_job('manual', apply_actions, approval=data)
     result_json({'success': True, 'job': job, 'reused': reused})
 

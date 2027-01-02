@@ -639,7 +639,7 @@ class RemoteSudoUntouchedTests(unittest.TestCase):
             "_nfa_run_bounded sudo l1-show all -p",
             "_nfa_run_bounded sudo journalctl",
             "_nfa_run_bounded sudo dmesg",
-            'sudo ethtool -m "$interface" 2>/dev/null',
+            'sudo -n ethtool -m "$2"',
         ),
         "nfa/collect-transceiver-fw.sh": (
             "timeout 5 sudo -n mlxlink -d /dev/mst/$MST_DEV -m -p $port_num",

@@ -215,7 +215,7 @@ class CollectionOutcomeTests(unittest.TestCase):
             "# SECTION 4: Optical Transceiver Data", 1
         )[1].split("===OPTICAL_DATA_END===", 1)[0]
         self.assertIn("Retry once", optical)
-        self.assertEqual(optical.count("sudo ethtool -m"), 2)
+        self.assertEqual(optical.count("ethtool -m \"$2\""), 3)
         self.assertIn("_optical_retry_limit", optical)
         self.assertIn(
             ".pipeline-inputs/collection_status.json", MONITOR.split(

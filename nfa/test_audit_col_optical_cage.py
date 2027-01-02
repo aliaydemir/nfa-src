@@ -12,11 +12,13 @@ The remote script is run as the collector sends it, against a stand-in sysfs
 tree, modules and clock (see ``test_audit_col_inventory``).
 """
 
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -466,6 +468,32 @@ class UnwritableCacheTests(unittest.TestCase):
         )
 
         self.assert_every_sibling_read_for_itself(run)
+
+
+class OneSudoForAllModulesTests(unittest.TestCase):
+    """One sudo for each port was 200 lines in the log of logins of a switch, in every scan."""
+
+    PORTS = {f"swp{number}": Port(state="up" if number % 2 else "down", device=True) for number in range(1, 33)}
+
+    def calls(self, **environment):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "sudo.calls"
+            with mock.patch.dict(os.environ, {"NFA_SUDO_CALLS": str(log), **environment}):
+                result = collector.run_collector(self, "optical", self.PORTS)
+            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return result, [re.sub(r"/\S*/nfa-monitor[.]\w+/", "FOLDER/", call) for call in calls]
+
+    def test_one_call_reads_all_of_them(self):
+        result, calls = self.calls()
+        self.assertEqual(calls, ["sh FOLDER/optical.sh"])
+        self.assertEqual(result.stdout.count("Vendor SN"), 32)
+
+    def test_an_account_that_may_run_single_commands_asks_for_each(self):
+        """And what it reads is the same."""
+        everything, _calls = self.calls()
+        result, calls = self.calls(NFA_SUDO_REFUSES="yes")
+        self.assertEqual(calls[0], "sh FOLDER/optical.sh")
+        self.assertEqual(result.stdout, everything.stdout)
 
 
 if __name__ == "__main__":

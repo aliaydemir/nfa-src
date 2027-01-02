@@ -12,6 +12,8 @@ top. How to update is described in [README.md](README.md#05-update).
   that speaks CDP sends its serial number behind the name, `n9k-1(FDO21120ABC)`.
 - **Messages**: with a shortest time of 30 minutes between two of them and a scan every 10, every second one went out
   after 40 minutes: the third scan had ended some seconds early. A tenth less than the setting, five minutes at most, is enough now.
+- **A scan** reads the modules of a switch with one `sudo`. One for each port wrote some 200 lines into `auth.log` of a
+  switch with 64 ports, and as many into `syslog`, every ten minutes: after three days the logins of people were gone.
 - **Timeline**: a switch whose neighbor was shut for a day had 432 rows of the same error there, and they pushed the
   log lines of all the other switches out. Such a line has six rows in a day now, then at most one an hour
   that says `keeps coming`, and the line of a second power supply is another one than that of the first. And a line that

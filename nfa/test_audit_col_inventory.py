@@ -158,6 +158,15 @@ esac
 printf '%s\n' "$made"
 """
 
+# The program that reads the modules runs under it, with the stand-ins of its caller.
+SUDO_STAND_IN = r"""#!/bin/sh
+[ "$1" != -n ] || shift
+[ "$1" != -V ] || { echo "Sudo version 1.9.13p3"; exit 0; }
+[ -z "$NFA_SUDO_CALLS" ] || printf '%s\n' "$*" >> "$NFA_SUDO_CALLS"
+case "$NFA_SUDO_REFUSES $1" in "yes sh") echo "sudo: a password is required" >&2; exit 1 ;; esac
+exec "$@"
+"""
+
 CLOCK_START = 1000
 
 
@@ -243,6 +252,7 @@ def stand_in_bin():
         ("sleep", SLEEP_STAND_IN),
         ("sort", SORT_STAND_IN),
         ("mktemp", MKTEMP_STAND_IN),
+        ("sudo", SUDO_STAND_IN),
     ):
         (bin_root / name).write_text(body, encoding="utf-8")
         (bin_root / name).chmod(0o755)
@@ -325,6 +335,7 @@ def run_collector(test, scope, ports, *, ip_link=True, dom=None,
             "NFA_CLOCK": str(clock),
             "NFA_ETHTOOL_CALLS": str(calls),
             "NFA_SNAPSHOT_BLOCKED": " ".join(blocked),
+            **{name: value for name, value in os.environ.items() if name.startswith("NFA_SUDO_")},
         },
         check=False,
         capture_output=True,

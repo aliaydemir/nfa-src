@@ -72,6 +72,9 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
         )
         timeout_stub.chmod(0o755)
         ssh_stub.chmod(0o755)
+        # That of this machine would run the program for the modules as root, and without the stand-ins
+        (root / "sudo").write_text('#!/bin/sh\n[ "$1" != -n ] || shift\nexec "$@"\n', encoding="utf-8")
+        (root / "sudo").chmod(0o755)
         assignments = "\n".join(
             (
                 'SSH_OPTS=""',
@@ -658,7 +661,9 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
 
         # Optical and PFC retain their per-port/deadline controls; the generic
         # command timeout is only for otherwise-unbounded category sources.
-        self.assertIn('timeout -k 1s "${_optical_limit}s"', self.source)
+        self.assertIn('_optical_ethtool "${_optical_limit}s" "$interface"', self.source)
+        self.assertEqual(self.source.count('timeout -k 1s "$1" ethtool -m "$2"'), 2)
+        self.assertIn('timeout -k 1s "$1" sudo -n ethtool -m "$2"', self.source)
         self.assertIn('timeout -k 1s "${_pfc_worker_limit}s"', self.source)
         self.assertIn("OPTICAL_COLLECTION_BUDGET_SECONDS", self.source)
         self.assertIn("PFC_ECN_COLLECTION_BUDGET_SECONDS", self.source)

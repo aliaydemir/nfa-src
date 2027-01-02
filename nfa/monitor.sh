@@ -4102,11 +4102,6 @@ EOF
                 # visited anyway. Aborting the section early therefore costs
                 # no coverage; unvisited ports keep the same explicit
                 # partial-coverage marker a budget exhaustion produces.
-                _optical_consecutive_timeouts=0
-                _optical_bytes_twice=0
-                _optical_failed_spent=0
-                _optical_failed_spent_limit=40
-                _optical_abort=false
                 # Module EEPROM is readable whether or not the link is up, and
                 # skipping down ports made an intact module in a down port
                 # indistinguishable from an empty cage: the analyzer reported
@@ -4131,6 +4126,30 @@ EOF
                 cat "$_nfa_snapshot_dir/optical_up" \
                     "$_nfa_snapshot_dir/optical_rest" \
                     > "$_nfa_snapshot_dir/optical_ordered"
+                # One sudo for all modules. One for each port was some 200 lines in the log of logins
+                # of a switch with 64 ports, in every scan: after three days nobody could see any more
+                # who had been there. An account that may use sudo for single commands has one for each.
+                {
+                    printf "%s=\"%s\"\n" _nfa_snapshot_dir "$_nfa_snapshot_dir" \
+                        _nfa_net_class_root "$_nfa_net_class_root" _nfa_root_ends "$_nfa_root_ends" \
+                        _optical_deadline "$_optical_deadline" _optical_has_timeout "$_optical_has_timeout" \
+                        OPTICAL_PORT_TIMEOUT_SECONDS "$OPTICAL_PORT_TIMEOUT_SECONDS"
+                    cat <<\NFA_OPTICAL
+                : > "$_nfa_snapshot_dir/optical_begun"
+                _optical_ethtool() {    # LIMIT PORT
+                    if [ "$(id -u)" = 0 ]; then
+                        timeout -k 1s "$1" ethtool -m "$2"
+                    elif [ -n "$_nfa_root_ends" ]; then
+                        sudo -n timeout -k 1s "$1" ethtool -m "$2"
+                    else
+                        timeout -k 1s "$1" sudo -n ethtool -m "$2"
+                    fi 2>/dev/null
+                }
+                _optical_consecutive_timeouts=0
+                _optical_bytes_twice=0
+                _optical_failed_spent=0
+                _optical_failed_spent_limit=40
+                _optical_abort=false
                 while IFS= read -r interface; do
                     [ -n "$interface" ] || continue
                     echo "--- Interface: $interface"
@@ -4198,8 +4217,7 @@ EOF
                                 _optical_read_started=$(date +%s)
                                 _optical_bytes=""
                                 for _optical_ask in first second; do
-                                    ethtool_output=$(timeout -k 1s "${_optical_limit}s" \
-                                        sudo ethtool -m "$interface" 2>/dev/null)
+                                    ethtool_output=$(_optical_ethtool "${_optical_limit}s" "$interface")
                                     _optical_status=$?
                                     # Cumulus Linux 5.16 now and then prints the
                                     # bytes of a module instead of its fields
@@ -4257,9 +4275,7 @@ EOF
                                             _optical_retry_limit=$_optical_remaining
                                         fi
                                         if [ "$_optical_retry_limit" -gt 0 ]; then
-                                            ethtool_output=$(timeout -k 1s \
-                                                "${_optical_retry_limit}s" \
-                                                sudo ethtool -m "$interface" 2>/dev/null)
+                                            ethtool_output=$(_optical_ethtool "${_optical_retry_limit}s" "$interface")
                                             _optical_status=$?
                                         fi
                                     fi
@@ -4326,6 +4342,14 @@ EOF
                         echo "No transceiver data"
                     fi
                 done < "$_nfa_snapshot_dir/optical_ordered"
+NFA_OPTICAL
+                } > "$_nfa_snapshot_dir/optical.sh"
+                if [ -s "$_nfa_snapshot_dir/optical.sh" ]; then
+                    [ "$_optical_has_timeout" = false ] || sudo sh "$_nfa_snapshot_dir/optical.sh" 2>/dev/null
+                    [ -e "$_nfa_snapshot_dir/optical_begun" ] || sh "$_nfa_snapshot_dir/optical.sh"
+                else
+                    echo "__NFA_COLLECTION_ERROR__:OPTICAL_LINK_INVENTORY"
+                fi
             fi
         fi
         fi

@@ -141,7 +141,8 @@ website that were opened).
 - **BGP**: a session that is busy by nature is no update storm. One with the table of an Internet
   provider has a hundred updates a minute, now half and now twice as many, and was held against the
   lowest rate it ever had: critical in nearly every scan. A storm is three times the usual rate of
-  the session as well, which the analysis learns over a day and a half.
+  the session as well, which the analysis learns over a day and a half. Until then, on the first day after this
+  update above all, it can still name one.
 - **PFC/ECN**: packets that a switch drops in a class that is not lossless are no finding any more. Without
   RoCE, and in its lossy modes, a full buffer drops packets as it is meant to; the page, the start page
   and the prediction were red by them. The collected configuration says which it is.

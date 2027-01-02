@@ -910,6 +910,27 @@ class BgpUpdateStormTests(unittest.TestCase):
         feed = [130 * (1, 0.8, 0.5, 1.3, 2, 1.1, 0.7, 1.2, 0.6, 2.2)[step * 7 % 10] for step in range(140)]
         self.assertEqual(self.play(feed), [])
 
+    def test_a_busy_session_is_in_no_storm_that_never_ends(self):
+        # The same by day and a third of it at night. One high rate was the
+        # beginning of a storm, and the lowest rate of the night kept it alive:
+        # critical in the summary in more than half of all scans, for good.
+        day, wave = [35] * 60 + [100] * 84, (1, 0.8, 0.5, 1.3, 2, 1.1, 0.7, 1.2, 0.6, 1.9)
+        feed = [day[step % 144] * wave[step * 7 % 10] for step in range(4 * 144)] + [700] * 6 + [100] * 3
+        self.analyzer.flap_baselines.clear(), self.analyzer.update_storms.clear()
+        self._baseline(msg_rcvd=0, age=600 * len(feed) + 600)
+        now, received, told = time.time() - 600 * len(feed), 0, []
+        for step, rate in enumerate(feed):
+            received += round(rate * 10)
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now + step * 600)
+            session = self.analyzer.flap_baselines["tor-a"]["default|swp1"]
+            told.append(bool(session.get("storm")) and session["storm_scans"] > 1)
+        first, *later = [sum(told[start:start + 144]) for start in range(0, 576, 144)]
+        self.assertEqual(later, [0, 0, 0])
+        self.assertLess(first, 12)          # while its usual rate is learned
+        # Seven times as many are one, from the second scan to the second calm one
+        self.assertEqual(told[576:], [False, True, True, True, True, True, True, False, False])
+
     def test_a_storm_goes_on_for_as_long_as_it_lasts(self):
         # A route that comes and goes every second, on a session with six
         # keepalives a minute: it does not become the usual rate in a day.

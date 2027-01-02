@@ -1523,8 +1523,8 @@ class BGPAnalyzer:
                                               hostname, vrf, neighbor, rate,
                                               excess, quiet),
                             })
-                    elif storming and self.storm_severity(bgp_thresholds.storm_excess(
-                            self.thresholds, rate, baseline.get("storm_quiet", quiet))) is not None:
+                    elif storming and quiet > baseline.get("storm_quiet", quiet) and self.storm_severity(
+                            bgp_thresholds.storm_excess(self.thresholds, rate, baseline["storm_quiet"])) is not None:
                         # The session dropped in the middle of it and is up again: its first rate is no quiet one
                         new_baseline.pop("calm", None)
                     elif storming and not baseline.get("calm"):

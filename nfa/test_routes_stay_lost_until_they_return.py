@@ -433,6 +433,7 @@ class TenantTests(unittest.TestCase):
             analyzer.save_state()
         self.told = [(event["host"], event["vrf"], event["kind"], event["prev"], event["current"]) for event in analyzer.events]
         self.given_up = analyzer.given_up
+        self.open_losses = [event["host"] for event in analyzer._open_events()]
         return {row["host"]: row["note"] for row in analyzer.rows if row["severity"] == "critical"}
 
     def test_the_last_host_behind_another_leaf_is_switched_off(self):
@@ -445,7 +446,7 @@ class TenantTests(unittest.TestCase):
             self.assertEqual(self.scan(minute, {"leaf-01": ([], []), "leaf-02": ([], []), "leaf-03": ([], [])}), {})
         self.assertEqual(self.told, [])
         # It comes back, and leaf-03 does not hear of it
-        for minute, expected in ((1470, {"leaf-03": "all BGP routes lost (2 → 0)"}), (1480, {"leaf-03": "all BGP routes lost 10 min ago (2 → 0)"})):
+        for minute, expected in ((1470, {}), (1480, {"leaf-03": "all BGP routes lost (2 → 0)"}), (1490, {"leaf-03": "all BGP routes lost 10 min ago (2 → 0)"})):
             self.assertEqual(self.scan(minute, {"leaf-01": ([2], [1]), "leaf-02": ([1], [2]), "leaf-03": ([], [])}), expected)
 
     def test_a_vrf_without_hosts_for_weeks(self):
@@ -501,13 +502,49 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(self.scan(2020, {leaf: (day, []) for leaf in self.LEAVES}, networks=provider[:60]), {leaf: "route count dropped 101 → 61" for leaf in self.LEAVES})
         self.assertEqual(self.scan(2030, {leaf: ([], []) for leaf in self.LEAVES}, networks=provider[:85]), {})
 
+    def test_a_few_networks_among_many_hosts(self):
+        """60 routes fell to 4, and nobody was told: without the 47 hosts the table was too small to be judged."""
+        hosts, networks = list(range(1, 48)), [f"172.16.{number}.0/24" for number in range(11)]
+        tables = lambda many: {"leaf-01": (hosts, []), "leaf-02": (hosts, []), "leaf-03": (hosts[:many], [])}
+        self.assertEqual(self.scan(0, tables(47), networks=networks), {})
+        self.assertEqual(self.scan(10, tables(0), networks=networks), {})                   # only the hosts went
+        self.scan(20, tables(47), networks=networks)
+        self.assertEqual(self.scan(30, tables(47), networks=networks[:5]), {})              # only some networks
+        self.assertEqual((self.told, self.open_losses), ([], []))
+        self.scan(40, tables(47), networks=networks)
+        self.assertEqual(self.scan(50, {leaf: ([], []) for leaf in self.LEAVES}, networks=networks[:3]), {leaf: "route count dropped 60 → 4" for leaf in self.LEAVES})
+        self.assertEqual(self.told, [(leaf, "blue", "route-drop", 60, 4) for leaf in self.LEAVES])
+        # It is over with the networks, not with the hosts
+        self.scan(60, {leaf: (hosts, []) for leaf in self.LEAVES}, networks=networks[:3])
+        self.assertEqual(self.open_losses, self.LEAVES)
+        self.scan(70, {leaf: ([], []) for leaf in self.LEAVES}, networks=networks)
+        self.assertEqual((self.open_losses, len(self.told)), ([], 3))
+
+    def test_the_hosts_of_others_behind_a_default_route(self):
+        """One leaf lost its routes to sixty hosts and kept the default route: the networks were the same, and nobody was told."""
+        hosts, networks = list(range(1, 61)), ["0.0.0.0/0"]
+        tables = lambda *fewer, left=(), others=hosts: {leaf: (list(left) if leaf in fewer else others, []) for leaf in self.LEAVES}
+        scan = lambda minute, *fewer, **more: self.scan(minute, tables(*fewer, **more), networks=networks)
+        self.assertEqual([scan(0), scan(10, "leaf-01"), scan(20, "leaf-01")], [{}, {}, {"leaf-01": "route count dropped 63 → 2"}])
+        self.assertEqual((self.told, self.open_losses), ([("leaf-01", "blue", "route-drop", 63, 2)], ["leaf-01"]))
+        self.assertEqual((scan(30, "leaf-01"), self.open_losses, len(self.told)), ({}, ["leaf-01"], 1))
+        self.assertEqual((scan(40), self.open_losses, len(self.told)), ({}, [], 1))
+        # A third of them is enough. In the evening they are off for everybody
+        self.assertEqual([scan(50, "leaf-02", left=range(1, 41)), scan(60, "leaf-02", left=range(1, 41))], [{}, {"leaf-02": "route count dropped 63 → 43"}])
+        scan(70)
+        self.assertEqual([scan(minute, others=list(range(1, 11))) for minute in (80, 90, 600)], [{}] * 3)
+        # In the morning they are back, for two of the three leaves
+        self.assertEqual([scan(700, "leaf-03", left=range(1, 11)), scan(710, "leaf-03", left=range(1, 11))][1], {"leaf-03": "route count dropped 63 → 13"})
+        kept = [sorted({*sample["vrfs"]["blue"]} & {"names", "fewer"}) for sample in json.loads((self.root / "routes-history/leaf-03.json").read_text())["history"]]
+        self.assertEqual(kept[:-2], [[]] * (len(kept) - 2))
+
     def test_a_vrf_that_was_deleted_on_purpose(self):
         """It had "disappeared" for a day, on every leaf."""
         here, gone = {leaf: ([2], [1]) for leaf in self.LEAVES}, dict.fromkeys(self.LEAVES)
         files = lambda *vrfs: {leaf: ["mgmt", *vrfs] for leaf in self.LEAVES}
         self.scan(0, here, files=files("blue"))
         self.assertEqual(self.scan(10, gone, files=files(), files_at=3), {})
-        self.assertEqual((self.told, len(self.given_up)), ([], 3))
+        self.assertEqual((self.told, {kind for _host, _vrf, kind in self.given_up}, len(self.given_up)), ([], {"vrf-deleted"}, 3))
         self.assertEqual(self.scan(20, gone, files=files()), {})
         # Somebody took it away by hand: its file still has it. Or the file was read before, or not at all
         for minute, more in ((40, {"files": files("blue")}), (60, {"files": files(), "files_at": -60}), (80, {"files": {}})):

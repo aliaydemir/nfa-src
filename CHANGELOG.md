@@ -97,7 +97,7 @@ top. How to update is described in [README.md](README.md#05-update).
   instance: it stood in its answer, and the pair was healthy.
 - **Alarms that a healthy network had for good**, for it was built in another way than the one they were
   written on, end with this update:
-  - **Routes**: in the VRF of a tenant a route to a single host counts no more. When the last server
+  - **Routes**: a VRF of a tenant that lost routes to single hosts alone has lost none. When the last server
     behind another leaf was switched off, each leaf of the VRF was `without its BGP routes` for a week,
     and where a third of the servers is shut down each evening the route tables `shrank` each evening.
     A leaf that lost the hosts that others still reach is critical as before, one scan later. A VRF

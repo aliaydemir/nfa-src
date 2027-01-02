@@ -340,8 +340,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   breakdown (bgp/kernel/static/other), ECMP route count and widest nexthop
   group, plus per-VRF ARP counts. A compact per-device history shard drives
   delta columns; sudden drops (>20% loss on tables with >=50 routes between
-  consecutive samples) and VRFs that disappear while a device is still
-  reporting are flagged as anomalies (30-day event log). A VRF whose BGP routes
+  consecutive samples; not when a tenant's VRF lost only routes to single hosts)
+  and VRFs that disappear while a device is still reporting are flagged as
+  anomalies (30-day event log). A VRF whose BGP routes
   are all gone stays critical until some are back, for a week at most, and
   counts as an anomaly for as long; a VRF that is gone from the device is shown
   for a day.

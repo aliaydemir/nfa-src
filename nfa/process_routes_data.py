@@ -239,9 +239,17 @@ def _hosts_behind_others(entries):
             and entry["prefix"].partition("/")[0] != entry.get("nexthop")}
 
 
+def _neighbors_in(snapshot, vrf):
+    return {str(entry.get("ip")) for entry in snapshot.get("arp") or () if isinstance(entry, dict) and str(entry.get("vrf") or "default") == vrf}
+
+
 def _size(counts):
     """The routes of a table without those of single hosts, which come and go with them."""
     return counts["total"] - (counts.get("hosts") or 0)
+
+
+def _dropped(had, has):
+    return had >= DROP_MIN_ROUTES and has < had * (1 - DROP_FRACTION)
 
 
 def _vrf_metrics(route_entries, arp_by_vrf, vrf):
@@ -282,6 +290,10 @@ def _is_over(event, now):
     without BGP routes any. A VRF that is not there any more has an event of its own."""
     if now is None:
         return True
+    if event.get("networks"):
+        return _size(now) >= event["networks"] * (1 - DROP_FRACTION)
+    if event.get("hosts"):
+        return (now.get("hosts") or 0) >= event["hosts"] * (1 - DROP_FRACTION)
     had, has = (event["prev_bgp"], now["bgp"]) if event.get("current_bgp") == 0 else (
         event.get("prev") or 0, _size(now) if event.get("without_hosts") else now["total"])
     return has >= had * (1 - DROP_FRACTION) or 0 < has and had < DROP_MIN_ROUTES
@@ -306,6 +318,7 @@ class RoutesAnalyzer:
         self.given_up = []         # (host, vrf, kind) of those that are not over and too old to count
         self._pending_shards = []
         self._known_hosts = self._own_hosts = self._neighbors = self._files = None
+        self._in_reach = {}
         self._recorded_samples = {
             (e.get("host"), e.get("vrf"), e.get("kind"), e.get("sample_time")): e
             for e in self.events if "sample_time" in e
@@ -327,15 +340,9 @@ class RoutesAnalyzer:
             self._neighbors = {name: frozenset(near) for name, near in peers.items()} if isinstance(peers, dict) else {}
         return self._neighbors
 
-    def _misses_hosts(self, host, vrf, snapshot, gone=()):
-        """Whether another switch has a route to a host of this VRF that *host* knows neither as a neighbor nor by a route,
-        or one of the hosts *gone*, to which it had a route, behind a port of its own.
-
-        The last host behind another leaf was switched off: no switch knows it any more. A switch that
-        lost its routes does not reach those that the others do; of a tenant in two racks nobody has a route
-        when they lose each other. The others are those with an EVPN neighbor in common: a second site can
-        have the same VRF, and hosts that never were in reach.
-        """
+    def _hosts_in_reach(self, host, vrf):
+        """({hosts of this VRF that others have a route to}, {those behind their own ports}). The others are the switches
+        with an EVPN neighbor in common: a second site can have the same VRF, and hosts that never were in reach."""
         neighbors = self._evpn_neighbors()
         if self._known_hosts is None:
             # {(VRF, the EVPN neighbors of a switch): the hosts that one of these switches has a route to}, and the same for
@@ -359,11 +366,32 @@ class RoutesAnalyzer:
                             and str(entry.get("mac")).lower() in plugged and not entry.get("extern_learn")
                             and entry.get("state") not in ("NOARP", "FAILED", "INCOMPLETE")):
                         self._own_hosts.setdefault((entry["vrf"], neighbors.get(other)), set()).add(str(entry.get("ip")))
-        own = {str(entry.get("ip")) for entry in snapshot.get("arp") or () if isinstance(entry, dict) and str(entry.get("vrf") or "default") == vrf}
-        near, gone = neighbors.get(host), set(gone) - own
-        in_reach = lambda name, others: name == vrf and (not near or others is None or near & others)
-        return (any(hosts - own for switches, hosts in self._known_hosts.items() if in_reach(*switches))
-                or any(hosts & gone for switches, hosts in self._own_hosts.items() if in_reach(*switches)))
+        near = neighbors.get(host)
+        if (near, vrf) not in self._in_reach:
+            self._in_reach[near, vrf] = [set().union(*(hosts for (name, others), hosts in known.items() if name == vrf and (not near or others is None or near & others)))
+                                         for known in (self._known_hosts, self._own_hosts)]
+        return self._in_reach[near, vrf]
+
+    def _misses_hosts(self, host, vrf, snapshot, gone):
+        """Whether another switch has a route to a host of this VRF that *host*, which has none at all, does not have as a neighbor
+        either, or one of the hosts *gone*, to which it had a route, behind a port of its own.
+
+        The last host behind another leaf was switched off: no switch knows it any more. A switch that
+        lost its routes does not reach those that the others do; of a tenant in two racks nobody has a route
+        when they lose each other.
+        """
+        routed, plugged = self._hosts_in_reach(host, vrf)
+        own = _neighbors_in(snapshot, vrf)
+        return bool(routed - own or plugged & set(gone) - own)
+
+    def _cut_off(self, host, vrf, snapshot, names):
+        """Whether a fifth of the hosts *names*, to which *host* had a route, is there for others and not for it any more."""
+        routed, plugged = self._hosts_in_reach(host, vrf)
+        enough = max(1, DROP_FRACTION * len(names))
+        there = {name for name in names if name in routed or name in plugged}
+        if len(there) < enough:
+            return False    # each evening, in each tenant of each leaf
+        return len(there - _neighbors_in(snapshot, vrf) - _hosts_behind_others((snapshot.get("routes") or {}).get(vrf) or ())) >= enough
 
     def _taken_off(self, host, vrf, since):
         """Whether the file of the switch, read after *since*, has no such VRF any more, nor that of any other: it was deleted
@@ -480,10 +508,10 @@ class RoutesAnalyzer:
                 for vrf, metrics in measurements.items()
             }
             for vrf, metrics in measurements.items():
-                if metrics.get("hosts") and metrics["hosts"] == metrics["bgp"]:
-                    # Nothing but hosts: some of them, for the scan that finds no route any more
+                if metrics.get("hosts") and (metrics["hosts"] == metrics["bgp"] or metrics["total"] >= DROP_MIN_ROUTES):
+                    # Ten of them, for the scan that finds no route to them any more
                     hosts = sorted(_hosts_behind_others(routes[vrf]))
-                    current_vrfs[vrf]["names"] = hosts[::-(-len(hosts) // 20) or 1]
+                    current_vrfs[vrf]["names"] = hosts[::-(-len(hosts) // 10) or 1]
             # A corrected copy of the last scan replaces the sample and
             # its corresponding events. Compare against the same prior
             # interval, so the correction cannot create a second interval.
@@ -536,10 +564,12 @@ class RoutesAnalyzer:
                     left, lost_bgp = {"bgp": prev_bgp, "total": prev_total, "at": sample_time, "names": prev_metrics.get("names") or []}, False
                     current_vrfs[vrf]["left"] = left
                 elif left and fresh and not metrics["bgp"] and sample_time - left["at"] < LOST_BGP_SEC:
-                    if self._misses_hosts(host, vrf, snapshot, left.get("names") or ()):
+                    missed = self._misses_hosts(host, vrf, snapshot, left.get("names") or ())
+                    if missed and not left.get("gone"):
                         lost, before = {"bgp": left["bgp"], "at": sample_time}, left["total"]
                     else:
-                        current_vrfs[vrf]["left"] = left
+                        # They were switched off. The moment in which they are back is not the same in all tables: a second look again
+                        current_vrfs[vrf]["left"] = {**left, "gone": not missed}
                 elif fresh and not lost and not metrics["bgp"]:
                     lost, before = _lost_before(history, vrf, sample_time)
                 if lost_bgp:
@@ -561,17 +591,34 @@ class RoutesAnalyzer:
                     current_vrfs[vrf]["lost"] = lost
                     self.open_losses.add((host, vrf, lost["at"]))
                 # A record of 0.1.88 and before says nothing of the hosts
-                elif (prev_total is not None and ("hosts" in prev_metrics or not metrics.get("hosts"))
-                      and _size(prev_metrics) >= DROP_MIN_ROUTES
-                      and _size(metrics) < _size(prev_metrics) * (1 - DROP_FRACTION)):
-                    severity = "critical"
-                    note = "route count dropped %d → %d" % (
-                        _size(prev_metrics), _size(metrics))
+                few, cut = False, None
+                if not lost and prev_total is not None and ("hosts" in prev_metrics or not metrics.get("hosts")):
+                    # With a few networks and many hosts a table counts as a whole, and when networks went too
+                    few = (_size(prev_metrics) < DROP_MIN_ROUTES and _dropped(prev_total, metrics["total"])
+                           and _size(metrics) < _size(prev_metrics) * (1 - DROP_FRACTION))
+                    if few or _dropped(_size(prev_metrics), _size(metrics)):
+                        severity = "critical"
+                        before = prev_total if few else _size(prev_metrics)
+                        note = "route count dropped %d → %d" % (before, metrics["total"] if few else _size(metrics))
+                    else:
+                        # It is the hosts that are fewer. They were switched off, or this switch alone does not reach them any more:
+                        # the next scan asks the others, which may not have been read at the same moment
+                        fewer = known.get("fewer") if isinstance(known, dict) else None
+                        if fewer and fresh and sample_time - fewer["at"] < EVENTS_WINDOW_SEC and _dropped(fewer["total"], metrics["total"]):
+                            missed = self._cut_off(host, vrf, snapshot, fewer["names"])
+                            if missed and not fewer.get("gone"):
+                                cut, severity, before = fewer, "critical", fewer["total"]
+                                note = "route count dropped %d → %d" % (before, metrics["total"])
+                            else:
+                                current_vrfs[vrf]["fewer"] = {**fewer, "gone": not missed}
+                        elif fresh and prev_metrics.get("names") and _dropped(prev_total, metrics["total"]):
+                            current_vrfs[vrf]["fewer"] = {"total": prev_total, "hosts": prev_metrics["hosts"], "names": prev_metrics["names"], "at": sample_time}
                 if new_sample and severity == "critical" and (not lost or lost["at"] == sample_time):
                     self._record_event(host, sample_time, vrf, "route-drop",
-                                       before if lost else _size(prev_metrics), metrics["total"] if lost else _size(metrics),
+                                       before, metrics["total"] if lost or few or cut else _size(metrics),
                                        lost_bgp_count=lost["bgp"] if lost else None,
-                                       **({"without_hosts": True} if metrics.get("hosts") and not lost else {}))
+                                       **({"networks": _size(prev_metrics)} if few else {"hosts": cut["hosts"]} if cut else
+                                          {"without_hosts": True} if metrics.get("hosts") and not lost else {}))
                 self.rows.append({
                     "host": host, "vrf": vrf, "status": status,
                     "severity": severity, "note": note, "delta": delta,
@@ -591,8 +638,9 @@ class RoutesAnalyzer:
                     gone[vrf] = {"total": prev_total, "at": sample_time}
             for vrf in sorted(gone, key=str.casefold):
                 had, now_gone = gone[vrf]["total"], gone[vrf]["at"] == sample_time
-                if sample_time - gone[vrf]["at"] >= GONE_VRF_SEC or self._taken_off(host, vrf, gone[vrf]["at"]):
-                    self.given_up.append((host, vrf, "vrf-disappeared"))
+                deleted = self._taken_off(host, vrf, gone[vrf]["at"])
+                if sample_time - gone[vrf]["at"] >= GONE_VRF_SEC or deleted:
+                    self.given_up.append((host, vrf, "vrf-deleted" if deleted else "vrf-disappeared"))
                     continue
                 self.open_losses.add((host, vrf, gone[vrf]["at"]))
                 if new_sample and now_gone:
@@ -633,7 +681,8 @@ class RoutesAnalyzer:
             if new_sample:
                 for counts in history[-2]["vrfs"].values() if len(history) > 1 else ():
                     if isinstance(counts, dict):
-                        counts.pop("names", None)       # a corrected copy of this scan may still ask for those of the last one
+                        for name in ("names", "left", "fewer"):     # a corrected copy of this scan may still ask for those of the last one
+                            counts.pop(name, None)
                 history.append({"timestamp": sample_time, "vrfs": current_vrfs, "address": address,
                                 **({"gone": gone} if gone else {})})
                 # Only a drop needs to wait for the durable event log. Keep
@@ -1243,7 +1292,8 @@ __COVERAGE_BANNER__
       <h4>&#916; and anomalies</h4>
       <b>&#916;</b> compares this sample with the previous analyzer sample per device/VRF.
       A <b>route count drop</b> is flagged when a table that had &ge; __DROP_MIN__ routes loses more than
-      __DROP_PCT__% between two consecutive samples. A <b>VRF disappeared</b> event is flagged when a VRF
+      __DROP_PCT__% between two consecutive samples; not when the VRF of a tenant lost only routes to
+      single hosts, which come and go with them. A <b>VRF disappeared</b> event is flagged when a VRF
       that previously carried routes vanishes while the device is still reporting. Anomalies are retained
       for 30 days. A VRF whose BGP routes are all gone stays critical and counted until some are back, for a week at
       most; one that is gone from the device is shown for a day.

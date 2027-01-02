@@ -4776,7 +4776,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             return True
         given_up = ", ".join(f"{len(names)} {what} ({self._names_text(names)})" for what, names in (
             (what, [f"{loss.get('device')} {loss.get('vrf')}" for loss in stats.get("given_up") or [] if loss.get("kind") == kind])
-            for kind, what in (("bgp-lost", "without BGP routes for a week"), ("vrf-disappeared", "gone for a day"))) if names)
+            for kind, what in (("bgp-lost", "without BGP routes for a week"), ("vrf-disappeared", "gone for a day"),
+                               ("vrf-deleted", "in the configuration of no switch any more"))) if names)
         message = (
             f"{self._open_routes_text(stats) or ('Not back and no longer counted: ' + given_up if given_up else 'No VRF is without its routes')}; "
             f"stale device collections: {stale}; total routes: "

@@ -1291,7 +1291,7 @@
             return `<div class="peer-card"><div class="peer-title">ACTUAL</div>` +
                 kvRow('Local Device : Port', joinDevPort(conn.localDevice, conn.localPort)) +
                 kvRow('Port Status', conn.portStatus, portCls) +
-                (shutBySwitch(conn) ? kvRow('Shut by the switch', shutBySwitch(conn), 'bad') : '') +
+                (shutBySwitch(conn) ? kvRow('Why it is down', shutText(shutBySwitch(conn)), 'bad') : '') +
                 kvRow('Active Neighbor', joinDevPort(conn.actualDevice, conn.actualPort)) +
                 kvRow('LLDP Status', st.status) +
                 kvRow('Installed Transceiver', xcvrText) +
@@ -1373,7 +1373,7 @@
             if (shutBySwitch(connection)) {
                 const why = document.createElement('div');
                 why.className = 'port-shut';
-                why.textContent = 'shut by the switch: ' + shutBySwitch(connection);
+                why.textContent = shutText(shutBySwitch(connection));
                 portStatusCell.appendChild(why);
             }
 

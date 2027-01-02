@@ -75,7 +75,11 @@ def cables(_results, lldp):
     return _by_switch(((row.local_device, row.local_port, row) for row in report.rows), "cable", judge), report.created_at.timestamp()
 
 
-def lost_links(results, lldp):
+# A server that is silent is told for this long: the image that installed it can have spoken, and its own system does not
+SPOKEN_SECONDS = 7 * 86400
+
+
+def lost_links(results, lldp, inventory=()):
     """A link of the design that was up and is down in two scans. A port that never was up is none of them:
     nobody has plugged its cable yet. Nor is one that its switch holds down, which has an event of its own."""
     try:
@@ -84,28 +88,66 @@ def lost_links(results, lldp):
         return {}, None
     at, path = report.created_at.timestamp(), results / "open-link-down-since.json"
     before, first = _load(path), {}
+    never, mute = {}, {}
+    # A server that has spoken LLDP and is silent at a port with a link hangs, or something else is plugged there
+    spoke, heard = _load(results / "plan-links.json").get("spoke") or {}, {}
+    switches = {str(name).casefold().partition(".")[0] for name in inventory}
     # Under no name: the first look of all. NFA has not seen a link up that was down before it
     since = {"": {"first": (before.get("") or {}).get("first") or at}}
     ports = _load(lldp / "lldp_neighbors.json").get("ports") or {}
+    lit = set()
+
+    def has_an_end(device, port):
+        """Whether the optics call the port Down: it had a link once, or gets enough light for one. Somebody is at the other end."""
+        if not lit:     # read once, and only where a cable of the plan is missing. None: it was read, and no port is down
+            lit.update({None}, ((name, interface) for name, interface, row in _export(results, "optical")[0] if str(row.get("health")).lower() == "down"))
+        return (device, port) in lit
+
+    cages = {}
+
+    def has_a_cable(device, port):
+        """Whether a module is in the cage of a port that nobody has shut. Of a copper cable no light tells."""
+        if device not in cages:
+            try:
+                text = (results / "optical-data" / f"{device}_optical.txt").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            cages[device] = {block.split(None, 1)[0]: "No transceiver data" not in block and re.search("copper", block, re.I) for block in text.split("--- Interface:")[1:] if block.strip()}
+        return bool(cages[device].get(port)) and not ((ports.get(device) or {}).get(port) or {}).get("admin_down")
 
     def judge(port, row):
         device = row.local_device
         was = (before.get(device) or {}).get(port)        # 0 for a link that was up, else when it was first seen down
+        entry = (ports.get(device) or {}).get(port) or {}
+        silent = row.actual_device in ("", "None", "N/A", "Unknown")       # the firmware of a network card speaks without a name, whatever its server does
+        last = (spoke.get(device) or {}).get(port) if silent else at
+        if last and at - last < SPOKEN_SECONDS:
+            heard.setdefault(device, {})[port] = last
         if row.port_status == "UP":
             since.setdefault(device, {})[port] = 0
+            if port not in heard.get(device, {}) and row.status == "No-Info" and silent and row.expected_device.casefold().partition(".")[0] not in switches:
+                mute.setdefault(device, []).append(port)
             return True
         if was is None:
+            if row.port_status == "DOWN" and entry.get("never_up") and not entry.get("shut_by") and not has_an_end(device, port) and not (
+                    has_a_cable(device, port) and has_a_cable(row.expected_device, row.expected_port)):
+                never.setdefault(device, []).append(port)
             return None
-        down = row.port_status == "DOWN" and not ((ports.get(device) or {}).get(port) or {}).get("shut_by")
+        down = row.port_status == "DOWN" and not entry.get("shut_by")
         since.setdefault(device, {})[port] = was or (at if down else 0)
         if not down or not was:
             return None
         first[device.casefold(), port] = was
-        return "warning", f"{port} is down, the design has {row.expected_device} {row.expected_port} there"
+        return "warning", f"{port} is down, the design has {row.expected_device} {row.expected_port} there" + (
+            ": administratively down on the switch" if entry.get("admin_down") else "")
 
     samples = _by_switch(((row.local_device, row.local_port, row) for row in report.rows
                           if row.expected_device not in ("", "None", "N/A")), "link", judge)
     analysis_events._atomic_write(path, json.dumps(since, separators=(",", ":")) + "\n")
+    # For the start page and the messages: the cables of the plan that nobody has ever plugged, and the servers of it that
+    # are there and do not speak LLDP. No fault of today; the pages of the cabling show them as before
+    analysis_events._atomic_write(results / "plan-links.json", json.dumps(
+        {"created": at, "never_connected": never, "without_lldp": mute, "spoke": heard}, separators=(",", ":")) + "\n")
     return samples, at, first
 
 
@@ -337,7 +379,7 @@ def _events(device, began, ended, name, at, changed, first=None):
 def run(results, lldp, expected):
     results, lldp = Path(results), Path(lldp)
     for domain, read, (began, ended), name in KINDS:
-        samples, at, *first = read(results, lldp)
+        samples, at, *first = read(results, lldp, expected) if read is lost_links else read(results, lldp)
         if at is None:
             continue    # there is no such report
         # A VLAN is told at the second look, and was missing at the first: the time that Fabric Check gives for it

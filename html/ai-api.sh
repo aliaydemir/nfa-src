@@ -1977,8 +1977,9 @@ def _cable_problem_lines(switches=(), limit=40):
                 if state == 'DOWN' and found == 'None' and wanted != 'None':
                     since = (was_up.get(device) or {}).get(port) if was_up else 0
                     when = time.strftime('%m-%d %H:%M', time.localtime(since)) if since else ''
+                    shut = (ports.get(device, {}).get(port) or {}).get('admin_down')
                     down.setdefault((device, since is not None), []).append((
-                        wanted.lower() not in switches, text + (f" since {when}, up before" if when else f", no scan has seen it up{began}" if since is None else ''), f"{port} ({wanted} {wanted_port})", when))
+                        wanted.lower() not in switches, text + (', administratively down on the switch' if shut else '') + (f" since {when}, up before" if when else f", no scan has seen it up{began}" if since is None else ''), f"{port} ({wanted} {wanted_port}{', shut' if shut else ''})", when))
                     continue
             rows.append(((found == 'None', state != 'DOWN', status != 'Fail'), text))
     for (name, lost), found in down.items():

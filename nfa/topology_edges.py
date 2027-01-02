@@ -617,11 +617,22 @@ def parse_shut_ports(content):
     return shut
 
 
+ADMIN_DOWN = "administratively down"
+
+
+def parse_idle_ports(content):
+    """({ports that somebody has shut}, {ports that have had no link since the switch started}), from its raw file."""
+    block = content.partition("===PORT_IDLE_START===")[2].partition("===PORT_IDLE_END===")[0]
+    return ({port for port, flags in re.findall(r"^(\S+)/flags:0x([0-9a-f]{1,8})$", block, re.M) if not int(flags, 16) & 1},
+            set(re.findall(r"^(\S+)/carrier_up_count:0$", block, re.M)))
+
+
 def add_shut_ports(links, directory, resolver):
-    """Give every end of a link that its own switch holds down the reason."""
+    """Give every end of a link that its own switch holds down, or that somebody has shut there, the reason."""
     shut = {}
     for path in Path(directory).glob("*_lldp_result.ini"):
-        ports = parse_shut_ports(path.read_text(encoding="utf-8", errors="replace"))
+        content = path.read_text(encoding="utf-8", errors="replace")
+        ports = {**dict.fromkeys(parse_idle_ports(content)[0], ADMIN_DOWN), **parse_shut_ports(content)}
         if ports:
             shut[resolver.key(path.name.removesuffix("_lldp_result.ini"))] = ports
     for link in links if shut else ():

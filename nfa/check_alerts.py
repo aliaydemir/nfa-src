@@ -4049,6 +4049,8 @@ class NFAAlerts:
                 if lldp_empty else
                 f"Successful: {lldp_stats['successful']}     Failed: {lldp_stats['failed']}     "
                 f"Warnings: {lldp_stats['warnings']}     🔵 No Info: {lldp_stats['no_info'] + lldp_stats.get('no_info_once', 0)}"
+                + "".join(f"     {name}: {lldp_stats[key]}" for name, key in (("Never Connected", "never_connected"), ("Without LLDP", "without_lldp"))
+                          if lldp_stats.get(key))
             )
             if lldp_stats.get("issue_ports"):
                 lldp_section += "\nAffected ports: " + lldp_stats["issue_ports"]
@@ -4266,6 +4268,9 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         message = (
             f"Failed connections: {failed}; warning connections: {warnings}; "
             f"connections without current information: {no_info + stats.get('no_info_once', 0)}."
+            + (f" {stats['never_connected']} of the plan {'was' if stats['never_connected'] == 1 else 'were'} never connected."
+               if stats.get("never_connected") else "")
+            + (f" {stats['without_lldp']} lead{'s' if stats['without_lldp'] == 1 else ''} to a server without LLDP." if stats.get("without_lldp") else "")
         )
         if items:
             # What nobody was told of stands first
@@ -6434,13 +6439,23 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 return {}
             
             stats = report.counts.as_dict(include_total=True)
+            # What nobody has plugged yet, and a server of the plan that is there and does not speak LLDP, are no fault
+            never, mute = self._plan_links(report.created_at.timestamp())
+            waiting = {(r.local_device, r.local_port) for r in report.rows
+                       if r.status == "Fail" and r.port_status == "DOWN" and (r.local_device, r.local_port) in never}
+            silent = {(r.local_device, r.local_port) for r in report.rows
+                      if r.status == "No-Info" and (r.local_device, r.local_port) in mute}
+            stats["never_connected"], stats["without_lldp"] = len(waiting), len(silent)
+            stats["failed"] -= len(waiting)
+            stats["no_info"] -= len(silent)
             # A different endpoint can fail while the totals stay fixed.
             # The full set drives the alert, independent of file order.
             issues = sorted(
                 (r.local_device, r.local_port, r.status, r.expected_device,
                  r.expected_port, r.actual_device, r.actual_port, r.port_status)
-                for r in report.rows if r.status != "Pass"
+                for r in report.rows if (r.status != "Pass"
                 or r.local_port.strip().lower() in {"", "none", "n/a"})
+                and (r.local_device, r.local_port) not in waiting | silent)
             # A switch that one scan did not read is no news about its cables: two do
             waiting, was = self._unread_for_the_first_time(created_time, issues)
             two = {f"{r.local_device}/{r.local_port}" for r in report.rows if r.ambiguity}
@@ -6473,12 +6488,25 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             print(f"    ❌ Error reading LLDP stats from INI: {e}")
             return {}
 
+    def _plan_links(self, created):
+        """({(switch, port)} that never had a link, {(switch, port)} of a server without LLDP), as problem_events.py found them in the
+        cable report of that time; nothing of another report."""
+        try:
+            found = json.loads((self.monitor_results / "plan-links.json").read_text(encoding="utf-8"))
+            if abs(found["created"] - created) > 1:
+                return set(), set()
+            return tuple({(host, port) for host, ports in found[kind].items() for port in ports} for kind in ("never_connected", "without_lldp"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return set(), set()
+
     def _shut_ports(self):
-        """{"leaf-01/swp1": " (shut by the switch: BPDU guard)"}, the ports that their switch held down itself in the last LLDP check."""
+        """{"leaf-01/swp1": " (shut by the switch: BPDU guard)"}, the ports that their switch held down itself in the last LLDP
+        check, or that somebody has shut on it."""
         try:
             with open(self.script_dir / "lldp-results" / "lldp_neighbors.json", encoding="utf-8") as handle:
-                return {f"{host}/{port}": f" (shut by the switch: {entry['shut_by']})" for host, ports in json.load(handle)["ports"].items()
-                        for port, entry in ports.items() if entry.get("shut_by")}
+                return {f"{host}/{port}": f" (shut by the switch: {entry['shut_by']})" if entry.get("shut_by") else " (administratively down)"
+                        for host, ports in json.load(handle)["ports"].items()
+                        for port, entry in ports.items() if entry.get("shut_by") or entry.get("admin_down")}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 

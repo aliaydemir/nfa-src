@@ -38,12 +38,22 @@ def hostname_key(value):
     return _text(value).lower().removesuffix('.')
 
 
+ADMIN_DOWN = 'administratively down'
+
+
+def shut_text(why):
+    """The reason of shut_ports() behind "Local Port is DOWN": a new cable does not help there."""
+    return f'{ADMIN_DOWN} on the switch' if why == ADMIN_DOWN else f'shut by the switch: {why}'
+
+
 def shut_ports(path):
-    """{device: {port: why}} of the ports that a switch held down itself in the last scan (lldp_neighbors.json)."""
+    """{device: {port: why}} of the ports that a switch held down itself in the last scan, or that somebody has shut on
+    it (lldp_neighbors.json)."""
     try:
         with open(path, encoding='utf-8') as handle:
             devices = json.load(handle)['ports']
-        found = {device: {port: entry['shut_by'] for port, entry in ports.items() if entry.get('shut_by')}
+        found = {device: {port: entry.get('shut_by') or ADMIN_DOWN for port, entry in ports.items()
+                          if entry.get('shut_by') or entry.get('admin_down')}
                  for device, ports in devices.items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}

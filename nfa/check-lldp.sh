@@ -906,6 +906,13 @@ execute_commands_optimized() {
         ip -o link show 2>/dev/null | sed -n \
             's/^[0-9]*: \([^:@]*\)[:@].* protodown on .*protodown_reason <\([^>]*\)>.*/\1 \2/p'
         echo '===PORT_SHUT_END==='
+
+        # Of a port without a link: whether somebody has shut it (the lowest bit
+        # of its flags), and whether it has had one since the switch started.
+        echo ''
+        echo '===PORT_IDLE_START==='
+        (cd /sys/class/net && grep -Hs . */flags */carrier_up_count)
+        echo '===PORT_IDLE_END==='
         
         # Port speed. Use the same physical-interface selection as the status
         # section so host/HGX NICs do not become speed=N/A merely because their

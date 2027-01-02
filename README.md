@@ -195,6 +195,12 @@ is now in the group `www-data`, and a shell that was open before is not.
 ## [02] analysis coverage
 
 - **bgp neighbors**: state, uptime, prefix counts, health status, and the keepalive/hold timers each session runs with. A session that still runs with the timers of an older configuration is marked (BGP agrees on the timers when a session comes up, so a changed timer applies after the session is reset); the row details and the flap events name the reason of the last reset. 
+  A session that is `NOT UP YET` is none of them: no scan has seen it up, nor FRR, and its port has had no link since the
+  switch started, as the one to a switch that comes next month. It counts as no problem; with a link, or once it was up, it is
+  one. A session that somebody has shut on one switch is a warning there and at the other end, which says where
+  (`Shut down on leaf-03`); for a switch that has no session with another switch left in that VRF it is critical, unless the
+  switches that have shut it go on with the others: then it was taken out itself. A neighbor that is no switch of the inventory, such as a server that speaks BGP, is critical for
+  a day and a warning after that.
 - **sessions without BFD**: an established session whose BFD is down (`BFD DOWN` beside its state) is a
   warning once two scans in a row see it. Something drops the packets of BFD: the session ended once, came
   back without it and looks as before, but when the neighbor dies that is noticed after the hold time only.
@@ -277,8 +283,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   Of a virtual switch nothing is taken, as half of these services do not run there
 - **system logs**: critical/error/warning/info counts with current-device
   coverage and per-device findings. A bond that loses a link is a warning, as every
-  server that restarts writes that; the bonds of three servers or more within half an
-  hour, as of a rack without power, are critical. Every section of the sample holds the
+  server that restarts writes that; the bonds of three servers or more within ten
+  minutes, as of a rack without power, the peerlink of an MLAG pair and the last link of
+  a bond to other switches are critical. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
   journal (its `sudo` calls, a login that found the login record locked by
   another one) is not counted among them. The two lines its SDK writes each time
@@ -490,13 +497,16 @@ from one collection and `SKIP_EVPN_MH` switches both off.
 One row per MLAG pair, the primary first:
 
 - **Healthy** — both switches see the peer alive, the backup link is active,
-  the peerlink is up and every MLAG interface is dual connected, or `DOWN ON BOTH` switches: a
-  bond that waits for its server and has had no link since the switches started
+  the peerlink is up and every MLAG interface is dual connected, or `DOWN ON BOTH` switches (`DOWN`
+  where only one of them was read): a bond that waits for its server: no cable of it has a link, and it was not up
+  since the switches started, nor in a scan of the last week
 - **Warning** — inactive or missing backup link, an MLAG interface that is single connected, or
   down on one of the two switches or on both after it had a link, a conflict that `clagd` names, of one interface (it keeps the bond
   up) or of the pair (`Peerlink MTU mismatch between clag peers`), bonds that
   it holds down after its start (`init-delay`), LACP not fully synchronized, an LACP
-  rate that differs between the two switches, or a peer switch that is not in the inventory
+  rate that differs between the two switches, a peer switch that is not in the inventory, or one that
+  was never seen (`border-01 has never seen its peer`) and whose peerlink never had a link: the second
+  switch of the pair is still to come
 - **Partial data** — the peer switch was not read in this scan, and the other
   one sees it and has no finding
 - **Critical** — the peer is not alive, both switches hold the same role, the
@@ -1904,7 +1914,7 @@ filter it. The name above the logo is `NFA_HOSTNAME`
 
 **Overall Health** is the average of eight shares, each the part of a
 population that has no critical finding: devices that answered (Assets),
-LLDP connections that did not fail, BGP neighbors, Ethernet segments
+LLDP connections that did not fail (of those that were ever plugged), BGP neighbors, Ethernet segments
 (EVPN-MH), optical ports (unplugged ports and ports without diagnostics are
 left out), BER ports, link-flap ports and devices (Hardware). Warnings do not
 lower it, except in Assets, where every device that is not successful does.
@@ -1920,7 +1930,9 @@ from 70% and red below.
 **Open Issues** is a sum, not a count of critical findings. A click lists what
 it adds up, and every line leads to its page:
 
-- Assets and LLDP: failed, warning and no-information rows
+- Assets and LLDP: failed, warning and no-information rows. A port of the plan that has had no link so far, whose cable
+  nobody has plugged yet, is counted apart (**Never Connected**) and is no issue, and neither is a server of the plan
+  that is there and has not spoken LLDP for a week. The pages of the cabling show both as before: what is missing there is looked for
 - Ports that their switch has shut (BPDU guard, link flap protection) and that are not in the
   plan. One of the plan is a failed row of LLDP
 - BGP, BER, Link Flap and Hardware: critical and warning
@@ -1972,7 +1984,7 @@ Shortcuts to **Search**, **Tracepath** and **Topology**; an admin also has
 | **Hardware Health Analysis** | Total Devices, Excellent, Good, Warning, Critical | Hardware Health |
 | **Log Analysis, last 3 hours** | Total Devices, Critical, Warning, Error, Info | Logs |
 | **Asset Analysis** | Total Devices, Successful, Failed, Warnings, No Information | [Assets](#assets) |
-| **LLDP Topology Analysis** | Total Ports, Successful Ports, Failed Ports, Warning Ports, No Information | [LLDP Results](#02o-lldp-results-problems-and-archive) |
+| **LLDP Topology Analysis** | Total Ports, Successful Ports, Failed Ports, Warning Ports, No Information, Never Connected | [LLDP Results](#02o-lldp-results-problems-and-archive) |
 | **Config Drift Analysis** | Configs Tracked, Devices Changed (24h), Devices Changed (7d), Missing Configs | Config Drift |
 | **Routes Analysis** | Routes (Fabric-wide), VRFs on Switches, with mgmt, Route Anomalies (24h), Stale Devices | Routes |
 | **BGP Neighbor Analysis** | BGP Devices, Total Neighbors, Established, Down/Problem, Health Ratio | BGP |

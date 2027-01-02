@@ -382,3 +382,23 @@ test('the list of the open issues has room on its left at every width of the pag
         assert.ok(right >= Math.min(list, width - 60), `${width} pixels with a scroll bar of ${bar}: ${Math.round(list - right)} are missing`);
     }
 });
+
+// A hall that is being built: 300 cables of the plan that nobody has plugged yet were 300 failed ports, and red for weeks
+test('what nobody has plugged yet is counted apart, and a server without LLDP is no issue', () => {
+    const { context } = shell();
+    const row = (port, status, neighbor, found, state) => `${port} ${status} ${neighbor} x ${found} ${found === 'None' ? 'None' : 'x'} ${state}`;
+    const report = () => context.summarizeLldpReport(['Created on 2027-01-02 10-00-00', '======= leaf-1 =======', 'Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status',
+        row('swp1', 'Pass', 'spine-1', 'spine-1', 'UP'), row('swp2', 'Fail', 'spine-2', 'None', 'DOWN'), row('swp3', 'Fail', 'srv-3', 'None', 'DOWN'), row('swp4', 'No-Info', 'srv-4', 'None', 'UP'),
+        row('swp5', 'No-Info', 'leaf-2', 'None', 'UP'), row('swp6', 'Fail', 'srv-6', 'srv-7', 'UP')].join('\n'));
+    const before = report();
+    assert.deepEqual([before.failed, before.noInfo, before.neverConnected], [2, 2, 0]);
+    const now = report();
+    context.settlePlanLinks(now, { never_connected: { 'leaf-1': ['swp3', 'swp6'] }, without_lldp: { 'leaf-1': ['swp4', 'swp9'] } });
+    assert.equal(now.neverPorts.join(), 'leaf-1 swp3');
+    assert.match(page, /neverCard\.title = neverPorts\.slice\(0, 60\)/);
+    assert.deepEqual([now.failed, now.failedPorts.join(), now.neverConnected, now.noInfo, now.noInfoByDevice['leaf-1'], now.warning, now.totalConnections], [1, 'leaf-1 swp2', 1, 2, 1, 1, 6]);
+    // Not a word of it, as from a version before: counted as before
+    const same = report();
+    context.settlePlanLinks(same, {});
+    assert.deepEqual([same.failed, same.noInfo, same.neverConnected], [2, 2, 0]);
+});

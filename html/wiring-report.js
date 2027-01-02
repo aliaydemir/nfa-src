@@ -820,7 +820,12 @@ function connectionLocationValues(connection) {
         });
 }
 
-// Why the switch itself holds a port down: BPDU guard, link flap protection ...
+// The words for it, as lldp_export.py has them
+function shutText(why) {
+    return !why ? '' : why === 'administratively down' ? 'administratively down on the switch' : 'shut by the switch: ' + why;
+}
+
+// Why the switch itself holds a port down (BPDU guard, link flap protection ...), or that somebody has shut it there
 function shutBySwitch(connection) {
     const ports = shutPorts[String(connection.localDevice).toLowerCase().replace(/\.$/, '')];
     return connection.portStatus === 'DOWN' && ports ? ports[connection.localPort] || '' : '';
@@ -871,7 +876,7 @@ function canonicalConnectionRow(connection) {
         locations[5],
         aliasedLabel(connection.actualPort, portAliasLc),
         displayValue(status.status),
-        displayValue(status.health) + (shut && ', shut by the switch: ' + shut)
+        displayValue(status.health) + (shut && ', ' + shutText(shut))
     ];
     return row.concat(design ? [
         design.sheet_name == null ? '' : design.sheet_name,

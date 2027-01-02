@@ -729,6 +729,72 @@ def judge_forgotten_vlans(rows: Sequence[Dict[str, Any]], read: Any, results: Pa
         _atomic_write(path, json.dumps(lacking, sort_keys=True) + "\n")
 
 
+def never_paired(devices: Mapping[str, Any], results: Path) -> set:
+    """The switches whose clagd has never seen its peer: the other switch of the pair is still to come.
+
+    ``open-mlag-seen.json`` has {switch: true for one that saw its peer once, false for one that NFA knows from its first
+    scan on and that never did, null for one that was there before NFA looked}. Where the peerlink has a link, or had one
+    since the switch started, the second switch is there, and the two do not find each other: that is a broken pair. Of
+    one that was there before its ports have to say so, for the bond can be made anew. What one switch of a pair knows,
+    the other one knows as well: it can be read later for the first time, and alone.
+    """
+    path = results / "open-mlag-seen.json"
+    try:
+        known = _mapping(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        known = None
+    try:
+        ports = _mapping(json.loads((results.parent / "lldp-results" / "lldp_neighbors.json").read_text(encoding="utf-8")).get("ports"))
+    except (OSError, ValueError, AttributeError):
+        ports = {}
+    seen, alone = dict(known or {}), set()
+    answers = {host: _mapping(_mapping(_mapping(device).get("clag")).get("status")) for host, device in devices.items()}
+    told: Dict[Any, Dict[str, Any]] = {}
+    for host, status in answers.items():
+        if status:
+            told.setdefault(status.get("sysMac"), {})[host] = True if str(status.get("peerAlive")).lower() == "true" else None if known is None else known.get(host, False)
+    for host, status in answers.items():
+        if not status:
+            continue
+        pair = told[status.get("sysMac")]
+        # Some sites give every pair the same system MAC: then nobody knows whose the other one is
+        pair = list(pair.values()) if len(pair) <= 2 else [pair[host]]
+        before = True if True in pair else None if None in pair else False
+        seen[host] = before
+        if before:
+            continue
+        peerlink = _mapping(_mapping(_mapping(devices[host]).get("bonds")).get(str(status.get("peerIf") or "").partition(".")[0]))
+        members = [member.get("name") for member in peerlink.get("members") or ()]
+        unlinked = peerlink.get("lacp") in ("Down", "No members") and (peerlink.get("carrier_changes") or 0) <= 1
+        if before is False and unlinked or members and all(_mapping(_mapping(ports.get(host)).get(name)).get("never_up") for name in members):
+            alone.add(host)
+    if seen != (known or {}):
+        _atomic_write(path, json.dumps(seen, sort_keys=True) + "\n")
+    return alone
+
+
+def linked_bonds(devices: Mapping[str, Any], results: Path, now: Optional[float] = None) -> Dict[str, List[str]]:
+    """{switch: its bonds that were up in a scan of the last week}. The kernel counts from zero when a switch starts again: after a
+    power cut, or an upgrade of both switches, a server that did not come back looked like one that is still to come."""
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    path = results / "open-mlag-bonds.json"
+    try:
+        known = _mapping(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        known = {}
+    seen = {}
+    for host in {*known, *devices}:
+        bonds = _mapping(_mapping(devices.get(host)).get("bonds"))
+        up = {name: int(now) for name, bond in bonds.items() if bond.get("lacp") not in ("Down", "No members", "Unavailable")}
+        # One that is no longer configured is forgotten, and a switch that was not read forgets nothing
+        before = {name: at for name, at in _mapping(known.get(host)).items() if isinstance(at, int) and now - at < 7 * 86400 and (name in bonds or not bonds)}
+        if up or before:
+            seen[host] = {**before, **up}
+    if seen != known:
+        _atomic_write(path, json.dumps(seen, sort_keys=True, separators=(",", ":")) + "\n")
+    return {host: sorted(names) for host, names in seen.items()}
+
+
 def _h(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
@@ -1423,9 +1489,9 @@ def process_evpn_mh_data_files(
             if attachment["incomplete"] and host not in coverage_failures:
                 coverage_failures[host] = attachment["bond"] + " " + ", ".join(attachment["incomplete"])
     judge_forgotten_vlans(rows, read_hosts, result_dir, int(datetime.now(timezone.utc).timestamp()))
-    mlag_rows = mlag_analysis.correlate({
-        hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
-    }, unread, management_addresses(result_dir.parent / "assets.ini"))
+    pairs = {hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()}
+    mlag_rows = mlag_analysis.correlate(
+        pairs, unread, management_addresses(result_dir.parent / "assets.ini"), never_paired(pairs, result_dir), linked_bonds(pairs, result_dir))
     coverage_status = "partial" if coverage_failures else "current"
     generated_at = datetime.now(timezone.utc)
     report = render_report(

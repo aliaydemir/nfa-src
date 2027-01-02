@@ -5,6 +5,11 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.90 upgrade notes
 
+Five of these ask for a look before or after the update: **What is not there yet** (something that has died can
+stand among it), **Hardware** (an empty bay for a power supply needs one click), **ZTP** (one click, for a switch
+whose model the target release does not know), **Provision → Scan** (it asks now) and **The telemetry stack** (who
+opens Prometheus from another machine).
+
 - **LLDP**: a right cable to another maker's device was a `Port Mismatch` or a `Wrong Device`. A switch with
   SONiC, Cisco ACI or Onyx and a router with Junos send a port in words of their own beside the description
   that somebody typed, and the description was taken for the port. The plan decides now which of them is
@@ -118,9 +123,10 @@ top. How to update is described in [README.md](README.md#05-update).
   another machine**, or reads it from an NFA there, needs a tunnel or an address in front of the port, see
   [README.md](README.md#ports-reference). And Prometheus keeps 30 days or 30 GB, what is reached first; the size had no
   limit. A `docker-compose.yaml` that you have changed stays as it is, in both.
-- **MLAG**: a bond that is down on both switches of a pair, prepared for a server that is not there yet, is no warning any
-  more: it stands in the row of the pair as `DOWN ON BOTH`. Down on one of the two stays a warning, and so does one
-  that had a link since the switches started: its server is gone, or came back without LACP.
+- **MLAG**: a bond that is down on both switches of a pair, or on the only one that answers, prepared for a server that is not
+  there yet, is no warning any more: it stands in the row of the pair as `DOWN ON BOTH`. Down on one of the two stays a warning, and so does one
+  that was up since the switches started or in the last week, and one whose cables have a link: its server is gone, or
+  speaks no LACP.
 - **Limits that healthy hardware passes** are higher now, or a warning in the place of critical:
   - the CPU is a warning from 90 °C and critical from 95 °C (75 and 85). A switch steers its fans to hold it between 70
     and 100 °C. Memory is a warning from 90 % and critical from 95 % (80 and 90), as the switch's own watchdog has it. A
@@ -133,7 +139,23 @@ top. How to update is described in [README.md](README.md#05-update).
   - the log line of a bond that loses a link (`link status definitely down`) is a warning and no message goes out at once:
     every server that restarts writes it. The line of the last link (`running without any active interface`) is one, too.
     Where the bonds of three servers or more go within ten minutes, as with a rack without power, they stay critical,
-    and so does the peerlink of an MLAG pair.
+    and so do the peerlink of an MLAG pair and a bond to other switches that loses its last link.
+- **What is not there yet, and what somebody has shut on purpose,** is no outage any more. A fabric that is built piece by
+  piece has the plan and the configuration before the cables, and its start page was red for weeks. **After this update**
+  look once at **Never Connected** on the start page, at **Not in Use** on Optical and at `NOT UP YET` on BGP: what had died
+  before NFA kept a memory of it, and whose switch has started again since, looks like something that is still to come.
+  - **BGP**: a session that never came up, at a port that has had no link so far, is `NOT UP YET`, which is no problem. A
+    session that is shut on one switch is a warning at both ends, and the other end says where; for a switch that has no session
+    with another switch left it stays critical, unless the ones that have shut it go on with the others: it was taken out
+    itself then. A server that speaks BGP and is switched off is critical for a day, then a warning.
+  - **LLDP**: the ports of the plan that had no link so far are counted apart on the start page (**Never Connected**) and in the
+    messages. Results, the matrix and Cable Check show them as missing, as before. A server of the plan that does not speak LLDP
+    is no issue there either, unless it has spoken in the last week. A new cable that gets light, or is a copper cable plugged at both
+    ends, and has no link is a failed one and no cable that is still to come.
+  - a port that is shut in the configuration of its switch says so, `administratively down on the switch`, on the pages of
+    the cabling, the maps, the Timeline and in the messages. It read `Local Port is DOWN`, and a new cable does not help there.
+  - **MLAG**: a pair whose second switch was never seen is a warning, `border-01 has never seen its peer`. When their
+    peerlink has a link the two are there and do not find each other: that stays critical.
 
 ## NFA 0.1.89 upgrade notes
 

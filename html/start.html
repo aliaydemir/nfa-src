@@ -560,6 +560,11 @@
                     <div class="card-value status-info" id="lldp-no-info">--</div>
                     <div class="card-label">No Information</div>
                 </div>
+                <div class="summary-card" id="lldp-never-card" style="border-left-color:#9e9e9e;" hidden onclick="window.location.href='lldp.html'">
+                    <div class="card-value" style="color:#9e9e9e;" id="lldp-never">--</div>
+                    <div class="card-label">Never Connected</div>
+                    <div class="card-sub">ports of the plan that had no link so far</div>
+                </div>
             </div>
             </div>
         </div>
@@ -1583,6 +1588,29 @@
             return { header, timezoneAware: true };
         }
 
+        // The ports of the plan that never had a link, whose cable nobody has plugged yet, and those with a server that is there
+        // and does not speak LLDP: no issue of today. The pages of the cabling show them as before.
+        async function planLinks(summary) {
+            try {
+                const response = await fetch(noCacheUrl('monitor-results/plan-links.json'), { cache: 'no-store' });
+                if (response.ok) settlePlanLinks(summary, await response.json());
+            } catch (error) { /* counted as before */ }
+        }
+
+        function settlePlanLinks(summary, found) {
+            const places = kind => Object.entries(found[kind] || {}).flatMap(([device, ports]) => ports.map(port => `${device} ${port}`));
+            const never = new Set(places('never_connected')), silent = new Set(places('without_lldp'));
+            const failed = summary.failedPorts.filter(port => !never.has(port));
+            summary.neverConnected = summary.failed - failed.length;
+            summary.neverPorts = summary.failedPorts.filter(port => never.has(port));
+            summary.failedPorts = failed;
+            summary.failed = failed.length;
+            for (const [device, port] of summary.noInfoPorts) {
+                // No issue, and still a port without information: the card counts it, or the cards would not add up
+                if (silent.has(`${device} ${port}`) && summary.noInfoByDevice[device]) summary.noInfoByDevice[device]--;
+            }
+        }
+
         function summarizeLldpReport(text) {
             if (typeof text !== 'string') return null;
             const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -1610,6 +1638,8 @@
                 failedPorts: [],
                 warningPorts: [],
                 unread: [],
+                noInfoPorts: [],
+                neverConnected: 0,
                 planned: new Set(),
                 unavailable: false,
                 coveragePartial: false
@@ -1657,6 +1687,7 @@
                 else if (parts[1] === 'No-Info') {
                     summary.noInfo++;
                     noInfoRows.push([currentDevice, parts[2].toLowerCase()]);
+                    summary.noInfoPorts.push([currentDevice, parts[0]]);
                 }
                 else if (portStatus === 'DOWN') summary.failed = summary.failedPorts.push(port);
                 else summary.warning = summary.warningPorts.push(port);
@@ -2136,6 +2167,7 @@
                     summaryData = summarizeLldpReport(text) ||
                         unavailableLldpSummary();
                     if (!summaryData.unavailable) summaryData.shutPorts = await shutPortsOutsideThePlan(summaryData.planned);
+                    if (!summaryData.unavailable) await planLinks(summaryData);
                     return summaryData;
                     
                 } else if (dataType === 'evpn') {
@@ -2906,6 +2938,11 @@
                 updateDashboardCard('lldp-failed', dashboardMetric(lldpData, lldpData.failed));
                 updateDashboardCard('lldp-warning', dashboardMetric(lldpData, lldpData.warning));
                 updateDashboardCard('lldp-no-info', dashboardMetric(lldpData, lldpData.noInfo));
+                const neverPorts = lldpData.neverPorts || [], neverCard = document.getElementById('lldp-never-card');
+                neverCard.hidden = !lldpData.neverConnected;
+                // Which ones they are: on LLDP Results they look like the failed ones
+                neverCard.title = neverPorts.slice(0, 60).join(', ') + (neverPorts.length > 60 ? ` and ${neverPorts.length - 60} more` : '');
+                updateDashboardCard('lldp-never', dashboardMetric(lldpData, lldpData.neverConnected));
 
                 updateDashboardCard('bgp-devices', dashboardMetric(bgpData, bgpData.totalDevices));
                 updateDashboardCard('bgp-neighbors', dashboardMetric(bgpData, bgpData.totalNeighbors));
@@ -3230,7 +3267,8 @@
             // Assets has an explicit successful population, so every non-success
             // status lowers its domain health even when the issue is advisory.
             addHealthDomain(assetsData.successful, assetsData.totalDevices, assetsData);
-            addHealthDomain(lldpData.totalConnections - (lldpData.failed || 0), lldpData.totalConnections, lldpData);
+            const plugged = lldpData.totalConnections - (lldpData.neverConnected || 0);
+            addHealthDomain(plugged - (lldpData.failed || 0), plugged, lldpData);
             addHealthDomain(bgpData.totalNeighbors - (bgpData.critical || 0), bgpData.totalNeighbors, bgpData, answered('bgp/evpn', bgpData));
             addHealthDomain(
                 evpnMhData.total - (evpnMhData.critical || 0),

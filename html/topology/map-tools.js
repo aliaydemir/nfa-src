@@ -73,7 +73,8 @@
     const STATE = { missing: 'Missing', unexpected: 'Unexpected', nolldp: 'No LLDP', unreachable: 'Unreachable', ok: 'Normal' };
     const endText = (end) => end.device + (end.port ? ' ' + end.port : '');
     // A port that its own switch holds down, and why (generate_topology.py).
-    const shutText = (reason) => (text(reason) ? 'shut by the switch: ' + text(reason) : '');
+    const shutText = (reason) => (!text(reason) ? '' : text(reason) === 'administratively down'
+        ? 'administratively down on the switch' : 'shut by the switch: ' + text(reason));
     const downText = (reason) => ' is down' + (text(reason) ? ', ' + shutText(reason) : '');
     // A cable is looked for at the switch: that end is named first.
     const switchFirst = (a, b, endpoint) => (endpoint && endpoint(a.device) && !endpoint(b.device) ? [b, a] : [a, b]);

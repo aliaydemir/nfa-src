@@ -261,6 +261,9 @@ class Summary(Site):
         self.write("open-link-down-since.json", {"": {"first": when}, "leaf-3": {"swp9": 0}})
         self.write("problems-lldp_results.ini", "===== leaf-3 =====\n" + row("swp52", "Fail", "spine-2", "swp3", "None", "None", "DOWN"), self.www)
         self.assertEqual(self.ai()["_cable_problem_lines"](["leaf-3", "Spine-2"]), [f"  leaf-3 swp52: expected spine-2 swp3, found nothing, port DOWN, no scan has seen it up since {said}, when NFA began to note it"])
+        # Somebody has shut it in the configuration: a new cable was the advice
+        self.write("lldp-results/lldp_neighbors.json", {"ports": {"leaf-3": {"swp52": {"oper": "DOWN", "admin_down": True}}}}, self.root / "nfa")
+        self.assertIn("found nothing, port DOWN, administratively down on the switch, no scan", self.ai()["_cable_problem_lines"](["leaf-3", "Spine-2"])[0])
 
     def test_the_uplink_of_sixty_leaves(self):
         """On each of them one server was switched off some days ago, and the list ended before the uplink that is lost since an hour."""

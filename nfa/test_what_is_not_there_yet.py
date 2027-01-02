@@ -8,16 +8,24 @@ that nobody has plugged yet a failed connection, and the start page red for week
 import contextlib
 import io
 import json
+import importlib.util
 import os
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "html")]
 
 import bgp_analyzer  # noqa: E402
+import device_locations  # noqa: E402
+import problem_events  # noqa: E402
 import process_bgp_data  # noqa: E402
 import test_alert_delivery_rules as rules  # noqa: E402
+
+SPEC = importlib.util.spec_from_file_location("lldp_validate", Path(__file__).resolve().parent / "lldp-validate.py")
+validate = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(validate)
 
 SUMMARY = """
 IPv4 Unicast Summary:
@@ -243,6 +251,118 @@ class Sessions(rules.AlertSite):
                              {"leaf-01 swp7": "WARNING", "leaf-01 swp51": "CRITICAL", "leaf-01 swp9": "CRITICAL"})
 
 
+class Cables(rules.AlertSite):
+    """The plan of a hall that is being built: most of its cables are not there yet."""
+    PLAN = {"swp1": ("spine-01", "swp1"), "swp2": ("spine-01", "swp2"), "swp3": ("srv-3", "eth1"), "swp4": ("srv-4", "eth1"), "swp5": ("leaf-02", "swp5")}
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "lldp-results").mkdir()
+        (self.root / "monitor-results/export").mkdir(parents=True)
+        self.now = int(time.time()) - 7200
+
+    def scan(self, *shut, **ports):
+        """*ports*: swp1="up", "deaf" (up, and hears nobody), "card" (hears a network card without a name), "lost" (had a link once), "never", "silent" (not read). *shut*: by somebody."""
+        self.now += 600
+        rows = {"up": lambda *peer: ("Pass", *peer, "UP"), "deaf": lambda *_peer: ("No-Info", "None", "None", "UP"), "silent": lambda *_peer: ("No-Info", "None", "None", "N/A"),
+                "card": lambda *_peer: ("No-Info", "Unknown", "Unknown", "UP"),
+                "lost": lambda *_peer: ("Fail", "None", "None", "DOWN"), "never": lambda *_peer: ("Fail", "None", "None", "DOWN")}
+        states = {port: ports.get(port, "up") for port in self.PLAN}
+        lines = [f"Created on {time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(self.now))}+00:00", "======= leaf-01 =======", "Port Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status"]
+        for port, peer in self.PLAN.items():
+            status, seen, seen_port, state = rows[states[port]](*peer)
+            lines.append(f"{port} {status} {peer[0]} {peer[1]} {seen} {seen_port} {state}")
+        report = self.root / "lldp-results/lldp_results.ini"
+        report.write_text("\n".join(lines) + "\n")
+        os.utime(report, (self.now, self.now))
+        # What the switch itself says, by the program that reads it
+        raw = ("===PORT_STATUS_START===\n" + "".join(f"{port} {'UP' if state in ('up', 'deaf', 'card') else 'DOWN'}\n" for port, state in states.items() if state != "silent") + "===PORT_STATUS_END===\n"
+               "===PORT_IDLE_START===\n" + "".join(f"{port}/flags:{'0x1002' if port in shut else '0x1003'}\n{port}/carrier_up_count:{0 if state == 'never' else 1}\n"
+                                                    for port, state in states.items() if state != "silent") + "===PORT_IDLE_END===\n")
+        (self.root / "leaf-01_lldp_result.ini").write_text(raw)
+        _neighbors, status, attrs = validate.parse_lldp_output(str(self.root / "leaf-01_lldp_result.ini"))
+        (self.root / "lldp-results/lldp_neighbors.json").write_text(json.dumps({"ports": {"leaf-01": {port: {"oper": status[port], **attrs.get(port, {})} for port in status}}}))
+        problem_events.run(self.root / "monitor-results", self.root / "lldp-results", {"leaf-01": "OK", "Leaf-02.dc1": "OK", "spine-01": "OK"})
+        with mock.patch("time.time", return_value=self.now), contextlib.redirect_stdout(io.StringIO()):
+            stats = self.alerts().get_lldp_stats_from_ini()
+        return {key: stats[key] for key in ("successful", "failed", "warnings", "no_info", "never_connected", "without_lldp")}, stats.get("issue_ports")
+
+    def timeline(self):
+        return [event["detail"] for path in (self.root / "monitor-results/events").glob("*.json") for event in json.loads(path.read_text())["events"]]
+
+    def test_a_cable_that_nobody_has_plugged_yet(self):
+        counts = lambda **more: {"successful": 5 - sum(more.values()), "failed": 0, "warnings": 0, "no_info": 0, "never_connected": 0, "without_lldp": 0, **more}
+        for _ in range(3):
+            self.assertEqual(self.scan(swp1="never", swp3="never"), (counts(never_connected=2), None))
+        # Plugged, and lost: from then on a fault, also after the switch has started again
+        self.assertEqual(self.scan(swp3="never"), (counts(never_connected=1), None))
+        for state in ("lost", "never", "never"):
+            self.assertEqual(self.scan(swp1=state, swp3="never"), (counts(failed=1, never_connected=1), "leaf-01/swp1"))
+        self.assertEqual(self.timeline(), ["swp1 is down, the design has spine-01 swp1 there"])
+
+    def test_a_cable_that_was_lost_before_nfa_looked(self):
+        """Its switch knows of the link: it is no cable that waits."""
+        self.assertEqual(self.scan(swp2="lost")[0]["failed"], 1)
+
+    def test_a_server_that_does_not_speak_lldp(self):
+        self.assertEqual(self.scan(swp3="deaf", swp4="deaf")[0], {"successful": 3, "failed": 0, "warnings": 0, "no_info": 0, "never_connected": 0, "without_lldp": 2})
+        # The firmware of some cards speaks for a server that does not, and gives no name
+        self.assertEqual(self.scan(swp3="card", swp4="deaf")[0], {"successful": 3, "failed": 0, "warnings": 0, "no_info": 0, "never_connected": 0, "without_lldp": 2})
+        # Of a switch of the inventory it is a question, and so is one that was not read
+        self.assertEqual(self.scan(swp5="deaf", swp3="deaf")[0]["no_info"], 0)       # one scan is no news
+        self.assertEqual((self.scan(swp5="deaf", swp3="deaf")), ({"successful": 3, "failed": 0, "warnings": 0, "no_info": 1, "never_connected": 0, "without_lldp": 1}, "leaf-01/swp5"))
+
+    def test_a_server_that_hangs(self):
+        """Its link stays and nobody speaks LLDP any more: that was only counted, "Without LLDP"."""
+        self.scan(swp4="deaf")
+        for _ in range(3):
+            stats, where = self.scan(swp3="deaf", swp4="deaf")
+        self.assertEqual((stats["no_info"], stats["without_lldp"], where), (1, 1, "leaf-01/swp3"))
+        self.assertEqual(self.scan(swp4="deaf")[0]["no_info"], 0)
+        # An image that installs servers can speak it, and the system that it leaves there does not: that ends after a week
+        self.now -= 8 * 86400
+        self.scan()
+        for days, no_info in ((0, 1), (6, 1), (1, 0)):
+            self.now += days * 86400
+            self.scan(swp3="deaf")
+            stats, _where = self.scan(swp3="deaf")
+            self.assertEqual((stats["no_info"], stats["without_lldp"]), (no_info, 1 - no_info), days)
+
+    def test_a_new_cable_with_light_and_no_link(self):
+        """FEC or speed do not agree: no page told of it, for the port has never had a link."""
+        for health, failed in (("unused", 0), ("down", 1)):
+            (self.root / "monitor-results/export/optical.json").write_text(json.dumps({"rows": [{"device": "leaf-01", "interface": "swp2", "health": health}]}))
+            stats, _where = self.scan(swp2="never")
+            self.assertEqual((stats["failed"], stats["never_connected"]), (failed, 1 - failed), health)
+
+    def test_a_new_copper_cable_without_a_link(self):
+        """Plugged at both ends of the plan, and no light tells of it: it was a cable that nobody had plugged."""
+        folder = self.root / "monitor-results/optical-data"
+        folder.mkdir()
+        cable = "--- Interface: {}\nInterface state: down\n\tIdentifier : 0x11 (QSFP28)\n\tTransmitter technology : 0xa0 (Copper cable unequalized)\n"
+        for far, failed in ((cable.format("swp2"), 1), ("--- Interface: swp2\nInterface state: down\nNo transceiver data\n", 0), (None, 0)):
+            (folder / "leaf-01_optical.txt").write_text(cable.format("swp2"))
+            (folder / "spine-01_optical.txt").write_text(far) if far else (folder / "spine-01_optical.txt").unlink()
+            stats, _where = self.scan(swp2="never")
+            self.assertEqual((stats["failed"], stats["never_connected"]), (failed, 1 - failed), far)
+
+    def test_a_port_that_somebody_has_shut(self):
+        """A new cable does not help there, and the page said "Local Port is DOWN"."""
+        self.scan()
+        self.assertEqual(self.scan("swp4", swp4="lost")[1], "leaf-01/swp4 (administratively down)")
+        self.assertEqual(device_locations.shut_ports(self.root / "lldp-results/lldp_neighbors.json"), {"leaf-01": {"swp4": "administratively down"}})
+        self.assertEqual([device_locations.shut_text(why) for why in ("administratively down", "BPDU guard")], ["administratively down on the switch", "shut by the switch: BPDU guard"])
+        self.scan("swp4", swp4="lost")
+        self.assertEqual(self.timeline(), ["swp4 is down, the design has srv-4 eth1 there: administratively down on the switch"])
+
+    def test_the_report_of_another_time_says_nothing(self):
+        self.scan(swp1="never")
+        found = self.root / "monitor-results/plan-links.json"
+        found.write_text(json.dumps({**json.loads(found.read_text()), "created": self.now - 600}))
+        with mock.patch("time.time", return_value=self.now), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.alerts().get_lldp_stats_from_ini()["failed"], 1)
+
+
 class ShutAtTheOtherEnd(rules.AlertSite):
     def test_one_of_two_sessions_was_shut(self):
         """Two cables to one spine, or a session for each tenant: the lost one was "shut down on purpose" too."""
@@ -261,6 +381,10 @@ class ShutAtTheOtherEnd(rules.AlertSite):
         # FRR has forgotten who was behind the port
         two["leaf-1"]["neighbors"][0]["neighbor_name"] = "swp51"
         self.assertEqual((shut(two), shut(two, cables)), ({}, {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"}))
+        # Nor does it know at the other end, when the session has never come up since it started
+        new = stats(leaf_1=[down("swp51", uptime="never")], spine_1=[down("swp1", admin_down=True)])
+        cables_of_both = {**cables, "spine-1": {"swp1": {"device": "leaf-1", "port": "swp51"}}}
+        self.assertEqual((shut(new), shut(new, cables_of_both)), ({}, {("leaf-1", "default", "swp51"): "spine-1"}))
         # One is shut at both ends, and the other one was lost
         two["leaf-1"]["neighbors"][0]["neighbor_name"] = "spine-1(swp51)"
         two["spine-1"]["neighbors"][0]["admin_down"] = True
@@ -273,7 +397,3 @@ class ShutAtTheOtherEnd(rules.AlertSite):
 if __name__ == "__main__":
     import unittest
     unittest.main()
-        # Nor does it know at the other end, when the session has never come up since it started
-        new = stats(leaf_1=[down("swp51", uptime="never")], spine_1=[down("swp1", admin_down=True)])
-        cables_of_both = {**cables, "spine-1": {"swp1": {"device": "leaf-1", "port": "swp51"}}}
-        self.assertEqual((shut(new), shut(new, cables_of_both)), ({}, {("leaf-1", "default", "swp51"): "spine-1"}))

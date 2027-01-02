@@ -311,7 +311,7 @@ def build_csv(
             location_cells.extend((location.get("rack", ""), location.get("unit", "")))
         if _normalized(row.port_status).upper() == "DOWN":
             why = shut.get(device_locations.hostname_key(row.local_device), {}).get(row.local_port)
-            health += f", shut by the switch: {why}" if why else ""
+            health += f", {device_locations.shut_text(why)}" if why else ""
         cells = [
             row.local_device, *location_cells[0:2], row.local_port, row.port_status,
             row.expected_device, *location_cells[2:4], row.expected_port,

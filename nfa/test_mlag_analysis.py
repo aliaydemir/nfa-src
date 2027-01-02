@@ -191,6 +191,47 @@ class PairTest(unittest.TestCase):
         self.assertEqual((level, why), ("warning", ["bond1: single connected"]))
         self.assertEqual(mlag_analysis.summary_counts(pair(first=device(clag(interfaces=single))))["single"], 1)
 
+    def test_the_second_switch_is_still_to_come(self):
+        """"MLAG Pair Broken", critical for the weeks until it was there."""
+        down = [line.replace("MII Status: up", "MII Status: down") for line in bonding_file(members=(("swp49", 0), ("swp50", 0)))]
+        alone = lambda: {"border-01": device(clag(alive=False, backup=False, peer="00:00:00:00:00:00"), peerlink=(0, down), bond1=(2, bonding_file()))}
+        joined = {"border-01": device(), "border-02": device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04"))}
+        with tempfile.TemporaryDirectory() as folder:
+            results = Path(folder) / "monitor-results"
+            (results.parent / "lldp-results").mkdir()
+            results.mkdir()
+            ports = results.parent / "lldp-results/lldp_neighbors.json"
+
+            def scan(devices, *never_up):
+                ports.write_text(json.dumps({"ports": {"border-01": {port: {"oper": "DOWN", **({"never_up": True} if port in never_up else {})} for port in ("swp49", "swp50")}}}))
+                row, = mlag_analysis.correlate(devices, management={"192.0.2.2": "border-02"}, alone=evpn_mh.never_paired(devices, results))
+                return row["severity"], row["cause"]
+            missing = ("warning", "border-01 has never seen its peer border-02")
+            broken = ("critical", "border-01 does not see its peer border-02 alive")
+            # There before NFA looked: nobody knows, unless the peerlink has never had a link
+            self.assertEqual([scan(alone()), scan(alone(), "swp49"), scan(alone(), "swp49", "swp50")], [broken, broken, missing])
+            self.assertEqual(scan(joined)[0], "healthy")
+            # It was there: whatever its ports say after a restart
+            self.assertEqual(scan(alone(), "swp49", "swp50"), broken)
+            self.assertEqual(json.loads((results / "open-mlag-seen.json").read_text()), {"border-01": True, "border-02": True})
+        with tempfile.TemporaryDirectory() as folder:
+            results = Path(folder) / "monitor-results"
+            results.mkdir()
+            evpn_mh.never_paired({"leaf-09": device()}, results)
+            # A switch that NFA has watched from its first scan on. Both are there, and not cabled yet: both are primary
+            both = {"border-01": alone()["border-01"], "border-02": device(clag(our="48:b0:2d:00:02:5c", alive=False, backup=False, peer="00:00:00:00:00:00"), peerlink=(0, down))}
+            row, = mlag_analysis.correlate(both, alone=evpn_mh.never_paired(both, results))
+            self.assertEqual((row["severity"], row["cause"]), ("warning", "border-01 has never seen its peer"))
+            self.assertIn("both switches are primary", row["reasons"])
+            # Another pair of the site is whole, and has the same system MAC
+            three = {"border-07": device(), "border-08": device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04")), "border-09": alone()["border-01"]}
+            self.assertEqual(evpn_mh.never_paired(three, results), {"border-09"})
+            # Cabled, and clagd of the two does not find the other; and an old pair that is new to NFA, whose second switch has died
+            for changes, lines in ((1, bonding_file(members=(("swp49", 0), ("swp50", 0)))), (2, down)):
+                here = {"border-03": device(clag(alive=False, backup=False, peer="00:00:00:00:00:00"), peerlink=(changes, lines))}
+                row, = mlag_analysis.correlate(here, alone=evpn_mh.never_paired(here, results))
+                self.assertEqual((row["severity"], row["cause"]), ("critical", "border-03 does not see its peer alive"))
+
     def test_a_bond_that_waits_for_its_server(self):
         """Down on both switches, it made a warning of every pair that has one, on the page, the start page and in Slack."""
         down = [line.replace("MII Status: up", "MII Status: down") for line in bonding_file()]
@@ -206,6 +247,10 @@ class PairTest(unittest.TestCase):
         self.assertEqual((row["severity"], row["reasons"], [(i["name"], i["severity"], i["reasons"]) for i in row["interfaces"] if i["name"] == "bond1"]),
                          ("healthy", [], [("bond1", "inactive", ["down on both switches"])]))
         self.assertEqual((mlag_analysis.summary_counts(rows)["single"], mlag_analysis.open_pairs(rows)), (0, []))
+        # The other switch was not read in this scan, or is still to come: every bond prepared on this one was a warning
+        for changes, status, severity in ((1, "inactive", "partial_data"), (3, "warning", "warning")):
+            row, = mlag_analysis.correlate({"border-01": side("primary", "down", down)}, unread=True)
+            self.assertEqual(([i["severity"] for i in row["interfaces"] if i["name"] == "bond1"], row["severity"]), ([status], severity), changes)
         # One that had a link has lost its server, or its LACP: a server that is not in the plan is told of nowhere else
         for had in ((2, 2), (1, 4)):
             sides = []
@@ -214,6 +259,10 @@ class PairTest(unittest.TestCase):
             row, = rows = pair(first=sides[0], second=sides[1])
             self.assertEqual((row["severity"], row["reasons"], mlag_analysis.summary_counts(rows)["single"]), ("warning", ["bond1: down on both switches"], 1), had)
         changes = 1
+        # Its cables have a link: a new server that speaks no LACP, with another mode of its bond
+        plugged = bonding_file(mii="down", actor=5, partner=0)
+        row, = pair(first=side("primary", "down", plugged), second=side("secondary", "down", plugged))
+        self.assertEqual((row["severity"], row["reasons"]), ("warning", ["bond1: down on both switches"]))
         # On one of the two it is a server that has lost a cable, and what clagd holds down is no empty bond
         row, = rows = pair(first=side("primary", "down", down), second=side("secondary", "up", bonding_file()))
         self.assertEqual((row["severity"], mlag_analysis.summary_counts(rows)["single"]), ("warning", 1))
@@ -221,6 +270,35 @@ class PairTest(unittest.TestCase):
         self.assertEqual(pair(first=side("primary", "down", down, **held), second=side("secondary", "down", down, **held))[0]["severity"], "critical")
         # A VXLAN interface has no bond: down on both, no host of the pair is reached over the fabric
         self.assertEqual(pair(first=side("primary", "down", down, vxlan="down"), second=side("secondary", "down", down, vxlan="down"))[0]["severity"], "warning")
+
+    def test_a_bond_that_was_up_before_its_switches_started_again(self):
+        """The kernel counts from zero then: a rack lost its power and one server did not come back, and nobody was told."""
+        down = [line.replace("MII Status: up", "MII Status: down") for line in bonding_file()]
+        day, now = 86400, 1_800_000_000
+        with tempfile.TemporaryDirectory() as folder:
+            results = Path(folder)
+
+            def scan(at, **bonds_of):
+                """The bonds that count as linked; *bonds_of*: {border_01: {bond1: (changes, lines)}}"""
+                return evpn_mh.linked_bonds({name.replace("_", "-"): device(**found) if found else {} for name, found in bonds_of.items()}, results, now + at)
+            self.assertEqual(scan(0, border_01={"bond1": (1, down), "bond2": (2, bonding_file())}), {"border-01": ["bond2"]})
+            # It starts again, and is not read for a day
+            self.assertEqual(scan(600, border_01={"bond1": (1, down), "bond2": (1, down)}), {"border-01": ["bond2"]})
+            self.assertEqual(scan(day, border_01=None), {"border-01": ["bond2"]})
+            self.assertEqual(scan(6 * day, border_01={"bond1": (1, down), "bond2": (1, down)}), {"border-01": ["bond2"]})
+            # After a week it is a bond without a server, and one that is no longer configured is none at all
+            self.assertEqual(scan(8 * day, border_01={"bond1": (1, down), "bond2": (1, down)}), {})
+            scan(9 * day, border_01={"bond1": (2, bonding_file()), "bond2": (1, down)})
+            self.assertEqual(scan(9 * day + 600, border_01={"bond2": (1, down)}), {})
+            for text in ("[]", "{broken", '{"border-01": ["bond1"]}'):
+                (results / "open-mlag-bonds.json").write_text(text)
+                self.assertEqual(scan(10 * day, border_01={"bond1": (1, down)}), {}, text)
+        waiting = {"bond1": {"clagId": 1, "operstate": "down", "peerIf": "bond1", "status": "single"}}
+        both = {"border-01": device(clag("primary", interfaces=waiting), peerlink=(2, bonding_file()), bond1=(1, down)),
+                "border-02": device(clag("secondary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04", interfaces=waiting), peerlink=(2, bonding_file()), bond1=(1, down))}
+        for linked, severity in (({}, "healthy"), ({"border-02": ["bond1"]}, "warning")):
+            row, = mlag_analysis.correlate(both, linked=linked)
+            self.assertEqual(row["severity"], severity, linked)
 
     def test_uncertain_clag_status_cannot_be_healthy(self):
         for entries in ([], None, {"bond1": {"clagId": 1}},

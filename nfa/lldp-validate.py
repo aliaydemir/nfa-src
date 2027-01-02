@@ -41,6 +41,7 @@ try:
         iter_lldp_neighbors,
         learn_cards,
         read_cards,
+        parse_idle_ports,
         parse_shut_ports,
         managed_addresses,
         parse_topology_file,
@@ -63,6 +64,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         iter_lldp_neighbors,
         learn_cards,
         read_cards,
+        parse_idle_ports,
         parse_shut_ports,
         managed_addresses,
         parse_topology_file,
@@ -393,8 +395,9 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=N
         port_mtu = _parse_port_metric_section(content, 'PORT_MTU')
         port_link = _parse_port_link_section(content)
         port_shut = parse_shut_ports(content)
+        closed, never_up = ({port for port in ports if port_status.get(port) == 'DOWN'} for ports in parse_idle_ports(content))
         port_attrs = {}
-        for port_name in set(port_speed) | set(port_mtu) | set(port_link) | (set(port_shut) & set(port_status)):
+        for port_name in set(port_speed) | set(port_mtu) | set(port_link) | (set(port_shut) & set(port_status)) | closed | never_up:
             attrs = {}
             if port_name in port_speed:
                 attrs['speed'] = port_speed[port_name]
@@ -403,6 +406,10 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=N
             attrs.update(port_link.get(port_name, {}))
             if port_name in port_shut:
                 attrs['shut_by'] = port_shut[port_name]
+            if port_name in closed:
+                attrs['admin_down'] = True
+            if port_name in never_up:
+                attrs['never_up'] = True
             port_attrs[port_name] = attrs
 
     return neighbors, port_status, port_attrs
@@ -471,8 +478,9 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
     rollback-capable wiring report transaction.
 
     The additive top-level ``ports`` map carries per-port oper/speed/mtu
-    (plus best-effort fec/autoneg from carrier-up ethtool queries, and why the
-    switch itself holds a port down) for every
+    (plus best-effort fec/autoneg from carrier-up ethtool queries, why the
+    switch itself holds a port down, and of a port without a link whether somebody
+    has shut it and whether it had one since the switch started) for every
     collected physical port (link-consistency analysis needs attributes for
     both ends of a link, including ports without a chosen neighbor).
     ``bridge_vlans`` names the ports of each bridge that were compared with
@@ -527,7 +535,7 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
             entry = {}
             if local_port in status_map:
                 entry['oper'] = status_map[local_port]
-            for key in ('speed', 'mtu', 'fec', 'autoneg', 'shut_by'):
+            for key in ('speed', 'mtu', 'fec', 'autoneg', 'shut_by', 'admin_down', 'never_up'):
                 value = (attrs_map.get(local_port) or {}).get(key)
                 if value is not None:
                     entry[key] = value

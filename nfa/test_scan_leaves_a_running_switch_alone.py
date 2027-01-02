@@ -57,7 +57,7 @@ class HostnameTests(markers.LldpqMarkerTests):
             for file, text in (("etc/network/interfaces", interfaces), ("staged", staged), ("name", "cumulus\n"), ("calls", "")):
                 (root / file).write_text(text)
             self.api["HOSTNAME_STATE_FILE"] = str(root / "target")
-            shell = "set -e; " + self.api["set_hostname_shell"](name).replace(" - apply ", f" - apply {root}/etc ")
+            shell = "set -e; " + self.api["set_hostname_shell"](name).replace(" - apply ", f" - apply {root} ")
             ran = subprocess.run(["bash", "-c", shell], env={"PATH": f"{root}:/usr/bin:/bin", "ROOT": folder}, capture_output=True, text=True, timeout=20)
             self.assertEqual((root / "target").exists(), ran.returncode == 0)
             return ran.returncode, (root / "calls").read_text().splitlines(), ran.stderr.strip().splitlines()[-1:], (root / "name").read_text().strip()

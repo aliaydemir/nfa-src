@@ -100,7 +100,7 @@ SOMEONE_ELSES_CHANGE = textwrap.dedent("""\
 SUDO_STUB = textwrap.dedent("""\
     #!/bin/bash
     if [ "$1" = -n ]; then
-        exec "${@:2}" "$NV_DEVICE_DIR/etc"
+        exec "${@:2}" "$NV_DEVICE_DIR"
     fi
     args=("$@")
     remote="${args[$(($# - 1))]}"

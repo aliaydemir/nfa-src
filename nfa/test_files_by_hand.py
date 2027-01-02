@@ -75,7 +75,7 @@ class FilesByHandTests(unittest.TestCase):
 
     def ask(self, purpose):
         """(what makes up the configuration, what stands beside that of NVUE)"""
-        ran = subprocess.run([sys.executable, "-", purpose, str(self.etc)], input=files_by_hand.PROGRAM, capture_output=True, text=True, timeout=20)
+        ran = subprocess.run([sys.executable, "-", purpose, str(self.etc.parent)], input=files_by_hand.PROGRAM, capture_output=True, text=True, timeout=20)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
         by_hand, beside = ran.stdout.splitlines()
         return by_hand.removeprefix("BY_HAND="), beside.removeprefix("BESIDE=")
@@ -112,6 +112,26 @@ class FilesByHandTests(unittest.TestCase):
                         old.unlink()
                     self.assertEqual(self.switch(**layout).ask(purpose), (", ".join(files), ""))
 
+    def test_files_that_nvidia_or_nvue_put_there(self):
+        """SN5800 and newer come with one for their BMC, and a snippet of NVUE writes one."""
+        usb = "auto usb0\niface usb0 inet static\n    address 169.254.0.2/30\n".replace("    address 169.254.0.2/30\n", "")
+        for layout in ({"bmc-usb": usb}, {"interfaces": nvue(NEW + PORT), "bmc-usb": usb},
+                       {"interfaces": nvue(NEW + PORT), "extra": PORT, "startup": STARTUP + "      config:\n        snippet:\n          extra:\n            file: /etc/network/interfaces.d/extra.intf\n"}):
+            for old in self.etc.glob("network/interfaces.d/*"):
+                old.unlink()
+            for purpose in ("apply", "install"):
+                self.assertEqual(self.switch(**layout).ask(purpose), ("", ""), layout)
+
+    def test_keys_that_somebody_added_to_the_file_of_nvue(self):
+        """ssh-copy-id wrote the key of NFA there, and the next apply took it away."""
+        keys = self.etc.parent / "home/cumulus/.ssh/authorized_keys"
+        keys.parent.mkdir(parents=True)
+        self.switch(interfaces=nvue(NEW + PORT))
+        for text, kept in ((nvue("ssh-ed25519 AAAA admin\n"), ""), (nvue("ssh-ed25519 AAAA admin\n", "ssh-ed25519 BBBB nfa\n"), "/home/cumulus/.ssh/authorized_keys"),
+                           ("ssh-ed25519 AAAA admin\nssh-ed25519 BBBB nfa\n", "")):
+            keys.write_text(text)
+            self.assertEqual((self.ask("apply"), self.ask("install")), ((kept, ""), ("", "")), text)
+
     def test_what_nvue_is_told_to_leave_alone(self):
         """nv set system config apply ignore, and overwrite controlled; an installation keeps neither."""
         layout = {"interfaces": nvue(NEW + PORT), "frr": FRR}
@@ -130,7 +150,7 @@ class FilesByHandTests(unittest.TestCase):
 
     def test_the_guard(self):
         """What stands in front of "nv config apply" and of the installer."""
-        shell = files_by_hand.guard_shell("apply", "Kept by hand: {files}. Nothing was changed.").replace(" - apply ", f" - apply {self.etc} ") + "echo GOES ON\n"
+        shell = files_by_hand.guard_shell("apply", "Kept by hand: {files}. Nothing was changed.").replace(" - apply ", f" - apply {self.etc.parent} ") + "echo GOES ON\n"
         folder = self.etc.parent
         (folder / "sudo").write_text('#!/bin/bash\n[ "$1" = -n ] || exit 9\nshift\nexec "$@"\n')
         (folder / "sudo").chmod(0o755)

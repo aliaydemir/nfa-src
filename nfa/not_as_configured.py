@@ -49,12 +49,25 @@ ABOUT = re.compile(r"router .+|(?:ip|ipv6) (?:route|prefix-list) \S+|bgp \S+-lis
 TABLE_MAX_AGE_SEC = 1800
 
 
+def _said(content):
+    blocks = re.findall(r"===OWN_STATE_START===\n(.*?)===OWN_STATE_END===", content, re.DOTALL)
+    return json.loads([line for line in (blocks[-1].splitlines() if blocks else ()) if line.startswith("{")][-1])
+
+
+def factory_password(content):
+    """Where the switch still has the password that it was shipped with: "account", "nvue" (the next apply brings it back)
+    or None. It stands on the Assets page and is no finding: it counts nowhere and no message has it."""
+    try:
+        places = [place for place, in _said(content)["login"]["rows"]]
+        return next((place for place in ("account", "nvue") if place in places), None)
+    except (IndexError, ValueError, KeyError, TypeError):
+        return None
+
+
 def parse(content, answered):
     """What own_state.py printed, as {part: [rows, how many more]}; None for a switch that did not answer it."""
-    blocks = re.findall(r"===OWN_STATE_START===\n(.*?)===OWN_STATE_END===", content, re.DOTALL)
-    lines = [line for line in (blocks[-1].splitlines() if blocks else ()) if line.startswith("{")]
     try:
-        said, state = json.loads(lines[-1]), {}
+        said, state = _said(content), {}
         for part, (_check, values) in PARTS.items():
             if part in said:
                 rows = [[value if isinstance(value, int) else str(value)[:300] for value in row] for row in said[part]["rows"][:200]]

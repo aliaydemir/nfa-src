@@ -1775,7 +1775,11 @@ device, for an operator to the device on the [map](#02q-topology-maps).
 A switch that lets NFA in but wants a password for `sudo` says so beside its
 status: what needs root there is not read, and its reports stay partial. One
 that does not answer says when its neighbors still see it over LLDP: it runs,
-and what is broken is its management link or its login.
+and what is broken is its management link or its login. `factory password` stands there when
+`cumulus` still has the password that the switch was shipped with, and `factory password in NVUE` when
+only NVUE still has it: the next `nv config apply` would give it back to the account. The
+switch itself looks that up and says where it is; neither a password nor its hash leaves it. This stands
+on this page alone, for admins: it is no finding of another one and goes out in no message.
 **Download CSV** saves the table. An
 admin also has **Edit Devices**, an editor for `devices.yaml`, and **SSH
 Setup**, which sends the collector key to the selected switches and prepares

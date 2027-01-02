@@ -618,6 +618,7 @@
                 last_seen: assetText(row.last_seen),
                 last_seen_epoch: assetEpoch(row.last_seen_epoch),
                 sudo_password_required: row.sudo_password_required === true,
+                factory_password: assetText(row.factory_password),
                 neighbors_see_it: row.neighbors_see_it === true,
             };
         });
@@ -834,6 +835,17 @@
                 reason.textContent = ', sudo asks for a password';
                 reason.title = 'NFA can log in to this switch, but what needs root there is not read: its reports stay ' +
                     'partial. SSH Setup above sets up sudo without a password.';
+                statusCell.appendChild(reason);
+                statusCell.dataset.csvValue += reason.textContent;
+            }
+            if (asset.factory_password === 'account' || asset.factory_password === 'nvue') {
+                const reason = document.createElement('small'), now = asset.factory_password === 'account';
+                reason.textContent = now ? ', factory password' : ', factory password in NVUE';
+                reason.title = (now ? 'cumulus still has the password that the switch was shipped with.' :
+                    'NVUE still has the password that the switch was shipped with for cumulus: the next "nv config apply" gives it back to the account.') +
+                    ' Set one on the switch: nv set system aaa user cumulus password, then nv config apply and nv config save.' +
+                    (now ? ' Not so where it is configured by files: NVUE writes over them when it applies, and passwd makes it apply as well. ' +
+                        'There put PASSWORD_NVUE_SYNC=no into /etc/default/nvued first, and then run sudo passwd cumulus.' : '');
                 statusCell.appendChild(reason);
                 statusCell.dataset.csvValue += reason.textContent;
             }

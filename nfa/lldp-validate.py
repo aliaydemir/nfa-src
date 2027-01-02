@@ -340,17 +340,18 @@ def _parse_maintenance(content, answered):
 
 def get_own_checks(lldp_dir):
     """What the devices say of themselves, for write_neighbors_sidecar(): {name of the check: {device: its answer}}."""
-    vlans, maintenance, state, mtus, vrfs = {}, {}, {}, {}, {}
+    vlans, maintenance, state, mtus, vrfs, passwords = {}, {}, {}, {}, {}, {}
     for filename in os.listdir(lldp_dir):
         if filename.endswith('_lldp_result.ini'):
             with open(os.path.join(lldp_dir, filename), encoding='utf-8', errors='replace') as handle:
                 content, answered = handle.read(), os.fstat(handle.fileno()).st_mtime
             device = filename[:-len('_lldp_result.ini')]
             vlans[device], maintenance[device] = _parse_bridge_vlans(content), _parse_maintenance(content, answered)
-            state[device] = not_as_configured.parse(content, answered)
+            state[device], passwords[device] = not_as_configured.parse(content, answered), not_as_configured.factory_password(content)
             mtus[device], vrfs[device] = _parse_interfaces_file(content)
     return {name: {device: answer for device, answer in found.items() if answer is not None}
-            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state), ('file_mtus', mtus), ('file_vrfs', vrfs))}
+            for name, found in (('bridge_vlans', vlans), ('maintenance', maintenance), ('own_state', state), ('file_mtus', mtus), ('file_vrfs', vrfs),
+                                ('factory_passwords', passwords))}
 
 
 def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=None):
@@ -469,7 +470,7 @@ def _group_neighbors(neighbors, resolver, planned=None, devices=()):
 
 def write_neighbors_sidecar(destination_path, device_neighbors, resolver, created_at,
                             device_port_status=None, device_port_attrs=None, *, scan_id=None, bridge_vlans=None, maintenance=None, own_state=None,
-                            file_mtus=None, file_vrfs=None, cards=None):
+                            file_mtus=None, file_vrfs=None, cards=None, factory_passwords=None):
     """Serialize every observed LLDP neighbor for display enrichment.
 
     The wiring aggregate intentionally omits ports whose neighbor is an
@@ -555,6 +556,8 @@ def write_neighbors_sidecar(destination_path, device_neighbors, resolver, create
         payload['file_mtus'] = file_mtus
     if file_vrfs:
         payload['file_vrfs'] = file_vrfs
+    if factory_passwords:
+        payload['factory_passwords'] = factory_passwords
     if cards:
         payload['cards'] = cards
     if scan_id:

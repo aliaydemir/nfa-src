@@ -62,6 +62,7 @@ CACHE_FILE="$(dirname "$0")/device-cache.json"
 if ! payload=$(PYTHONPATH="$NFA_DIR${PYTHONPATH:+:$PYTHONPATH}" \
     python3 - "$ASSETS_FILE" "$PIPELINE_ASSETS_FILE" "$DEVICES_FILE" "$CACHE_FILE" <<'PYTHON'
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -96,6 +97,9 @@ for candidate in assets_candidates:
     except Exception:
         errors.append("Assets validation failed")
         continue
+    if os.environ.get("NFA_AUTH_ROLE") != "admin":     # with that password an operator would have the Console that they do not get
+        for row in result["rows"]:
+            row["factory_password"] = ""
     print(json.dumps(result, separators=(",", ":")))
     raise SystemExit(0)
 

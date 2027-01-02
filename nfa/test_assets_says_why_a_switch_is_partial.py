@@ -7,6 +7,7 @@ root on it was partial or failed. Only Verify in Setup knew the reason.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,32 @@ class AssetsSudoTests(unittest.TestCase):
         self.assertEqual(seen(), [])
         sidecar.write_text("[]")
         self.assertEqual(seen(), [])
+
+    def test_a_switch_with_the_password_that_it_was_shipped_with(self):
+        self.collect()
+        folder = self.root / "lldp-results"
+        folder.mkdir()
+        sidecar = folder / "lldp_neighbors.json"
+        said = lambda: {row["device_name"]: row["factory_password"] for row in assets_api.load_assets_payload(
+            self.root / "assets.ini", self.root / "devices.yaml")["rows"] if row["factory_password"]}
+        self.assertEqual(said(), {})
+        # leaf-04 does not answer: what was so before is not known to be so now
+        sidecar.write_text(json.dumps({"factory_passwords": {"LEAF-01": "account", "leaf-02": "nvue", "leaf-03": "<b>", "leaf-04": "account"}}))
+        self.assertEqual(said(), {"leaf-01": "account", "leaf-02": "nvue"})
+        for content in ("", "[]", '{"factory_passwords": []}', '{"factory_passwords": {"leaf-01": ["account"]}}'):
+            sidecar.write_text(content)
+            self.assertEqual(said(), {}, content)
+        # The page of an operator does not say which switches these are
+        sidecar.write_text(json.dumps({"factory_passwords": {"leaf-01": "account"}}))
+        web = self.root / "cgi"
+        web.mkdir()
+        shutil.copy(NFA.parent / "html/assets-api.sh", web)
+        (web / "auth-guard.sh").write_text("require_auth() { export NFA_AUTH_ROLE=$ROLE; }\n")
+        for role, found in (("admin", {"leaf-01": "account"}), ("operator", {}), ("", {})):
+            ran = subprocess.run(["bash", web / "assets-api.sh"], capture_output=True, text=True, timeout=30,
+                                 env={"PATH": os.environ["PATH"], "ROLE": role, "REQUEST_METHOD": "GET", "NFA_DIR": str(self.root), "NFA_CONFIG_HELPER": "/nonexistent", "PYTHONPATH": str(NFA)})
+            rows = json.loads(ran.stdout.partition("\n\n")[2])["rows"]
+            self.assertEqual(({row["device_name"]: row["factory_password"] for row in rows if row["factory_password"]}, len(rows)), (found, 4), role)
 
     def test_a_cache_that_cannot_be_read_changes_nothing(self):
         self.collect()

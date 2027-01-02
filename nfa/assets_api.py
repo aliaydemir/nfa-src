@@ -92,6 +92,15 @@ def _asking_for_a_sudo_password(cache_path: str | os.PathLike[str] | None) -> se
         return set()
 
 
+def _factory_passwords(sidecar: Path) -> dict[str, str]:
+    """{switch: where it still has the password that it was shipped with}, by the last LLDP check."""
+    try:
+        found = json.loads(sidecar.read_text(encoding="utf-8")).get("factory_passwords") or {}
+        return {str(host).lower(): place for host, place in found.items() if place in ("account", "nvue")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def _positive_number(value: float | int, name: str) -> float:
     try:
         result = float(value)
@@ -173,7 +182,8 @@ def load_assets_payload(
     )
 
     asking = _asking_for_a_sudo_password(cache_path)
-    heard = still_heard(inventory_file.parent / "lldp-results" / "lldp_neighbors.json", metadata.st_mtime)
+    sidecar = inventory_file.parent / "lldp-results" / "lldp_neighbors.json"
+    heard, passwords = still_heard(sidecar, metadata.st_mtime), _factory_passwords(sidecar)
     seen: set[str] = set()
     rows: list[dict[str, str]] = []
     for line in nonempty[2:]:
@@ -228,6 +238,7 @@ def load_assets_payload(
                 # side of a DST change, cannot work it out from the text.
                 "last_seen_epoch": last_seen_epoch,
                 "sudo_password_required": status == "OK" and device_name in asking,
+                "factory_password": passwords.get(device_name.lower(), "") if status == "OK" else "",
                 "neighbors_see_it": status != "OK" and device_name.lower() in heard,
             }
         )
@@ -259,6 +270,7 @@ def load_assets_payload(
             "last_seen": "Never",
             "last_seen_epoch": None,
             "sudo_password_required": False,
+            "factory_password": "",
             "neighbors_see_it": False,
         }
         for name in sorted(waiting)

@@ -82,7 +82,7 @@ class ReadingTests(unittest.TestCase):
                 Path(folder, f"{device}_lldp_result.ini").write_text(content)
                 os.utime(Path(folder, f"{device}_lldp_result.ini"), (20000, 20000))
             self.assertEqual(lldp_validate.get_own_checks(folder), {"bridge_vlans": {}, "maintenance": {"spine1": {"all-protocols": 10000}, "spine2": {}},
-                                                                         "own_state": {}, "file_mtus": {}, "file_vrfs": {}})
+                                                                         "own_state": {}, "file_mtus": {}, "file_vrfs": {}, "factory_passwords": {}})
 
 
 class Fabric(unittest.TestCase):

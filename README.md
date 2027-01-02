@@ -3359,7 +3359,9 @@ than `pip --user`.
 Native installation configures twelve CGI workers through
 `/etc/systemd/system/fcgiwrap.service.d/nfa-workers.conf`, so a slow request
 does not occupy the sole web API worker. Uninstall removes this NFA-specific
-override. Fabric edits and Ansible jobs share a lock and return a busy response
+override. An update writes this file, `/etc/logrotate.d/nfa` and `/etc/tmux.conf` again:
+another number of workers belongs into a second file there, such as `zz-local.conf`, and
+settings of tmux into `~/.tmux.conf`. Fabric edits and Ansible jobs share a lock and return a busy response
 when another operation owns the inventory.
 
 On an air-gapped host, install those packages and the standard runtime

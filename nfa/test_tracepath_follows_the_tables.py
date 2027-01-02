@@ -234,6 +234,26 @@ class GatewaysElsewhereTests(unittest.TestCase):
                          [("source", None), ("ecmp", "Spine"), ("border", "Gateway"), ("ecmp", "Spine"), ("destination", None)])
         self.assertEqual((result["source_device"], result["dest_device"]), ("leaf-01, leaf-02", "leaf-03, leaf-04"))
 
+    def test_also_when_a_share_of_the_traffic_is_lost(self):
+        """What is not the whole way must not bring "border-01, local switching" back."""
+        net = layer_2_leaves("red", gateways=["border-01"])
+        for spine in SPINES[1:]:
+            table = net.tables[spine]["routes"]
+            table["default"] = [row for row in table["default"] if row["prefix"] != PAIRS["leaf-03"] + "/32"]
+        result = net.trace(WEB1, DB2, "red")
+        self.assertEqual(way(result), f"{WEST} > {MIDDLE} > border-01 > spine-01 > {EAST}")
+        self.assertIn("spine-02 has no usable route to 10.0.1.34 in VRF default", messages(result))
+
+    def test_two_networks_in_one_vlan(self):
+        """They share the wire, and the gateway routes between them all the same."""
+        net = layer_2_leaves("red")
+        for name in BORDERS:
+            table = net.tables[name]
+            net.route(name, "red", "10.1.11.0/24", ("", "vlan10"), protocol="kernel")
+            table["addresses"].append(dict(ip="10.1.11.1", interface="vlan10", vrf="red"))
+        net.host("10.1.11.12", 10, dict.fromkeys(LEAVES[2:], "bond1"), [*LEAVES[:2], *BORDERS], dict.fromkeys(BORDERS, "red"), PAIRS["leaf-03"])
+        self.assertEqual(way(net.trace(WEB1, "10.1.11.12", "red")), f"{WEST} > {MIDDLE} > {EDGE} > {MIDDLE} > {EAST}")
+
     def test_evpn_multihoming_names_no_far_end(self):
         net = layer_2_leaves("red", end=False)
         self.assertEqual(way(net.trace(WEB1, WEB2, "red")), f"{WEST} > {MIDDLE} > {EAST}")
@@ -366,6 +386,15 @@ class RoutesOfTheirOwnTests(unittest.TestCase):
         self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02", ["branch_not_followed"]))
         self.assertIn("leaf-03 has no neighbor entry for 10.1.30.11", messages(result))
 
+    def test_a_share_that_comes_back_is_named(self):
+        """One spine sends the traffic for a network back to the leaf that it came from."""
+        net = routed()
+        row = next(row for row in net.tables["spine-02"]["routes"]["default"] if row["prefix"] == "10.1.30.0/24")
+        row.update(nexthop="169.254.0.1", interface="swp1")
+        result = net.trace(CLIENT, "10.1.30.11", "default")
+        self.assertEqual(way(result), "leaf-01 > spine-01 > leaf-02")
+        self.assertIn("a part of it comes back to leaf-01", messages(net.alone(CLIENT, "10.1.30.11", "default")))
+
     def test_a_way_that_comes_back_is_no_way(self):
         net = routed()
         net.route("leaf-01", "default", "10.77.0.0/16", *[("169.254.0.1", f"swp5{number}") for number in (1, 2)])
@@ -402,20 +431,37 @@ class SwitchesThatNfaDoesNotReadTests(unittest.TestCase):
         self.assertEqual((result["path"][-2]["label"], result["egress_resolved"]), ("Not read by NFA", False))
 
 
-def tenant(vrfs=("red",)):
+def two_tenants():
+    """Web in VRF red on leaf-01, db in VRF blue on leaf-03, and a firewall at the borders between them."""
+    net = tenant()
+    net.tables["leaf-03"]["arp"][-1]["vrf"] = "blue"
+    net.tables["leaf-03"]["addresses"] = [dict(ip="10.1.20.1", interface="vlan20", vrf="blue")]
+    for name in ("leaf-01", "leaf-03", *BORDERS):
+        red = net.tables[name]["routes"].pop("red")
+        if name != "leaf-03":
+            net.tables[name]["routes"]["red"] = [row for row in red if row["prefix"] != "10.1.20.0/24"]
+    net.route("leaf-03", "blue", "10.1.20.0/24", ("", "vlan20"), protocol="kernel")
+    net.overlay("leaf-03", "blue", "0.0.0.0/0", *BORDERS, interface="vlan4002_l3")
+    for name in BORDERS:
+        net.overlay(name, "blue", "10.1.20.0/24", "leaf-03", interface="vlan4002_l3")
+        net.route(name, "blue", "0.0.0.0/0", ("192.0.2.13", "swp3.102"))
+        net.neighbor(name, "192.0.2.13", "swp3.102", "blue")
+    return net
+
+
+def tenant():
     """VRF red on leaf-01 (VLAN 10), on leaf-03 (VLAN 20) and with a default route on the borders, each with a VTEP of its own."""
     net = Net([*UP, "leaf-01:swp1 web-1:eth0", "leaf-03:swp2 db-2:eth0", "border-01:swp3 fw:eth1", "border-02:swp3 fw:eth2"], dict(LOOPBACKS))
-    for vrf in vrfs:
-        net.gateway("leaf-01", 10, "10.1.10.1", vrf)
-        net.gateway("leaf-03", 20, "10.1.20.1", vrf)
-        for name in ("leaf-01", "leaf-03"):
-            net.overlay(name, vrf, "0.0.0.0/0", *BORDERS)
-        for name in BORDERS:
-            net.route(name, vrf, "0.0.0.0/0", ("192.0.2.9", "swp3"))
-            net.neighbor(name, "192.0.2.9", "swp3", vrf)
-        for name, other, prefix in (("leaf-01", "leaf-03", "10.1.20.0/24"), ("leaf-03", "leaf-01", "10.1.10.0/24"),
-                                    *((border, *row) for border in BORDERS for row in (("leaf-01", "10.1.10.0/24"), ("leaf-03", "10.1.20.0/24")))):
-            net.overlay(name, vrf, prefix, other)
+    net.gateway("leaf-01", 10, "10.1.10.1")
+    net.gateway("leaf-03", 20, "10.1.20.1")
+    for name in ("leaf-01", "leaf-03"):
+        net.overlay(name, "red", "0.0.0.0/0", *BORDERS)
+    for name in BORDERS:
+        net.route(name, "red", "0.0.0.0/0", ("192.0.2.9", "swp3"))
+        net.neighbor(name, "192.0.2.9", "swp3")
+    for name, other, prefix in (("leaf-01", "leaf-03", "10.1.20.0/24"), ("leaf-03", "leaf-01", "10.1.10.0/24"),
+                                *((border, *row) for border in BORDERS for row in (("leaf-01", "10.1.10.0/24"), ("leaf-03", "10.1.20.0/24")))):
+        net.overlay(name, "red", prefix, other)
     net.host(WEB1, 10, {"leaf-01": "swp1"})
     net.host(DB2, 20, {"leaf-03": "swp2"})
     return net
@@ -499,6 +545,21 @@ class TenantsTests(unittest.TestCase):
         result = net.trace(WEB1, "10.1.30.10", "red", "blue")
         self.assertEqual(way(result), f"leaf-01 > {MIDDLE} > leaf-02+leaf-04 > (External Gateway) > leaf-02+leaf-04 > {MIDDLE} > leaf-03")
         self.assertEqual((result["vrf"], result["inter_vrf"], result["egress_resolved"]), ("red -> blue", True, True))
+
+    def test_an_address_that_a_switch_has_in_two_vrfs(self):
+        """Asked for the one in "blue": the table of the source leads to the one in "red", and the page says so."""
+        net = two_tenants()
+        net.tables["leaf-03"]["vrf_loopbacks"] = {"red": ["10.7.7.7"], "blue": ["10.7.7.7"]}
+        net.tables["leaf-03"]["addresses"] += [dict(ip="10.7.7.7", interface=vrf, vrf=vrf) for vrf in ("red", "blue")]
+        net.tables["leaf-03"]["routes"]["red"] = []
+        net.overlay("leaf-01", "red", "10.7.7.7", "leaf-03")
+        for name in BORDERS:
+            net.overlay(name, "blue", "10.7.7.7", "leaf-03", interface="vlan4002_l3")
+        self.assertEqual(way(net.trace(WEB1, "10.7.7.7", "red", "red")), f"leaf-01 > {MIDDLE} > leaf-03")
+        result = net.trace(WEB1, "10.7.7.7", "red", "blue")
+        self.assertEqual((way(result), result["vrf"]), (f"leaf-01 > {MIDDLE} > leaf-03", "red"))
+        row, = result["warnings"]
+        self.assertEqual((row["code"], row["requested_vrf"], row["detected_vrf"]), ("destination_vrf_corrected", "blue", "red"))
 
     def test_a_table_that_nobody_expected_leaves_the_other_answer(self):
         """The check against the tables must not take a path away. The log of the web server has the reason."""
@@ -649,6 +710,11 @@ class FromASwitchTests(unittest.TestCase):
                 self.assertEqual(way(net.trace_from_switch("leaf-01", target)), right)
         self.assertEqual(way(layer_2_leaves("red").trace_from_switch("border-01", DB2, "red")), f"border-01 > {MIDDLE} > {EAST}")
         self.assertEqual(way(tenant().trace_from_switch("leaf-01", DB2, "red")), f"leaf-01 > {MIDDLE} > leaf-03")
+
+    def test_into_another_vrf_over_the_firewall(self):
+        """The VRF of the address is not named, and is another one than that of the question."""
+        result = two_tenants().trace_from_switch("leaf-01", DB2, "red")
+        self.assertEqual((way(result), result["vrf"]), (f"leaf-01 > {MIDDLE} > {EDGE} > (External Gateway) > {EDGE} > {MIDDLE} > leaf-03", "red -> blue"))
 
     def test_where_it_breaks_off(self):
         net = routed()

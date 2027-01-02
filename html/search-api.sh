@@ -3498,11 +3498,12 @@ try:
         if strangers:
             notes.append(('switch_not_read', f"NFA has no tables of {', '.join(strangers)}: the way over "
                           f"{'it' if len(strangers) == 1 else 'them'} is what LLDP shows."))
-        # Whole: no branch is left out, no hop mixes switches that route the traffic with
-        # others that pass it on, and it ends in the VRF that was asked for
-        whole = not missing and all(len({bool(names) for names in level.values()}) == 1 for level in levels) and (
-            not inside or not dst_vrf_hint or vrfs[1] == dst_vrf_hint or not seat(dest_ip, dst_vrf_hint, only=True)
-            and not any(vrf == dst_vrf_hint for _, vrf in holders(dest_ip)))
+        # Whole: no branch is left out, and no hop mixes switches that route the traffic with
+        # others that pass it on
+        whole = not missing and all(len({bool(names) for names in level.values()}) == 1 for level in levels)
+        if inside and dst_vrf_hint and dst_vrf_hint != vrfs[1]:
+            notes.append(('destination_vrf_corrected', f'The traffic arrives in VRF {vrfs[1]}, not in the selected VRF.',
+                          {'requested_vrf': dst_vrf_hint, 'detected_vrf': vrfs[1]}))
         vrf_display = vrfs[0] if vrfs[0] == vrfs[1] else f'{vrfs[0]} -> {vrfs[1]}'
         return dict(path=[{'device': source_ip, 'role': 'endpoint_src', 'indent': 0}, *named(path),
                           {'device': dest_ip, 'role': 'endpoint_dst', 'indent': 0}],
@@ -3527,8 +3528,8 @@ try:
         warning_codes.intersection_update(row['code'] for row in warnings)
         data_quality['complete'] = complete_before
         del answer['whole']
-        for note in answer.pop('notes'):
-            add_warning(*note)
+        for code, message, *details in answer.pop('notes'):
+            add_warning(code, message, **dict(*details))
         attachments.clear()
         for ip, vrf, place in answer.pop('places'):
             if place and place['ports']:
@@ -4709,7 +4710,7 @@ try:
         warnings[:] = [row for row in warnings if row['code'] != 'transit_table_unavailable']
         add_warning('path_not_confirmed', 'The tables do not confirm this path: ' + '; '.join(lost) + '.')
     elif answer and not doubts and any('has no neighbor entry' in text for text in reasons):
-        add_warning(*answer['notes'][0])
+        add_warning(*answer['notes'][0][:2])
     publish(path, vrf_display, has_external,
             egress_resolved=trace_state['egress_resolved'] if has_external or dest_is_external else None,
             dest_device=bool(dest_is_local and dest_leaf), route_leak=route_leak_info)

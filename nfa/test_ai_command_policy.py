@@ -178,6 +178,35 @@ class ModulesTests(unittest.TestCase):
                          ["CLEAN_OR_REVIEW", "high", [], "WARNING", "medium", []])
         self.assertEqual(verdict(listed, "swp1: Link is Down\n")["verdict"], "WARNING")
 
+    def test_a_healthy_switch_has_no_warning(self):
+        """Every switch had one for its hardware: the kernel's lines of the start stay for months ("fail to add MMCONFIG
+        information"). So had a leaf with a port for a server to come, and a session that is shut on purpose was CONFIRMED."""
+        def audit(pack, **sections):
+            return ai_audit_packs.analyze(pack, "".join(f"===SECTION {name}===\n{sections.get(name.replace('-', '_'), 'nothing to see')}\n===RC {name} 0===\n"
+                                                        for name, _command in ai_audit_packs.PACKS[pack]))
+        for pack, entries in ai_audit_packs.PACKS.items():
+            for section, command in entries:
+                self.assertNotIn("dmesg", command)
+                if "journalctl" in command:
+                    self.assertIn(" --since -24h -r -n ", command, section)
+        answer = audit("hardware", sensors="Fan1 (Fan Tray 1) :  OK\nPSU1 :  OK", kernel_log="-- No entries --")
+        self.assertEqual((answer["verdict"], answer["confidence"]), ("CLEAN_OR_REVIEW", "high"))
+        answer = audit("mtu-path", links_mtu="3: swp1: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 state DOWN\n4: swp2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9216 state UP",
+                       lldp_peers="lldp.swp2.via=LLDP")
+        self.assertEqual((answer["verdict"], answer["limitations"]), ("CLEAN_OR_REVIEW", ["interfaces without a carrier (no cable, or the far end is off) are not judged"]))
+        # As FRR 8.4 and 10.6 print them
+        head = "Neighbor        V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc\n"
+        up = "spine-01(swp51) 4      65199     26000     26000      120    0    0 01w2d22h           12       14 N/A\n"
+        shut = "192.0.2.10      4      65010         0         0        0    0    0    never Idle (Admin)        0 N/A\n"
+        down = "192.0.2.9       4      65009         0         0        0    0    0    never       Active        0 N/A\n"
+        total = "\nTotal number of neighbors 2\n"
+        failed = "Neighbor        EstdCnt DropCnt ResetTime Reason\n192.0.2.10            0       0     never No AFI/SAFI activated for peer\n"
+        for pack, first in (("bgp", "bgp_summary"), ("evpn", "evpn_summary")):
+            for rows, verdict, limits in ((up + shut, "CLEAN_OR_REVIEW", 1), (up + down, "CONFIRMED", 0), (shut + down, "CONFIRMED", 1)):
+                with self.subTest(pack, rows=rows):
+                    answer = audit(pack, **{first: head + rows + total, "bgp_failed": failed})
+                    self.assertEqual((answer["verdict"], sum("shut down on purpose" in text for text in answer["limitations"])), (verdict, limits))
+
     def test_a_pack_whose_own_question_failed_is_not_clean(self):
         """A dead BGP daemon was "CLEAN_OR_REVIEW, medium": the journal of FRR could be read, and had no warning."""
         def verdict(pack, failed, body="nothing to see\n"):
@@ -192,6 +221,12 @@ class ModulesTests(unittest.TestCase):
         self.assertEqual(verdict("bgp", ()), "CLEAN_OR_REVIEW")
         # The one that shows it is there: another one may fail
         self.assertEqual(verdict("bgp", ("route-summary",), "Total number of neighbors 4\n"), "CLEAN_OR_REVIEW")
+
+    def test_the_model_takes_no_design_for_a_mistake(self):
+        """It was told that switches of one role have one ASN. With eBGP each leaf has its own, as in NVIDIA's designs."""
+        told = (HTML / "ai-api.sh").read_text(encoding="utf-8").split("## Config consistency:", 1)[1].split("##", 1)[0]
+        self.assertNotIn("same ASN", told)
+        self.assertIn("each leaf (or MLAG pair) has an ASN of its own", told)
 
     def test_the_server_puts_it_in_front_of_both_kinds_of_questions(self):
         api = (HTML / "fabric-api.sh").read_text(encoding="utf-8")

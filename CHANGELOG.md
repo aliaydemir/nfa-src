@@ -15,6 +15,10 @@ top. How to update is described in [README.md](README.md#05-update).
   without a domain is the switch of the same site. So is one with the DNS domain behind it,
   `leaf01.ams.example.com`.
 - **LLDP** names a server whose `eth0` is plugged in where its `eth1` belongs. The row said that no LLDP was received.
+- **Ask-AI** was told that switches of one role have the same AS number, VLANs and number of BGP peers, and that a
+  difference is a misconfiguration. In NVIDIA's own designs each leaf has an AS number of its own. Its audit of the
+  hardware found a `WARNING` on every healthy switch, in the kernel's lines of a start months ago; the audits read the
+  last day now, and a port without a cable or a session that is shut on purpose is no finding.
 - **Device Details** of a switch with Cumulus Linux 5.0 to 5.3: the lists of ports, bonds, VRFs and capture interfaces
   were empty, or had `+` for the only VRF.
 - **LLDP** says `The switch has no such port` of a port of the plan that the switch does not list, `swp49s0` beside

@@ -25,12 +25,14 @@ except ImportError:  # imported outside WEB_ROOT (tests, CLI)
     from ai_command_policy import leave_modules_alone, validate_ai_readonly_command
 
 
+# The journal of the last day: a switch keeps the lines of its start for months, and they are no
+# finding. With --since, -n alone keeps the oldest lines of that time; -r has the newest ones first.
 PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "bgp": (
         ("bgp-summary", 'sudo vtysh -c "show bgp vrf all summary"'),
         ("bgp-failed", 'sudo vtysh -c "show bgp vrf all summary failed"'),
         ("route-summary", 'sudo vtysh -c "show ip route summary"'),
-        ("frr-log", "sudo journalctl -u frr -p warning -n 80 --no-pager"),
+        ("frr-log", "sudo journalctl -u frr -p warning --since -24h -r -n 80 --no-pager"),
     ),
     "evpn": (
         ("evpn-summary", 'sudo vtysh -c "show bgp l2vpn evpn summary"'),
@@ -41,7 +43,7 @@ PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "optical": (
         ("transceivers", "nv show platform transceiver"),
         ("interfaces", "nv show interface"),
-        ("carrier-log", "sudo journalctl -k -g 'Link is' -n 100 --no-pager"),
+        ("carrier-log", "sudo journalctl -k -g 'Link is' --since -24h -r -n 100 --no-pager"),
     ),
     "mtu-path": (
         ("links-mtu", "ip link show"),
@@ -52,7 +54,7 @@ PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "pfc": (
         ("roce-config", "nv show qos roce"),
         ("qos-config-lines", "nv config find qos"),
-        ("pfc-watchdog-log", "sudo journalctl -g pfc -n 50 --no-pager"),
+        ("pfc-watchdog-log", "sudo journalctl -g pfc --since -24h -r -n 50 --no-pager"),
     ),
     "hardware": (
         ("sensors", "sudo smonctl"),
@@ -60,7 +62,7 @@ PACKS: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("syseeprom", "sudo decode-syseeprom"),
         ("memory", "free -m"),
         ("root-disk", "df -h /"),
-        ("kernel-log", "sudo dmesg -T --level=err,warn"),
+        ("kernel-log", "sudo journalctl -k -p warning --since -24h -r -n 100 --no-pager"),
     ),
 }
 
@@ -117,8 +119,15 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "kind": "confirm",
             # State must sit right after the Up/Down column (never/uptime) so
             # a Desc column such as "Active-Backup uplink" cannot match.
-            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b",
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
             "signal": "BGP peer not in Established state",
+        },
+        {
+            "section": "bgp-summary",
+            "kind": "absent",
+            # bgp-failed lists these too, and not before FRR 10 with that reason
+            "pattern": r"\bIdle \(Admin\)",
+            "signal": "a BGP peer is shut down on purpose, Idle (Admin)",
         },
         {
             "section": "bgp-summary",
@@ -133,19 +142,10 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "signal": "BGP is not configured on this device",
         },
         {
-            "section": "bgp-failed",
-            "kind": "confirm",
-            # "summary failed" rows: Neighbor EstdCnt DropCnt ResetTime Reason
-            # (e.g. "swp1  0  0  never  Waiting for peer OPEN"); the header
-            # line and "Displayed neighbors 0" must not match.
-            "pattern": r"(?m)^(?!Neighbor\b)\S+\s+\d+\s+\d+\s+(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+\S.*$",
-            "signal": "failed BGP session listed",
-        },
-        {
             "section": "frr-log",
             "kind": "warn",
             "pattern": r"(?im)\b(?:hold timer expire\w*|notification|nexthop.*unreachable|error)\b",
-            "signal": "recent FRR warnings/errors in journal",
+            "signal": "FRR warnings/errors in the journal of the last day",
         },
     ),
     "evpn": (
@@ -154,8 +154,14 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "kind": "confirm",
             # Same Up/Down anchoring as bgp-summary: keep Desc columns from
             # matching the state words.
-            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b",
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
             "signal": "EVPN peer not in Established state",
+        },
+        {
+            "section": "evpn-summary",
+            "kind": "absent",
+            "pattern": r"\bIdle \(Admin\)",
+            "signal": "an EVPN peer is shut down on purpose, Idle (Admin)",
         },
         {
             "section": "evpn-summary",
@@ -209,15 +215,16 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "section": "carrier-log",
             "kind": "warn",
             "pattern": r"Link is [Dd]own",
-            "signal": "recent link-down kernel events",
+            "signal": "link-down kernel events in the last day",
         },
     ),
     "mtu-path": (
         {
             "section": "links-mtu",
-            "kind": "warn",
+            "kind": "absent",
+            # A port that is configured for a server to come says nothing of the MTU
             "pattern": r"(?m)\bNO-CARRIER\b",
-            "signal": "admin-up interface without carrier",
+            "signal": "interfaces without a carrier (no cable, or the far end is off) are not judged",
         },
         {
             "section": "links-mtu",
@@ -281,7 +288,7 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "section": "kernel-log",
             "kind": "warn",
             "pattern": r"(?im)\b(?:error|fail\w*|panic|oom)\b",
-            "signal": "kernel errors/warnings logged",
+            "signal": "kernel errors/warnings logged in the last day",
         },
         {
             "section": "root-disk",

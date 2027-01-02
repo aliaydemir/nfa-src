@@ -5223,7 +5223,7 @@ Fields: hostname, ip, mac (mgmt), serial, model (e.g. "SN5600"), release (Cumulu
 Format: {{hostname: {{neighbor_ip: {{state, prefixes, uptime}}}}}}
 - state="Established" = up. Idle/Connect/Active/OpenSent/OpenConfirm = DOWN. Established with flaps in the last hour = unstable: report it.
 - prefixes=0 with Established = session up but no routes exchanged: a policy, or the peer does not speak this address family (another row of the same neighbor has prefixes), which is no fault.
-- Fewer sessions than peers of same role = missing connections.
+- Fewer sessions than another switch of the same role can be a missing connection: compare with LLDP and the plan first.
 
 ## lldp_results.ini
 Format: [hostname] port = neighbor(port) Status
@@ -5302,8 +5302,12 @@ Linux:
    cause. 3. Run: nv show interface PORT link + nv show interface PORT transceiver (pluggable on older releases)
 
 ## Config consistency:
-1. Same-role devices should have same ASN, MTU (9216), VRFs, VLAN count, BGP peer count. Differences = misconfiguration.
-2. Check pending Ansible changes for config drift.
+1. Has to be the same: the MTU on both ends of a link; on every leaf of a VLAN its VNI, VRF, gateway
+   address and gateway MAC; the L3VNI of a VRF. Fabric Check compares these: use its findings.
+2. Differs by design: with eBGP each leaf (or MLAG pair) has an ASN of its own and the spines share one;
+   VLANs, VRFs and the number of BGP peers follow the racks, and a border has more. Such a difference
+   alone is no misconfiguration.
+3. Check pending Ansible changes for config drift.
 
 ## MAC mismatch:
 Hardware replaced. Update MAC in Inventory → Save → Restart DHCP.

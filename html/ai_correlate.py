@@ -141,6 +141,8 @@ def severity_for(anomaly):
             # Like the flap domain: a session that already re-established
             # never invents a critical grade from configurable thresholds.
             return "WARNING"
+        if str(anomaly.get("metric") or "") == "never_established":
+            return "WARNING"  # a port that waits for a server; the lost session beside it is the failure
         # Any persisted non-established session state is a hard failure.
         return "INFO" if _bgp_state_established(status) else "CRITICAL"
     if domain == "log":
@@ -210,20 +212,37 @@ def _collect_bgp(mr_dir, now=None):
     document = _load_json(os.path.join(mr_dir, "bgp_history.json"))
     current_stats = _current_bgp_stats(document)
     anomalies = []
+    # Sessions that somebody has shut down: the other end of them is down, too
+    shut = {
+        (str(device).casefold(), str(row.get("neighbor_name") or "").partition("(")[0].casefold())
+        for device, stats in current_stats.items() if isinstance(stats, dict)
+        for row in stats.get("neighbors") or () if isinstance(row, dict) and row.get("admin_down")
+    }
     for device in sorted(current_stats):
         stats = current_stats.get(device)
         neighbors = stats.get("neighbors") if isinstance(stats, dict) else None
+        told = set()
         for info in neighbors if isinstance(neighbors, list) else []:
             if not isinstance(info, dict):
                 continue
             state = _norm_status(info.get("state", "unknown"))
-            if _bgp_state_established(state):
+            # One that an operator has shut down is as it should be
+            if _bgp_state_established(state) or info.get("admin_down"):
                 continue
-            neighbor = info.get("neighbor_name") or info.get("neighbor_ip") or "?"
-            interface = info.get("interface")
+            neighbor = str(info.get("neighbor_name") or info.get("neighbor_ip") or "?")
+            vrf = info.get("vrf") or "default"
+            if (vrf, neighbor) in told or (neighbor.partition("(")[0].casefold(), str(device).casefold()) in shut:
+                continue  # a session has a row for each address family
+            told.add((vrf, neighbor))
+            port = re.search(r"(?:^|\()((?:swp|bond|eth|peerlink)[\w.]*)\)?$", neighbor)
+            uptime = str(info.get("uptime") or "")
+            never = uptime.lower() == "never"
             anomalies.append(_anomaly(
-                "bgp", device, interface, "session_state", state, state,
-                "BGP neighbor %s not established (state %s)" % (neighbor, state),
+                "bgp", device, port.group(1) if port else info.get("interface"), "never_established" if never else "session_state", state, state,
+                "BGP neighbor %s%s %s" % (
+                    neighbor, "" if vrf == "default" else " in VRF %s" % vrf,
+                    "never established (state %s)" % state if never
+                    else "not established (state %s%s)" % (state, ", down for %s" % uptime if uptime else "")),
                 "bgp_history.json",
             ))
 
@@ -311,7 +330,10 @@ def _collect_optical(mr_dir):
         if not isinstance(record, dict):
             continue
         health = _norm_status(record.get("health_status"))
-        if health not in {"warning", "critical", "down"}:
+        # "down": the server behind the module is off, or the port is shut. The page does not count it
+        # either; the module itself can have a fault all the same
+        if health not in {"warning", "critical"} and not (
+                health == "down" and {"temperature", "voltage", "bias_current"} & set(record.get("health_causes") or ())):
             continue
         device, port = _split_port_key(key)
         parts = []
@@ -532,7 +554,9 @@ def _collect_pfc_ecn(mr_dir, now=None):
         if record.get("sample_status") != "analyzed":
             continue
         signal = _norm_status(record.get("signal"))
-        if signal not in {"loss", "combined", "pfc", "ecn"}:
+        # Marks and pause frames without a discard are RoCE at work: every
+        # uplink of a busy fabric was a link "degraded on both ends"
+        if signal != "loss":
             continue
         device, port = _split_port_key(key)
         detail = "PFC/ECN signal %s" % signal
@@ -762,7 +786,13 @@ def collect_anomalies(mr_dir, now=None):
     """Extract per-domain anomalies from the analyzers' persisted grades."""
     reference = _reference_time(now)
     anomalies = []
+    # The files of an analysis that is switched off stay as they were on its last day
+    off = (_load_json(os.path.join(str(mr_dir), ".nfa-current.json")) or {}).get("skipped")
+    off = {{"optical": _collect_optical, "pfc-ecn": _collect_pfc_ecn, "predictive": _collect_predictive}.get(name)
+           for name in off} if isinstance(off, list) else set()
     for collector in _COLLECTORS:
+        if collector in off:
+            continue
         if collector in _AGE_GATED_COLLECTORS:
             args = (str(mr_dir), reference)
         else:
@@ -1000,7 +1030,8 @@ def _render_incident(incident):
     )]
     evidence = incident.get("evidence") or []
     for item in evidence[:MAX_EVIDENCE_LINES]:
-        lines.append("  %s %s %s=%s (%s)" % (
+        detail = " ".join(str(item.get("detail") or "").split())
+        lines.append("  %s %s: %s" % (item.get("domain"), _subject(item), detail[:240]) if detail else "  %s %s %s=%s (%s)" % (
             item.get("domain"), _subject(item), item.get("metric"),
             item.get("value"), item.get("status"),
         ))

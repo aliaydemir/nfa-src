@@ -480,7 +480,7 @@ class RenderCandidatesTest(FixtureCase):
         text = ai_correlate.render_candidates(incidents)
         self.assertTrue(text.startswith("INCIDENT CANDIDATES"))
         self.assertIn("[CRITICAL]", text)
-        self.assertIn("optical Leaf1:swp49 health_status=critical (critical)", text)
+        self.assertIn("optical Leaf1:swp49: Optical health critical (rx=-15.2dBm tx=-1.1dBm margin=0.4dB)", text)
         first_critical = text.index("[CRITICAL]")
         first_warning = text.index("[WARNING]")
         self.assertLess(first_critical, first_warning)

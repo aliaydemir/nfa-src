@@ -1138,6 +1138,15 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
         net.listed = [*PAIRS, *SPINES]
         self.assertNotIn("access-01", way(net.trace(WEB2, WEB1, "red")))
 
+    def test_a_host_at_a_rack_that_was_never_read(self):
+        """Its gateway is on border-01, and it was drawn there."""
+        net = layer_2_leaves("red", gateways=["border-01"])
+        net.host("10.1.10.99", 10, {"border-01": "swp9"}, entries={"border-01": "red"})
+        for name in LEAVES[:2]:
+            del net.tables[name]
+        result = net.trace(WEB1, "10.1.10.99", "red")
+        self.assertIn(f"{WEB1} is behind VTEP 10.0.1.12, which no scanned switch has", messages(result))
+
     def test_a_spine_and_a_border_that_were_never_read(self):
         """Nobody is known to have the VTEP address of the border, and the spine was taken for it."""
         net = tenant()
@@ -1172,6 +1181,17 @@ class BetweenTwoTenantsTests(unittest.TestCase):
         result = net.trace(WEB1, DB2, "red", "blue")
         self.assertNotIn("path", result)
         self.assertIn("border-01, border-02 send it to fw, which is no switch of NFA", messages(result))
+
+    def test_the_firewall_of_the_other_tenant_is_at_a_switch_without_tables(self):
+        """Blue leaves over leaf-04, and that was never read. The way in was drawn over the borders of red."""
+        net = two_tenants()
+        table = net.tables["leaf-03"]["routes"]
+        table["blue"] = [row for row in table["blue"] if row["prefix"] != "0.0.0.0/0"]
+        net.overlay("leaf-03", "blue", "0.0.0.0/0", "leaf-04", interface="vlan4002_l3")
+        del net.tables["leaf-04"]
+        result = net.trace(WEB1, DB2, "red", "blue")
+        self.assertEqual(warning_codes(result), ["path_not_confirmed"])
+        self.assertIn(f"the way back from {DB2} leads to leaf-04, and NFA has no tables of it", messages(result))
 
     def test_a_tenant_without_a_way_out(self):
         """Nothing leads from a firewall into it, and the way back was drawn all the same."""

@@ -3503,9 +3503,12 @@ try:
         own = {pair for pair in own if not (gone(pair[0]) or stale_device(pair[0]) and '' in holders(ip)[pair])} or own
         if own or not (host and host['ports']):
             hidden = sorted(unread_behind(host['mac'], host['vlan'])) if host and not own else []
-            if hidden:
-                return None, None, None, None, {f"{ip} is behind {', '.join(hidden)}, and NFA has no tables of "
-                                                f"{'it' if len(hidden) == 1 else 'them'}": True}, None
+            far = sorted({end for device in all_data for _, end in learned(device, host['mac'], host['vlan'])
+                          if end and not loopback_owners(end)}) if host and not own else []
+            if hidden or far:
+                return None, None, None, None, {
+                    f"{ip} is behind {', '.join(hidden)}, and NFA has no tables of {'it' if len(hidden) == 1 else 'them'}" if hidden else
+                    f"{ip} is behind VTEP {', '.join(far)}, which no scanned switch has": True}, None
             starts = own or announcers(ip, vrf)
             if not starts:
                 twice = doubled(ip, vrf or 'default')
@@ -3649,6 +3652,10 @@ try:
                 last = path[-1]['devices']
                 if back and to_vrf != vrfs[0] and not all(via for _, _, via in back_ends):
                     no_way_back, back = {f'the way back from {dest_ip} leads to no firewall': True}, None
+                unread = sorted(base(name) for name, port, _ in back_ends or () if port is None)
+                if unread:
+                    no_way_back, back = {f"the way back from {dest_ip} leads to {', '.join(unread)}, and NFA has no tables of "
+                                         f"{'it' if len(unread) == 1 else 'them'}": True}, None
                 missing = {text: sure for text, sure in {**missing, **({} if back else no_way_back)}.items()
                            if not text.startswith('a longer way')}
                 return None, error, {**missing, f"{', '.join(last)} {'send' if len(last) > 1 else 'sends'} it to "

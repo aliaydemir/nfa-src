@@ -6655,9 +6655,12 @@ def run_tracepath(src, dst, cookie, vrf=''):
                 raw = raw.split(sep, 1)[1]
                 break
         d = json.loads(raw.strip())
-        if isinstance(d, dict) and d.get('error'):
-            return False, str(d.get('error'))
-        return True, json.dumps(d)[:4000]
+        doubts = d.pop('warnings', None) or []
+        if d.get('error'):
+            # Where the way ends, and why
+            return False, ' '.join([str(d['error']), *(str(row.get('message') or '') for row in doubts)]).strip()[:2000]
+        # A path over many spines is longer than this. What is doubtful about it comes first
+        return True, json.dumps({'warnings': doubts, **d})[:4000]
     except subprocess.TimeoutExpired:
         return False, 'tracepath timed out'
     except Exception as e:

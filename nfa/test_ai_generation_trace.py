@@ -233,6 +233,19 @@ class TraceVrfTests(unittest.TestCase):
             self.assertEqual(ns['run_tracepath']('1.1.1.1', '2.2.2.2', ''),
                              (False, 'specify a VRF'))
 
+    def test_ai_trace_says_where_a_way_ends_and_what_is_doubtful(self):
+        """The reasons stood in the warnings, which an error left out and a path over many spines cut off."""
+        ns = load_symbols('run_tracepath')
+        ns.update(os=os, WEB_ROOT='/web')
+        why = {"code": "way_breaks_off", "message": "The tables lead no further: spine-01 has no usable route."}
+        with mock.patch('subprocess.run') as run:
+            run.return_value.stdout = json.dumps({"error": "No way from leaf-01 to 10.1.30.11.", "warnings": [why, {"code": "x"}]})
+            self.assertEqual(ns['run_tracepath']('leaf-01', '10.1.30.11', ''), (False, f"No way from leaf-01 to 10.1.30.11. {why['message']}"))
+            run.return_value.stdout = json.dumps({"path": [{"devices": [f"spine-{number:03}" for number in range(400)]}], "warnings": [why]})
+            ok, said = ns['run_tracepath']('10.1.10.1', '10.1.30.11', '')
+            self.assertEqual((ok, len(said)), (True, 4000))
+            self.assertIn(why["message"], said)
+
     def test_path_parser_accepts_optional_vrf_and_preserves_legacy_calls(self):
         assignment = next(node for node in ast.walk(TREE) if isinstance(node, ast.Assign)
                           and any(isinstance(target, ast.Name) and target.id == 'paths'

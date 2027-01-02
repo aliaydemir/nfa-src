@@ -27,6 +27,25 @@ top. How to update is described in [README.md](README.md#05-update).
   without a domain is the switch of the same site. So is one with the DNS domain behind it,
   `leaf01.ams.example.com`.
 - **LLDP** names a server whose `eth0` is plugged in where its `eth1` belongs. The row said that no LLDP was received.
+- **Ask-AI was told wrong things, and not told what the pages have.** What goes to the model was compared with the
+  pages, question by question:
+  - Every switch had "LLDP neighbors: 0". One that lost only its management cable was "unreachable, 0 neighbors" beside
+    the rule "no LLDP means no power". It is told its cables now, and who still hears a switch that does not answer.
+  - A question or a check for `border-2`, which this NFA does not have, was answered with the data of `border-1`. A name
+    has to be the one of the switch, in any spelling (`spine2`, `Spine 02`, the name in the plan); of any other it is said
+    that there is none. A check on "all leaves" asked the first 60 by name, and the other 140 were not mentioned.
+  - ECN marks without a loss were "links degraded on both ends" at the top of the hourly analysis, a module whose server
+    is off and a session that somebody shut down were critical incidents, and in a hall that is being built 285 empty
+    ports hid the three wrong cables and the one uplink that was lost. What was lost comes first now, with since when.
+  - "What happened last night?" got the last hour. Night, morning, weekend, days of the week and "two days" are understood,
+    also in Turkish and German. After a morning with four faults the timeline of 24 hours was its last six minutes: the
+    newest 13 of 530 events had room. It has the worst of every part of the day now, and the events of cables, MLAG,
+    EVPN Multihoming, Fabric Check, duplicates, routes and configurations as well.
+  - It knows where an address, a MAC or a server is, which switches have a VLAN, the models, releases and serial
+    numbers, the ports with pause frames and discards. Of hardware and optics it got the first switches by name, cut in the
+    middle of a line: it gets the worst first now, and how many had no room.
+  - Rules that were not true: a raw BER of 1e-8 as a reason to reseat a module, an MLAG backup address that has to be the one
+    of the management, "0 prefixes" in one address family as a fault.
 - **Ask-AI** was told that switches of one role have the same AS number, VLANs and number of BGP peers, and that a
   difference is a misconfiguration. In NVIDIA's own designs each leaf has an AS number of its own. Its audit of the
   hardware found a `WARNING` on every healthy switch, in the kernel's lines of a start months ago; the audits read the

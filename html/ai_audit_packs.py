@@ -120,8 +120,15 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "kind": "confirm",
             # State must sit right after the Up/Down column (never/uptime) so
             # a Desc column such as "Active-Backup uplink" cannot match.
-            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
             "signal": "BGP peer not in Established state",
+        },
+        {
+            "section": "bgp-summary",
+            "kind": "warn",
+            # Of a port that waits for its server as much as of a wrong configuration
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\snever\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
+            "signal": "a BGP peer that was never established: nobody is there yet, or a wrong configuration",
         },
         {
             "section": "bgp-summary",
@@ -155,8 +162,15 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
             "kind": "confirm",
             # Same Up/Down anchoring as bgp-summary: keep Desc columns from
             # matching the state words.
-            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:never|\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\s(?:\d+:[\d:]+|\d+[ydwhm][\dydwhm]*)\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
             "signal": "EVPN peer not in Established state",
+        },
+        {
+            "section": "evpn-summary",
+            "kind": "warn",
+            # Of a port that waits for its server as much as of a wrong configuration
+            "pattern": r"(?m)^\S+\s+4\s+\d+.*\snever\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
+            "signal": "an EVPN peer that was never established: nobody is there yet, or a wrong configuration",
         },
         {
             "section": "evpn-summary",
@@ -229,9 +243,10 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
         },
         {
             "section": "routes-v4",
-            "kind": "warn",
+            "kind": "absent",
+            # An aggregate has one on purpose
             "pattern": r"(?m)^(?:unreachable|blackhole)\b",
-            "signal": "unreachable/blackhole route installed",
+            "signal": "there are routes to nowhere (blackhole/unreachable), as an aggregate has them: wrong only if the prefix that fails is one of them",
         },
         {
             "section": "lldp-peers",
@@ -282,7 +297,8 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
         {
             "section": "kernel-log",
             "kind": "warn",
-            "pattern": r"(?im)\b(?:error|fail\w*|panic|oom)\b",
+            # "Reg cmd access failed": NVIDIA calls it harmless, it comes with each cl-support
+            "pattern": r"(?im)^(?!.*Reg cmd access failed).*\b(?:error|fail\w*|panic|oom)\b",
             "signal": "kernel errors/warnings logged in the last day",
         },
         {

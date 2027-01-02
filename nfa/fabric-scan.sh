@@ -839,6 +839,8 @@ summary = {
     'status_counts': {'current': 0, 'stale': 0, 'unavailable': 0},
     'devices': [],
 }
+# vtep_count of a switch is its forwarding entries with a remote VTEP
+remote_vteps = set()
 
 with open(inventory_file, 'r', encoding='utf-8') as inventory:
     for line in inventory:
@@ -872,6 +874,8 @@ with open(inventory_file, 'r', encoding='utf-8') as inventory:
             'vtep_count': len(data.get('vtep', [])),
             'lldp_count': len(data.get('lldp', [])),
         })
+        remote_vteps.update(row['remote_vtep'] for row in data.get('vtep', []) if row.get('remote_vtep'))
+summary['remote_vteps'] = len(remote_vteps)
 
 # The dispatcher traverses the validated inventory directly; the summary
 # reader uses a separate staging file. Verify both observations agree.

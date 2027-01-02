@@ -197,11 +197,12 @@ class ModulesTests(unittest.TestCase):
         head = "Neighbor        V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc\n"
         up = "spine-01(swp51) 4      65199     26000     26000      120    0    0 01w2d22h           12       14 N/A\n"
         shut = "192.0.2.10      4      65010         0         0        0    0    0    never Idle (Admin)        0 N/A\n"
-        down = "192.0.2.9       4      65009         0         0        0    0    0    never       Active        0 N/A\n"
+        down = "192.0.2.9       4      65009        12        14        0    0    0 01:12:33       Active        0 N/A\n"
+        never = down.replace("01:12:33", "   never")
         total = "\nTotal number of neighbors 2\n"
         failed = "Neighbor        EstdCnt DropCnt ResetTime Reason\n192.0.2.10            0       0     never No AFI/SAFI activated for peer\n"
         for pack, first in (("bgp", "bgp_summary"), ("evpn", "evpn_summary")):
-            for rows, verdict, limits in ((up + shut, "CLEAN_OR_REVIEW", 1), (up + down, "CONFIRMED", 0), (shut + down, "CONFIRMED", 1)):
+            for rows, verdict, limits in ((up + shut, "CLEAN_OR_REVIEW", 1), (up + down, "CONFIRMED", 0), (shut + down, "CONFIRMED", 1), (up + never, "WARNING", 0)):
                 with self.subTest(pack, rows=rows):
                     answer = audit(pack, **{first: head + rows + total, "bgp_failed": failed})
                     self.assertEqual((answer["verdict"], sum("shut down on purpose" in text for text in answer["limitations"])), (verdict, limits))

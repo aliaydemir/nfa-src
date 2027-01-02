@@ -818,6 +818,14 @@ correlations, and the checks performed by the agent.
   a switch (`nv set`) is copied, and the Console of the switch opens. Ask-AI never executes them.
 - Console suggestions can open the interactive Console for the selected device.
 - `[AUDIT: <pack> <device|@role>]`, a line that the model writes in its answer, as the two below are, runs a named read-only audit pack (`bgp`, `evpn`, `optical`, `mtu-path`, `pfc`, `hardware`) in one SSH session per device and prepends a deterministic verdict block to the evidence.
+- A question is given what the pages have of its subject, the worst first: of a switch that it names its cables, BGP
+  sessions, tables and configuration, and of one that does not answer, who still hears it; of an address, a MAC or a server
+  where it is; of a VLAN the switches that have it; and for hardware, optics, link errors, flaps and congestion the rows of
+  that page. A switch may be written in any spelling (`spine2` for `spine-02`) or with its name in the plan. Of a name that this
+  NFA does not have it is told so, and no other switch is asked in its place. What had no room is said, and so are the
+  switches that a check on many of them left out (60 at most).
+- The time that a question names decides how far back its timeline goes: an hour, six hours, a day or a week. "Last
+  night", "since Friday", "dün gece", "hafta sonu" and "seit gestern" are understood; without a word of when it is a day.
 - `[P2P: <device>[:<port>]]` looks up the intended peer, rack/RU,
   transceiver and cable/bundle metadata from the active P2P design.
 - `[IPAM: <ip>|<hostname>]` looks up intended address/subnet ownership and
@@ -827,9 +835,9 @@ correlations, and the checks performed by the agent.
 - Recent fabric changes (24h git log of the Ansible directory plus running-config drift) are correlated into analysis and change-related chat questions.
 - The analysis is told by name what is wrong now: on **Hardware**, a switch that does not answer, MLAG pairs, EVPN Multihoming segments, **Fabric Check**, duplicate addresses, optics, PFC/ECN discards and switches whose PFC/ECN counters could not be read (15 of each kind, the critical ones first), cables, lost BGP neighbors and ports with link errors. Reboots, restarted services and hardware problems that began or ended are events of the timeline.
 - The timeline covers its whole window for BGP and link errors. Their histories hold eight and two hours at one scan in ten minutes; what is older comes from the events of the **Timeline** page.
-- What a healthy fabric does all day is in the timeline only while there is room for every event: ECN marks and pause frames without a discard, optical or BER health between excellent and good. It is no reason for a new report.
+- The timeline has the events of cables, MLAG, EVPN Multihoming, Fabric Check, duplicate addresses, routes and configurations that the **Timeline** page shows, and its critical log lines. What a healthy fabric does all day is in the timeline only while there is room for every event: ECN marks and pause frames without a discard, optical or BER health between excellent and good. It is no reason for a new report.
 - Optical events in the timeline: a change of a port's optical health is reported. A link-margin drop of 3 dB or more is reported between two consecutive samples that grade the same Rx lanes, an Rx-power drop when they also name the same worst lane. When the graded lanes change (a breakout plan change, an upgrade that assigns lanes differently) the comparison starts again and the change alone creates no event. Two samples that do not both list their lanes (history written by an earlier version) are compared unless they name different worst lanes.
-- Optical correlation: sub-ports of one breakout cage whose warning or critical state the module's temperature or voltage alone caused are one optical entry (`...; one module in swp3, sub-ports swp3s0, swp3s1, swp3s2, swp3s3`); sub-ports whose link is down stay separate entries.
+- Optical correlation: sub-ports of one breakout cage whose warning or critical state the module's temperature or voltage alone caused are one optical entry (`...; one module in swp3, sub-ports swp3s0, swp3s1, swp3s2, swp3s3`); sub-ports whose link is down stay separate entries. A module whose link is down, because its server is off or the port is shut, is an incident only when the module itself has a fault.
 - Optional critical/error/warning logs can be attached to the request.
 - Persistent site facts can be saved in **Memory**, including with `remember: ...` or `hatırla: ...`; a fact can be removed with `forget: <fragment>`.
 - Chats can be exported for later review.

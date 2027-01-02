@@ -531,18 +531,18 @@ border-01 → spine-1(swp52): Active
         (self.root / "www" / "lldp_results.ini").write_text(problems.read_text() + section(
             "delta", ("swp1", "Pass", "Failover-01", "swp1", "Failover-01", "swp1", "UP"), ("swp2", "Pass", "spine-01", "swp9", "spine-01", "swp9", "UP")))
         text = self.summary()
-        self.assertIn("LLDP: 38 links checked, 4 failed (wrong neighbor or port down), 32 without a neighbor "
+        self.assertIn("LLDP: 38 cable ends checked, 4 failed (wrong neighbor or port down), 32 without a neighbor "
                       "(port up and nobody answers, or the switch was not read)\n", text)
         self.assertIn("""LLDP PROBLEMS:
-  gamma swp20: expected host-09 eth17, found nothing, port DOWN, shut by the switch itself: link flap protection
-  gamma swp21: expected host-10 eth17, found nothing, port DOWN
   beta swp1: expected spine-01 swp2, found spine-02 swp2, port UP
   beta swp3: not in the plan, found alpha swp3, port UP
+  gamma swp20: expected host-09 eth17, found nothing, port DOWN, shut by the switch itself: link flap protection
+  gamma swp21: expected host-10 eth17, found nothing, port DOWN
   beta swp2: expected host-01 eth1, found nothing, port UP
   beta swp4s0: expected host-02 eth1, found nothing, the switch has no such port
   alpha: its ports could not be read, 30 expected links are unknown
 """, text + "\n")
-        problems.write_text(section("gamma", *((f"swp{n}", "Fail", "host", "eth1", "None", "None", "DOWN") for n in range(50))))
+        problems.write_text(section("gamma", *((f"swp{n}", "Fail", "host", "eth1", "other", "eth1", "UP") for n in range(50))))
         self.assertIn("  ... and 10 more", self.summary())
 
     def test_what_is_known_is_not_left_out(self):

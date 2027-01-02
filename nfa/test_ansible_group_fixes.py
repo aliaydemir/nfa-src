@@ -44,7 +44,7 @@ class AskAiAnsibleDirectoryTests(unittest.TestCase):
         # every installation whose directory was set from the Setup page.
         self.assertNotIn("_ansible_dir = line.strip().split('=', 1)[1]", AI_API)
         self.assertNotIn("ansible_dir = line.strip().split('=', 1)[1]\n", AI_API)
-        self.assertEqual(AI_API.count("_ansible_dir_from_conf()"), 4)   # definition + three uses
+        self.assertEqual(AI_API.count("_ansible_dir_from_conf()"), 6)   # definition + five uses
 
 
 class AskAiPendingChangesTests(unittest.TestCase):

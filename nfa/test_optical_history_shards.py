@@ -452,11 +452,8 @@ class OpticalShardConsumerContractTests(unittest.TestCase):
 
     def test_ai_api_merges_shards_with_monolith_fallback(self):
         source = self._read("html/ai-api.sh")
-        self.assertIn("def _load_optical_current_stats(hosts=None):", source)
-        self.assertIn(
-            "stats = _load_optical_current_stats(set(hosts) if hosts else None)",
-            source,
-        )
+        # A question reads the rows of the Optical page: all ports, the worst first
+        self.assertIn("rows = _export_rows('optical', hosts)", source)
         self.assertIn("_mr_path('optical-history')", source)
         # Freshness follows the shard directory once it exists.
         self.assertIn(

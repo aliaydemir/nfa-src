@@ -34,10 +34,10 @@ _SECTIONS: Tuple[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], str], ...] = 
         """### KB ber-fec — BER / FEC grading on Cumulus (Spectrum)
 Read: `l1-show swpX` (PHY detail) or `ethtool -S swpX` / `ethtool --show-fec swpX`.
 Grading (RS-FEC / PAM4 50G-per-lane links):
-- Effective (post-FEC) BER: must be ~0 (<1e-15). ANY rising uncorrectable codewords => CONFIRMED bad link (CRC/packet loss).
-- Raw (pre-FEC) BER: <1e-8 healthy; 1e-8..1e-6 marginal (watch; clean/reseat at next window); >1e-6 failing, FEC near its correction limit.
-- NRZ 25G lanes with RS-FEC: raw <1e-9 healthy; links running without FEC must show raw ~0.
-- Corrected codewords rising slowly is normal at low raw BER; uncorrectable codewords ever increasing is not.
+- Effective (post-FEC) BER: must be ~0 (NFA warns from 1e-12). ANY rising uncorrectable codewords => CONFIRMED bad link (CRC/packet loss).
+- Raw (pre-FEC) BER: the grade of NFA's BER page decides, by default WARNING from 1e-6 and CRITICAL from 1e-5. PAM4 lanes have raw errors all the time and RS-FEC(544) corrects up to about 2e-4: 1e-8..1e-7 is an ordinary value and no reason to reseat or clean. A value that rises, or one lane or end far worse than the others, is worth a look before any limit.
+- NRZ 25G lanes: raw usually <1e-9; links running without FEC must show raw ~0.
+- Corrected codewords rising is normal on PAM4; uncorrectable codewords ever increasing is not.
 Flow: compare BOTH ends -> check DOM (rx/tx power, bias) -> reseat/clean optic -> swap cable, then optic. One bad lane out of 4/8 usually means connector debris on that lane.
 FEC mode must match the link partner: 100G-CR4/SR4 = RS-FEC(528); 200G/400G PAM4 = RS-FEC(544) mandatory. A mismatch shows as up/down flapping or a storm of symbol errors right after link-up.""",
     ),
@@ -129,7 +129,7 @@ RT/RD mismatches drop routes silently: when a route exists at the origin but not
         ("mlag", "clag"),
         """### KB mlag — MLAG (clagd) health checks
 `clagctl status` (or `nv show mlag`): verify in order:
-1) Peerlink up and healthy; 2) backup IP active — it must ride out-of-band mgmt, never the peerlink; 3) roles agreed: exactly one primary;
+1) Peerlink up and healthy; 2) backup IP active — the peer's loopback or management address, reached without the peerlink (over mgmt, or over the routed uplinks); 3) roles agreed: exactly one primary;
 4) bonds listed as dual-connected — a bond in 'conflicts' or single-connected means the pair disagrees (clag-id mismatch, LACP system-id, or member down);
 5) conflict list: VLAN or MTU mismatch on the peerlink/bonds is the most common silent breaker.
 Failure modes: peerlink loss WITH backup-ip down = split brain (both primary, duplicate MACs/ARP flaps). After reboot, clagd init-delay keeps bonds proto-down briefly — normal, not a fault.
@@ -162,7 +162,7 @@ Cross-check `cat /proc/net/bonding/<bond>`: the LACP partner system id must be i
         (),
         """### KB mtu-fabric — fabric MTU / jumbo expectations (SpectrumX / GB300)
 Design norm: L2 MTU 9216 on every fabric-facing interface (leaf<->spine uplinks, peerlink, host bonds). VXLAN adds ~50B overhead, so the underlay must carry 9216+ or overlay frames silently fragment/drop.
-Read: `nv show interface swpX link mtu`, `ip -d link show swpX`, or `cat /sys/class/net/swpX/mtu`.
+Read: `nv show interface swpX link` (its line mtu), `ip -d link show swpX`, or `cat /sys/class/net/swpX/mtu`.
 Checkable rules:
 - Every uplink and peerlink at 9216. A single hop left at 1500/9000 is the classic silent black-hole: small pings succeed while large RoCE/RDMA writes stall or drop.
 - MTU must be symmetric on both ends of a link. A mismatch surfaces as clagd/LACP 'conflict' or as jumbo-only loss (small packets pass, iperf/RDMA stalls).
@@ -175,7 +175,7 @@ Fast isolation (operator step from a device shell; Ask-AI cannot run ping): `pin
         "rail symmetry, uplink ratios, subscription (SpectrumX/GB300)",
         (
             "rail", "rails", "rail optimized", "symmetry", "symmetric",
-            "asymmetry", "asymmetric", "uplink", "uplinks", "oversubscription",
+            "asymmetry", "asymmetric", "oversubscription",
             "oversubscribed", "subscription", "clos", "fat tree",
             "fabric symmetry", "spectrumx", "spectrum x", "gb300", "gpu fabric",
         ),
@@ -186,7 +186,7 @@ Checkable rules:
 - Rail symmetry: for a given rail/NIC index, every node's link should land on the matching leaf. An outlier node cabled to the wrong leaf breaks rail locality (extra spine hops, congestion). Compare neighbor leaf per rail across nodes.
 - Uplink-count symmetry: every leaf should have the SAME number of spine uplinks, each at the same speed. A leaf short an uplink (or slower) is oversubscribed vs its peers.
 - Subscription ratio: sum(access bw) : sum(uplink bw). Non-blocking = 1:1; flag any leaf whose downlink:uplink deviates from the fabric norm.
-- Spine fan-out symmetry: every spine reaches every leaf exactly once (per plane); a missing spine<->leaf link shows up as one leaf short an uplink.
+- Spine fan-out symmetry: every spine reaches every leaf with the same number of cables (one per plane, or two and more: both are usual); a missing one shows up as one leaf short an uplink.
 - Speed uniformity: all uplinks at the design speed (400G/800G); a lone lower-speed uplink caps that leaf's fabric bandwidth.
 Signal: asymmetry between otherwise-identical leaves. Read from the LLDP neighbor table plus interface speeds.""",
     ),
@@ -206,7 +206,7 @@ Measurable lossless config expectations (`nv show qos roce`, `nv show qos`):
 - ECN/WRED (RED) active on TC3. Spectrum norm: min-threshold on the order of ~150KB, max-threshold in the ~1.5MB range, low max-drop-probability, so marks begin well before buffer exhaustion and DCQCN reacts early.
 - Headroom/xoff sized to cable length + MTU; 100G+ long DACs need more. Too little headroom = drops under pause; too much = wasted buffer.
 - Trust dot1p (or DSCP) end-to-end; a hop trusting L2 while the host marks DSCP loses the class.
-Healthy telemetry: ECN marks climb under load, PFC pause stays small and local, zero drops on TC3. Fabric-wide rising pause or ANY TC3 drop = misconfig or a peer not honoring PFC.""",
+Healthy telemetry in lossless mode: ECN marks climb under load, PFC pause stays small and local, zero drops on TC3; fabric-wide rising pause or a TC3 drop = misconfig or a peer not honoring PFC. In lossy mode (also a usual design) there is no PFC, and some drops under congestion are normal.""",
     ),
 )
 
@@ -328,7 +328,7 @@ for _key, _one_liner, _aliases, _gates, _body in _SECTIONS:
     )
     assert len(_body) <= 1_600, "KB section %s exceeds its size budget" % _key
 assert len({row[0] for row in _SECTIONS}) == len(_SECTIONS), "duplicate KB keys"
-assert "1e-8" in dict((row[0], row[4]) for row in _SECTIONS)["ber-fec"]
+assert "1e-6" in dict((row[0], row[4]) for row in _SECTIONS)["ber-fec"]
 assert len(kb_digest()) <= 1_200, "KB digest must stay prompt-sized"
 
 

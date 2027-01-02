@@ -55,7 +55,7 @@ class AskAiApiContractTest(unittest.TestCase):
                                  "severity_reasons": ["raw PHY BER 3.00e-05", "1 in 834 received frames with errors in an earlier sample"]},
                 "leaf-01:swp2": {"grade": "excellent", "effective_grade": "excellent"},
                 "leaf-01:swp3": {"grade": "unknown", "effective_grade": "good", "sample_status": "insufficient_traffic"}}}))
-            ns.update(os=os, _mr_path=lambda *parts: folder, _capped_shard_filter=lambda hosts, name: (hosts, ""))
+            ns.update(os=os, _mr_path=lambda *parts: folder)
             lines = ns["build_ber_context"]().splitlines()[1:]
         self.assertEqual([(line.split(":")[1], line.split(" grade=")[1].split()[0]) for line in lines],
                          [("swp1", "critical"), ("swp3", "good"), ("swp2", "excellent")])
@@ -208,7 +208,8 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertIn("130 devices unavailable", captured["analysis"])
 
     def test_common_comparison_phrases_choose_the_expected_window(self):
-        ns = load_symbols("_requested_duration_hours", "_timeline_window_for_question")
+        ns = load_symbols("_requested_duration_hours", "_timeline_window_for_question", "_NUMBER_WORDS", "_HOURS_OF", "_DURATION_UNIT", "_AMOUNT")
+        ns["math"] = math
         window = ns["_timeline_window_for_question"]
         self.assertEqual(window("What changed since 6 hours ago?"), "6h")
         self.assertEqual(window("Compare now with 20 hours ago"), "24h")

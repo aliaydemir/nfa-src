@@ -1587,10 +1587,10 @@ def _inherited_vars(_inventory_base, _host):
 def _other_devices(_inventory_base, _known):
     # [(name, variables)] of the devices that have no host_vars/<name>.yaml or
     # .yml: a folder, a file of another kind, or only the variables of groups.
-    # The inventory says what a device is, and host_vars/archive/ is none. Where
-    # it cannot be read for sure, every name in host_vars counts. Ansible reads
-    # the other files of its folder too when ansible.cfg names the folder, so a
-    # name that stands in one of them counts as well.
+    # The inventory says what a device is, and host_vars/archive/ is none. Ansible
+    # reads the other files of its folder too when ansible.cfg names the folder,
+    # so a name that stands in one of them counts as well. Where none of them
+    # lists hosts, as with a script or a plugin, every name in host_vars counts.
     import os as _ros
     import sys as _rsys
     _rsys.path.insert(0, _ros.environ.get("NFA_DIR", ""))
@@ -1606,11 +1606,11 @@ def _other_devices(_inventory_base, _known):
             _names.update(_hostnames(_range))
         except ValueError:
             continue    # Ansible refuses it as well
-    _every, _words = not _ini, set()
+    _every, _lists, _words = False, bool(_ini), set()
     _main = "inventory.ini" if _ros.path.isfile(_ros.path.join(_inventory_base, "inventory.ini")) else "hosts"
-    for _file in _ros.listdir(_inventory_base) if _ini else ():
+    for _file in _ros.listdir(_inventory_base) if _ros.path.isdir(_inventory_base) else ():
         _p = _ros.path.join(_inventory_base, _file)
-        if _file == _main or _file.startswith(".") or not _ros.path.isfile(_p):
+        if (_ini and _file == _main) or _file.startswith(".") or not _ros.path.isfile(_p):
             continue
         try:
             with open(_p, errors="replace") as _rf:
@@ -1618,8 +1618,12 @@ def _other_devices(_inventory_base, _known):
         except OSError:
             _every = True
             continue
-        for _word in _text.split():
+        _text = set(_text.split())
+        _lists = _lists or _file == _main or "hosts:" in _text
+        _every = _every or not _ini and "plugin:" in _text
+        for _word in _text:
             _words.update((_word.strip(":"), _word.partition(":")[0]))
+    _every = _every or not _lists
     _ranges = [_word for _word in _words if "[" in _word]
     for _entry in _ros.listdir(_dir) if _ros.path.isdir(_dir) else ():
         if not _entry.startswith(".") and not _entry.endswith("~"):
@@ -5263,7 +5267,7 @@ for hostname, host_file, host_data in _devices():
                     if vrfs[vrf_name]['bgp_profile'] is None and isinstance(_bgp, dict):
                         vrfs[vrf_name]['bgp_profile'] = _bgp.get('bgp_profile')
                 vrfs[vrf_name]['devices'].append(hostname)
-                if _cfg.get('l3vni') is not None:
+                if _cfg.get('l3vni'):
                     vrfs[vrf_name]['l3vni_devices'].setdefault(str(_cfg['l3vni']), []).append(hostname)
 
                 # L3VNI VLAN of the VRF on this device: the mapping, which the

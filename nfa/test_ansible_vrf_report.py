@@ -246,6 +246,21 @@ class VrfReportL3vniTest(_Inventory):
         result = self.report()
         self.assertEqual((result["vrfs"]["red"]["devices"], result["device_count"]), (["leaf1", "leaf2"], 2))
         self.assertEqual(result["group_vrfs"], {})
+        # An inventory in YAML names its devices as well. The files of last year are none, and a plugin names nobody
+        (self.ansible_dir / "inventory/inventory.ini").unlink()
+        for name, text, devices in (("hosts.yml", "all:\n  hosts:\n    leaf1:\n    leaf2:\n", ["leaf1", "leaf2"]), ("hosts.yml", "all:\n  hosts:\n    leaf[1:2]:\n", ["leaf1", "leaf2"]),
+                                    ("hosts", "---\nleaf: {hosts: {leaf1: {}, leaf2: {}}}\n", ["leaf1", "leaf2"]), ("netbox.yml", "plugin: netbox.netbox.nb_inventory\n", ["leaf1", "leaf2", "retired"]),
+                                    ("hosts.py", "#!/usr/bin/env python3\n", ["leaf1", "leaf2", "retired"])):
+            with self.subTest(text):
+                self.put(name, text)
+                self.assertEqual(self.report()["vrfs"]["red"]["devices"], devices)
+                (self.ansible_dir / "inventory" / name).unlink()
+
+    def test_a_vrf_without_an_l3vni(self):
+        for nothing in ("0", "''", "false", "", "null"):
+            self.put("host_vars/leaf1.yaml", f"vrfs:\n  red: {{l3vni: {nothing}}}\n")
+            red = self.report()["vrfs"]["red"]
+            self.assertEqual((red["l3vni"], red["l3vni_devices"]), (None, {}), nothing)
 
     def test_what_a_group_has_is_named(self):
         self.put("inventory.ini", "[leaf]\nleaf1\n")

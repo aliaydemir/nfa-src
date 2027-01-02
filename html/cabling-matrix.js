@@ -57,8 +57,9 @@
         const same = /^[a-f0-9]{32}$/.test(scanId) && data.lldpScanId === scanId;
         const model = layout.buildModel({nodes:data.nodes,layerSource:data.layerSource});
         const {planeOf,railOf} = v3.facets(model);
+        const managed = new Set(data.nodes.filter(n => n?.managed === true).map(n => n.name));
         for (const [name,n] of model.nodes) {
-            result.set(key(name), {block:n.block, role:n.icon, endpoint:n.endpoint, plane:planeOf.get(name),
+            result.set(key(name), {block:n.block, role:n.icon, endpoint:n.endpoint, ours:managed.has(name) && !n.endpoint, plane:planeOf.get(name),
                 rail:railOf.get(name), unreachable:same && n.unreachable});
         }
         return result;
@@ -69,16 +70,18 @@
         const n = nodes.get(key(name)) || {};
         const short = key(name).split('.')[0];
         const has = re => re.test(short);
+        const storage = has(/(?:^|[-_])(?:storage|vast|stor)\d*(?:[-_]|$)/);
+        // A switch that NFA reads is none of these: gpu-leaf-01, storage-leaf-01 and sw-srv-r01 are for them
         let role = 'Device';
-        if (has(/(?:^|[-_])(?:gpu|dgx|hgx)\d*(?:[-_]|$)/)) role = 'GPU';
-        else if (has(/(?:^|[-_])(?:storage|vast|stor)\d*(?:[-_]|$)/)) role = 'Storage';
+        if (!n.ours && has(/(?:^|[-_])(?:gpu|dgx|hgx)\d*(?:[-_]|$)/)) role = 'GPU';
+        else if (!n.ours && storage) role = 'Storage';
         else if (has(/(?:^|[-_])(?:border|brdr|gateway)\d*(?:[-_]|$)/)) role = 'Border';
         else if (n.role === 'firewall' || has(/(?:^|[-_])(?:fw|firewall)\d*(?:[-_]|$)/)) role = 'Firewall';
         else if (has(/(?:^|[-_])(?:sspine|super[-_]?spine|core)\d*(?:[-_]|$)/)) role = 'Super spine';
         else if (has(/(?:^|[-_])spine\d*(?:[-_]|$)/)) role = 'Spine';
         else if (has(/(?:^|[-_])(?:leaf|rail)\d*(?:[-_]|$)/) || n.rail) role = 'Leaf';
         else if (has(/(?:^|[-_])tor\d*(?:[-_]|$)/)) role = 'ToR';
-        else if (n.endpoint || has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
+        else if (n.endpoint || !n.ours && has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
         // su1-r4 is the leaf of rail 4; in r01-srv05 and compute-r03-n07 it is the rack
         else if (has(/(?:^|[-_])r\d*(?:[-_]|$)/)) role = 'Leaf';
         const label = n.block || short;
@@ -89,7 +92,7 @@
         else if (scope().classifyHost(label).fabric === 'NS') fabric = 'NS';
         else if (plane || /^(?:ew|east[-_ ]?west|compute|back[-_ ]?end|be|bk)(?:[-_ ]|$)/i.test(label)) fabric = 'EW';
         else if (n.block) fabric = n.block;
-        return {name,role,plane,rail,fabric};
+        return {name,role,plane,rail,fabric,storage};
     }
 
     const rank = ['GPU','Storage','Host','Firewall','ToR','Device','Leaf','Spine','Super spine','Border'];
@@ -101,16 +104,17 @@
         const rail = single([a.rail,b.rail]);
         const roles = ends.map(x=>x.role);
         const kind = design?.connection_type;
+        const storage = a.storage || b.storage || ['storage','vast'].includes(kind);
         let fabric = single([a.fabric,b.fabric]);
         if (a.fabric && b.fabric && a.fabric !== b.fabric) fabric = 'Interconnect';
         if (!fabric) {
             if (kind === 'oob' || kind === 'mgmt') fabric = 'OOB';
-            else if (roles.includes('Storage') || ['storage','vast'].includes(kind)) fabric = 'Storage';
+            else if (storage) fabric = 'Storage';
             else if (roles.includes('Border') || roles.includes('Firewall')) fabric = 'Edge';
             else fabric = 'Other';
         }
         const compute = fabric === 'EW' && !!plane && !!rail && ['GPU','Host','Device'].includes(a.role);
-        const type = roles.includes('Storage') || ['storage','vast'].includes(kind) ? 'Storage' : roles.includes('Border') || roles.includes('Firewall') ? 'Edge'
+        const type = storage ? 'Storage' : roles.includes('Border') || roles.includes('Firewall') ? 'Edge'
             : roles.includes('GPU') ? 'GPU' : roles.includes('Host') ? 'Host' : 'Switch';
         const title = a.role === b.role ? (a.role === 'Device' ? 'Device pairs' : a.role + ' pairs') : roles.join(' ↔ ');
         return {fabric,plane,rail,compute,type,title, row:a.name, col:b.name};

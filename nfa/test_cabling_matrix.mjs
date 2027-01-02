@@ -138,6 +138,19 @@ test('a server with the rack in its name is no leaf', () => {
     assert.deepEqual(seen(new Map(), 'r01-leaf1 swp5 r01-srv05', 'su1-r4 swp1 gpu-01'), [['Host ↔ Leaf', 'Host'], ['GPU ↔ Leaf', 'GPU']]);
 });
 
+test('a switch that NFA reads is no server, whatever it is called for', () => {
+    const names = ['gpu-leaf-01', 'storage-leaf-01', 'sw-srv-r01', 'r01-srv-sw1', 'srv-sw1', 'spine-01'];
+    const nodes = topology({ nodes: [...names.map(name => ({ name, icon: 'switch', managed: true })), { name: 'node11', icon: 'server' }] }, scan, Layout, V3);
+    const seen = (known, far) => names.slice(0, 5).map(name => buildLinks([row(name, 'swp1', far, 'eth1')], { nodes: known })[0]).map(l => [l.title, l.type, l.fabric]);
+    assert.deepEqual(seen(nodes, 'spine-01'), [['Leaf ↔ Spine', 'Switch', 'Other'], ['Leaf ↔ Spine', 'Storage', 'Storage'],
+        ['Leaf ↔ Spine', 'Switch', 'Other'], ['Leaf ↔ Spine', 'Switch', 'Other'], ['Device ↔ Spine', 'Switch', 'Other']]);
+    assert.deepEqual(seen(nodes, 'node11').map(link => link[0]), ['Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Device']);
+    // The name alone says nothing better, and nor does a category of the user that makes it a server
+    assert.deepEqual(seen(new Map(), 'spine-01').map(link => link[0]), ['GPU ↔ Spine', 'Storage ↔ Spine', 'Host ↔ Spine', 'Host ↔ Spine', 'Host ↔ Spine']);
+    const other = topology({ nodes: [{ name: 'gpu-leaf-01', icon: 'server', managed: true, matched: true }] }, scan, Layout, V3);
+    assert.equal(seen(other, 'spine-01')[0][0], 'GPU ↔ Spine');
+});
+
 test('the leaves of one rail have headings that tell them apart', () => {
     const headings = (leaves, show) => {
         const [section] = sections(buildLinks(leaves.map((leaf, i) => row(leaf, 'swp1', 'gpu-01', 'eth' + i))));

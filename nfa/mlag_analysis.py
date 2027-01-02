@@ -364,8 +364,13 @@ def _paired_interfaces(first: Mapping[str, Any],
     return sorted(pairs, key=lambda pair: (pair[0] or pair[1]).lower())
 
 
-def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False) -> List[Dict[str, Any]]:
-    """One row per MLAG pair. ``unread``: a switch of the inventory is missing here."""
+def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False,
+              management: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
+    """One row per MLAG pair. ``unread``: a switch of the inventory is missing here.
+
+    ``management``: {address: switch} of the inventory. Who the peer is stands in no answer of
+    a switch that has lost it, but its backup link leads to the management address of the peer.
+    """
     sides = {
         hostname: _side(hostname, device) for hostname, device in devices.items()
         if _mapping(device.get("clag")).get("status")
@@ -415,11 +420,16 @@ def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False) ->
                 severity, cause = level, reason
 
         both = [side for side in (first, second) if side]
+        peer = "" if second else _mapping(management).get(first["backup_ip"], "")
+        lost = "its peer alive"
+        if peer and peer != first["hostname"]:
+            lost = f"its peer {peer} alive" + (": clagd does not answer there" if peer in devices
+                                              and not _mapping(devices[peer].get("clag")).get("status") else "")
         for side in both:
             if side["collection_error"]:
                 raise_to("warning", f"{side['hostname']}: {side['collection_error']}")
             if not side["peer_alive"]:
-                raise_to("critical", f"{side['hostname']} does not see its peer alive")
+                raise_to("critical", f"{side['hostname']} does not see {lost}")
         if second is None:
             if first["peer_alive"] and not unread:
                 raise_to("warning", "the peer switch is not in the collection")
@@ -479,6 +489,7 @@ def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False) ->
         )
         rows.append({
             "key": first["hostname"] + "|" + (second["hostname"] if second else ""),
+            "peer": peer if peer != first["hostname"] else "",
             "sides": both,
             "interfaces": interfaces,
             "dual": dual,
@@ -550,7 +561,7 @@ def _row_html(index: int, row: Mapping[str, Any]) -> str:
         f'<tr class="mlag-row status-{_h(status)}" data-mlag="{index}" data-status="{_h(status)}" '
         f'data-devices="{_h("|".join(side["hostname"] for side in row["sides"]))}" onclick="toggleMlag(this)">'
         f'<td class="cell-device">{device(first)}</td>'
-        f'<td class="cell-peer">{device(second)}</td>'
+        f'<td class="cell-peer">{device(second or {"hostname": row["peer"]} if row.get("peer") else second)}</td>'
         f'<td class="{"good" if alive else "bad"}">{"yes" if alive else "no"}</td>'
         f'<td class="{"good" if backup else "warn"}">{_h(first["backup_ip"] or "—")}'
         f'{"" if backup else " (inactive)"}</td>'
@@ -717,7 +728,7 @@ function downloadMlagCSV(){{
   const lines=[['Device','Role','Peer Device','Peer Alive','Backup','Backup Active','System MAC','MLAG Interface','ID','Connection','LACP','LACP Rate','Partner Rate','Members Up','Members','Bond Downs','Link Failures','Status']];
   mlagShown().forEach(row=>row.sides.forEach((side,n)=>{{
     const other=row.sides[1-n]||{{}};
-    const base=[side.hostname,side.role,other.hostname||'',side.peer_alive?'yes':'no',side.backup_ip,side.backup_active?'yes':'no',side.sys_mac];
+    const base=[side.hostname,side.role,other.hostname||row.peer||'',side.peer_alive?'yes':'no',side.backup_ip,side.backup_active?'yes':'no',side.sys_mac];
     const line=(name,id,connection,b,status)=>lines.push(base.concat([name,id,connection,b.lacp||'',b.lacp_rate||'',b.partner_rate||'',b.members_up??'',(b.members||[]).length,b.downs??'',b.link_failures??'',status]));
     line(side.peerlink.name||'','','peerlink',side.peerlink,row.severity);
     row.interfaces.forEach(i=>{{const s=i.sides[n];if(s&&s.present)line(s.name||i.name,s.clag_id,s.status,s.bond||{{}},i.severity);}});

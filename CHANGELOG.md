@@ -28,6 +28,8 @@ top. How to update is described in [README.md](README.md#05-update).
   is not joined between two racks, a host that is off, and a network that a second leaf has as well. Each
   path is now checked against the tables of every switch on it. **Ask-AI** gets the whole way from a switch
   as well, in a routed fabric it was given the first switch and took it for the end, and the reasons why a way ends.
+- **MLAG** names the switch that the other one has lost, in the message too, and says when `clagd` does not
+  answer there. "Peer Device" was a dash, and the reason stood on the Hardware page.
 - **Search** finds what it has under other spellings: a MAC address as Huawei, H3C and HPE write it
   (`4438-390a-8e54`), an IPv6 address written in full, and a server by its name with the domain when LLDP sends
   the short one. The routes of one switch read a next hop that is some routers away (iBGP, a static

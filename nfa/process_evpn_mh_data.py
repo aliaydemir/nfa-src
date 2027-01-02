@@ -1324,6 +1324,15 @@ def mlag_coverage_failure(snapshot: Mapping[str, Any]) -> str:
     return ""
 
 
+def management_addresses(assets: Path) -> Dict[str, str]:
+    """{management address: switch} of the last collection."""
+    try:
+        lines = Path(os.environ.get("NFA_ASSETS_FILE", assets)).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    return {parts[1]: parts[0] for parts in map(str.split, lines) if len(parts) > 8}
+
+
 def process_evpn_mh_data_files(
     data_dir: str = "monitor-results/evpn-mh-data",
 ) -> bool:
@@ -1416,7 +1425,7 @@ def process_evpn_mh_data_files(
     judge_forgotten_vlans(rows, read_hosts, result_dir, int(datetime.now(timezone.utc).timestamp()))
     mlag_rows = mlag_analysis.correlate({
         hostname: snapshot.get("mlag") or {} for hostname, snapshot in snapshots.items()
-    }, unread)
+    }, unread, management_addresses(result_dir.parent / "assets.ini"))
     coverage_status = "partial" if coverage_failures else "current"
     generated_at = datetime.now(timezone.utc)
     report = render_report(

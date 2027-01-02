@@ -159,6 +159,22 @@ class PairTest(unittest.TestCase):
         level, why = self.grade(first=device(clag(alive=False)))
         self.assertEqual((level, why), ("critical", ["border-01 does not see its peer alive"]))
 
+    def test_the_lost_peer_has_a_name_and_the_reason_is_said(self):
+        """The row said "—" and "does not see its peer alive", while NFA knew that clagd does not run on border-02."""
+        alone = device(clag(alive=False, backup=False))
+        silent = mlag_analysis.parse_device(['{"errorMsg": "Unable to communicate with clagd. Is it running?"}'], bonds())
+        here = {"192.0.2.1": "border-01", "192.0.2.2": "border-02"}
+        for devices, inventory, sentence, peer in (
+                ({"border-01": alone, "border-02": silent}, here, "its peer border-02 alive: clagd does not answer there", "border-02"),
+                ({"border-01": alone}, here, "its peer border-02 alive", "border-02"),                # not read in this scan
+                ({"border-01": alone, "border-02": silent}, {}, "its peer alive", ""),                 # a backup link to some other address
+                ({"border-01": alone}, {"192.0.2.2": "border-01"}, "its peer alive", "")):             # to itself, by mistake
+            with self.subTest(sentence=sentence, devices=len(devices)):
+                row, = mlag_analysis.correlate(devices, management=inventory)
+                self.assertEqual((row["severity"], row["cause"], row["peer"]), ("critical", "border-01 does not see " + sentence, peer))
+                self.assertEqual(mlag_analysis.open_pairs([row])[0]["switches"], ["border-01"])       # the same pair for the messages
+                self.assertIn(f'<td class="cell-peer">{peer or "—"}</td>', mlag_analysis.render_view([row], updated="now"))
+
     def test_both_primary_and_another_system_mac_are_critical(self):
         second = device(clag("primary", our="48:b0:2d:00:02:5c", peer="48:b0:2d:00:00:04", sys_mac="44:38:39:ff:00:99"))
         level, why = self.grade(second=second)

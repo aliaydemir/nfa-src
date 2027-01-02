@@ -133,9 +133,8 @@ class LogAnalyzer:
             # Each member of a bond, at every start of a switch and when NVUE makes the bond: a port
             # has to be down before it is put in, and its link is looked at a moment after that
             r'\benslaving as an? (?:active|backup) interface with an? (?:up|down) link',
-            # A start: the driver of a Spectrum-4 resets the chip by its PCI link, and a SATA port without a disk is "down" (0 and 4: no device there)
+            # A start: the driver of a Spectrum-4 resets the chip by its PCI link
             r'\bsxd_kernel: .*\breset-flow: set bridge link down',
-            r'\bata\d+: sata link down \(sstatus [04] ',
             # Once a day: the leap seconds that an image came with have a date, and no new one is planned
             r'\bntpd\b.*: clock: leapsecond file \(.*\): (?:expired|will expire) ',
             # A server that restarts. The kernel says the same of the port itself

@@ -83,7 +83,9 @@ def lost_links(results, lldp):
     except (OSError, ValueError):
         return {}, None
     at, path = report.created_at.timestamp(), results / "open-link-down-since.json"
-    before, since, first = _load(path), {}, {}
+    before, first = _load(path), {}
+    # Under no name: the first look of all. NFA has not seen a link up that was down before it
+    since = {"": {"first": (before.get("") or {}).get("first") or at}}
     ports = _load(lldp / "lldp_neighbors.json").get("ports") or {}
 
     def judge(port, row):

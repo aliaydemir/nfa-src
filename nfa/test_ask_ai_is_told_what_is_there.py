@@ -147,7 +147,13 @@ class Names(Site):
                 "Is leaf-01a ok?": "", "Is this VLAN L1 only?": "", "Is leaf-03 to 7 days without errors?": "leaf-03",
                 # and those that are
                 "Why did leaf-01 and 02 lose BGP?": "leaf-01 leaf-02", "Is leaf-01, 02 or 03 affected?": "leaf-01 leaf-02 leaf-03", "leaf 1 ve 2 iyi mi?": "leaf-01 leaf-02", "leaf-01 to 04 rebooted": "leaf-01 leaf-02 leaf-03 leaf-04",
-                "leaf-01..03": "leaf-01 leaf-02 leaf-03", "leaf-02 bis leaf-04 prüfen": "leaf-02 leaf-03 leaf-04"}.items():
+                "leaf-01..03": "leaf-01 leaf-02 leaf-03", "leaf-02 bis leaf-04 prüfen": "leaf-02 leaf-03 leaf-04", "leaf-01/2 down?": "leaf-01 leaf-02",
+                # Two ends and not all between them, and the other way round
+                "Why is traffic leaf-01 to leaf-08 slow?": "leaf-01 leaf-08", "Is the path leaf-01 - leaf-08 fine?": "leaf-01 leaf-08", "iperf leaf-02 to leaf-07 gives 3 Gbit/s": "leaf-02 leaf-07",
+                "Are all leaves from leaf-02 to leaf-04 on 5.14?": "leaf-02 leaf-03 leaf-04",
+                "On leaf-11, 12 BGP sessions are down": "leaf-11", "On leaf-11, 12 optics have no light": "leaf-11",
+                # Turkish without an apostrophe; in English it is another name
+                "leaf-03e bağlı sunucular hangileri?": "leaf-03", "leaf-09a giden kablo nerede?": "leaf-09", "leaf-05ten spine-01e giden kablo": "leaf-05 spine-01", "Is leaf-09a ok?": ""}.items():
             with self.subTest(question):
                 self.assertEqual(" ".join(re.findall(r"(?m)^DEVICE: (\S+)", self.context(question, ai))), names)
 
@@ -161,6 +167,21 @@ class Names(Site):
         # Another number is another switch, and the name of a server is no slip
         for question in ("Is border-02 healthy?", "Is leap-07 healthy?"):
             self.assertNotIn("DEVICE: ", self.context(question), question)
+        # Nor is another letter: row b is not row a. In a command the same is meant as in the question
+        self.inventory("sw-a11-01", "leaf-west-01", "spine-02")
+        for question in ("Is sw-b11-01 healthy?", "Is leaf-east-01 ok?"):
+            self.assertNotIn("DEVICE: ", self.context(question), question)
+        slip = self.ai()["_slip_of"]
+        self.assertEqual([slip(word, ["sw-a11-01", "leaf-west-01", "spine-02"]) for word in ("sw-b11-01", "leaf-east-01", "spien-02", "lef-west-01", "spine-03", "sipne-02")],
+                         [None, None, "spine-02", "leaf-west-01", None, "spine-02"])
+
+    def test_a_name_of_two_parts(self):
+        self.inventory("rail1-leaf03", "rail2-leaf03", "leaf1")
+        for question, name in (("Is rail1 leaf03 ok?", "rail1-leaf03"), ("Is leaf 1 ok?", "leaf1")):
+            self.assertEqual(re.findall(r"(?m)^DEVICE: (\S+)", self.context(question)), [name], question)
+        self.inventory("leaf1a", "leaf1b")
+        for question, names in (("leaf1ada sorun var mı?", ["leaf1a"]), ("leaf1bnin portları", ["leaf1b"]), ("leaf1e ne oldu?", [])):
+            self.assertEqual(re.findall(r"(?m)^DEVICE: (\S+)", self.context(question)), names, question)
 
     def test_who_was_not_asked(self):
         self.inventory(*(f"leaf-{n:03}" for n in range(1, 91)), "spine-1")
@@ -236,6 +257,20 @@ class Summary(Site):
         self.assertEqual(self.ai()["_cable_problem_lines"](["leaf-3", "Spine-2"]), [
             f"  leaf-3: 3 ports of the plan are DOWN and hear nobody, and were up before (down since {said}): swp52 (spine-2 swp3), swp9 (srv-9 eth1), swp10 (srv-10 eth1)",
             "  leaf-3: 4 ports of the plan are DOWN and no scan has seen them up (a cable or a server that is not there yet): swp11 (srv-11 eth1), swp12 (srv-12 eth1), swp13 (srv-13 eth1), swp14 (srv-14 eth1)"])
+        # An older NFA did not write down what it saw up: on the day of the update an uplink that is dead since yesterday "was never up"
+        self.write("open-link-down-since.json", {"": {"first": when}, "leaf-3": {"swp9": 0}})
+        self.write("problems-lldp_results.ini", "===== leaf-3 =====\n" + row("swp52", "Fail", "spine-2", "swp3", "None", "None", "DOWN"), self.www)
+        self.assertEqual(self.ai()["_cable_problem_lines"](["leaf-3", "Spine-2"]), [f"  leaf-3 swp52: expected spine-2 swp3, found nothing, port DOWN, no scan has seen it up since {said}, when NFA began to note it"])
+
+    def test_the_uplink_of_sixty_leaves(self):
+        """On each of them one server was switched off some days ago, and the list ended before the uplink that is lost since an hour."""
+        names = [f"leaf-{n:02}" for n in range(1, 61)]
+        self.inventory(*names, "spine-2")
+        row, when = "{:<8} {:<8} {:<8} {:<8} {:<8} {:<8} {}\n".format, int(time.time()) - 3600
+        self.write("problems-lldp_results.ini", "".join(f"===== {name} =====\n" + row("swp9", "Fail", f"srv-{name}", "eth1", "None", "None", "DOWN") + (
+            row("swp52", "Fail", "spine-2", "swp50", "None", "None", "DOWN") if name == "leaf-50" else "") for name in names), self.www)
+        self.write("open-link-down-since.json", {name: {"swp9": when, "swp52": when} for name in names})
+        self.assertIn("leaf-50 swp52: expected spine-2 swp50", self.ai()["_cable_problem_lines"]([*names, "spine-2"])[0])
 
     def test_models_and_releases(self):
         self.inventory("leaf-1", "leaf-2", "spine-1", spine_1={"model": "SN2201", "release": "5.9.2"})
@@ -370,6 +405,20 @@ class Sources(Site):
         self.places(leaf_1={"arp": [{**failed, "mac": mac, "state": "REACHABLE"}], "mac": [{"mac": mac, "interface": "swp7", "vlan": "10"}]}, leaf_2={"arp": [{**failed, "vrf": "BLUE"}]}, border_1={"arp": [failed]})
         self.assertIn(f"  10.1.10.77: in VRF RED: MAC {mac}, on leaf-1 swp7, VLAN 10; in VRF BLUE leaf-2 asked for it", self.context("Where is 10.1.10.77?"))
 
+    def test_a_firewall_at_a_routed_port(self):
+        """Such a port has no MAC table, and the firewall was "on no port of a switch that was read"."""
+        self.inventory("border-1", "leaf-1")
+        row = {"ip": "10.255.1.1", "mac": "48:b0:2d:0f:00:01", "interface": "swp5.10", "vrf": "RED", "state": "REACHABLE"}
+        self.places(border_1={"arp": [row]}, leaf_1={"arp": [{**row, "interface": "vlan4001_l3", "extern_learn": True, "state": "NOARP"}]})
+        self.assertIn("  10.255.1.1: in VRF RED: MAC 48:b0:2d:0f:00:01, at the routed port border-1 swp5.10\n", self.context("Where is the firewall 10.255.1.1?") + "\n")
+
+    def test_the_same_address_of_ten_tenants(self):
+        self.inventory("leaf-1")
+        mac = "0c:42:a1:00:10:{:02}".format
+        self.places(leaf_1={"arp": [{"ip": "192.168.1.10", "mac": mac(n), "interface": f"vlan{n}", "vrf": f"T{n:02}"} for n in range(1, 11)], "mac": [{"mac": mac(n), "interface": f"swp{n}", "vlan": str(n)} for n in range(1, 11)]})
+        said = self.context("Where is 192.168.1.10?")
+        self.assertIn("in VRF T06: MAC 0c:42:a1:00:10:06, on leaf-1 swp6, VLAN 6; and with 4 more MAC addresses in other VRFs, which are not listed here", said)
+
     def test_the_port_it_is_plugged_into(self):
         """Twelve access switches have learned the MAC on their uplink, and the list ended after eight."""
         mac, names = "0c:42:a1:00:77:01", [f"mgmt-{n:02}" for n in range(1, 13)]
@@ -402,6 +451,15 @@ class Sources(Site):
         said = self.context("Where is VNI 10010?")
         self.assertIn("  VNI 10010: configured on 1 switch: leaf-1\n    nv set bridge domain br_default vlan 10,20 vni auto (VNI 10010 is VLAN 10 there): leaf-1", said)
         self.assertIn("VNI 10030: in none of the 1 collected configurations", self.context("Where is VNI 10030?"))
+        # What a switch had that is off for three weeks, and a search that did not come to its end
+        self.places(leaf_1={}, leaf_2={"mac": [{"mac": "x", "interface": "swp5", "vlan": "30"}], "_collection": {"status": "stale", "last_success": "2026-12-12T10:00:00+04:00"}})
+        said = self.context("Which switches have VLAN 30?")
+        self.assertIn("  VLAN 30: in none of the 1 collected configurations\n    in the old table of a switch that the last scan did not read: leaf-2 (as of 2026-12-12 10:00)", said)
+        self.assertNotIn("the search was ended", said)
+        self.assertIn("(after -1 s the search was ended: the tables of 2 of 2 switches were not looked at)", self.ai()["build_vlan_context"]("Which switches have VLAN 30?", seconds=-1))
+        # As another program writes it, without the space
+        (self.results / "fabric-tables/leaf-1.json").write_text(json.dumps({"mac": [{"mac": "x", "interface": "swp5", "vlan": 31}]}, separators=(",", ":")))
+        self.assertIn("  VLAN 31: in none of the 1 collected configurations\n    in the tables of the last scan (a MAC address, a gateway or a remote VTEP in it): leaf-1", self.context("Which switches have VLAN 31?"))
 
     def test_which_switches_have_a_vlan(self):
         self.inventory("leaf-1", "leaf-2", "leaf-3")
@@ -468,18 +526,22 @@ class HowFarBack(Site):
     def test_the_time_that_is_asked_about_is_in_the_window(self):
         window = self.ai()["_timeline_window_for_question"]
         for wanted, questions in {
-                "1h": ("Why has leaf-01 been down for an hour?", "Bir saattir yavaş", "What happened in the last hour?", "Son bir saatte ne oldu?", "son 15 dakikada ne oldu?"),
-                "6h": ("Was ist vor zwei Stunden passiert?", "Did anything break in the past few hours?", "Son 3 saatte ne değişti?", "2 saat önce ne oldu?"),
+                "1h": ("What happened in the last hour?", "Son bir saatte ne oldu?", "son 15 dakikada ne oldu?"),
+                # What is so for an hour began before it, and two days ago is up to three days ago
+                "6h": ("Why has leaf-01 been down for an hour?", "Can we find out why leaf-01 is down for an hour?", "Bir saattir yavaş", "Was ist vor zwei Stunden passiert?", "Did anything break in the past few hours?", "Son 3 saatte ne değişti?", "2 saat önce ne oldu?"),
                 # In the afternoon yesterday's morning is more than a day ago
-                "48h": ("What happened yesterday morning?", "What changed since yesterday?", "Dün sabah ne oldu?", "Dünkü kesinti neden oldu?", "What changed in the last two days?",
-                        "Son iki günde ne değişti?", "iki gündür neden yavaş?", "Was hat sich seit gestern geändert?"),
-                "24h": ("Son 24 saatteki olaylar neler?", "Saat 3'ten beri yavaş", "What happened yesterday evening?", "Why is BGP down since 03:00?", "What happened at 3 am?", "Was ist um 3 Uhr passiert?", "Who changed the config?", "Değişen bir şey var mı?", "What happened last night?", "Were there any problems last night?", "What changed this morning?", "What changed?", "BUGÜN NE OLDU?",
+                "48h": ("What happened yesterday morning?", "What happened yesterday evening?", "Dün akşam ne oldu?", "What changed since yesterday?", "Dün sabah ne oldu?", "Dünkü kesinti neden oldu?", "What changed in the last two days?",
+                        "Son iki günde ne değişti?", "Was hat sich seit gestern geändert?"),
+                "24h": ("Son 24 saatteki olaylar neler?", "Saat 3'ten beri yavaş", "Why is BGP down since 03:00?", "Why is it down since 3 am?", "What broke?", "Which links went down?", "Did anything change?", "Kablo neden koptu?", "Should I worry about what happened last night?", "What happened at 3 am?", "Was ist um 3 Uhr passiert?", "Who changed the config?", "Değişen bir şey var mı?", "What happened last night?", "Were there any problems last night?", "What changed this morning?", "What changed?", "BUGÜN NE OLDU?",
                         "Dün gece ne oldu?", "Gece neler oldu?", "Bu sabah ne değişti?", "Was ist in den letzten 24 Stunden passiert?"),
                 # "hafta" begins with the h of an hour
-                "7d": ("Son bir haftada ne oldu?", "Bir hafta önce ne oldu?", "iki haftadır neden yavaş?", "Son bir haftanın özeti", "What happened a week ago?", "What changed since January 1?",
+                "7d": ("What happened two days ago?", "2 gün önce ne oldu?", "iki gündür neden yavaş?", "Was ist vor zwei Tagen passiert?", "Was ist seit dem 30.12. passiert?", "What happened on May 2?", "What changed since 28 May?", "Son bir haftada ne oldu?", "Bir hafta önce ne oldu?", "iki haftadır neden yavaş?", "Son bir haftanın özeti", "What happened a week ago?", "What changed since January 1?",
                        "28 Aralık'ta ne oldu?", "Ayın 28'inden beri yavaş", "Was war am Mittwoch los?", "What changed on 2026-12-28?", "When did swp1 go down?", "Seit wann ist leaf-01 aus?", "What happened over the weekend?", "What changed since Friday?", "Hafta sonu ne oldu?", "What changed in the last three days?",
                        "Pazartesiden beri ne değişti?", "What happened in the last month?", "Was hat sich seit Montag geändert?"),
-                None: ("Is an upgrade to 5.12. safe?", "Why is 10.1.20.15 slow?", "Where is 44:38:39:01:02:03?", "How do I change the MTU?", "May I reboot leaf-01?", "Is BGP fine?", "Is the last device of the rack up?", "How many hours has leaf-01 been up?", "Show the MTU for 3 leaves", "Hangi modüller kötü?", "Is NTP fine?")}.items():
+                # What would be, or may be done, has no time that is over, and a route target is no clock
+                None: ("What happens if spine-02 goes down?", "Which changes do I need for RoCE?", "Which configuration has to be changed for RoCE?", "Port 5 am leaf-03 prüfen", "Läuft leaf-03 auf 5.11.?",
+                       "May 2 cables share a port?", "When can I reboot leaf-01?", "Can I take spine-02 down for an hour?", "Is it safe to take spine-02 down next week?", "Wann kann ich spine-02 neu starten?",
+                       "Spine-02'yi ne zaman kapatabilirim?", "Is the route target 10:20 imported?", "Is an upgrade to 5.12. safe?", "Why is 10.1.20.15 slow?", "Where is 44:38:39:01:02:03?", "How do I change the MTU?", "May I reboot leaf-01?", "Is BGP fine?", "Is the last device of the rack up?", "How many hours has leaf-01 been up?", "Show the MTU for 3 leaves", "Hangi modüller kötü?", "Is NTP fine?")}.items():
             for question in questions:
                 with self.subTest(question=question):
                     self.assertEqual(window(question), wanted)
@@ -558,6 +620,15 @@ class ABusyDay(unittest.TestCase):
         line = {**critical[0], "id": "line", "category": "log_critical", "ts": self.now + 1}
         self.assertEqual([event["id"] for event in ai_insights._from_every_part([line, critical[0]])], ["0", "line"])
 
+    def test_the_spine_is_not_one_of_the_leaves(self):
+        """"41 switches: established 8→6 (leaf-01, ...)": the spine that lost all of its 80 sessions was not named."""
+        spine = {**self.day[200], "id": "spine", "device": "spine-02", "ts": self.now - 580, "summary": "BGP snapshot changed: established 80→0; down 0→80"}
+        told = [(event["device"], event["summary"].partition(" (")[0]) for event in ai_insights._together(self.day[200:240] + [spine])]
+        self.assertEqual(told, [("40 switches", "BGP snapshot changed: established 8→6; down 0→2"), ("spine-02", "BGP snapshot changed: established 80→0; down 0→80")])
+        # Its own address and rate make no difference
+        same = [{**self.day[200], "id": str(n), "device": f"leaf-{n}", "summary": f"session to 10.0.0.{n} lost, {n}.5 messages a minute"} for n in range(1, 9)]
+        self.assertEqual([event["device"] for event in ai_insights._together(same)], ["8 switches"])
+
     def test_an_incident_that_grows_is_news(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -603,11 +674,23 @@ class Incidents(Site):
         # FRR has forgotten who was behind the port
         two["leaf-1"]["neighbors"][0]["neighbor_name"] = "swp51"
         self.assertEqual((shut(two), shut(two, cables)), ({}, {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"}))
+        # One is shut at both ends, and the other one was lost
+        two["leaf-1"]["neighbors"][0]["neighbor_name"] = "spine-1(swp51)"
+        two["spine-1"]["neighbors"][0]["admin_down"] = True
+        self.assertEqual((shut(two), shut(two, cables)), ({}, {}))
         tenants = stats(border_1=[down("core-1(10.1.1.1)", vrf="RED", admin_down=True), down("core-1(10.1.2.1)", vrf="BLUE")],
                         core_1=[down("border-1(10.1.1.2)", vrf="RED"), down("border-1(10.1.2.2)", vrf="BLUE")])
         self.assertEqual(shut(tenants), {("core-1", "RED", "border-1(10.1.1.2)"): "border-1"})
         self.write("bgp_history.json", {"current_bgp_stats": tenants})
         self.assertEqual([incident["summary"] for incident in self.found()], ["border-1: bgp active", "core-1: bgp active"])
+
+    def test_the_link_that_was_lost_beside_a_server_on_each_leaf(self):
+        """One server each was off at sixty leaves for days, and the uplink that was lost an hour ago was a part of "fabric-wide"."""
+        down = lambda name, port, **more: self.session(f"{name}({port})", "idle", "01:00:00", **more)
+        leaves = {f"leaf_{n}": [down(f"srv-{n}", "swp7")] for n in range(1, 9)}
+        leaves["leaf_1"].append(down("spine-1", "swp49"))
+        self.sessions(**leaves, spine_1=[down("leaf-1", "swp1")])
+        self.assertEqual([incident["summary"] for incident in self.found()], ["Fabric-wide bgp session_state anomaly on 8 of 9 devices", "Expected link leaf-1:swp49 <-> spine-1:swp1 degraded on both ends"])
 
     def test_a_session_that_a_restart_lost(self):
         self.sessions(leaf_1=[self.session("swp51", "idle", "never", was_up=True), self.session("swp7", "idle", "never")])

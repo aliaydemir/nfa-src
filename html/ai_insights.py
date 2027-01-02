@@ -2767,14 +2767,15 @@ def _once(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _together(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One event for what several switches had within ten minutes. Each leaf says that the spine is gone, and of
-    forty such lines seven had room."""
+    forty such lines seven had room. Ports, addresses and measured values may differ, counts may not: the spine
+    that went from 80 sessions to none is not one of the leaves that went from 8 to 6."""
     groups: List[List[Dict[str, Any]]] = []
     newest: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
     each: Callable[[Mapping[str, Any]], str] = lambda event: (      # leaf-1 is not in leaf-10
         re.sub(r"(?<![\w.-])" + re.escape(str(event["device"])) + r"(?![\w-])", "each", str(event["summary"])) if event.get("device") else str(event["summary"]))
     for event in sorted(events, key=lambda event: float(event["ts"])):
         same = (str(event.get("category")), str(event.get("severity")), re.sub(
-            r"\b(?:swp|bond|eth)\d+(?:s\d+)?\b|(?<![\w.-])-?[0-9][0-9.,e+:-]*(?![\w-])", "#", each(event)))
+            r"\b(?:swp|bond|eth)\d+(?:s\d+)?\b|(?<![\w.-])-?[0-9a-f]+[.:][0-9a-f.:/e+-]*(?![\w-])", "#", each(event)))
         if same not in newest or float(event["ts"]) - float(newest[same][0]["ts"]) > 600:
             newest[same] = []
             groups.append(newest[same])

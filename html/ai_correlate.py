@@ -236,7 +236,8 @@ def shut_at_the_other_end(current_stats, cables=None):
     found = {}
     for pair, closed in shut.items():
         lost = down.get(pair) or {}
-        if len(lost) > len(closed):
+        # What is shut at both ends explains none that the other end has lost
+        if len(lost) > len(closed) - len(shut.get((pair[1], pair[0], pair[2])) or ()):
             ends = {port for _device, port in closed.values() if port}
             lost = {name: at for name, at in lost.items() if at[1] in ends or at[2]}
         found.update({(at[0], pair[2], name): next(iter(closed.values()))[0] for name, at in lost.items()})
@@ -979,6 +980,21 @@ def _single_kind(members):
     return "other"
 
 
+def _ends_of_few_links(anomalies, indexes, links, most=3):
+    """Those of *indexes* that are both ends of an expected link, where there are no more than *most* such links."""
+    at, found = {}, []
+    for index in indexes:
+        if anomalies[index].get("port"):
+            at.setdefault(_endpoint_key(anomalies[index].get("device"), anomalies[index]["port"]), []).append(index)
+    for link in links or ():
+        if isinstance(link, dict):
+            ends = [at.get(_endpoint_key(link.get(end + "_dev"), link.get(end + "_port"))) for end in "ab"]
+            if all(ends) and ends[0] is not ends[1]:
+                found.append({*ends[0], *ends[1]})
+    found = [ends for number, ends in enumerate(found) if ends not in found[:number]]
+    return set().union(*found) if len(found) <= most else set()
+
+
 def correlate(anomalies, links, devices=None):
     """Join anomalies into deterministic, evidence-bundled incidents."""
     valid = [
@@ -994,14 +1010,20 @@ def correlate(anomalies, links, devices=None):
     for index, item in enumerate(valid):
         type_key = (str(item.get("domain") or ""), str(item.get("metric") or ""))
         by_type.setdefault(type_key, []).append(index)
+    shared = lambda indexes: (
+        len(universe) >= FABRIC_MIN_DEVICES
+        and len({str(valid[i].get("device") or "").casefold() for i in indexes})
+        >= max(FABRIC_MIN_DEVICES, FABRIC_SHARE_THRESHOLD * len(universe))
+    )
     for type_key in sorted(by_type):
-        indexes = by_type[type_key]
+        # A few links between two switches are incidents of their own: at each of sixty leaves
+        # one server is off, and the uplink that was lost an hour ago stood nowhere among them
+        apart = _ends_of_few_links(valid, by_type[type_key], links)
+        indexes = [i for i in by_type[type_key] if i not in apart]
+        if not shared(indexes):
+            indexes = by_type[type_key]
         type_devices = {str(valid[i].get("device") or "").casefold() for i in indexes}
-        if (
-            len(universe) >= FABRIC_MIN_DEVICES
-            and len(type_devices) >= FABRIC_MIN_DEVICES
-            and len(type_devices) / len(universe) >= FABRIC_SHARE_THRESHOLD
-        ):
+        if shared(indexes):
             members = [valid[i] for i in indexes]
             consumed.update(indexes)
             domain, metric = type_key

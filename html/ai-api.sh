@@ -1948,6 +1948,8 @@ def _cable_problem_lines(switches=(), limit=40):
     switches = {str(name).lower() for name in switches}
     was_up = _load_json_file(_mr_path('open-link-down-since.json'))     # port -> 0, or since when it is down; none that never was up
     was_up = was_up if isinstance(was_up, dict) else {}
+    began = (was_up.get('') or {}).get('first')
+    began = f" since {time.strftime('%m-%d %H:%M', time.localtime(began))}, when NFA began to note it" if began else ''
     try:
         with open(os.path.join(NFA_DIR, 'lldp-results', 'lldp_neighbors.json'), encoding='utf-8') as f:
             ports = json.load(f)['ports']
@@ -1976,7 +1978,7 @@ def _cable_problem_lines(switches=(), limit=40):
                     since = (was_up.get(device) or {}).get(port) if was_up else 0
                     when = time.strftime('%m-%d %H:%M', time.localtime(since)) if since else ''
                     down.setdefault((device, since is not None), []).append((
-                        wanted.lower() not in switches, text + (f" since {when}, up before" if when else ', no scan has seen it up' if since is None else ''), f"{port} ({wanted} {wanted_port})", when))
+                        wanted.lower() not in switches, text + (f" since {when}, up before" if when else f", no scan has seen it up{began}" if since is None else ''), f"{port} ({wanted} {wanted_port})", when))
                     continue
             rows.append(((found == 'None', state != 'DOWN', status != 'Fail'), text))
     for (name, lost), found in down.items():
@@ -1984,10 +1986,11 @@ def _cable_problem_lines(switches=(), limit=40):
         found.sort(key=lambda port: port[0])
         shown = max(6, min(12, sum(not server for server, *_rest in found)))
         times = sorted({when for *_rest, when in found if when})
-        rows += [((True, False, not lost), text) for _server, text, *_rest in found] if len(found) < 3 else [
-            ((True, False, not lost), f"  {name}: {len(found)} ports of the plan " + (
+        # The one uplink that was lost stands before the servers that are off at sixty leaves
+        rows += [((True, False, not lost, server), text) for server, text, *_rest in found] if len(found) < 3 else [
+            ((True, False, not lost, found[0][0]), f"  {name}: {len(found)} ports of the plan " + (
                 "are DOWN and hear nobody" + (f", and were up before (down since {times[0]}{' to ' + times[-1] if len(times) > 1 else ''})" if times else '') if lost
-                else 'are DOWN and no scan has seen them up (a cable or a server that is not there yet)')
+                else f"are DOWN and no scan has seen them up{began} (a cable or a server that is not there yet{', or one that was lost before' if began else ''})")
              + ': ' + ', '.join(port for _server, _text, port, _when in found[:shown]) + (f" and {len(found) - shown} more" if len(found) > shown else ''))]
     lines = [text for _rank, text in sorted(rows, key=lambda row: row[0])] + [
         f"  {name}: its ports could not be read, {count} expected links are unknown" for name, count in silent.items()]
@@ -2659,10 +2662,10 @@ def _switch_by_name(devices):
 
 
 # A number behind a name that is none of a switch: "leaf-01, 2 hours ago", "leaf-01 and 10 others", "until 5 pm"
-_COUNTED = re.compile(r"(?i)\s*(?:%|'|°|(?:hours?|hrs?|h|min(?:ute)?s?|sec(?:ond)?s?|[mu]?s|days?|weeks?|months?|nights?|[ap]m|o.?clock|uhr|saat\w*|dakika\w*|saniye\w*|"
+_COUNTED = re.compile(r"(?i)\s*(?:(?:bgp|evpn|optical|optische\w*|critical|warning|error|failed|new|other|open|active|physical|l2|l3|pfc|ecn|lldp|mlag|ospf|vxlan|ipv4|ipv6|routed|free|bad|dead)\s+)?(?:%|'|°|(?:hours?|hrs?|h|min(?:ute)?s?|sec(?:ond)?s?|[mu]?s|days?|weeks?|months?|nights?|[ap]m|o.?clock|uhr|saat\w*|dakika\w*|saniye\w*|"
                       r"g[uü]n\w*|hafta\w*|ay(?:d[ıi]r)?|stunden?|minuten?|sekunden?|tage?n?|wochen?|monaten?|times?|kez|kere|defa|mal|of|out\s+of|others?|more|less|weitere\w*|andere\w*|di[gğ]er\w*|"
                       r"tane\w*|adet\w*|percent|[kmgt](?:bit|b|bps|bit/s)?|bytes?|x|ports?|links?|cables?|sessions?|switch\w*|devices?|servers?|hosts?|gpus?|leafs?|leaves|spines?|racks?|neighbou?rs?|peers?|"
-                      r"vlans?|vnis?|vrfs?|bonds?|routes?|prefixes|packets?|frames?|drops?|errors?|flaps?|alarms?|scans?|kablo\w*|sunucu\w*|oturum\w*|komşu\w*|hata\w*)(?!\w))")
+                      r"uplinks?|modules?|modul\w*|modül\w*|optics?|transceivers?|fans?|lüfter\w*|psus?|queues?|messages?|lines?|addresses|macs?|problems?|issues?|findings?|incidents?|sorun\w*|uyar[ıi]\w*|vlans?|vnis?|vrfs?|bonds?|routes?|prefixes|packets?|frames?|drops?|errors?|flaps?|alarms?|scans?|kablo\w*|sunucu\w*|oturum\w*|komşu\w*|hata\w*)(?!\w))")
 
 
 def _names_of_neighbors():
@@ -2671,6 +2674,25 @@ def _names_of_neighbors():
         return {str(peer.get('device') or '').lower().split('.')[0] for ports in _lldp_cables().values() for peer in ports.values()}
     except Exception:
         return set()
+
+
+def _slip_of(word, names):
+    """The one name of *names* that is meant by a slip of the keyboard: spien-02, boarder-01. Two letters that changed
+    places in a word of four and more, or one too many or too few; never another letter, for sw-b11-01 is
+    another switch than sw-a11-01. None without exactly one."""
+    def slipped(written, name):
+        if abs(len(written) - len(name)) == 1:
+            longer, shorter = sorted((written, name), key=len, reverse=True)
+            return any(longer[:at] + longer[at + 1:] == shorter for at in range(len(longer)))
+        return len(written) == len(name) and any(written[:at] + written[at + 1] + written[at] + written[at + 2:] == name for at in range(len(name) - 1))
+    parts = lambda text: re.findall(r'[a-z]+|[^a-z]+', text.lower())
+    found = []
+    for name in names:
+        pairs = list(zip(parts(word), parts(name)))
+        other = [pair for pair in pairs if pair[0] != pair[1]]
+        if len(parts(word)) == len(parts(name)) and len(other) == 1 and len(other[0][1]) >= 4 and other[0][0].isalpha() and slipped(*other[0]):
+            found.append(name)
+    return found[0] if len(found) == 1 and word.lower() not in _names_of_neighbors() else None
 
 
 def _names_in_question(question, devices, known):
@@ -2682,44 +2704,47 @@ def _names_in_question(question, devices, known):
     def named(first, other):
         """Whether a number belongs to the name before it: 02 behind leaf-01, and 2 where the sentence ends."""
         rest = question[other.end():]
-        return other.group(0)[0] == '0' or not _COUNTED.match(rest) and (len(other.group(0)) == len(first) or not re.match(r'\s*\w', rest))
+        return other.group(0)[0] == '0' or question[other.start() - 1] in '/+' or not _COUNTED.match(rest) and (len(other.group(0)) == len(first) or not re.match(r'\s*\w', rest))
 
     # leaf-01/02/03, leaf-01, 02 and 03, leaf-01 to leaf-03: those that are not written out
     for piece in re.finditer(r'(?i)([a-z](?:[\w.-]*[a-z_.-])?)\s?(\d+)((?:(?:\s*[/,+&]\s*(?:(?:and|or|ve|veya|und|oder)\s+)?|\s+(?:and|or|ve|veya|und|oder)\s+)\d+(?![\w.:-]))+)', question):
         more = [switch(piece.group(1) + other.group(0), beginning=False) for other in re.compile(r'\d+').finditer(question, piece.start(3), piece.end(3)) if named(piece.group(2), other)]
         if switch(piece.group(1) + piece.group(2), beginning=False):
             found += more[:12]
-    way = re.search(r'(?i)\b(?:path|route|trace\w*|from|between|reach\w*|ping|way|link|cable|compar\w*|diff\w*|weg|von|zwischen|vergleich\w*|arası\w*|yol\w*|k[ıi]yasla\w*|kar[sş][ıi]la[sş]\w*)\b', question)
+    way = re.search(r'(?i)\b(?:paths?|routed?|trace\w*|reach\w*|ping\w*|way|links?|cables?|compar\w*|diff\w*|traffic|packets?|iperf\w*|latency|rtt|delay|jitter|loss|connect\w*|bandwidth|throughput|flows?|talk\w*|send\w*|'
+                    r'latenz|verkehr|pakete?|verbindung\w*|gecikme\w*|trafik|paket\w*|kay[ıi]p|kayb[ıi]\w*|ba[gğ]lant\w*|weg|vergleich\w*|yol\w*|k[ıi]yasla\w*|kar[sş][ıi]la[sş]\w*)\b', question) or (
+        re.search(r'(?i)\b(?:from|between|von|zwischen|arası\w*)\b', question) and not re.search(r'(?i)\b(?:switches|leaves|leafs|spines|all|every|each|alle[nr]?|t[uü]m|b[uü]t[uü]n|hepsi\w*)\b', question))
     for piece in re.finditer(r'(?i)([a-z](?:[\w.-]*[a-z_.-])?)\s?(\d+)\s*(to|through|bis|-|–|\.\.+)\s*(?:([a-z](?:[\w.-]*[a-z_.-])?)\s?)?(\d+)(?![\w.:])', question):
         start, low, word, last, high = piece.groups()
         end = re.compile(r'\d+').match(question, piece.start(5))
         if not switch(start + low, beginning=False) or (last or start).lower() != start.lower() or not 0 < int(high) - int(low) <= 12 or not (last or named(low, end)):
             continue
-        if last and way and word.lower() in ('to', 'bis'):
+        if last and way and word.lower() not in ('..', '...', 'through'):
             continue    # from one to the other, and not all between them
         found += [switch(f"{start}{number}", beginning=False) for number in range(int(low), int(high) + 1)]
         short.update(re.findall(r'[\w.-]+', piece.group(0)))
     found = [host for host in dict.fromkeys(found) if host and host not in known]
     words = re.findall(r'[A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?', question)
     apart = [pair.group(1) + pair.group(2) for pair in re.finditer(r'(?i)\b([a-z]+)\s(\d+)(?![\w.:-])', question) if not _COUNTED.match(question[pair.end():])]    # leaf 1
+    apart += [f"{first}-{second}" for first, second in re.findall(r'(?i)\b([a-z]+\d+)(?=\s([a-z]+\d+)\b)', question)]     # rail1 leaf03
+    # leaf-03e and leaf-09a are no names of switches in a Turkish question, unless some have a letter at the end
+    lone = (r'(?<=[013458])e|(?<=[09])a|' if re.search(r'[ğışĞİŞ]|\b(?:ve|ile|mi|mu|ne|neden|nasil|var|yok|olan|gelen|giden|kadar|hangi\w*|bagli)\b', question)
+            and not any(re.search(r'\d[a-z]$', name) for name in names) else '')
+    ending = re.compile(r'(?:(?<=\d)|(?<=\d[a-z]))(?:' + lone + r'y?[iıuü]|y[ae]|[dt][ae](?:n|ki)?|n?[iıuü]n|y?l[ae])$')
     for word in dict.fromkeys(words + apart):
-        if not re.search(r'[A-Za-z]', word) or not re.search(r'\d', word) or word.lower() in names or re.fullmatch(r'(?i)l[1-7]', word):
+        if not re.search(r'[A-Za-z]', word) or not re.search(r'\d', word) or word.lower() in names and word in words or re.fullmatch(r'(?i)l[1-7]', word):
             continue        # L2 is a layer before it is the switch L02
         # With a Turkish ending, spine-02yi; with the domain behind it
-        host = switch(word, beginning=False) or switch(re.sub(r'(?<=\d)(?:y?[iıuü]|y[ae]|[dt][ae](?:n|ki)?|n?[iıuü]n|y?l[ae])$', '', word.lower()), beginning=False) or switch(word.split('.')[0], beginning=False)
+        host = switch(word, beginning=False) or next(filter(None, (switch(word[:end.start()], beginning=False) for end in ending.finditer(word.lower()))), None) or switch(word.split('.')[0], beginning=False)
         if host in known:
             continue
         if host and host not in found:
             found.append(host)
             notes.append(f"{word} in the question is the switch {host}")
         elif not host and word in words and word not in short and not re.match(r'(?i)(?:swp|eth|bond|vlan|vni|vxlan|vrf|br|lo|as|v|q?sfp|osfp)[\d_.-]|(?:m?sn|qm)\d{4}', word):
-            near = difflib.get_close_matches(word.lower(), list(names), n=3, cutoff=0.8)
-            # A slip of the keyboard, spien-02: the numbers and what follows them are right, and one name alone is like it. Not the name of a server
-            numbers = lambda name: (re.findall(r'\d+', name), re.search(r'\D*$', name).group(0))
-            meant = [name for name in near if numbers(name) == numbers(word.lower()) and (
-                sorted(name) == sorted(word.lower()) or difflib.SequenceMatcher(None, name, word.lower()).ratio() > 0.87)]
-            if len(meant) == 1 and word.lower() not in _names_of_neighbors():
-                host = names[meant[0]]
+            near, meant = difflib.get_close_matches(word.lower(), list(names), n=3, cutoff=0.8), _slip_of(word, names)
+            if meant:
+                host = names[meant]
                 if host not in known and host not in found:
                     found.append(host)
                 notes.append(f"this NFA has no switch {word}; taken for {host}, the only one that is spelled nearly so: say that you took it so")
@@ -3012,11 +3037,15 @@ _HOURS_OF = (('min', 1 / 60), ('dak', 1 / 60), ('hour', 1), ('hr', 1), ('saat', 
 _DURATION_UNIT = (r'(min(?:ute)?s?|dakika\w*|minuten?|h|hrs?|hours?|saat\w*|stunden?|d|days?|nights?|g[uü]n\w*|tage?n?|'
                   r'w|weeks?|hafta\w*|wochen?|months?|ay(?:da\w*|d[ıi]r|[ıi]n)?|monate?n?)')
 _AMOUNT = r'(\d{1,3}|' + '|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r')'
-_MONTH = (r'(?:jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|m[aä]rz|apr(?:il)?|may|mai|june?|juni|july?|juli|aug(?:ust)?|sep(?:t(?:ember)?)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?|'
+_MONTH = (r'(?:jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|m[aä]rz|apr(?:il)?|mai|june?|juni|july?|juli|aug(?:ust)?|sep(?:t(?:ember)?)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?|'
           r'(?:ocak|[sş]ubat|mart|nisan|may[ıi]s|haziran|temmuz|a[gğ]ustos|eyl[uü]l|ekim|kas[ıi]m|aral[ıi]k)\w*)')
-_DATE = (r'(?<![\w.])\d{1,2}(?:st|nd|rd|th|\.)?\s+(?:of\s+)?' + _MONTH + r'\b|\b' + _MONTH + r'\s+\d{1,2}(?:st|nd|rd|th)?\b(?!\.\d)|\b20\d\d-[01]\d-[0-3]\d\b|'
-         r'(?<![\d.])[0-3]?\d\.(?:0?[1-9]|1[0-2])\.20\d\d\b|\b(?:am|vom|seit|ab|since|on)\s+(?:dem\s+|den\s+)?[0-3]?\d\.(?:0?[1-9]|1[0-2])\.(?!\d)|\bay[ıi]n\s+\d{1,2}\b')
-_CLOCK = r'(?<![\w:.])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w:])|\b\d{1,2}\s*(?:[ap]m|uhr)\b|\b(?:midnight|noon|mitternacht|gece\s+yar[ıi]s[ıi]\w*|saat\s+\d{1,2}(?!\d))\b'
+# "May 2 cables share a port?" and "leaf-2 may be down" are no dates, and "auf 5.11." is a release
+_DATE = (r'(?<![\w.-])\d{1,2}(?:st|nd|rd|th|\.)?\s+(?:of\s+)?' + _MONTH + r'\b|\b' + _MONTH + r'\s+\d{1,2}(?:st|nd|rd|th)?\b(?!\.\d)|\b20\d\d-[01]\d-[0-3]\d\b|'
+         r'\b(?:on|since|until|till|from|by|before|after|around)\s+(?:may\s+\d{1,2}|\d{1,2}\s+may)\b|\bmay\s+\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,2}(?:st|nd|rd|th)\s+(?:of\s+)?may\b|'
+         r'(?<![\d.])[0-3]?\d\.(?:0?[1-9]|1[0-2])\.20\d\d\b|\b(?:am|vom|seit\s+dem)\s+[0-3]?\d\.(?:0?[1-9]|1[0-2])\.(?!\d)|'
+         r'\b(?:on|since|ab|seit)\s+(?!0?[345]\.)[0-3]?\d\.(?:0?[1-9]|1[0-2])\.(?!\d)|\bay[ıi]n\s+\d{1,2}\b')
+# A route target of 10:20 and a ratio of 1:30 are none
+_CLOCK = r'(?<!target )(?<!\brt )(?<!\brd )(?<!community )(?<!ratio )(?<!subscription )(?<![\w:.])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w:])|\b(?:at|since|around|about|before|after|until|till|by|from|between)\s+\d{1,2}\s*am\b|\b\d{1,2}(?:am|\s*(?:pm|uhr))\b|\b(?:midnight|noon|mitternacht|gece\s+yar[ıi]s[ıi]\w*|saat\s+\d{1,2}(?!\d))\b'
 
 
 def _requested_duration_hours(question):
@@ -3033,14 +3062,18 @@ def _requested_duration_hours(question):
     if amount == 1 and duration.group(1) in ('a', 'an', 'bir', 'ein', 'one') and not re.search(
             r'\b(?:last|past|previous|son|ge[cç]en|letzte|ago|[oö]nce|vor|since|seit|(?:been|is|was|has|have)\b.*\bfor)|(?:d[uü]r|tir|d[ıi]r)\b', text):
         return None
-    return math.ceil(amount * max((len(unit), hours) for unit, hours in _HOURS_OF if duration.group(2).startswith(unit))[1])    # hafta is no h
+    unit = max((len(unit), hours) for unit, hours in _HOURS_OF if duration.group(2).startswith(unit))[1]    # hafta is no h
+    # What was two days ago, and what has been so for two days, can have begun almost three days ago. Not the last
+    # two days, and not "since two days ago"
+    whole = re.match(r'(?:last|past|previous|son|ge[cç]en|letzte|vergangene)', duration.group(0)) or re.search(r'\bsince\b.*\bago\b|[oö]nce(?:ye|yi|ki)\b', text)
+    return math.ceil((amount + (not whole)) * unit)
 
 
 def _timeline_request_limit_note(question):
     hours = _requested_duration_hours(question)
     if hours is not None and hours > 168:
         return (
-            f"Requested period is {hours} hours, which exceeds the 7-day timeline maximum; "
+            "The question goes back further than 7 days, which is as far as the timeline reaches: "
             "only the most recent 7 days are covered. State this limitation explicitly."
         )
     return ''
@@ -3055,20 +3088,25 @@ def _timeline_window_for_question(question):
     this avoids doing historical I/O for unrelated phrases like "last device".
     """
     text = str(question or '').casefold().replace('i̇', 'i')    # the Turkish capital of i
+    # What may be done, or next week, has no time that is over: "can I take spine-02 down for an hour?"
+    if re.search(r'\b(?:next\s+(?:night|week|month|few)\w*|upcoming|tomorrow|(?:can|could|may|should)\s+(?:i|we)|safe\s+to|n[aä]chste\w*|kommende\w*|'
+                 r'(?:kann|darf|soll(?:te)?)\s+(?:ich|man)|(?:k[oö]nnen|d[uü]rfen|sollen)\s+wir|yar[ıi]n|gelecek|[oö]n[uü]m[uü]zdeki|\w+[ae]bilir\w*)\b', text) and not re.search(
+                 r'\b(?:why|warum|neden|been|yesterday|ago|last|since|past|happened|changed|went|was|were|did|d[uü]n\w*|ge[cç]en|[oö]nce\w*|oldu|de[gğ]i[sş]ti|gestern|letzte\w*|passiert|seit|vorhin)\b', text):
+        return None
     hours = _requested_duration_hours(text)
     if hours is not None:
         # Upward to the smallest supported window, so that no part of the
         # requested period is silently left out
         return next((window for window, seconds in (('1h', 1), ('6h', 6), ('24h', 24), ('48h', 48)) if hours <= seconds), '7d')
     if re.search(_DATE, text) or re.search(
-        r'\b(?:7d|weeks?|months?|weekend|hafta\w*|(?:bu|ge[cç]en|son|b[uü]t[uü]n)\s+(?:bir\s+)?ay(?:da)?|wochen?|wochenende|monate?n?|'
+        r'\b(?:7d|(?<!more )(?:weeks?|months?)|weekend|hafta\w*|(?:bu|ge[cç]en|son|b[uü]t[uü]n)\s+(?:bir\s+)?ay(?:da)?|wochen?|wochenende|monate?n?|'
         r'(?:on|since|last|until|this|am|seit|letzten)\s+(?:mon|tues|wednes|thurs|fri|satur|sun|mon|diens|donners|frei|sams|sonn)(?:day|tag)|mittwoch|'
         r'pazartesi\w*|sal[ıi](?:dan)?|[cç]ar[sş]amba\w*|per[sş]embe\w*|cuma(?:dan|y[ıi]|rtesi\w*)?|pazar(?:dan)?|'
-        r'day\s+before\s+yesterday|evvelsi\s+g[uü]n|[oö]nceki\s+g[uü]n|vorgestern|(?:since\s+)?when\s+(?:did|was|were|has|have|is)|(?:seit\s+)?wann|ne\s+zaman\w*)\b', text
+        r'day\s+before\s+yesterday|evvelsi\s+g[uü]n|[oö]nceki\s+g[uü]n|vorgestern|(?:since\s+)?when\s+(?:did|was|were|has|have)|since\s+when|(?:seit\s+)?wann|ne\s+zaman\w*)\b', text
     ):
         return '7d'
-    # Yesterday's morning is more than a day ago in the afternoon
-    if re.search(r'\b(?:48h|yesterday(?!\W+(?:evening|night))|d[uü]n(?!\s+(?:gece|ak[sş]am))(?:k[uü]|den)?|gestern(?!\s+(?:abend|nacht)))\b', text):
+    # Yesterday's morning is more than a day ago in the afternoon, and its evening in the night
+    if re.search(r'\b(?:48h|last\s+evening|yesterday(?!\W+night)|d[uü]n(?!\s+gece)(?:k[uü]|den)?|gestern(?!\s+nacht))\b', text):
         return '48h'
     if re.search(_CLOCK, text) or re.search(
         r'\b(?:24h|today|yesterday|tonight|overnight|(?:last|this|in\s+the|at|during\s+the)\s+(?:night|morning|evening|afternoon)|(?:last|past|previous)\s+day|'
@@ -3080,10 +3118,11 @@ def _timeline_window_for_question(question):
         return '6h'
     if re.search(r'\b(?:(?:last|past|previous)\s+hour|son\s+(?:bir\s+)?saat(?:te|ta)?|letzten?\s+stunde|just\s+now|az\s+[oö]nce|[sş]imdi\s+ne\s+oldu)\b', text):
         return '1h'
-    # What changed, without a word of when: a day. The hour before had left out the night.
-    if re.search(
+    # What changed, without a word of when: a day. The hour before had left out the night. Not what would change
+    if not re.search(r'\b(?:if|would|should|could|needs?|needed|requires?d?|ha(?:s|ve|d)\s+to|must|wenn|falls|w[uü]rden?|sollten?|m[uü]ss(?:en|te)?|brauch\w*|gerek\w*|e[gğ]er)\b', text) and re.search(
         r'\b(?:timeline|time\s*line|correlat\w*|korelasyon\w*|korele\w*|recent(?:ly)?|lately|son\s+zamanlarda|'
-        r'chang(?:es|ed)|happen(?:ed|s|d)|went\s+wrong|ne(?:ler)?\s+oldu|de[gğ]i[sş](?:ti|en|iklik)\w*|ge[aä]ndert|[aä]nderung\w*|passiert)\b', text
+        r'chang(?:es|ed)|happen(?:ed|d|ing)|went\s+(?:wrong|down|offline)|broke|did\s+\w+\s+change|(?:anything|what.?s|what\s+is)\s+new|ne(?:ler)?\s+oldu|'
+        r'bozul(?:du|an)\w*|kop(?:tu|an)\w*|d[uü][sş](?:t[uü]|en)\w*|kapan(?:d[ıi]|an)\w*|kaputt\s*gegangen|ausgefallen|de[gğ]i[sş](?:ti|en|iklik)\w*|ge[aä]ndert|[aä]nderung\w*|passiert)\b', text
     ):
         return '24h'
     return None
@@ -5053,6 +5092,13 @@ def build_pfc_context(hosts=None, max_chars=6000):
         for row in busy], max_chars, "they have less of it")
 
 
+def _table_is_old(raw):
+    """'' for the table of a switch that the last scan has read, else of when it is."""
+    kept = raw[max(0, raw.find('"_collection"')):]
+    status, last = (re.search(rf'"{name}"\s*:\s*"([^"]+)"', kept) for name in ('status', 'last_success'))
+    return '' if not status or status.group(1) == 'current' else last.group(1)[:16].replace('T', ' ') if last else 'an earlier scan'
+
+
 def build_vlan_context(question, max_chars=5000, seconds=6):
     """The switches that have a VLAN or a VNI of the question: in their collected configuration, and how, and in the
     tables of the last scan, which a switch has that is configured by files, and before the first collection."""
@@ -5064,7 +5110,14 @@ def build_vlan_context(question, max_chars=5000, seconds=6):
     if not asked:
         return ''
     within = lambda number, numbers: any(int(low) <= number <= int(high or low) for low, high in re.findall(r'(\d+)(?:-(\d+))?', numbers))
-    having, in_tables, collected, until = {key: {} for key in asked}, {key: set() for key in asked}, 0, time.monotonic() + seconds
+    having, in_tables, collected, seen = {key: {} for key in asked}, {key: {} for key in asked}, 0, {}
+
+    def has(line):
+        """Those of *asked* that a line of a configuration has. The same line stands in hundreds of them."""
+        if line not in seen:
+            seen[line] = [(kind, number) for kind, number in asked if any(
+                within(number, numbers) for numbers in re.findall(rf'\b{kind}[ ]?(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)(?![\w.:/])', line))]
+        return seen[line]
     for path in sorted(glob.glob(os.path.join(WEB_ROOT, 'configs', '*.txt'))):
         try:
             with open(path, encoding='utf-8', errors='replace') as fh:
@@ -5073,40 +5126,52 @@ def build_vlan_context(question, max_chars=5000, seconds=6):
             continue
         collected += 1
         offsets = dict(re.findall(r'(?m)^nv set bridge domain (\S+) vlan-vni-offset (\d+)', '\n'.join(config)))
+        by_number = [line for line in config if line.endswith(' vni auto')] if any(kind == 'vni' for kind, _number in asked) else ()
         for kind, number in asked:
-            found = {line for line in config if any(within(number, numbers) for numbers in re.findall(rf'\b{kind}[ ]?(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)(?![\w.:/])', line))}
+            found = {line for line in config if (kind, number) in has(line)}
             # NVUE gives a VLAN the VNI of its number and the offset of the bridge
-            for line in config if kind == 'vni' else ():
+            for line in by_number if kind == 'vni' else ():
                 auto = re.match(r'nv set bridge domain (\S+) vlan (\S+) vni auto$', line)
                 vlan = number - int(offsets.get(auto.group(1), 0)) if auto else 0
                 if vlan > 0 and within(vlan, auto.group(2)):
                     found.add(f"{line} (VNI {number} is VLAN {vlan} there)")
             for line in found:
                 having[kind, number].setdefault(line, set()).add(os.path.basename(path)[:-4])
-    patterns = {(kind, number): re.compile(rf'"{kind}": ?"?{number}"?[,}}\]]' + (rf'|"interface": ?"vlan{number}(?:-v\d+)?"' if kind == 'vlan' else '')) for kind, number in asked}
-    tables = sorted(glob.glob(os.path.join(_mr_path('fabric-tables'), '*.json')))
+    # As the scan writes them, with and without the space. A pattern takes three times as long: of 570 tables half were read
+    forms = {}
+    for kind, number in asked:
+        texts = [f'"{kind}": "{number}"', f'"{kind}": {number},', f'"{kind}": {number}}}'] + ([f'"interface": "vlan{number}"', f'"interface": "vlan{number}-v'] if kind == 'vlan' else [])
+        forms[kind, number] = {compact: [text.replace(': ', ':' if compact else ': ').encode() for text in texts] for compact in (False, True)}
+    tables = [path for path in sorted(glob.glob(os.path.join(_mr_path('fabric-tables'), '*.json'))) if os.path.basename(path) != 'summary.json']
+    unread, until = 0, time.monotonic() + seconds
     for place, path in enumerate(tables):
         if time.monotonic() > until:
-            tables = tables[:place]
+            unread = len(tables) - place
             break
         try:
-            with open(path, encoding='utf-8') as fh:
-                text = fh.read()
-        except (OSError, ValueError):
+            with open(path, 'rb') as fh:
+                raw = fh.read()
+        except OSError:
             continue
-        for key, pattern in patterns.items():
-            if pattern.search(text):
-                in_tables[key].add(os.path.basename(path)[:-5])
+        compact = b'": ' not in raw[:400]
+        for key, found in forms.items():
+            if str(key[1]).encode() in raw and any(form in raw for form in found[compact]):
+                in_tables[key][os.path.basename(path)[:-5]] = _table_is_old(raw[max(0, raw.find(b'"_collection"')):].decode('utf-8', 'replace'))
     lines = []
     for kind, number in asked:
         hosts = set().union(*having[kind, number].values()) if having[kind, number] else set()
         rows = sorted(having[kind, number].items(), key=lambda item: (-len(item[1]), item[0]))
-        only = in_tables[kind, number] - hosts - {'summary'}
+        only = {host: old for host, old in in_tables[kind, number].items() if host not in hosts}
         lines.append(f"  {kind.upper()} {number}: " + (f"configured on {len(hosts)} switch{'es' if len(hosts) > 1 else ''}: {_names(hosts, 40)}" if hosts else
                                                        f"in none of the {collected} collected configurations" if collected else 'no configuration has been collected yet'))
         lines += [f"    {line[:200]}: {_names(names, 8)}" for line, names in rows[:10]] + ([f"    ... and {len(rows) - 10} more lines"] if len(rows) > 10 else [])
-        if only:
-            lines.append(f"    {'also ' if hosts else ''}in the tables of the last scan (a MAC address, a gateway or a remote VTEP in it): {_names(only, 40)}")
+        fresh, stale = [host for host, old in only.items() if not old], {f"{host} (as of {old})" for host, old in only.items() if old}
+        if fresh:
+            lines.append(f"    {'also ' if hosts else ''}in the tables of the last scan (a MAC address, a gateway or a remote VTEP in it): {_names(fresh, 40)}")
+        if stale:
+            lines.append(f"    in the old table of a switch that the last scan did not read: {_names(stale, 8)}")
+    if unread:
+        lines.append(f"  (after {seconds} s the search was ended: the tables of {unread} of {len(tables)} switches were not looked at)")
     return ("VLANS AND VNIS OF THE QUESTION:\n" + '\n'.join(lines))[:max_chars]
 
 
@@ -5154,9 +5219,7 @@ def build_where_context(question, devices, seconds=12):
                         row = None
                     if isinstance(row, dict) and 'prefix' not in row and 'remote_vtep' not in row:
                         if old is None:
-                            kept = raw[max(0, raw.find('"_collection"')):]
-                            status, last = (re.search(rf'"{name}"\s*:\s*"([^"]+)"', kept) for name in ('status', 'last_success'))
-                            old = '' if not status or status.group(1) == 'current' else last.group(1)[:16].replace('T', ' ') if last else 'an earlier scan'
+                            old = _table_is_old(raw)
                         yield os.path.basename(path)[:-5], row, old
                     at = raw.find(f'"{key}"', after) if after > 0 else -1
 
@@ -5168,14 +5231,17 @@ def build_where_context(question, devices, seconds=12):
     for host, row, old in rows_with(list(hosts)):
         entry, vrf = hosts.get(str(row.get('ip') or '').lower()), str(row.get('vrf') or 'default')
         if entry and row.get('mac'):
-            known = entry['mac'].setdefault((str(row['mac']).lower(), vrf), [old])
-            known[0] = known[0] and old
+            known = entry['mac'].setdefault((str(row['mac']).lower(), vrf), [set(), old])
+            known[1] = known[1] and old
+            if re.match(r'(?:swp|bond|eth)\d', str(row.get('interface'))) and not row.get('extern_learn'):
+                known[0].add(f"{host} {row['interface']}")      # a routed port has no MAC table: a firewall, a host that is routed to
         elif entry and 'state' in row:
             entry['silent'][host, vrf] = (old,)     # the kernel has asked: FAILED, INCOMPLETE
         elif entry and 'vrf' in row:        # the next hops of a route have none
             entry['own'].setdefault((str(row.get('interface')), vrf), set()).add(host)
     for entry in hosts.values():
-        entry['mac'] = dict(sorted(newest(entry['mac']).items())[:6])
+        found = sorted(newest(entry['mac']).items())
+        entry['mac'], entry['more'] = dict(found[:6]), len(found) - 6
         for mac, _vrf in entry['mac']:
             macs.setdefault(mac, {})
     places, behind = {mac: {} for mac in macs}, {mac: set() for mac in macs}
@@ -5218,10 +5284,13 @@ def build_where_context(question, devices, seconds=12):
         own = {vrf for _interface, vrf in entry['own']}
         for (interface, vrf), having in sorted(entry['own'].items()):
             parts.append(f"an address of {interface} in VRF {vrf} on " + (_names(having, 8) if len(having) < 4 else f"{len(having)} switches: {_names(having, 8)}"))
-        for (mac, vrf), (old,) in entry['mac'].items():
+        for (mac, vrf), (routed, old) in entry['mac'].items():
             # The gateway of a VLAN and the address of a VTEP have a MAC in the tables of the others, and no port
             if not (vrf in own or any(interface == 'lo' for interface, _vrf in entry['own'])) or any(not passes for _vlan, passes, _old in places[mac].values()):
-                parts.append(f"{'also a host ' if own else ''}in VRF {vrf}: MAC {mac}, {of_mac(mac)}" + (f", as of {old}" if old else ''))
+                parts.append(f"{'also a host ' if own else ''}in VRF {vrf}: MAC {mac}, " + (
+                    f"at the routed port {_names(routed, 4)}" if routed and not places[mac] else of_mac(mac)) + (f", as of {old}" if old else ''))
+        if entry['more'] > 0:
+            parts.append(f"and with {entry['more']} more MAC addresses in other VRFs, which are not listed here")
         alive = own | {vrf for _mac, vrf in entry['mac']}
         silent = {(host, vrf): of for (host, vrf), of in newest(entry['silent']).items() if vrf not in alive}
         for vrf in sorted({vrf for _host, vrf in silent}):
@@ -8633,7 +8702,7 @@ def action_chat():
                 break
             dev_name = dev_name.strip()
             cmd = cmd.strip()
-            canonical_name = _resolve_hostname(dev_name)
+            canonical_name = _resolve_hostname(dev_name) or hostname_by_lower.get(_slip_of(dev_name, hostname_by_lower))
             dedup_key = (canonical_name or dev_name.lower(), cmd)
             if dedup_key in seen_this_round:
                 # Identical duplicate tag in the same reply; never bill or

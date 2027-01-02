@@ -17,6 +17,16 @@ top. How to update is described in [README.md](README.md#05-update).
   whose configuration was never saved (`nv config save`). See
   [README.md](README.md#a-switch-that-is-not-as-configured) for what is compared, and how to
   leave out a file that is changed by hand on purpose.
+- **Tracepath** knows the networks in which the switch of a host is not the one that routes for it, and says
+  where a way is broken. With the gateways on the borders or on a distribution pair, every question failed
+  ("No usable route", "not found in any device"), or the path was "border-01, local switching" for two
+  hosts in two racks. Now a host is where its MAC address is on a port, hosts of one VLAN are switched,
+  and others go over the **Gateway**. The same for two sites, leaves with nothing but a default route, a
+  service address that servers announce, downstream VNIs, and spines that NFA does not read. A route
+  of its own, such as a static one to a VPN appliance in a VLAN, wins over what the other leaves have as
+  their default route: the path led over the borders. And three faults looked like a whole path: a VLAN that
+  is not joined between two racks, a host that is off, and a network that a second leaf has as well. Each
+  path is now checked against the tables of every switch on it.
 - **Hardware** names more of what makes a switch useless while its ports and sessions look well, as a
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are

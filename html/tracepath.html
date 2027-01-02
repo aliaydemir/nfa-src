@@ -1535,7 +1535,7 @@
                     roleLabel = `<span style="color:#ffa726;font-size:12px;margin-left:8px;">⇉ ECMP</span>`;
                     roleLabel += linkHealthBadge(hop);
                 }
-                else if (role === 'external') roleLabel = `<span style="color:#ff7043;font-size:12px;margin-left:8px;">⚡ External (Firewall / Router)</span>`;
+                else if (role === 'external') roleLabel = `<span style="color:#ff7043;font-size:12px;margin-left:8px;">⚡ ${escapeHtml(hop.label || 'External (Firewall / Router)')}</span>`;
                 else if (role === 'border') roleLabel = `<span style="color:#ab47bc;font-size:12px;margin-left:8px;">↕ ${escapeHtml(hop.label || 'Border Leaf')}</span>`;
                 else if (role === 'transit') {
                     const transitLabel = toText(hop.label) || (tier === 2 ? 'Core' : (tier === 1 ? 'Spine' : 'Transit'));

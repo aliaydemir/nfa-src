@@ -164,6 +164,7 @@ class Fabric:
         result = subprocess.run([sys.executable, "-", *args], input=heredoc(function),
                                 capture_output=True, text=True, env=self.env, check=False)
         assert result.returncode == 0, result.stderr
+        assert "tables not followed" not in result.stderr, result.stderr
         return json.loads(result.stdout)
 
     def trace(self, source, destination, vrf="", dst_vrf=""):
@@ -928,7 +929,7 @@ class TracepathResolutionTests(unittest.TestCase):
                 src = second / "leaf-01.json"
                 dst.write_text(json.dumps(dict(tables()["leaf-02"], arp=[])))
                 source = tables()["leaf-01"]
-                source["routes"]["red"] = source["routes"]["red"][:2]
+                source["routes"]["red"] = source["routes"]["red"][:1]
                 src.write_text(json.dumps(source))
                 p = subprocess.run([sys.executable, "-", "10.1.1.10", "10.1.2.10", "red", "red"],
                                    input=SWAP_HOOK + heredoc("trace_path_ip"), capture_output=True, text=True,
@@ -936,7 +937,7 @@ class TracepathResolutionTests(unittest.TestCase):
                 result = json.loads(p.stdout)
                 self.assertNotIn("path", result)
                 if count == 1:
-                    self.assertIn("No specific intra-VRF route", result["error"])
+                    self.assertIn("No usable route from", result["error"])
                     self.assertEqual(warning_codes(result), [])
                 else:
                     self.assertIn("snapshot_changed", warning_codes(result))
@@ -1660,6 +1661,8 @@ class TracepathResolutionTests(unittest.TestCase):
                     other = on["leaf-02" if name == "leaf-01" else "leaf-01"][0]
                     node["arp"].append({"ip": other, "mac": "44:38:39:00:02:5" + other[-1], "interface": "vlan20", "vrf": "red", "state": "REACHABLE"})
                     node["mac"].append({"mac": "44:38:39:00:02:5" + other[-1], "interface": "vxlan48", "vlan": "20", "remote": True, "remote_vtep": "10.0.0." + other[-1]})
+                    node["mac"] += [{"mac": arp["mac"], "interface": "swp1", "vlan": arp["interface"][4:]} for arp in node["arp"]
+                                    if arp["ip"].endswith(".10") and arp["state"] == "REACHABLE"]
                 f.write(name, node)
             # A third switch shares the gateway, and its VRF has lost the network: no matter for a host behind another one
             node = f.read("border-02")
@@ -1833,11 +1836,9 @@ class TracepathResolutionTests(unittest.TestCase):
             for name in ("spine-01.west.example", "spine-01"):
                 (fabric.tables_dir / (name + ".json")).write_text("{}")
                 result = fabric.trace("10.0.0.1", "10.0.0.2")
-                if name == "spine-01.west.example":
-                    self.assertEqual(hop_devices(result)[2], "spine-02.east.example")
-                else:
-                    self.assertEqual(hop_devices(result)[2],
-                                     ["spine-01", "spine-02.east.example"])
+                # Now "spine-01" of LLDP can be either, or is one without tables
+                self.assertEqual(hop_devices(result)[2], ["spine-01", "spine-02.east.example"])
+                self.assertIn("switch_not_read", warning_codes(result))
 
     def test_spine_without_a_core_link_is_not_a_cross_pod_option(self):
         with Fabric() as fabric:

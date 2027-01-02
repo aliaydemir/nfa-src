@@ -635,6 +635,11 @@ trace the network path between any two IPv4 addresses across the fabric. uses ca
 - **source/dest IP input** with separate VRF selectors and auto-detect
 - **swap button** to reverse source ↔ destination
 - **3 scenarios**: intra-VRF, inter-VRF (border leaf + external gateway), external destination
+- **the tables have the last word**: every path is checked switch by switch against the routes, the neighbor entries and the MAC tables. A whole way that they show beside another one is the one that is drawn. Where they break off, a warning names the switch and the reason: a VLAN that is not joined, a neighbor that does not answer, a switch without the VRF, a route that hands the traffic to a machine
+- **gateways on other switches**: a host is shown on the switch that has its MAC address on a port, also when that switch only bridges: layer 2 leaves with the gateways on the borders (two of the three EVPN examples in NVIDIA's manual), access switches below a distribution pair. Two hosts of one VLAN are switched; for another VLAN the path leads over the **Gateway**. When no scanned switch has an address in the VLAN, the page says that another device routes it
+- **other designs**: two sites or pods whose borders hand the VRF over, leaves that only have a default route, a downstream VNI that leads straight into another VRF, a static route to an appliance in a VLAN, an address that servers announce themselves (`/32`, for instance of a Kubernetes service), which ends at the **Next hop**
+- **switches that NFA does not read**, such as spines of another vendor, are drawn when LLDP shows them on both sides, with a warning
+- **a host that is off**: its switch keeps the neighbor entry for hours; a warning says that no port has its MAC address
 - **route leaks**: a route whose next hop lies in the destination's VRF is followed inside the fabric, on whichever switch it is, without the external gateway; the header names the leak
 - **same-device detection**: local switching when source and dest are on the same leaf
 - **dual-attached hosts**: a host on two switches (EVPN multihoming or MLAG, the same MAC address on both) is one hop that lists both switches
@@ -658,6 +663,9 @@ trace the network path between any two IPv4 addresses across the fabric. uses ca
 | **inter-VRF, leaked on another switch** | Source → Spines → that switch → Spines → Dest |
 | **external dest** (8.8.8.8) | Source → Spines → Border Leaf → External Network → Dest |
 | **same device** | Source Host → Leaf (local switching) → Dest Host |
+| **gateway on another switch** | Source → Spines → Gateway → Spines → Dest |
+| **an address that a server announces** | Source → Spines → Leaf → Next hop (the server) → Dest |
+| **two sites** | Source → Spines → Border Leaf → Border Leaf → Spines → Dest |
 
 ### universal algorithms (no hardcoding)
 
@@ -665,13 +673,16 @@ all path discovery is based on graph analysis — no hardcoded hostnames, IPs, o
 
 | Algorithm | Method |
 |-----------|--------|
+| **forwarding** | the winning route, the neighbor entry and the MAC table of each switch on the way, over tunnels and ports to where the address is |
 | **tier detection** | LLDP neighbor degree analysis + BFS from leaves |
 | **pod detection** | shared spine set intersection |
 | **border leaf detection** | default route nexthop signature majority analysis; in a VRF on few switches, the routes are followed to the switch whose next hop is outside the fabric |
 | **core detection** | cross-pod spine tier-2 neighbor bridging |
 | **link health** | LLDP bidirectional link status counting |
 
-works with 2-tier (leaf-spine) and 3-tier (leaf-spine-core) Clos topologies.
+works with 2-tier (leaf-spine) and 3-tier (leaf-spine-core) Clos topologies, and with a distribution or core pair above access switches.
+
+not read: policy routing (`ip rule`), so traffic that it steers is drawn from the ordinary tables; what a firewall or another device between two VRFs does; IPv6.
 
 ## [02e] duplicate address detection
 

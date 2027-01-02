@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Tracepath in networks where the switch of a host is not the one that routes for it.
+
+"Source leaf, spines, destination leaf" is one design of many. Here are others that were
+"no usable route", "not found in any device" or a whole path over switches that the traffic
+never sees: gateways on a border pair or on a distribution pair, a route to an appliance in a
+VLAN, addresses that servers announce, two sites, switches that NFA does not read, downstream
+VNIs. And the faults that looked like a whole path: a VLAN that is not joined, a host that is
+off, a network that two switches have.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from test_tracepath_resolution import heredoc, warning_codes
+
+SPINES = ["spine-01", "spine-02"]
+
+
+class Net:
+    """The tables that Fabric Scan publishes, from cables ("leaf-01:swp51 spine-01:swp1") and loopbacks.
+
+    The underlay is BGP unnumbered with the shortest paths to every loopback. `shared` are
+    VTEP addresses of MLAG pairs: {address: switches}. A name without a loopback is a machine
+    or a switch that NFA does not read.
+    """
+
+    def __init__(self, cables, loopbacks, shared=None):
+        self.cables = [(*a.split(":"), *b.split(":")) for a, b in map(str.split, cables)]
+        self.loopbacks = loopbacks
+        self.owners = {**{ip: [name] for name, ip in loopbacks.items()}, **(shared or {})}
+        self.tables = {name: {
+            "arp": [], "mac": [], "vtep": [], "bonds": {}, "lldp": [], "vrf_loopbacks": {}, "addresses": [],
+            "loopbacks": [ip for ip, names in self.owners.items() if name in names],
+            "routes": {"default": [], "mgmt": [dict(prefix="0.0.0.0/0", nexthop="192.0.2.1", interface="eth0",
+                                                    protocol="kernel", metric="")]},
+            "_collection": {"status": "current"}} for name in loopbacks}
+        for ip, names in self.owners.items():
+            self.spread(ip + "/32", names)
+
+    def ports(self, name, other):
+        return ([port for a, port, b, _ in self.cables if (a, b) == (name, other)]
+                + [port for a, _, b, port in self.cables if (b, a) == (name, other)])
+
+    def neighbors(self, name):
+        return sorted({b for a, _, b, _ in self.cables if a == name} | {a for a, _, b, _ in self.cables if b == name})
+
+    def spread(self, prefix, names):
+        """Every other switch gets the shortest ways to these switches in VRF default."""
+        far, ring = dict.fromkeys(names, 0), list(names)
+        while ring:
+            ring = [far.setdefault(other, far[name] + 1) and other for name in ring
+                    for other in self.neighbors(name) if other not in far]
+        for name in self.tables:
+            if name in far and name not in names:
+                self.route(name, "default", prefix, *[
+                    ("169.254.0.1", port) for other in self.neighbors(name) if far.get(other) == far[name] - 1
+                    for port in self.ports(name, other)])
+
+    def route(self, name, vrf, prefix, *hops, protocol="bgp"):
+        """One next hop or several, as (gateway, interface). A gateway "" is a network of the switch itself."""
+        row = dict(prefix=prefix, nexthop="ECMP", interface="", protocol=protocol, metric="",
+                   ecmp_nexthops=[dict(ip=ip, interface=port) for ip, port in hops])
+        if len(hops) == 1:
+            row.update(nexthop=hops[0][0], interface=hops[0][1])
+            del row["ecmp_nexthops"]
+        self.tables[name]["routes"].setdefault(vrf, []).append(row)
+
+    def overlay(self, name, vrf, prefix, *names, interface="vlan4001_l3"):
+        self.route(name, vrf, prefix, *[(self.loopbacks.get(other, other), interface) for other in names])
+
+    def gateway(self, name, vlan, address, vrf="red", virtual=None):
+        """An address on a VLAN, and with it the network."""
+        network = address.rsplit(".", 1)[0] + ".0/24"
+        self.route(name, vrf, network, ("", f"vlan{vlan}"), protocol="kernel")
+        self.tables[name]["addresses"] += [dict(ip=ip, interface=interface, vrf=vrf) for ip, interface in
+                                           ((address, f"vlan{vlan}"), (virtual, f"vlan{vlan}-v0")) if ip]
+
+    def host(self, ip, vlan, ports, far=(), entries=None, end="", vrf="red"):
+        """A host at ports {switch: port}; `far` switches have its MAC address behind the VTEP `end`.
+
+        entries: the switches with a neighbor entry, {switch: VRF}. Without it those at a port and the far ones.
+        """
+        mac = "00:00:5e:%02x:%02x:%02x" % tuple(int(part) for part in ip.split(".")[1:])
+        for name, port in ports.items():
+            self.tables[name]["mac"].append(dict(mac=mac, interface=port, vlan=str(vlan)))
+            if port.startswith("bond"):
+                self.tables[name]["bonds"][port] = ["swp" + port[4:]]
+        for name in far:
+            row = dict(mac=mac, interface="vxlan48", extern_learn=True)
+            self.tables[name]["mac"] += ([dict(row, vlan=str(vlan), remote=True), dict(row, vlan="", remote=True, remote_vtep=end)]
+                                         if end else [dict(row, vlan=str(vlan))])      # EVPN multihoming names no far end
+        for name, own_vrf in (entries if entries is not None else dict.fromkeys([*ports, *far], vrf)).items():
+            entry = dict(ip=ip, mac=mac, interface=f"vlan{vlan}", vrf=own_vrf, state="REACHABLE")
+            if name not in ports and end:
+                entry.update(state="NOARP", extern_learn=True)
+            self.tables[name]["arp"].append(entry)
+
+    def neighbor(self, name, ip, interface, vrf="red"):
+        self.tables[name]["arp"].append(dict(ip=ip, mac="00:00:5e:00:fe:01", interface=interface, vrf=vrf, state="REACHABLE"))
+
+    def trace(self, source, target, vrf="", target_vrf="", change=None):
+        program = heredoc("trace_path_ip")
+        if change:
+            assert program.count(change[0]) == 1
+            program = program.replace(*change)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "nfa/monitor-results/fabric-tables"
+            folder.mkdir(parents=True)
+            for name, table in self.tables.items():
+                (folder / (name + ".json")).write_text(json.dumps(table))
+            (folder / "summary.json").write_text(json.dumps({
+                "timestamp": datetime.now().astimezone().isoformat(), "complete": True,
+                "status_counts": {"current": len(self.tables), "stale": 0, "unavailable": 0}}))
+            lines = ["Created on %s" % datetime.now().strftime("%Y-%m-%d %H-%M-%S")]
+            for name in self.tables:
+                lines.append("=" * 20 + f" {name} " + "=" * 20)
+                lines += [f"{port} Pass {other} {far} {other} {far} UP" for a, port, other, far in
+                          self.cables + [(b, q, a, p) for a, p, b, q in self.cables] if a == name]
+            (Path(tmp) / "lldp_results.ini").write_text("\n".join(lines) + "\n")
+            done = subprocess.run([sys.executable, "-", source, target, vrf, target_vrf], input=program,
+                                  capture_output=True, text=True, env=dict(os.environ, NFA_DIR=str(Path(tmp) / "nfa"), WEB_ROOT=tmp))
+        assert ("tables not followed: KeyError" in done.stderr) if change else not done.stderr, done.stderr
+        return json.loads(done.stdout)
+
+
+def way(result):
+    """The switches of each hop: "leaf-01+leaf-02 > spine-01 > ...", outside in brackets."""
+    if "path" not in result:
+        return "ERROR " + result["error"]
+    return " > ".join(f"({hop['device']})" if hop["role"] == "external" else "+".join(hop.get("devices") or [hop["device"]])
+                      for hop in result["path"][1:-1])
+
+
+def messages(result):
+    return " ".join(row["message"] for row in result.get("warnings", []))
+
+
+PAIRS = {"leaf-01": "10.0.1.12", "leaf-02": "10.0.1.12", "leaf-03": "10.0.1.34", "leaf-04": "10.0.1.34",
+         "border-01": "10.0.1.99", "border-02": "10.0.1.99"}
+LOOPBACKS = {**{name: f"10.0.0.{number}" for number, name in enumerate(PAIRS, 1)}, "spine-01": "10.0.0.11", "spine-02": "10.0.0.12"}
+LEAVES, BORDERS = [name for name in PAIRS if name.startswith("leaf")], ["border-01", "border-02"]
+UP = [f"{name}:swp5{number} spine-0{number}:swp{port}" for port, name in enumerate(PAIRS, 1) for number in (1, 2)]
+SERVERS = [f"{name}:swp{port} {server}:eth{number}" for port, server, pair in (
+    (1, "web-1", LEAVES[:2]), (2, "db-1", LEAVES[:2]), (1, "web-2", LEAVES[2:]), (2, "db-2", LEAVES[2:]))
+    for number, name in enumerate(pair)]
+WEB1, DB1, WEB2, DB2 = "10.1.10.11", "10.1.20.11", "10.1.10.12", "10.1.20.12"
+WEST, MIDDLE, EAST, EDGE = "leaf-01+leaf-02", "spine-01+spine-02", "leaf-03+leaf-04", "border-01+border-02"
+
+
+def pairs(cables=(), without=()):
+    """Two racks with MLAG pairs and a border pair over two spines; `without` are switches that NFA does not read."""
+    shared = {}
+    for name, ip in PAIRS.items():
+        shared.setdefault(ip, []).append(name)
+    net = Net([*UP, *SERVERS, *cables], {name: ip for name, ip in LOOPBACKS.items()}, shared)
+    for name in without:
+        del net.tables[name]
+    return net
+
+
+def layer_2_leaves(vrf, on_the_leaves=None, gateways=BORDERS, end=True):
+    """Web in VLAN 10 and db in VLAN 20 of both racks, their gateways on the borders only.
+
+    on_the_leaves: the VRF of the leaves' VLAN interfaces, which have no address, or None without interfaces.
+    """
+    net = pairs(["border-01:swp3 router:ge1", "border-02:swp3 router:ge2"])
+    for number, name in enumerate(gateways, 2):
+        for vlan in (10, 20):
+            net.gateway(name, vlan, f"10.1.{vlan}.{number}", vrf, f"10.1.{vlan}.1")
+        net.route(name, vrf, "0.0.0.0/0", ("192.0.2.9", "swp3"))
+        net.neighbor(name, "192.0.2.9", "swp3", vrf)
+    for ip, vlan, rack, port in ((WEB1, 10, LEAVES[:2], "bond1"), (DB1, 20, LEAVES[:2], "bond2"),
+                                 (WEB2, 10, LEAVES[2:], "bond1"), (DB2, 20, LEAVES[2:], "bond2")):
+        far = [name for name in PAIRS if name not in rack]
+        entries = dict.fromkeys(gateways, vrf)
+        if on_the_leaves:
+            entries.update(dict.fromkeys(LEAVES, on_the_leaves))
+        net.host(ip, vlan, dict.fromkeys(rack, port), far, entries, PAIRS[rack[0]] if end else "")
+    return net
+
+
+class GatewaysElsewhereTests(unittest.TestCase):
+    """VXLAN in layer 2 on the leaves, the gateways on the borders: two of NVIDIA's reference designs, and older ones."""
+
+    def test_a_host_is_on_its_leaf_and_not_on_its_gateway(self):
+        designs = {"interfaces without an address, VRF default": ("default", "default"),
+                   "interfaces without an address, gateways in a VRF": ("red", "default"),
+                   "no interfaces on the leaves": ("red", None)}
+        for title, (vrf, on_the_leaves) in designs.items():
+            net = layer_2_leaves(vrf, on_the_leaves)
+            if vrf == "default":
+                # The networks of the hosts are also routes of the underlay
+                for vlan in (10, 20):
+                    net.spread(f"10.1.{vlan}.0/24", BORDERS)
+            for source, target, right in (
+                    (WEB1, WEB2, [WEST, MIDDLE, EAST]),                      # one VLAN: switched, not over the borders
+                    (WEB1, DB2, [WEST, MIDDLE, EDGE, MIDDLE, EAST]),
+                    (WEB1, DB1, [WEST, MIDDLE, EDGE, MIDDLE, WEST]),
+                    (WEB1, "10.1.10.1", [WEST, MIDDLE, EDGE]),
+                    (WEB1, "198.51.100.7", [WEST, MIDDLE, EDGE, "(External Network)"])):
+                with self.subTest(title, source=source, target=target):
+                    result = net.trace(source, target)
+                    self.assertEqual((way(result), warning_codes(result)), (" > ".join(right), []))
+                    self.assertEqual(result["vrf"].split(" ")[0], vrf)
+
+    def test_one_gateway_switch_is_not_where_the_hosts_are(self):
+        """It was "border-01, local switching", without a warning."""
+        net = layer_2_leaves("red", gateways=["border-01"])
+        self.assertEqual(way(net.trace(WEB1, WEB2, "red")), f"{WEST} > {MIDDLE} > {EAST}")
+        result = net.trace(WEB1, DB2, "red")
+        self.assertEqual(way(result), f"{WEST} > {MIDDLE} > border-01 > {MIDDLE} > {EAST}")
+        self.assertEqual([(hop["role"], hop.get("label")) for hop in result["path"][1:-1]],
+                         [("source", None), ("ecmp", "Spine"), ("border", "Gateway"), ("ecmp", "Spine"), ("destination", None)])
+        self.assertEqual((result["source_device"], result["dest_device"]), ("leaf-01, leaf-02", "leaf-03, leaf-04"))
+
+    def test_evpn_multihoming_names_no_far_end(self):
+        net = layer_2_leaves("red", end=False)
+        self.assertEqual(way(net.trace(WEB1, WEB2, "red")), f"{WEST} > {MIDDLE} > {EAST}")
+        self.assertEqual(way(net.trace(WEB1, DB2, "red")), f"{WEST} > {MIDDLE} > {EDGE} > {MIDDLE} > {EAST}")
+
+    def test_a_gateway_that_nfa_does_not_see_is_said(self):
+        """On a firewall: one VLAN is switched, and for another one it is another device that routes."""
+        net = pairs()
+        for ip, vlan, rack, port in ((WEB1, 10, LEAVES[:2], "bond1"), (WEB2, 10, LEAVES[2:], "bond1"), (DB2, 20, LEAVES[2:], "bond2")):
+            net.host(ip, vlan, dict.fromkeys(rack, port), [name for name in PAIRS if name not in rack], end=PAIRS[rack[0]], vrf="default")
+        self.assertEqual(way(net.trace(WEB1, WEB2)), f"{WEST} > {MIDDLE} > {EAST}")
+        result = net.trace(WEB1, DB2)
+        self.assertIn("is in VLAN 10 of leaf-01, leaf-02. No scanned switch has an address in its network", result["error"])
+
+    def test_access_switches_below_a_distribution_pair(self):
+        """It was "dist-01, dist-02, local switching": the switch of the server was never named."""
+        net = Net(["access-01:swp51 dist-01:swp1", "access-01:swp52 dist-02:swp1", "access-02:swp51 dist-01:swp2",
+                   "access-02:swp52 dist-02:swp2", "dist-01:swp49 dist-02:swp49", "access-01:swp7 web-1:eth0", "access-02:swp7 web-2:eth0",
+                   "access-02:swp8 db-2:eth0", "dist-01:swp5 router:ge1", "dist-02:swp5 router:ge2"],
+                  {"access-01": "10.0.0.1", "access-02": "10.0.0.2", "dist-01": "10.0.0.3", "dist-02": "10.0.0.4"})
+        both = ["dist-01", "dist-02"]
+        for number, name in enumerate(both, 2):
+            net.tables[name]["bonds"] = {"peerlink": ["swp49"], "bond_a": ["swp1"], "bond_b": ["swp2"]}
+            for vlan in (10, 20):
+                net.gateway(name, vlan, f"10.1.{vlan}.{number}", "default", f"10.1.{vlan}.1")
+            net.route(name, "default", "0.0.0.0/0", ("192.0.2.9", "swp5"), protocol="static")
+            net.neighbor(name, "192.0.2.9", "swp5", "default")
+        for name in ("access-01", "access-02"):
+            net.tables[name]["bonds"] = {"uplink": ["swp51", "swp52"]}
+        for ip, vlan, at, port in ((WEB1, 10, "access-01", "swp7"), (WEB2, 10, "access-02", "swp7"), (DB2, 20, "access-02", "swp8")):
+            other = {"access-01": "access-02", "access-02": "access-01"}[at]
+            net.host(ip, vlan, {at: port, other: "uplink", **dict.fromkeys(both, "bond_a" if at == "access-01" else "bond_b")},
+                     entries=dict.fromkeys(both, "default"))
+        for name in both:       # the bonds of the helper above are those of servers
+            net.tables[name]["bonds"] = {"peerlink": ["swp49"], "bond_a": ["swp1"], "bond_b": ["swp2"]}
+        for target, right in ((WEB2, "access-01 > dist-01+dist-02 > access-02"), (DB2, "access-01 > dist-01+dist-02 > access-02"),
+                              ("198.51.100.7", "access-01 > dist-01+dist-02 > (External Network)")):
+            with self.subTest(target=target):
+                self.assertEqual(way(net.trace(WEB1, target)), right)
+
+
+def routed(cables=(), lldp=True, without=()):
+    """A layer 3 Clos in VRF default: three leaves, two borders with the default route of a router."""
+    names = ["leaf-01", "leaf-02", "leaf-03", "border-01", "border-02"]
+    up = [f"{name}:swp5{number} spine-0{number}:swp{port}" for port, name in enumerate(names, 1) for number in (1, 2)]
+    machines = ["leaf-01:swp1 client:eth0", "leaf-02:swp3 node-1:eth0", "leaf-02:swp4 node-2:eth0",
+                "border-01:swp9 router:ge1", "border-02:swp9 router:ge2", *cables]
+    net = Net(up + (machines if lldp else []), {**{name: f"10.0.0.{number}" for number, name in enumerate(names, 1)},
+                                                "spine-01": "10.0.0.11", "spine-02": "10.0.0.12"})
+    for name, vlan, ip, port in (("leaf-01", 40, "10.1.40.10", "swp1"), ("leaf-02", 30, "10.1.30.11", "swp3"), ("leaf-02", 30, "10.1.30.12", "swp4")):
+        if not any(row["ip"] == f"10.1.{vlan}.1" for row in net.tables[name]["addresses"]):
+            net.gateway(name, vlan, f"10.1.{vlan}.1", "default")
+            net.spread(f"10.1.{vlan}.0/24", [name])
+        net.host(ip, vlan, {name: port}, vrf="default")
+    net.spread("0.0.0.0/0", BORDERS)
+    for number, name in enumerate(BORDERS):
+        net.route(name, "default", "0.0.0.0/0", (f"192.0.2.{4 * number + 1}", "swp9"))
+        net.neighbor(name, f"192.0.2.{4 * number + 1}", "swp9", "default")
+    for name in without:
+        del net.tables[name]
+    return net
+
+
+CLIENT = "10.1.40.10"
+
+
+class RoutesOfTheirOwnTests(unittest.TestCase):
+    """The route itself says where traffic goes, and not what most other switches have as their default route."""
+
+    def test_an_address_that_servers_announce(self):
+        """It was "No usable border route", with the names of two borders that are not on the way."""
+        for lldp, names in ((True, "node-1, node-2"), (False, "10.1.30.11, 10.1.30.12")):
+            net = routed(lldp=lldp)
+            net.route("leaf-02", "default", "10.20.0.9", ("10.1.30.11", "vlan30"), ("10.1.30.12", "vlan30"))
+            net.spread("10.20.0.9", ["leaf-02"])
+            with self.subTest(lldp=lldp):
+                result = net.trace(CLIENT, "10.20.0.9", "default")
+                self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02 > ({names})", []))
+                self.assertEqual(result["path"][-2]["label"], "Next hop")
+                self.assertEqual(way(net.trace("10.1.30.11", "10.20.0.9", "default")), f"leaf-02 > ({names})")
+
+    def test_a_server_with_a_session_of_its_own(self):
+        """A /32 over an unnumbered port, in both directions. Without LLDP its port is all that is known."""
+        for lldp in (True, False):
+            net = routed(["leaf-02:swp7 db-9:eth0", "leaf-03:swp7 db-9:eth1"] if lldp else [], lldp)
+            for name in ("leaf-02", "leaf-03"):
+                net.route(name, "default", "10.0.100.5", ("169.254.0.1", "swp7"))
+            net.spread("10.0.100.5", ["leaf-02", "leaf-03"])
+            with self.subTest(lldp=lldp):
+                there = net.trace(CLIENT, "10.0.100.5", "default")
+                self.assertEqual(way(there), f"leaf-01 > {MIDDLE} > leaf-02+leaf-03 > ({'db-9' if lldp else 'swp7 of leaf-02, swp7 of leaf-03'})")
+                self.assertEqual(warning_codes(there), [] if lldp else ["branch_not_followed"])
+                self.assertEqual(way(net.trace("10.0.100.5", CLIENT, "default")), f"leaf-02+leaf-03 > {MIDDLE} > leaf-01")
+
+    def test_a_static_route_to_an_appliance_in_a_vlan(self):
+        """It was a whole path over the borders, without a warning."""
+        net = routed(["leaf-01:swp2 vpn:eth0"])
+        net.host("10.1.40.50", 40, {"leaf-01": "swp2"}, vrf="default")
+        net.route("leaf-01", "default", "10.60.0.0/16", ("10.1.40.50", "vlan40"), protocol="static")
+        result = net.trace(CLIENT, "10.60.1.1", "default")
+        self.assertEqual((way(result), warning_codes(result), result["egress_resolved"]), ("leaf-01 > (External Network)", [], True))
+        self.assertEqual(result["path"][-2]["nexthop"], "vpn")
+        # The same for a network of the fabric: where the appliance sends it on is in no table
+        net.route("leaf-01", "default", "10.1.30.0/25", ("10.1.40.50", "vlan40"), protocol="static")
+        result = net.trace(CLIENT, "10.1.30.11", "default")
+        self.assertIn("leaf-01 sends it to vpn, which is no switch of NFA", messages(result))
+
+    def test_leaves_with_nothing_but_a_default_route(self):
+        """RFC 7938 and OSPF stub areas: the spines know the rest. It was "No specific intra-VRF route"."""
+        net = routed()
+        leaf = net.tables["leaf-01"]["routes"]
+        leaf["default"] = [row for row in leaf["default"] if row["protocol"] == "kernel" or row["prefix"] == "0.0.0.0/0"]
+        self.assertEqual(way(net.trace(CLIENT, "10.1.30.11", "default")), f"leaf-01 > {MIDDLE} > leaf-02")
+
+    def test_a_network_that_a_second_switch_has_too(self):
+        """Half of the flows end there, and the path looked whole."""
+        net = routed()
+        twin = net.tables["leaf-03"]
+        twin["routes"]["default"] = [row for row in twin["routes"]["default"] if row["prefix"] != "10.1.30.0/24"]
+        net.gateway("leaf-03", 30, "10.1.30.1", "default")
+        for spine in SPINES:
+            row = next(row for row in net.tables[spine]["routes"]["default"] if row["prefix"] == "10.1.30.0/24")
+            row.update(nexthop="ECMP", interface="", ecmp_nexthops=[dict(ip="169.254.0.1", interface=port) for port in ("swp2", "swp3")])
+        result = net.trace(CLIENT, "10.1.30.11", "default")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02", ["branch_not_followed"]))
+        self.assertIn("leaf-03 has no neighbor entry for 10.1.30.11", messages(result))
+
+    def test_a_way_that_comes_back_is_no_way(self):
+        net = routed()
+        net.route("leaf-01", "default", "10.77.0.0/16", *[("169.254.0.1", f"swp5{number}") for number in (1, 2)])
+        for spine in SPINES:
+            net.route(spine, "default", "10.77.0.0/16", ("169.254.0.1", "swp1"))
+        self.assertNotIn("path", net.trace(CLIENT, "10.77.1.1", "default"))
+
+
+class SwitchesThatNfaDoesNotReadTests(unittest.TestCase):
+    def test_spines_of_somebody_else(self):
+        """LLDP names them on both sides. It was "No transit branch can forward to the destination"."""
+        net = routed(without=SPINES)
+        result = net.trace(CLIENT, "10.1.30.11", "default")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02", ["switch_not_read"]))
+        self.assertIn("NFA has no tables of spine-01, spine-02", messages(result))
+        # Which of its neighbors has the way out is in the tables of the spines only
+        outside = net.trace(CLIENT, "198.51.100.7", "default")
+        self.assertFalse(outside["egress_resolved"])
+        self.assertIn("NFA has no tables of spine-01, spine-02, where this traffic goes next", messages(outside))
+
+    def test_one_of_two_spines(self):
+        net = routed(without=["spine-02"])
+        result = net.trace(CLIENT, "10.1.30.11", "default")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02", ["switch_not_read"]))
+
+    def test_borders_that_are_not_read_are_not_the_leaf(self):
+        """The leaf itself was "Source & Border Leaf", without a warning."""
+        net = tenant()
+        for name in BORDERS:
+            del net.tables[name]
+            del net.loopbacks[name]
+        result = net.trace(WEB1, "198.51.100.7", "red")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > {EDGE} > (External Network)", ["switch_not_read"]))
+
+
+def tenant(vrfs=("red",)):
+    """VRF red on leaf-01 (VLAN 10), on leaf-03 (VLAN 20) and with a default route on the borders, each with a VTEP of its own."""
+    net = Net([*UP, "leaf-01:swp1 web-1:eth0", "leaf-03:swp2 db-2:eth0", "border-01:swp3 fw:eth1", "border-02:swp3 fw:eth2"], dict(LOOPBACKS))
+    for vrf in vrfs:
+        net.gateway("leaf-01", 10, "10.1.10.1", vrf)
+        net.gateway("leaf-03", 20, "10.1.20.1", vrf)
+        for name in ("leaf-01", "leaf-03"):
+            net.overlay(name, vrf, "0.0.0.0/0", *BORDERS)
+        for name in BORDERS:
+            net.route(name, vrf, "0.0.0.0/0", ("192.0.2.9", "swp3"))
+            net.neighbor(name, "192.0.2.9", "swp3", vrf)
+        for name, other, prefix in (("leaf-01", "leaf-03", "10.1.20.0/24"), ("leaf-03", "leaf-01", "10.1.10.0/24"),
+                                    *((border, *row) for border in BORDERS for row in (("leaf-01", "10.1.10.0/24"), ("leaf-03", "10.1.20.0/24")))):
+            net.overlay(name, vrf, prefix, other)
+    net.host(WEB1, 10, {"leaf-01": "swp1"})
+    net.host(DB2, 20, {"leaf-03": "swp2"})
+    return net
+
+
+class TenantsTests(unittest.TestCase):
+    def test_two_sites(self):
+        """The borders hand the VRF over on a VLAN of the cable between them, or a site only knows its border."""
+        sites = {"a": ("10.0.0", "10.1"), "b": ("10.0.2", "10.2")}
+        for only_default in (False, True):
+            cables, loopbacks = ["border-a:swp10 border-b:swp10"], {}
+            for site, (loopback, _) in sites.items():
+                cables += [f"{name}-{site}:swp5{number} spine-{site}{number}:swp{port}" for port, name in enumerate(("leaf", "border"), 1) for number in (1, 2)]
+                cables.append(f"leaf-{site}:swp1 server-{site}:eth0")
+                loopbacks.update({f"{name}-{site}": f"{loopback}.{number}" for number, name in enumerate(("leaf", "border"), 1)},
+                                 **{f"spine-{site}{number}": f"{loopback}.1{number}" for number in (1, 2)})
+            net = Net(cables, loopbacks)
+            for site, other in (("a", "b"), ("b", "a")):
+                leaf, border = f"leaf-{site}", f"border-{site}"
+                mine, theirs = sites[site][1], sites[other][1]
+                # Each site is a fabric of its own: no loopback of the other one
+                for name in (leaf, border, f"spine-{site}1", f"spine-{site}2"):
+                    net.tables[name]["routes"]["default"] = [
+                        row for row in net.tables[name]["routes"]["default"] if row["prefix"].startswith(sites[site][0] + ".")]
+                net.gateway(leaf, 10, f"{mine}.10.1")
+                net.host(f"{mine}.10.10", 10, {leaf: "swp1"})
+                net.overlay(leaf, "red", "0.0.0.0/0" if only_default else f"{theirs}.10.0/24", border)
+                net.overlay(border, "red", f"{mine}.10.0/24", leaf)
+                net.route(border, "red", f"{theirs}.10.0/24", ("169.254.0.1", "swp10.100"))
+                net.neighbor(border, "169.254.0.1", "swp10.100")
+            with self.subTest(only_default=only_default):
+                result = net.trace("10.1.10.10", "10.2.10.10", "red")
+                self.assertEqual((way(result), warning_codes(result)), (
+                    "leaf-a > spine-a1+spine-a2 > border-a > border-b > spine-b1+spine-b2 > leaf-b", []))
+                self.assertEqual([hop.get("label") for hop in result["path"][1:-1]],
+                                 [None, "Spine", "Border Leaf", "Border Leaf", "Spine", None])
+
+    def test_a_downstream_vni_leads_into_another_vrf(self):
+        """The exit is the VXLAN device itself, and no firewall is on the way. It was "No verified border"."""
+        net = tenant()
+        net.gateway("leaf-04", 50, "10.1.50.1", "services")
+        net.tables["leaf-04"]["routes"]["other"] = []
+        net.host("10.1.50.10", 50, {"leaf-04": "swp5"}, vrf="services")
+        net.overlay("leaf-01", "red", "10.1.50.0/24", "leaf-04", interface="vxlan99")
+        net.overlay("leaf-04", "services", "10.1.10.0/24", "leaf-01", interface="vxlan99")
+        for source, target, vrfs, right in ((WEB1, "10.1.50.10", ("red", "services"), f"leaf-01 > {MIDDLE} > leaf-04"),
+                                            ("10.1.50.10", WEB1, ("services", "red"), f"leaf-04 > {MIDDLE} > leaf-01")):
+            with self.subTest(source=source):
+                result = net.trace(source, target, *vrfs)
+                self.assertEqual((way(result), result["vrf"], warning_codes(result)), (right, " -> ".join(vrfs), []))
+        # Over the interface of the tenant's own VNI a switch without that VRF is no way
+        net.overlay("leaf-01", "red", "10.1.51.0/24", "leaf-04")
+        self.assertIn("leaf-04 has no VRF red", messages(net.trace(WEB1, "10.1.51.10", "red")))
+
+    def test_service_leaves_with_the_firewall_between_two_tenants(self):
+        """The default routes lead to the borders, the route to the other tenant does not."""
+        net = tenant()
+        net.cables += [("leaf-02", "swp3", "fw-2", "eth1"), ("leaf-04", "swp3", "fw-2", "eth2")]
+        net.gateway("leaf-03", 30, "10.1.30.1", "blue")
+        net.host("10.1.30.10", 30, {"leaf-03": "swp4"}, vrf="blue")
+        for name in ("leaf-02", "leaf-04"):
+            for vrf, there, mine, back in (("red", "10.1.30.0/24", "10.1.10.0/24", "leaf-01"), ("blue", "10.1.10.0/24", "10.1.30.0/24", "leaf-03")):
+                leg = "swp3.101" if vrf == "red" else "swp3.102"
+                net.route(name, vrf, there, ("192.0.2.13", leg))
+                net.neighbor(name, "192.0.2.13", leg, vrf)
+                net.overlay(name, vrf, mine, back, interface="vlan4001_l3" if vrf == "red" else "vlan4002_l3")
+        net.overlay("leaf-01", "red", "10.1.30.0/24", "leaf-02", "leaf-04")
+        net.overlay("leaf-03", "blue", "10.1.10.0/24", "leaf-02", "leaf-04", interface="vlan4002_l3")
+        result = net.trace(WEB1, "10.1.30.10", "red", "blue")
+        self.assertEqual(way(result), f"leaf-01 > {MIDDLE} > leaf-02+leaf-04 > (External Gateway) > leaf-02+leaf-04 > {MIDDLE} > leaf-03")
+        self.assertEqual((result["vrf"], result["inter_vrf"], result["egress_resolved"]), ("red -> blue", True, True))
+
+    def test_a_table_that_nobody_expected_leaves_the_other_answer(self):
+        """The check against the tables must not take a path away. The log of the web server has the reason."""
+        net = tenant()
+        for target, right in ((DB2, f"leaf-01 > {MIDDLE} > leaf-03"), ("198.51.100.7", f"leaf-01 > {MIDDLE} > {EDGE} > (External Network)")):
+            result = net.trace(WEB1, target, "red", change=("            return follow_tables()\n", "            raise KeyError('ip')\n"))
+            self.assertEqual(way(result), right)
+
+
+class FaultsThatLookedWholeTests(unittest.TestCase):
+    def stretched(self, joined=True, silent=False):
+        """VLAN 10 on both racks with a gateway on every leaf, and VLAN 20 that is joined in any case."""
+        net = pairs()
+        net.host(DB1, 20, dict.fromkeys(LEAVES[:2], "bond2"), LEAVES[2:], end=PAIRS["leaf-01"])
+        net.host(DB2, 20, dict.fromkeys(LEAVES[2:], "bond2"), LEAVES[:2], end=PAIRS["leaf-03"])
+        for name in LEAVES:
+            net.gateway(name, 10, "10.1.10.1")
+        for ip, rack in ((WEB1, LEAVES[:2]), (WEB2, LEAVES[2:])):
+            far = [name for name in LEAVES if name not in rack]
+            here = joined and not (silent and ip == WEB2)
+            net.host(ip, 10, dict.fromkeys(rack, "bond1"), far if here else [], end=PAIRS[rack[0]] if here else "",
+                     entries=None if here else dict.fromkeys(rack, "red"))
+            for name in far if here else []:
+                net.route(name, "red", ip, (PAIRS[rack[0]], "vlan4001_l3"))
+        if silent:
+            for name in LEAVES:
+                net.tables[name]["mac"] = [row for row in net.tables[name]["mac"] if row["mac"] != "00:00:5e:01:0a:0c"]
+        return net
+
+    def test_a_vlan_that_is_not_joined(self):
+        """Both leaves have the network, so each keeps the traffic in it, and there the host is unknown."""
+        self.assertEqual(warning_codes(self.stretched().trace(WEB1, WEB2, "red")), [])
+        net = self.stretched(joined=False)
+        result = net.trace(WEB1, WEB2, "red")
+        self.assertEqual(warning_codes(result), ["path_not_confirmed"])
+        self.assertIn("leaf-01 has no neighbor entry for 10.1.10.12", messages(result))
+        net.tables["leaf-01"]["arp"].append(dict(ip=WEB2, mac="", interface="vlan10", vrf="red", state="FAILED"))
+        self.assertIn("leaf-01 gets no answer from 10.1.10.12", messages(net.trace(WEB1, WEB2, "red")))
+
+    def test_an_address_that_nobody_asked_for_yet(self):
+        """Two switches share a VLAN without EVPN, or the address is one of the other switch: no news in a neighbor table."""
+        net = Net(["core-01:swp1 dist-01:swp5", "core-01:swp2 dist-02:swp5", "dist-01:swp49 dist-02:swp49", "dist-01:swp1 web-1:eth0",
+                   "core-01:swp3 client:eth0"], {"core-01": "10.0.0.1", "dist-01": "10.0.0.2", "dist-02": "10.0.0.3"})
+        for number, name in enumerate(("dist-01", "dist-02"), 2):
+            net.gateway(name, 10, f"10.1.10.{number}", "default", "10.1.10.1")
+            net.tables[name]["bonds"]["peerlink"] = ["swp49"]
+        net.spread("10.1.10.0/24", ["dist-01", "dist-02"])
+        net.gateway("core-01", 40, "10.1.40.1", "default")
+        net.host(CLIENT, 40, {"core-01": "swp3"}, vrf="default")
+        net.host(WEB1, 10, {"dist-01": "swp1"}, vrf="default")
+        for target in (WEB1, "10.1.10.2"):
+            with self.subTest(target=target):
+                result = net.trace(CLIENT, target, "default")
+                self.assertEqual(way(result), "core-01 > dist-01")
+                self.assertNotIn("path_not_confirmed", warning_codes(result))
+
+    def test_a_host_that_is_off(self):
+        """Its leaves remember the neighbor for hours, and no port has the MAC address any more."""
+        net = self.stretched(silent=True)
+        for source, target in ((WEB1, WEB2), (WEB2, WEB1)):
+            with self.subTest(source=source):
+                result = net.trace(source, target, "red")
+                self.assertIn("endpoint_silent", warning_codes(result))
+                self.assertIn("No port of leaf-03, leaf-04 has the MAC address of 10.1.10.12.", messages(result))
+
+    def test_a_bond_with_one_link_is_no_loop(self):
+        """leaf-03 has the host behind the peerlink then. The two ways meet again, none comes back."""
+        net = self.stretched()
+        net.cables.append(("leaf-03", "swp49", "leaf-04", "swp49"))
+        for name in ("leaf-03", "leaf-04"):
+            net.tables[name]["bonds"]["peerlink"] = ["swp49"]
+        row = next(row for row in net.tables["leaf-03"]["mac"] if row["mac"] == "00:00:5e:01:0a:0c")
+        row["interface"] = "peerlink"
+        result = net.trace(WEB1, WEB2, "red")
+        self.assertEqual(way(result), f"{WEST} > {MIDDLE} > leaf-04")
+        self.assertNotIn("comes back", messages(result))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1754,6 +1754,7 @@ trace_path_ip() {
     local dst_vrf_param="$4"
     
     python3 - "$source_ip" "$dest_ip" "$vrf" "$dst_vrf_param" <<'PYTHON'
+import collections
 import json
 import os
 import re
@@ -2785,7 +2786,7 @@ try:
             if not attached:
                 add_warning('ambiguous_endpoint', 'Several devices report a local endpoint.',
                             ip=ip, vrf=vrf, devices=sorted(local))
-                emit_trace_error(f"Cannot identify a unique switch for {ip} in VRF {vrf}.",
+                no_way(f"Cannot identify a unique switch for {ip} in VRF {vrf}.",
                                  candidate_devices=sorted(local))
             selected = attached[0]
         if stale and selected not in stale:
@@ -2939,9 +2940,735 @@ try:
                 {"tier": 1, "devices": connected_spines(dst_spines), "label": "Spine"},
             ]
 
+    # ─── Follow the tables switch by switch ───
+    # The way below joins the switch of the source and the switch of the destination by the
+    # layers between them. That does not fit when a switch on the way bridges or routes for
+    # others: gateways that are not on the switch of the host, another site behind a border, a
+    # route of its own to a machine, an address that a server announces. So the tables have the
+    # last word, and the only one where the way below finds no answer.
+
+    fabric_names = {base(key): key for key in sorted(all_data, reverse=True)}
+    mac_rows, interface_vrfs, routes_found, switch_owned, seats, unheard = {}, {}, {}, {}, {}, set()
+
+    def no_tables(device):
+        """A switch or machine that LLDP names and NFA has no routing tables of."""
+        return not (all_data.get(device) or {}).get('routes')
+
+    def neighbors_behind(device, interface):
+        """What LLDP shows behind a port, a bond or a VLAN of one: scanned switches by their key."""
+        name = str(interface).split('.')[0]
+        members = (all_data[device].get('bonds') or {}).get(name) or [name]
+        if isinstance(members, str):
+            members = members.split()
+        ports = lldp_port_neighbors.get(base(device), {})
+        return {fabric_names.get(ports[member], ports[member]) for member in members if member in ports}
+
+    def switches_behind(device, interface):
+        return {name for name in neighbors_behind(device, interface) if name in all_data}
+
+    def best_route(device, vrf, ip):
+        key = (device, vrf, ip)
+        if key not in routes_found:
+            routes_found[key] = find_best_route(ip, all_data[device].get('routes') or {}, vrf)
+        return routes_found[key]
+
+    def vlan_of(interface):
+        number = re.search(r'(?:^vlan|\.|^br(?:idge)?[-_]?)(\d+)', str(interface or ''))
+        return number[1] if number else ''
+
+    def vrf_of(device, interface):
+        """The VRF of an interface, None when no table of the switch has it."""
+        if device not in interface_vrfs:
+            data = all_data[device]
+            interface_vrfs[device] = {row.get('interface'): vrf for vrf, routes in (data.get('routes') or {}).items()
+                                      for row in routes if row.get('protocol') == 'kernel'}
+            interface_vrfs[device].update((row.get('interface'), row.get('vrf') or 'default')
+                                          for table in ('arp', 'addresses') for row in data.get(table) or [])
+        return interface_vrfs[device].get(interface)
+
+    def learned(device, mac, vlan):
+        """{(port, None) or (tunnel, its far end or '')} where a switch has this MAC address."""
+        if (device, mac) not in mac_rows:
+            mac_rows[device, mac] = [row for row in all_data[device].get('mac') or [] if str(row.get('mac')).lower() == mac]
+        found = set()
+        for row in mac_rows[device, mac]:
+            if vlan and row.get('vlan') and str(row['vlan']) != vlan:
+                continue
+            port = str(row.get('interface') or '')
+            tunnel = row.get('remote') or row.get('remote_vtep') or port.startswith(('vxlan', 'vni'))
+            found.add((port, (row.get('remote_vtep') or '') if tunnel else None))
+        # One row of a tunnel names the VLAN, another one the far end
+        return {(port, end) for port, end in found if end != ''} or found
+
+    def plugged_in(mac, vlan):
+        """{switch: port} where a MAC address is behind a port that leads to no other scanned switch."""
+        return {device: port for device in sorted(all_data)
+                for port, end in sorted(learned(device, mac, vlan), key=str)
+                if end is None and not switches_behind(device, port)}
+
+    def missed(device, ip, vrf):
+        """'lost' when a switch cannot reach a host in its VLAN for certain, else 'unknown'.
+
+        EVPN brings the MAC address of every host of a joined VLAN. Without EVPN a switch may
+        just not have asked for the host yet, and an address of a switch is not announced.
+        """
+        host = None if holders(ip) else seat(ip, vrf)
+        by_evpn = any(row.get('remote') or str(row.get('interface')).startswith(('vxlan', 'vni'))
+                      for row in all_data[device].get('mac') or [])
+        return 'lost' if host and by_evpn and not learned(device, host['mac'], '') else 'unknown'
+
+    def remote_entry(arp):
+        return bool(arp.get('extern_learn')) or arp.get('state') == 'NOARP'
+
+    def unresolved(arp):
+        return not arp.get('mac') or str(arp.get('state')).upper() in ('FAILED', 'INCOMPLETE')
+
+    def seat(ip, vrf, only=False):
+        """Where one host is: its MAC address, VLAN, neighbor entries and {switch: port}; "silent" are the
+        switches that have a neighbor entry for it and its MAC address on no port.
+
+        None when no switch or more than one MAC address has the address, in this VRF if it is known there.
+        """
+        if (ip, vrf, only) in seats:
+            return seats[ip, vrf, only]
+        seats[ip, vrf, only] = None
+        entries = [(device, arp) for device in sorted(all_data) for arp in all_data[device].get('arp') or []
+                   if arp.get('ip') == ip and not unresolved(arp)]
+        entries = [entry for entry in entries if not stale_device(entry[0])] or entries
+        here = [entry for entry in entries if (entry[1].get('vrf') or 'default') == vrf]
+        macs = {str(arp['mac']).lower() for _, arp in (here if here or only else entries)}
+        if len(macs) != 1:
+            return None
+        mac, = macs
+        entries = [(device, arp) for device, arp in entries if str(arp['mac']).lower() == mac]
+        vlans = {vlan_of(arp.get('interface')) for _, arp in entries}
+        vlan = vlans.pop() if len(vlans) == 1 else ''
+        ports = plugged_in(mac, vlan)
+        ports = {device: port for device, port in ports.items() if not stale_device(device)} or ports
+        if not ports:
+            # A routed port has no MAC table, and its rows age before a neighbor entry does
+            for device, arp in entries:
+                port = str(arp.get('interface'))
+                if not (remote_entry(arp) or learned(device, mac, vlan) or port.startswith('eth')
+                        or switches_behind(device, port)):
+                    ports[device] = port
+                    mac_rows[device, mac] = [{'interface': port, 'vlan': vlan}]
+                    if vlan_of(port) and not port.startswith(('swp', 'bond')) and all_data[device].get('mac'):
+                        unheard.add((device, mac))
+        seats[ip, vrf, only] = {'mac': mac, 'vlan': vlan, 'entries': entries, 'ports': ports,
+                                'silent': sorted(device for device in ports if (device, mac) in unheard)}
+        return seats[ip, vrf, only]
+
+    def routers(host, ip, vrf):
+        """{(switch, VRF)} with the network of a host on an interface of their own, its own switch first."""
+        found = set()
+        for device, arp in host['entries']:
+            own_vrf = arp.get('vrf') or 'default'
+            if any(connected_route(route, ip) and re.sub(r'-v\d+$', '', route.get('interface') or '') == arp.get('interface')
+                   for route in (all_data[device].get('routes') or {}).get(own_vrf, [])):
+                found.add((device, own_vrf))
+        found = {pair for pair in found if pair[1] == vrf} or found
+        return {pair for pair in found if pair[0] in host['ports']} or found
+
+    def holders(ip):
+        """{(switch, VRF)} that have an address themselves."""
+        if not switch_owned:
+            for device, data in all_data.items():
+                for vrf, addresses in [('default', data.get('loopbacks') or []), *(data.get('vrf_loopbacks') or {}).items()]:
+                    for address in addresses:
+                        switch_owned.setdefault(address, set()).add((device, vrf))
+                for row in data.get('addresses') or []:
+                    # The fabric is no way to the management port
+                    if not str(row.get('interface')).startswith('eth'):
+                        switch_owned.setdefault(row.get('ip'), set()).add((device, row.get('vrf') or 'default'))
+        return switch_owned.get(ip, set())
+
+    def onward(state, target, doors):
+        """What follows on a state: (1 on another switch or 0, state), ('end', (port, next hop)), ('lost', text)
+        where the switch has no way on, ('unknown', text) where NFA does not see it, or ('dark', (port, next
+        hop)) for a port where LLDP shows nobody.
+
+        ('route', switch, VRF)                      the switch looks the target up
+        ('tunnel', switch, far end, then)           on the way to a VTEP, and there as 'then' says
+        ('bridge', switch, MAC, VLAN, owner, then)  in a VLAN, to a host ('end', next hop) or to the
+                                                    switch that has the address 'owner'
+        doors: {(switch, VRF)} that have the target on an interface of their own
+        """
+        kind, device, *rest = state
+        if no_tables(device):
+            # Only its cables are known
+            near = {fabric_names.get(name) for name in lldp_neighbors.get(base(device), ())}
+            if kind == 'tunnel' and not loopback_owners(rest[0]):
+                return [('end', ('', rest[0]))]
+            ends = ({name for name, vrf in doors if vrf == rest[0]} if kind == 'route' else
+                    set(loopback_owners(rest[0])) if kind == 'tunnel' else
+                    {name for name, _ in holders(rest[2])} if rest[2] else set(plugged_in(rest[0], rest[1])))
+            return ([(1, (kind, peer, *rest)) for peer in sorted(near & ends) if not no_tables(peer)]
+                    or [('unknown', f'{base(device)} is not read by NFA')])
+        data = all_data[device]
+        if kind == 'bridge':
+            mac, vlan, owner, then = rest
+            if owner and device in {name for name, _ in holders(owner)}:
+                return [(0, (then[0], device, *then[1:]))]
+            steps = []
+            for port, end in sorted(learned(device, mac, vlan), key=str):
+                if end is None:
+                    peers = switches_behind(device, port)
+                    steps += ([(1, ('bridge', peer, *rest)) for peer in sorted(peers)]
+                              or [('unknown', f'{device} has {owner} behind {port}, where no scanned switch is') if owner
+                                  else ('end', (port, then[1]))])
+                    continue
+                # A host on several switches (EVPN multihoming) has no single far end
+                ends = [end] if end else [address for peer in plugged_in(mac, vlan)
+                                          for address in (all_data[peer].get('loopbacks') or [])[:1]]
+                steps += [(0, ('tunnel', device, far, ('bridge', *rest))) for far in ends]
+            # The row of a tunnel does not name the VLAN, and a virtual gateway has one MAC address in all
+            there = {name for name, _ in holders(owner)} if owner else set(plugged_in(mac, vlan))
+            steps = [(step, then) for step, then in steps if step != 0 or there.intersection(loopback_owners(then[2]))] or steps
+            return steps or [(missed(device, owner or then[1] or target, None),
+                              f"{device} has no entry for the MAC address of {owner or then[1] or target}"
+                                      + (f' in VLAN {vlan}' if vlan else ''))]
+
+        if kind == 'tunnel':
+            address, then = rest
+            vrf = 'default'
+            if address in (data.get('loopbacks') or ()):
+                if then[0] != 'route' or then[1] in data['routes']:
+                    return [(0, (then[0], device, *then[1:]))]
+                if then[1]:
+                    return [('lost', f'{device} has no VRF {then[1]}')]
+                # A downstream VNI leads into another VRF of the far switch. Its tables do not
+                # say which one has the number, but it has to be one that knows the target.
+                named = {name for name in data['routes'] if name not in ('default', 'mgmt')}
+                into = {name for name, where in ((name, best_route(device, name, target)) for name in named)
+                        if (device, name) in doors or route_is_usable(where[0]) and where[1] > 0}
+                into = {name for name in into if (device, name) in doors} or into
+                return ([(0, ('route', device, name)) for name in sorted(into)]
+                        or [('lost', f'{device} has no VRF that knows {target}')])
+        else:
+            vrf, address = rest[0], target
+            then = ('route', vrf)
+            if (device, vrf) in holders(target):
+                return [('end', ('', ''))]
+        route, _ = best_route(device, vrf, address)
+        if not route_is_usable(route):
+            return [('lost', f'{device} has no usable route to {address} in VRF {vrf}')]
+        steps = []
+        for member in route.get('ecmp_nexthops') or [route]:
+            port = member.get('interface') or route.get('interface') or ''
+            gateway = member.get('ip') or member.get('nexthop')
+            if gateway in (None, '', '-', 'connected'):
+                gateway = address
+            via = '' if gateway == address else gateway
+            name = port.split('.')[0]
+            behind = neighbors_behind(device, port)
+            owners = {} if gateway.startswith(('169.254.', 'fe80')) else dict(sorted(holders(gateway)))
+            if kind == 'route' and port in data['routes']:
+                steps.append((0, ('route', device, port)))      # from the table of another VRF
+                continue
+            if (port.endswith('_l3') or name.startswith(('vxlan', 'vni'))
+                    or vrf != 'default' and not behind and loopback_owners(gateway)):
+                # The VXLAN device itself is the exit of a downstream VNI
+                into = '' if name.startswith('vxlan') else vrf_of(device, port) or vrf
+                steps.append((0, ('tunnel', device, gateway, ('route', into))))
+                continue
+            if behind or name in (data.get('bonds') or {}) or name.startswith(('swp', 'bond', 'peerlink', 'eth')):
+                peers = switches_behind(device, port)
+                if peers and owners and not peers & set(owners):
+                    steps.append(('unknown', f'{device} has {gateway} behind {port}, where LLDP shows another switch'))
+                    continue
+                for peer in sorted(peers & set(owners) or peers):
+                    there = not no_tables(peer) and vrf_behind(peer, device, port) or owners.get(peer) or vrf
+                    steps.append((1, ('route', peer, there) if kind == 'route' else ('tunnel', peer, *rest)))
+                if peers:
+                    continue
+                # A switch that NFA does not read, a machine, or nothing that speaks LLDP
+                passing = sorted(behind) if kind == 'tunnel' else [
+                    stranger for stranger in sorted(behind)
+                    if {name for name, there in doors if there == vrf and name != device}
+                    & {fabric_names.get(peer) for peer in lldp_neighbors.get(stranger, ())}]
+                steps += [(1, (kind, stranger, *rest)) for stranger in passing]
+                known = behind or not owners and not gateway.startswith(('169.254.', 'fe80')) and any(
+                    arp.get('ip') == gateway and arp.get('interface') == port and not unresolved(arp)
+                    for arp in data.get('arp') or [])
+                if not passing:
+                    steps.append(('end' if known and kind == 'route' else 'dark', (port, via)))
+                continue
+            # In a VLAN of the switch
+            arp = next((row for row in data.get('arp') or []
+                        if row.get('ip') == gateway and row.get('interface') == port), None)
+            if owners:
+                there = ('route', owners.get(device) or min(owners.values())) if kind == 'route' else ('tunnel', *rest)
+                if arp is None or unresolved(arp) or not learned(device, str(arp['mac']).lower(), vlan_of(port)):
+                    near = set(owners) & {fabric_names.get(peer) for peer in lldp_neighbors.get(base(device), ())}
+                    steps += ([(1, (there[0], peer, *there[1:])) for peer in sorted(near)]
+                              or [('unknown', f'{device} has no neighbor entry for {gateway}')])
+                    continue
+                steps.append((0, ('bridge', device, str(arp['mac']).lower(), vlan_of(port), gateway, there)))
+            elif arp is None and via and kind == 'route':
+                steps.append(('end', (port, via)))
+            elif arp is None:
+                steps.append((missed(device, gateway, vrf), f'{device} has no neighbor entry for {gateway}'))
+            elif unresolved(arp):
+                steps.append(('lost', f'{device} gets no answer from {gateway}'))
+            elif kind == 'route' and not learned(device, str(arp['mac']).lower(), vlan_of(port)) and not remote_entry(arp):
+                steps.append(('end', (port, via)))
+            else:
+                steps.append((0, ('bridge', device, str(arp['mac']).lower(), vlan_of(port), '', ('end', via))))
+        return steps
+
+    def vrf_behind(peer, device, port):
+        """The VRF of the interface at the other end of a cable, also of a VLAN on it."""
+        names = {name for name, other in lldp_port_neighbors.get(base(peer), {}).items() if other == base(device)}
+        for bond, members in (all_data[peer].get('bonds') or {}).items():
+            if names.intersection(members.split() if isinstance(members, str) else members):
+                names.add(bond)
+        found = {vrf_of(peer, '.'.join([name, *port.split('.')[1:]])) for name in names} - {None}
+        return found.pop() if len(found) == 1 else None
+
+    def follow(starts, target, vrf=''):
+        """The shortest ways from these states to where the target is, or to where they leave the fabric.
+
+        ([{switch: VRFs in which it routes, or none} by hops], {(switch, port, next hop)}, what is not
+        shown), or (None, None, why) when no way arrives. Both are {text: whether traffic is lost there}.
+        """
+        there = seat(target, vrf)
+        doors = holders(target) or (routers(there, target, vrf) if there else set())
+        reached, before, after = dict.fromkeys(starts, 0), {state: set() for state in starts}, {}
+        queue, ends, dark, lost = collections.deque(sorted(starts, key=str)), {}, {}, {}
+        while queue:
+            state = queue.popleft()
+            if state in after:
+                continue
+            after[state] = []
+            for step, then in onward(state, target, doors):
+                if step == 'end':
+                    ends.setdefault(state, set()).add(then)
+                elif step == 'dark':
+                    dark.setdefault(state, set()).add(then)
+                    lost.setdefault(state, {})[f'{state[1]} sends it out of {then[0]}, where LLDP shows no neighbor'] = False
+                elif step in ('lost', 'unknown'):
+                    lost.setdefault(state, {})[then] = step == 'lost'
+                else:
+                    after[state].append(then)
+                    far = reached[state] + step
+                    if then not in reached or far < reached[then]:
+                        reached[then], before[then] = far, {state}
+                        (queue.append if step else queue.appendleft)(then)
+                    elif far == reached[then]:
+                        before[then].add(state)
+        # An address that no switch knows can be behind a port without LLDP
+        ends = ends or not doors and {state: ports for state, ports in dark.items() if state[0] == 'route'}
+        if not ends:
+            return None, None, {text: gone for texts in lost.values() for text, gone in texts.items()}
+        length = min(reached[state] for state in ends)
+
+        def closure(states, graph):
+            seen, todo = set(), list(states)
+            while todo:
+                state = todo.pop()
+                if state not in seen:
+                    seen.add(state)
+                    todo += graph.get(state, ())
+            return seen
+
+        shown = closure([state for state in ends if reached[state] == length], before)
+        back = {}
+        for state, following in after.items():
+            for then in following:
+                back.setdefault(then, set()).add(state)
+        arrives = closure(ends, back)
+        levels = [{} for _ in range(length + 1)]
+        for state in sorted(shown, key=str):
+            level = levels[reached[state]].setdefault(state[1], [])
+            level += [state[2]] if state[0] == 'route' and state[2] not in level else []
+        missing = {text: gone for state in shown for text, gone in lost.get(state, {}).items()}
+        onward_of = closure([*starts, *shown], after)
+        for state in onward_of - arrives:
+            missing.update(lost.get(state, {}))
+        longer = {state[1] for state in onward_of & arrives - shown} - {name for level in levels for name in level}
+        for then in {then for state in onward_of - shown for then in after[state] if then in shown}:
+            if closure([then], after) & {state for state in onward_of - shown if then in after[state]}:
+                missing[f'a part of it comes back to {then[1]}'] = True
+        if longer:
+            missing[f"a longer way leads over {', '.join(sorted(longer))}"] = False
+        return (levels, {(state[1], *end) for state in ends if reached[state] == length for end in ends[state]},
+                dict(sorted(missing.items())))
+
+    def announcers(ip, vrf):
+        """{(switch, VRF)} that hand an address of its own (/32) to a machine, which is no scanned switch."""
+        found = set()
+        for device in sorted(all_data):
+            for name, routes in (all_data[device].get('routes') or {}).items():
+                if (not vrf or name == vrf) and any(route.get('prefix') in (ip, ip + '/32') for route in routes):
+                    levels, _, _ = follow({('route', device, name)}, ip)
+                    if levels and len(levels) == 1:
+                        found.add((device, name))
+        return found
+
+    def way_of(ip, vrf, target, target_vrf):
+        """The way of a host: (levels, number of the one that routes first, VRF, ends, what is not shown, error).
+
+        Without levels the error says what is known of the host, when that is more than "not found".
+        """
+        host, there = seat(ip, vrf, only=bool(vrf)), seat(target, target_vrf)
+        own = {pair for pair in holders(ip) if pair[1] == (vrf or 'default')} or (set() if vrf else holders(ip))
+        own = {pair for pair in own if not stale_device(pair[0])} or own
+        if own or not (host and host['ports']):
+            starts = own or announcers(ip, vrf)
+            if not starts:
+                return None, None, None, None, {}, None
+            return (*follow_from(starts, target, target_vrf), None)
+        gates = routers(host, ip, vrf)
+        both = ({(device, arp.get('interface')) for device, arp in host['entries']}
+                & {(device, arp.get('interface')) for device, arp in there['entries']}) if there else set()
+        if both and (not gates or any(connected_route(route, ip) and connected_route(route, target)
+                                      for device, name in gates for route in all_data[device]['routes'][name])):
+            # Both are in one VLAN. No switch routes between them
+            name = min(gates)[1] if gates else min(arp.get('vrf') or 'default' for _, arp in host['entries'])
+            goal = (target, ('route', name)) if holders(target) else ('', ('end', ''))
+            levels, ends, missing = follow({('bridge', device, there['mac'], there['vlan'], *goal)
+                                            for device in host['ports']}, target, target_vrf)
+            return levels, None, name, ends, missing, None
+        plugged_in_to = ', '.join(sorted(host['ports']))
+        if not gates:
+            return None, None, None, None, {}, host['vlan'] and (
+                f"{ip} is in VLAN {host['vlan']} of {plugged_in_to}. No scanned switch has an address "
+                "in its network, so another device routes this traffic, and NFA does not see where.")
+        levels, routes_at, name, ends, missing = follow_from(gates, target, target_vrf)
+        routing = {device for device, _ in gates}
+        if routing <= set(host['ports']):
+            return levels, routes_at, name, ends, missing, None
+        if not levels:
+            return None, None, name, None, missing, (
+                f"No way from {ip} to {target} in VRF {name}: {', '.join(sorted(routing))} "
+                f"{'routes' if len(routing) == 1 else 'route'} for it, and it is plugged in to {plugged_in_to}.")
+        # The host reaches its gateway on the way that the gateway has to it
+        up, _, more = follow({('bridge', device, host['mac'], host['vlan'], '', ('end', '')) for device in routing}, ip, name)
+        if not up:
+            return None, None, name, None, more, None
+        return [*reversed(up[1:]), *levels], len(up) - 1, name, ends, {**missing, **more}, None
+
+    def follow_from(pairs, target, target_vrf):
+        levels, ends, missing = follow({('route', *pair) for pair in pairs}, target, target_vrf)
+        return levels, 0, min(pairs)[1], ends, missing
+
+    def follow_tables():
+        """(answer for publish_tables(), error, reasons): the way that the tables show, or why there is none."""
+        ends_known = resolved_endpoints or {}
+        from_vrf = ends_known.get('source_vrf') or vrf_hint
+        to_vrf = ends_known.get('destination_vrf') or dst_vrf_hint or vrf_hint
+        levels, routes_at, vrf, ends, missing, error = way_of(source_ip, from_vrf, dest_ip, to_vrf)
+        if not levels:
+            return None, error, missing
+        there = None if holders(dest_ip) else seat(dest_ip, to_vrf)
+        inside = bool(holders(dest_ip) or there and there['ports']) or any(not via for _, _, via in ends)
+        leaves = all(via for _, _, via in ends)
+        if not leaves:
+            missing.update({f'{device} also sends it to {via}': False for device, _, via in ends if via})
+
+        def hops(levels, routes_at, vrf, target):
+            """One hop for the switches of each level, from where a host is plugged in."""
+            found = []
+            for number, level in enumerate(levels):
+                names, routing = sorted(level), sorted(name for name in level if level[name])
+                vrf = ' or '.join(sorted({vrf for name in routing for vrf in level[name]})) or vrf
+                hop = {'device': names[0], 'devices': names, 'vrf': vrf, 'role': 'transit', 'indent': number + 1}
+                if routing and not no_tables(routing[0]) and (
+                        number in (0, routes_at) or vrf != 'default' or not {get_tier(name) for name in names} <= {1, 2}):
+                    route, _ = best_route(routing[0], level[routing[0]][0], target)
+                    hop.update({key: (route or {}).get(key, '') for key in ('prefix', 'nexthop', 'protocol')},
+                               role='border', label='Gateway' if number == routes_at else 'Border Leaf')
+                found.append(hop)
+            return found
+
+        def named(path):
+            """Name the transit layers: a spine, or two with a core between them."""
+            edges = [number for number, hop in enumerate(path) if hop['role'] != 'transit']
+            for left, right in zip(edges, edges[1:]):
+                between = path[left + 1:right]
+                names = {1: ['Spine'], 3: ['Spine', 'Core', 'Spine']}.get(len(between), ['Transit'] * len(between))
+                if len(between) == 2:
+                    lower = tuple(any(get_lldp_neighbors(peer) & known_hosts for name in hop['devices']
+                                      for peer in get_lldp_neighbors(name)
+                                      if peer not in known_hosts and peer not in map(base, near.get('devices') or ()))
+                                  for hop, near in zip(between, (path[left], path[right])))
+                    names = {(True, False): ['Spine', 'Core'], (False, True): ['Core', 'Spine']}.get(lower, ['Spine', 'Spine'])
+                for hop, label in zip(between, names):
+                    hop.update(label=label, tier={'Spine': 1, 'Core': 2}.get(label))
+            for hop in path:
+                devices = hop.get('devices') or []
+                if len(devices) == 1:
+                    del hop['devices']
+                elif devices and hop['role'] in ('transit', 'border'):
+                    hop['device'] = f"{hop.get('label') or 'Switches'} ({len(devices)} devices)"
+                    hop['role'] = 'ecmp' if hop['role'] == 'transit' else 'border'
+                elif devices:
+                    hop['device'] = f'Attached to {len(devices)} switches'
+            return path
+
+        path = hops(levels, routes_at, vrf, dest_ip)
+        vrfs = [path[0]['vrf'], path[-1]['vrf']]
+        path[0]['role'] = 'source'
+        path[0].pop('label', None)
+        if routes_at != 0:
+            path[0].update(prefix='local', nexthop=f"VLAN {seat(source_ip, from_vrf, only=bool(from_vrf))['vlan']}",
+                           protocol='bridged')
+        machines = sorted({name for device, port, via in ends
+                           for name in (neighbors_behind(device, port) if port else ())
+                           or [f'{port} of {device}' if via.startswith(('169.254.', 'fe80')) else via]})
+        if inside and leaves:
+            # A firewall routes between two VRFs, and it is in no table. The way of the answer
+            # shows where the traffic comes back, and the tables there how it goes on.
+            back, _, _, back_ends, _, error = way_of(dest_ip, to_vrf, source_ip, vrfs[0])
+            entry = back and all(via for _, _, via in back_ends) and follow_from(
+                {(device, name) for device, names in back[-1].items() for name in names}, dest_ip, to_vrf)
+            if not entry or not entry[0] or all(via for _, _, via in entry[3]):
+                last = path[-1]['devices']
+                return None, error, {**missing, f"{', '.join(last)} {'send' if len(last) > 1 else 'sends'} it to "
+                                                f"{', '.join(machines)}, which is no switch of NFA": True}
+            missing.update(entry[4])
+            entry = hops(*entry[:3], dest_ip)
+            vrfs[1] = entry[-1]['vrf']
+            for hop in (path[-1], entry[0]):
+                if hop['role'] == 'transit':
+                    hop['role'] = 'border'
+                hop['label'] = 'Border Leaf'
+            entry[-1].update(role='destination', prefix='local', protocol='connected')
+            entry[-1].pop('label', None)
+            for number, hop in enumerate(reversed(entry)):
+                hop['indent'] = number + 1
+            path += [{'device': 'External Gateway', 'role': 'external', 'indent': len(path) + 1,
+                      'src_vrf': vrfs[0], 'dst_vrf': vrfs[1]}, *entry]
+        elif inside:
+            path[-1].update(role='destination', prefix='local', protocol='connected')
+            path[-1].pop('nexthop', None)
+            path[-1].pop('label', None)
+            if len(path) == 1:
+                path[0].update(role='source+destination', nexthop='local switching')
+            for number, hop in enumerate(path):
+                hop['indent'] = min(number, len(path) - 1 - number) + 1
+        else:
+            if len(path) == 1:
+                path[0]['label'] = 'Source & Border Leaf'
+            elif path[-1]['role'] == 'transit':
+                path[-1].update(role='border', label='Border Leaf')
+            last = path[-1]['devices'][0]
+            length = 0 if no_tables(last) else best_route(last, (levels[-1][last] or [vrfs[1]])[0], dest_ip)[1]
+            path.append({'device': 'External Network', 'role': 'external', 'indent': len(path) + 1,
+                         'nexthop': ', '.join(machines), 'src_vrf': vrfs[1], 'dst_vrf': 'external'})
+            if length == 32:
+                # Not a network: a machine has or announces this one address
+                path[-1].update(device=path[-1].pop('nexthop'), label='Next hop')
+        notes = [('branch_not_followed', 'Not every branch is shown: ' + '; '.join(missing) + '.')] if missing else []
+        # A neighbor of many other switches is one itself, and the way goes on there
+        beyond = [name for name in machines if not inside and len(
+            {fabric_names.get(peer) for peer in lldp_neighbors.get(name, ())} - {None} - {end[0] for end in ends}) > 2]
+        if beyond:
+            notes.append(('switch_not_read', f"NFA has no tables of {', '.join(beyond)}, where this traffic goes next."))
+        strangers = sorted({base(name) for level in levels for name in level if no_tables(name)})
+        if strangers:
+            notes.append(('switch_not_read', f"NFA has no tables of {', '.join(strangers)}: the way over "
+                          f"{'it' if len(strangers) == 1 else 'them'} is what LLDP shows."))
+        # Whole: no branch is left out, no hop mixes switches that route the traffic with
+        # others that pass it on, and it ends in the VRF that was asked for
+        whole = not missing and all(len({bool(names) for names in level.values()}) == 1 for level in levels) and (
+            not inside or not dst_vrf_hint or vrfs[1] == dst_vrf_hint or not seat(dest_ip, dst_vrf_hint, only=True)
+            and not any(vrf == dst_vrf_hint for _, vrf in holders(dest_ip)))
+        vrf_display = vrfs[0] if vrfs[0] == vrfs[1] else f'{vrfs[0]} -> {vrfs[1]}'
+        return dict(path=[{'device': source_ip, 'role': 'endpoint_src', 'indent': 0}, *named(path),
+                          {'device': dest_ip, 'role': 'endpoint_dst', 'indent': 0}],
+                    vrf_display=vrf_display if inside else f'{vrfs[0]} -> external',
+                    inter_vrf=inside and leaves, egress_resolved=not beyond if leaves else None, dest_device=inside,
+                    whole=whole, notes=notes, places=[(source_ip, vrfs[0], seat(source_ip, from_vrf, only=bool(from_vrf))),
+                                         (dest_ip, vrfs[1], there)]), None, missing
+
+    def ask_tables():
+        """follow_tables(), and nothing when a table has a form that it does not know."""
+        try:
+            return follow_tables()
+        except Exception as problem:
+            print(f'trace-path-ip: tables not followed: {type(problem).__name__}: {problem}', file=sys.stderr)
+            return None, None, {}
+
+    def publish_tables(answer):
+        """Print the way that the tables show, with its own warnings in place of those of the other way."""
+        one_vrf = '->' not in answer['vrf_display']
+        warnings[warnings_before:] = [row for row in warnings[warnings_before:] if row['code'] in about_endpoints
+                                      and not (one_vrf and row['code'] == 'destination_vrf_corrected')]
+        warning_codes.intersection_update(row['code'] for row in warnings)
+        data_quality['complete'] = complete_before
+        del answer['whole']
+        for note in answer.pop('notes'):
+            add_warning(*note)
+        attachments.clear()
+        for ip, vrf, place in answer.pop('places'):
+            if place and place['ports']:
+                plugged[ip] = place
+                attachments[ip, vrf] = sorted(place['ports'])
+        publish(**answer)
+        raise SystemExit(0)
+
+    def ports_of_host(ip, vrf, leaf):
+        """{(port or bond, VLAN or None)} of the switch that this host is behind."""
+        data, places = all_data[leaf], set()
+        if ip in plugged:
+            places.add((plugged[ip]['ports'].get(leaf), plugged[ip]['vlan'] or None))
+        for arp in data.get('arp') or []:
+            if arp.get('ip') != ip or (arp.get('vrf') or 'default') != vrf:
+                continue
+            interface = str(arp.get('interface') or '')
+            vlan = re.search(r'(?:^vlan|\.)(\d+)$', interface)
+            vlan = vlan and vlan[1]
+            places.add((interface.split('.')[0], vlan))
+            places.update((row.get('interface'), vlan) for row in data.get('mac') or []
+                          if str(row.get('mac')).lower() == str(arp.get('mac')).lower()
+                          and not row.get('remote') and (not vlan or str(row.get('vlan')) == vlan))
+        for bond, members in (data.get('bonds') or {}).items():
+            members = members.split() if isinstance(members, str) else members
+            places |= {(member, vlan) for name, vlan in places if name == bond for member in members}
+        return places
+
+    # ─── Post-process: enrich ECMP/transit hops with link health ───
+    
+    def enrich_link_health(path):
+        """Add links_up / links_down to ECMP and transit hops.
+        
+        For each ECMP/transit hop, check LLDP link status between it and
+        its adjacent hops (previous and next). This gives:
+          - ascending spines: link health from source leaf → spines
+          - descending spines: link health from spines → dest leaf
+          - cores: link health from spines → cores (both sides)
+        """
+        for i, hop in enumerate(path):
+            if hop.get('role') not in ('ecmp', 'transit'):
+                continue
+            
+            # Get this hop's actual device list
+            ecmp_devs = hop.get('devices', [])
+            if not ecmp_devs:
+                d = hop.get('device', '')
+                if d:
+                    ecmp_devs = [d]
+            ecmp_devs = [base(d) for d in ecmp_devs if d]
+            if not ecmp_devs:
+                continue
+            
+            total_up, total_down, total_mismatch = 0, 0, 0
+            
+            # Check links FROM previous hop → this layer
+            if i > 0:
+                prev = path[i - 1]
+                if prev.get('role') not in ('endpoint_src', 'endpoint_dst', 'external'):
+                    pdevs = prev.get('devices', [])
+                    if not pdevs:
+                        pd = prev.get('device', '')
+                        if pd:
+                            pdevs = [pd]
+                    for pd in pdevs:
+                        u, d, m = get_link_health(base(pd), ecmp_devs)
+                        total_up += u
+                        total_down += d
+                        total_mismatch += m
+            
+            # Check links FROM this layer → next hop
+            if i < len(path) - 1:
+                nxt = path[i + 1]
+                if nxt.get('role') not in ('endpoint_src', 'endpoint_dst', 'external'):
+                    ndevs = nxt.get('devices', [])
+                    if not ndevs:
+                        nd = nxt.get('device', '')
+                        if nd:
+                            ndevs = [nd]
+                    for nd in ndevs:
+                        u, d, m = get_link_health(base(nd), ecmp_devs)
+                        total_up += u
+                        total_down += d
+                        total_mismatch += m
+            
+            if total_up > 0 or total_down > 0:
+                hop['links_up'] = total_up
+                hop['links_down'] = total_down
+                if total_mismatch:
+                    hop['links_mismatch'] = total_mismatch
+    
+    def devices_of(hop):
+        return ', '.join(hop.get('devices') or [hop['device']])
+
+    def publish(path, vrf_display, inter_vrf, egress_resolved=None, dest_device=False, route_leak=None):
+        """Print the answer, with what is known about its switches and links."""
+        silent = {ip: host['silent'] for ip, vrf in sorted(attachments) if not holders(ip)
+                  for host in [seat(ip, vrf)] if host and host['silent']}
+        if silent:
+            add_warning('endpoint_silent', ' '.join(
+                f"No port of {', '.join(devices)} has the MAC address of {ip}." for ip, devices in silent.items())
+                + ' Only the neighbor entry is left, so the host can be off or gone.')
+        # A port that its switch has shut, or that has lost the VLAN of the host, delivers
+        # nothing. The neighbor entry and the routes stay for a while, and the path looked whole.
+        troubles = {}
+        for store in ('open-port-shut', 'open-vlan-missing'):
+            path_of_store = f"{nfa_dir}/monitor-results/{store}.json"
+            try:
+                # Every scan writes it. An old one is of an analysis that was switched off since
+                if datetime.now().timestamp() - os.path.getmtime(path_of_store) > max_age_seconds('SCAN'):
+                    continue
+                with open(path_of_store, encoding='utf-8') as handle:
+                    open_ports = json.load(handle)['hosts']
+                for (ip, v), leaves in attachments.items():
+                    for leaf in leaves:
+                        for part, row in (open_ports.get(leaf) or {}).items():
+                            lost = re.findall(r'\d+', row['text'].partition(': ')[2]) if 'vlan' in store else []
+                            if row.get('now') and any(port == part.partition(' ')[2] and (not vlan or not lost or vlan in lost)
+                                                      for port, vlan in ports_of_host(ip, v, leaf)):
+                                troubles[f"{ip} on {leaf}, {row['text']}"] = leaf
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if troubles:
+            add_warning('endpoint_port', 'An endpoint is behind a port with a problem: ' + '; '.join(troubles) + '.',
+                        devices=sorted(set(troubles.values())))
+
+        enrich_link_health(path)
+
+        # LLDP of a switch on this path that heard nobody was not read, or does not run
+        silent = sorted({base(name) for hop in path for name in (hop.get('devices') or [hop.get('device') or ''])}
+                        & set(lldp_quality.get('silent_devices') or ()))
+        if silent:
+            add_warning(
+                'partial_lldp_snapshot',
+                'No LLDP neighbor is known of ' + ', '.join(silent[:5]) + (', ...' if len(silent) > 5 else '') +
+                '; transit-hop coverage may be incomplete.',
+                devices=silent,
+            )
+
+        result = {
+            "path": path,
+            "source_device": devices_of(path[1]),
+            "source_ip": source_ip,
+            "destination": dest_ip,
+            "vrf": vrf_display,
+            "inter_vrf": inter_vrf,
+            "tiers_found": len(set(device_tiers.values())) if device_tiers else 0,
+            "path_basis": "cached-fib-active-lldp-inference",
+            "warnings": warnings,
+            "data_quality": data_quality,
+        }
+        if egress_resolved is not None:
+            result['egress_resolved'] = egress_resolved
+        # Only include dest_device for fabric-local destinations
+        if dest_device:
+            result["dest_device"] = devices_of(path[-2])
+
+        # Include route leak info if detected
+        if route_leak:
+            result["route_leak"] = route_leak
+
+        print(json.dumps(result))
+
     # ─── Resolve source and dest ───
 
-    resolved_endpoints = None
+    resolved_endpoints, plugged = None, {}
+    about_endpoints = {'destination_vrf_corrected', 'destination_vrf_ignored_external', 'stale_endpoint_conflict'}
+    warnings_before, codes_before, complete_before = len(warnings), set(warning_codes), data_quality['complete']
 
     def emit_trace_error(message, **details):
         response = {"error": message, **details}
@@ -2953,6 +3680,20 @@ try:
         print(json.dumps(response))
         raise SystemExit(0)
 
+    def no_way(message, **details):
+        """Before this answer: the tables themselves can lead there, or say where the way ends."""
+        answer, error, reasons = ask_tables()
+        if answer:
+            publish_tables(answer)
+        if error:
+            del warnings[warnings_before:]
+            warning_codes.intersection_update(row['code'] for row in warnings)
+            message, details = error, {}
+        reasons = [text for text in reasons if error or 'has no usable route' not in text]
+        if reasons:
+            add_warning('way_breaks_off', 'The tables lead no further: ' + '; '.join(reasons) + '.')
+        emit_trace_error(message, **details)
+
     source_leaf, detected_vrf = find_device_prefer_leaf(
         source_ip, vrf_hint, require_vrf=bool(vrf_hint)
     )
@@ -2961,7 +3702,7 @@ try:
             emit_trace_error(
                 f"Source IP {source_ip} is a switch loopback in VRF default, not in VRF {vrf_hint}."
             )
-        emit_trace_error(f"Source IP {source_ip} not found in any device.")
+        no_way(f"Source IP {source_ip} not found in any device.")
 
     # VRF resolution starts with the source. Destination lookup must use the
     # destination hint, not the source hint, to handle overlapping address
@@ -3000,7 +3741,7 @@ try:
             'No usable local neighbor evidence is available in the destination VRF.',
             candidate_vrfs=sorted(connected_destination_vrfs | remote_destination_vrfs),
         )
-        emit_trace_error(f"Destination IP {dest_ip} has no confirmed local endpoint.")
+        no_way(f"Destination IP {dest_ip} has no confirmed local endpoint.")
 
     if not dest_is_local and connected_destination_vrfs:
         add_warning(
@@ -3047,7 +3788,7 @@ try:
                 dest_ip, selected_dst_vrf, allow_route_fallback=False, routing_from=source_leaf
             )
             if not dest_leaf:
-                emit_trace_error(f"Destination IP {dest_ip} not found in any device.")
+                no_way(f"Destination IP {dest_ip} not found in any device.")
             dst_vrf = detected_dest_vrf or sorted(destination_vrfs)[0]
             if selected_dst_vrf != dst_vrf:
                 add_warning(
@@ -3062,7 +3803,7 @@ try:
             allow_route_fallback=False, routing_from=source_leaf,
         )
         if not resolved_leaf:
-            emit_trace_error(
+            no_way(
                 f"Destination IP {dest_ip} could not be resolved in VRF {dst_vrf}."
             )
         dest_leaf, dst_vrf = resolved_leaf, resolved_vrf or dst_vrf
@@ -3131,6 +3872,24 @@ try:
     source_leaves = attachments.get((source_ip, src_vrf)) or [source_leaf]
     dest_leaves = (attachments.get((dest_ip, dst_vrf)) or [dest_leaf]) if dest_is_local else []
 
+    def behind_others(ip, vrf, leaves):
+        """Whether a host is plugged in to other switches than these, which only route for it."""
+        if holders(ip):
+            return False
+        for leaf in leaves:
+            for arp in all_data[leaf].get('arp') or []:
+                if arp.get('ip') == ip and (arp.get('vrf') or 'default') == vrf and not unresolved(arp):
+                    places = learned(leaf, str(arp['mac']).lower(), vlan_of(arp.get('interface')))
+                    if not places or any(end is None and not switches_behind(leaf, port) for port, end in places):
+                        return False
+        host = seat(ip, vrf)
+        return bool(host and host['ports'] and not set(leaves).intersection(host['ports']))
+
+    if behind_others(source_ip, src_vrf, source_leaves) or dest_leaves and behind_others(dest_ip, dst_vrf, dest_leaves):
+        answer, _, _ = ask_tables()
+        if answer:
+            publish_tables(answer)
+
     def usable_attachments(leaves, can_forward, code, message):
         """Go on with the switches of a host that have a route; name the others."""
         usable = [leaf for leaf in leaves if can_forward(leaf)]
@@ -3187,11 +3946,11 @@ try:
         dest_ip, src_data.get('routes', {}), src_vrf
     )
     if not source_route or source_route_len < 0 or not route_is_usable(source_route):
-        emit_trace_error(
+        no_way(
             f"No usable route from {source_ip} to {dest_ip} in VRF {src_vrf}."
         )
     if not reaches_destination(source_leaf, source_route, source_route_len):
-        emit_trace_error(
+        no_way(
             f"No specific intra-VRF route from {source_ip} to {dest_ip} in VRF {src_vrf}."
         )
 
@@ -3207,7 +3966,7 @@ try:
         if not destination_is_loopback and (not final_route or
                 prefix_match(dest_ip, final_route.get('prefix', '')) <= 0):
             add_warning('fabric_endpoint_unresolved', 'The neighbor lacks a delivery route.')
-            emit_trace_error(f"No local route to {dest_ip} on {dest_leaf} in VRF {dst_vrf}.")
+            no_way(f"No local route to {dest_ip} on {dest_leaf} in VRF {dst_vrf}.")
 
     if src_vrf != dst_vrf and source_leaf and dest_is_local:
         if all(leaked_route(leaf) for leaf in source_leaves):
@@ -3711,7 +4470,7 @@ try:
                             'A border has no usable route for the destination.',
                             omitted_borders=sorted(rejected))
                 if len(rejected) == len(borders):
-                    emit_trace_error(f"No usable border route to {dest_ip} in VRF {src_vrf}.",
+                    no_way(f"No usable border route to {dest_ip} in VRF {src_vrf}.",
                                      egress_resolved=False)
             return [border for border in borders if border not in rejected]
 
@@ -3731,7 +4490,7 @@ try:
             borders = egress_candidates(source_exits)
             if not borders:
                 add_warning('unknown_egress', 'No verified exit in the source VRF.')
-                emit_trace_error(f"No verified border for VRF {src_vrf}.", egress_resolved=False)
+                no_way(f"No verified border for VRF {src_vrf}.", egress_resolved=False)
             destination_borders = (find_border_leaf_devices(dst_vrf, all_data, get_tier)
                                    or routed_exits(dest_leaves, source_ip, dst_vrf))
             entries = []
@@ -3758,7 +4517,7 @@ try:
                             'Some borders have no usable destination route in the receiving VRF.',
                             vrf=dst_vrf, omitted_borders=omitted)
             if not entries:
-                emit_trace_error(f"No verified ingress route to {dest_ip} in VRF {dst_vrf}.",
+                no_way(f"No verified ingress route to {dest_ip} in VRF {dst_vrf}.",
                                  egress_resolved=False)
             mapped_borders = sorted(set(map_to_fabric_name(b) for b in borders))
             source_borders = [leaf for leaf in starts if leaf in mapped_borders]
@@ -3768,7 +4527,7 @@ try:
             if not source_borders:
                 exits, reached, s2b = border_layers(starts, borders)
                 if not exits:
-                    emit_trace_error(f"No verified path to a border in VRF {src_vrf}.",
+                    no_way(f"No verified path to a border in VRF {src_vrf}.",
                                      egress_resolved=False)
                 show_source(reached)
                 if all(leaks):      # the way back starts where the way out has ended
@@ -3800,7 +4559,7 @@ try:
                 if not entries:
                     add_warning('border_ingress_unresolved',
                                 'No ingress border can forward toward the destination in the receiving VRF.')
-                    emit_trace_error(f"No verified ingress path to {dest_ip} in VRF {dst_vrf}.",
+                    no_way(f"No verified ingress path to {dest_ip} in VRF {dst_vrf}.",
                                      egress_resolved=False)
                 if not all(leaks):
                     path.append(make_border_hop(entries, dst_vrf, border_indent))
@@ -3829,7 +4588,7 @@ try:
                     exits, reached, s2b = border_layers(starts, borders)
                     if not exits and warning_codes.intersection({
                             'vtep_route_unresolved', 'vtep_owner_unknown', 'transit_route_rejected'}):
-                        emit_trace_error('No transit branch can forward to the routed border.',
+                        no_way('No transit branch can forward to the routed border.',
                                          egress_resolved=False)
                     if reached:
                         show_source(reached)
@@ -3868,7 +4627,7 @@ try:
                                                                  allow_partial=True)):
                         branches[start, end, index] = layers
             if not branches:
-                emit_trace_error('No transit branch can forward to the destination.')
+                no_way('No transit branch can forward to the destination.')
             confirmed = {key: layers for key, layers in branches.items() if layers is not None}
             shown, layers = shortest_layers(confirmed or dict.fromkeys(branches, []))
             show_source({start for start, _, _ in shown})
@@ -3889,156 +4648,32 @@ try:
     path = build_path()
     route_leak_info = route_leak_info or trace_state.get('route_leak')
 
-    def ports_of_host(ip, vrf, leaf):
-        """{(port or bond, VLAN or None)} of the switch that this host is behind."""
-        data, places = all_data[leaf], set()
-        for arp in data.get('arp') or []:
-            if arp.get('ip') != ip or (arp.get('vrf') or 'default') != vrf:
-                continue
-            interface = str(arp.get('interface') or '')
-            vlan = re.search(r'(?:^vlan|\.)(\d+)$', interface)
-            vlan = vlan and vlan[1]
-            places.add((interface.split('.')[0], vlan))
-            places.update((row.get('interface'), vlan) for row in data.get('mac') or []
-                          if str(row.get('mac')).lower() == str(arp.get('mac')).lower()
-                          and not row.get('remote') and (not vlan or str(row.get('vlan')) == vlan))
-        for bond, members in (data.get('bonds') or {}).items():
-            members = members.split() if isinstance(members, str) else members
-            places |= {(member, vlan) for name, vlan in places if name == bond for member in members}
-        return places
-
-    # A port that its switch has shut, or that has lost the VLAN of the host, delivers
-    # nothing. The neighbor entry and the routes stay for a while, and the path looked whole.
-    troubles = {}
-    for store in ('open-port-shut', 'open-vlan-missing'):
-        path_of_store = f"{nfa_dir}/monitor-results/{store}.json"
-        try:
-            # Every scan writes it. An old one is of an analysis that was switched off since
-            if datetime.now().timestamp() - os.path.getmtime(path_of_store) > max_age_seconds('SCAN'):
-                continue
-            with open(path_of_store, encoding='utf-8') as handle:
-                open_ports = json.load(handle)['hosts']
-            for (ip, v), leaves in attachments.items():
-                for leaf in leaves:
-                    for part, row in (open_ports.get(leaf) or {}).items():
-                        lost = re.findall(r'\d+', row['text'].partition(': ')[2]) if 'vlan' in store else []
-                        if row.get('now') and any(port == part.partition(' ')[2] and (not vlan or not lost or vlan in lost)
-                                                  for port, vlan in ports_of_host(ip, v, leaf)):
-                            troubles[f"{ip} on {leaf}, {row['text']}"] = leaf
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-    if troubles:
-        add_warning('endpoint_port', 'An endpoint is behind a port with a problem: ' + '; '.join(troubles) + '.',
-                    devices=sorted(set(troubles.values())))
-    
-    # ─── Post-process: enrich ECMP/transit hops with link health ───
-    
-    def enrich_link_health(path):
-        """Add links_up / links_down to ECMP and transit hops.
-        
-        For each ECMP/transit hop, check LLDP link status between it and
-        its adjacent hops (previous and next). This gives:
-          - ascending spines: link health from source leaf → spines
-          - descending spines: link health from spines → dest leaf
-          - cores: link health from spines → cores (both sides)
-        """
-        for i, hop in enumerate(path):
-            if hop.get('role') not in ('ecmp', 'transit'):
-                continue
-            
-            # Get this hop's actual device list
-            ecmp_devs = hop.get('devices', [])
-            if not ecmp_devs:
-                d = hop.get('device', '')
-                if d:
-                    ecmp_devs = [d]
-            ecmp_devs = [base(d) for d in ecmp_devs if d]
-            if not ecmp_devs:
-                continue
-            
-            total_up, total_down, total_mismatch = 0, 0, 0
-            
-            # Check links FROM previous hop → this layer
-            if i > 0:
-                prev = path[i - 1]
-                if prev.get('role') not in ('endpoint_src', 'endpoint_dst', 'external'):
-                    pdevs = prev.get('devices', [])
-                    if not pdevs:
-                        pd = prev.get('device', '')
-                        if pd:
-                            pdevs = [pd]
-                    for pd in pdevs:
-                        u, d, m = get_link_health(base(pd), ecmp_devs)
-                        total_up += u
-                        total_down += d
-                        total_mismatch += m
-            
-            # Check links FROM this layer → next hop
-            if i < len(path) - 1:
-                nxt = path[i + 1]
-                if nxt.get('role') not in ('endpoint_src', 'endpoint_dst', 'external'):
-                    ndevs = nxt.get('devices', [])
-                    if not ndevs:
-                        nd = nxt.get('device', '')
-                        if nd:
-                            ndevs = [nd]
-                    for nd in ndevs:
-                        u, d, m = get_link_health(base(nd), ecmp_devs)
-                        total_up += u
-                        total_down += d
-                        total_mismatch += m
-            
-            if total_up > 0 or total_down > 0:
-                hop['links_up'] = total_up
-                hop['links_down'] = total_down
-                if total_mismatch:
-                    hop['links_mismatch'] = total_mismatch
-    
-    enrich_link_health(path)
-    
     vrf_display = f"{src_vrf} -> {dst_vrf}" if has_external else vrf
     if route_leak_info:
         vrf_display = f"{route_leak_info['to_vrf']} -> {route_leak_info['from_vrf']}"
     if dest_is_external:
         vrf_display = f"{src_vrf} -> external"
-
-    def devices_of(hop):
-        return ', '.join(hop.get('devices') or [hop['device']])
-
-    # LLDP of a switch on this path that heard nobody was not read, or does not run
-    silent = sorted({base(name) for hop in path for name in (hop.get('devices') or [hop.get('device') or ''])}
-                    & set(lldp_quality.get('silent_devices') or ()))
-    if silent:
-        add_warning(
-            'partial_lldp_snapshot',
-            'No LLDP neighbor is known of ' + ', '.join(silent[:5]) + (', ...' if len(silent) > 5 else '') +
-            '; transit-hop coverage may be incomplete.',
-            devices=silent,
-        )
-
-    result = {
-        "path": path,
-        "source_device": devices_of(path[1]),
-        "source_ip": source_ip,
-        "destination": dest_ip,
-        "vrf": vrf_display,
-        "inter_vrf": has_external,
-        "tiers_found": len(set(device_tiers.values())) if device_tiers else 0,
-        "path_basis": "cached-fib-active-lldp-inference",
-        "warnings": warnings,
-        "data_quality": data_quality,
-    }
-    if has_external or dest_is_external:
-        result['egress_resolved'] = trace_state['egress_resolved']
-    # Only include dest_device for fabric-local destinations
-    if dest_is_local and dest_leaf:
-        result["dest_device"] = devices_of(path[-2])
-    
-    # Include route leak info if detected
-    if route_leak_info:
-        result["route_leak"] = route_leak_info
-    
-    print(json.dumps(result))
+    # The tables have the last word. A whole way that they show replaces another one, and one
+    # with doubts. Where they end for certain, a path must not look whole.
+    answer, _, reasons = ask_tables()
+    doubts = warning_codes - codes_before - about_endpoints
+    if answer and answer['whole'] and not route_leak_info and (doubts or [
+            hop.get('devices') or [hop['device']] for hop in answer['path']] != [
+            hop.get('devices') or [hop['device']] for hop in path]):
+        publish_tables(answer)
+    named = json.dumps(warnings[warnings_before:])
+    lost = [text for text, gone in reasons.items() if gone
+            and not ('no usable route' in text and f'"{text.split()[0]}"' in named)
+            and not (text.endswith('is no switch of NFA') and any(hop['role'] == 'external' for hop in path))]
+    if lost:
+        # That a spine has no table of the VRF is no news beside it
+        warnings[:] = [row for row in warnings if row['code'] != 'transit_table_unavailable']
+        add_warning('path_not_confirmed', 'The tables do not confirm this path: ' + '; '.join(lost) + '.')
+    elif answer and not doubts and any('has no neighbor entry' in text for text in reasons):
+        add_warning(*answer['notes'][0])
+    publish(path, vrf_display, has_external,
+            egress_resolved=trace_state['egress_resolved'] if has_external or dest_is_external else None,
+            dest_device=bool(dest_is_local and dest_leaf), route_leak=route_leak_info)
 
 except Exception as e:
     print(f"trace-path-ip failed: {type(e).__name__}: {e}", file=sys.stderr)

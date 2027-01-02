@@ -2043,21 +2043,23 @@ class BERAnalyzer:
                 _report_path = os.path.join(os.path.dirname(_sidecar_path), "lldp_results.ini")
                 if not _HAVE_LLDP_REPORT or not matches_lldp_scan(_report_path, _sidecar):
                     break
-                _devices = _sidecar.get("neighbors")
-                if not isinstance(_devices, dict):
+                if not isinstance(_sidecar.get("neighbors"), dict):
                     continue
-                for _dev, _ports in _devices.items():
-                    if not isinstance(_ports, dict):
-                        continue
-                    for _port, _nbr in _ports.items():
-                        if not isinstance(_nbr, dict):
+                # A neighbor that names no port of its own still says who it is
+                for _section in ("incomplete_neighbors", "neighbors"):
+                    _devices = _sidecar.get(_section)
+                    for _dev, _ports in _devices.items() if isinstance(_devices, dict) else ():
+                        if not isinstance(_ports, dict):
                             continue
-                        _nbr_dev = _nbr.get("device")
-                        _nbr_port = _nbr.get("port")
-                        if _nbr_dev and _nbr_port:
-                            lldp_neighbor[_neighbor_key(_dev, _port)] = (
-                                str(_nbr_dev), str(_nbr_port)
-                            )
+                        for _port, _nbr in _ports.items():
+                            if not isinstance(_nbr, dict):
+                                continue
+                            _nbr_dev = _nbr.get("device")
+                            _nbr_port = _nbr.get("port")
+                            if _nbr_dev and _nbr_dev != "Unknown" and _nbr_port:
+                                lldp_neighbor[_neighbor_key(_dev, _port)] = (
+                                    str(_nbr_dev), None if _nbr_port == "Unknown" else str(_nbr_port)
+                                )
                 break
             except Exception:
                 continue
@@ -2404,7 +2406,7 @@ class BERAnalyzer:
                     _neighbor_key(anomaly['device'], anomaly['interface'])
                 )
                 if nbr:
-                    meta_bits.append(f"remote {canonical(nbr[0])}:{nbr[1]}")
+                    meta_bits.append(f"remote {canonical(nbr[0])}" + (f":{nbr[1]}" if nbr[1] else ""))
 
                 meta_html = ""
                 if meta_bits:
@@ -2583,7 +2585,7 @@ class BERAnalyzer:
             nbr = lldp_neighbor.get(_neighbor_key(device, interface))
             # A server and a switch choose what they call themselves and their ports
             nbr_device_display = html.escape(str(canonical(nbr[0]))) if nbr else "—"
-            nbr_port_display = html.escape(str(nbr[1])) if nbr else "—"
+            nbr_port_display = html.escape(str(nbr[1])) if nbr and nbr[1] else "—"
 
             # Numeric sort keys so composite/text cells sort correctly.
             sym_sort = str(sym_delta) if isinstance(sym_delta, int) else ''

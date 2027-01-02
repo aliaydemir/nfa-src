@@ -45,7 +45,7 @@ def counters(cycle):
 
 
 class BerNeighborTests(unittest.TestCase):
-    def neighbors(self, frozen=None, live=None, sidecar=None):
+    def neighbors(self, frozen=None, live=None, sidecar=None, **sections):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data = root / "monitor-results/ber-data"
@@ -59,7 +59,7 @@ class BerNeighborTests(unittest.TestCase):
             if sidecar:
                 (root / "lldp-results/lldp_neighbors.json").write_text(json.dumps({
                     "created": sidecar[0], "scan_id": sidecar[1], "neighbors": {"leaf-a": {
-                        "swp1": {"device": "spine-a", "port": "swp7"}, "swp2": {"device": "server-9", "port": "eth3"}}}}))
+                        "swp1": {"device": "spine-a", "port": "swp7"}, "swp2": {"device": "server-9", "port": "eth3"}}}, **sections}))
             with mock.patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()):
                 for name in ("NFA_ASSETS_FILE", "NFA_DEVICES_FILE", "NFA_COLLECTION_STATUS_FILE", "NFA_PIPELINE_ID"):
                     os.environ.pop(name, None)
@@ -67,6 +67,7 @@ class BerNeighborTests(unittest.TestCase):
                     (data / "leaf-a_interface_errors.txt").write_text(counters(cycle))
                     self.assertTrue(process_ber_data.process_ber_data_files(str(data)))
             rows = json.loads((root / "monitor-results/export/ber.json").read_text())["rows"]
+            self.page = (root / "monitor-results/ber-analysis.html").read_text()
             return {row["interface"]: (row["neighbor_device"], row["neighbor_port"]) for row in rows}
 
     def test_a_full_run_shows_the_neighbors_of_its_own_scan(self):
@@ -81,6 +82,13 @@ class BerNeighborTests(unittest.TestCase):
     def test_a_list_of_another_scan_is_not_mixed_in(self):
         self.assertEqual(self.neighbors(live=(NOW, ("spine-a", "swp7")), sidecar=BEFORE),
                          {"swp1": ("spine-a", "swp7"), "swp2": (None, None)})
+
+    def test_a_neighbor_without_a_port_still_has_a_name(self):
+        # A router that sends the description of its port and the number 541 for it
+        half = {"leaf-a": {"swp1": {"device": "router-3", "port": "Unknown"}, "swp2": {"device": "Unknown", "port": "eth3"}}}
+        self.assertEqual(self.neighbors(live=(NOW, ("None", "None")), sidecar=NOW, neighbors={}, incomplete_neighbors=half),
+                         {"swp1": ("router-3", None), "swp2": (None, None)})
+        self.assertIn("<td>router-3</td>", self.page)
 
     def test_the_frozen_report_is_used_when_there_is_no_other(self):
         self.assertEqual(self.neighbors(frozen=(BEFORE, ("spine-a", "swp7")))["swp1"], ("spine-a", "swp7"))

@@ -105,6 +105,7 @@ class DeviceNameResolver:
         self._allow_unlisted_fqdn = allow_unlisted_fqdn
         self.literal_ports: set[tuple[str, str]] = set()
         self.planned_ports: dict[str, dict[str, set[str]]] = {}
+        self.planned_peers: dict[str, dict[str, set[str]]] = {}
         managed = list(managed)
         names: list[str] = []
         seen: set[str] = set()
@@ -327,8 +328,9 @@ def collection_resolver(directory, configured, managed, planned):
             literal_ports.add((a, p))
         if "-" in q:
             literal_ports.add((b, q))
-        for device, port, far in ((a, p, q), (b, q, p)):
+        for device, port, peer, far in ((a, p, b, q), (b, q, a, p)):
             resolver.planned_ports.setdefault(resolver.key(device), {}).setdefault(port_key(port), set()).add(far)
+            resolver.planned_peers.setdefault(resolver.key(device), {}).setdefault(port_key(port), set()).add(peer)
     resolver.literal_ports = {(resolver.key(owner), port) for owner, port in literal_ports}
     return resolver, set(names)
 
@@ -448,6 +450,13 @@ def is_same_port(planned: Optional[str], heard: Optional[str]) -> bool:
     return number == its and (kind == other or "/" in number and not (kind and other))
 
 
+def can_be_compared(planned: Optional[str], heard: Optional[str]) -> bool:
+    """Whether two names that differ are two ports, and no port that is counted in two ways, etp1 and Ethernet0."""
+    (kind, number), (other, its) = port_words(planned), port_words(heard)
+    return number.count("/") == its.count("/") and (
+        kind == other or len(kind) == len(other) == 1 or "/" in number and not (kind and other))
+
+
 def disputed_ports(advertised_ports, resolver):
     """Find ports claimed by multiple peers without a unique return observation."""
     incoming = {}
@@ -518,10 +527,14 @@ def is_eth0(port: Optional[str]) -> bool:
     return normalize_port_name(port).casefold() == "eth0"
 
 
+# What a plan calls the management port of a switch or a server, which says "eth0" itself
+_MANAGEMENT_PORT = re.compile(r"mgmt|bmc\d*$|^(?:management\d*|eth0|ma1|me0|ipmi|idrac|ilo|oob)$", re.IGNORECASE)
+
+
 def data_neighbors(neighbors, planned, devices, resolver):
     """Leave out what stands on an eth0: management has no cable in the fabric.
 
-    Unless it is the only neighbor of a port that is *planned* ({port: far ports}) for another one,
+    Unless it is the only neighbor of a port that is *planned* ({port: far ports}) for a data port,
     and a device of the plan: then somebody has taken the wrong socket. A BMC that speaks from its
     eth0 while its server is off is none of them.
     """
@@ -532,7 +545,7 @@ def data_neighbors(neighbors, planned, devices, resolver):
             continue
         if is_eth0(peer.remote_port):
             meant = planned.get(port_key(peer.local_port))
-            if not meant or any(map(is_eth0, meant)) or peer.local_port in others or resolver.key(peer.device) not in devices:
+            if not meant or any(map(_MANAGEMENT_PORT.search, meant)) or peer.local_port in others or resolver.key(peer.device) not in devices:
                 continue
         yield peer
 
@@ -559,10 +572,14 @@ def normalize_advertised_port(
     port_description: Optional[str],
     known_device_names: Iterable[str] = (),
     own_names: Iterable[str] = (),
+    free_text: bool = False,
+    planned: Iterable[str] = (),
 ) -> Optional[str]:
     """Select and normalize one remote interface from LLDP TLVs consistently.
 
     A description can have one of the *own_names* of the device in front of its port, which stays here.
+    Beside a MAC address it is the name of the interface, whatever that looks like ("storage_a"). As
+    *free_text*, beside a name of the maker's own, it is what somebody typed, or the *planned* port.
     """
     candidate = normalize_port_name(port_id)
     if not candidate:
@@ -574,7 +591,7 @@ def normalize_advertised_port(
             candidate = normalize_port_name(description)
         # The aggregate report is whitespace-delimited.  A prose PortDescr
         # is not a safe interface identity and must remain explicitly unknown.
-        if candidate.isdecimal() or not _looks_like_a_port(_strip_device_prefix(candidate, [*known_device_names, *own_names])):
+        if free_text and candidate not in planned and (candidate.isdecimal() or not _looks_like_a_port(_strip_device_prefix(candidate, [*known_device_names, *own_names]))):
             candidate = ""
     if not candidate or candidate.upper().startswith("TLV"):
         return None
@@ -708,7 +725,7 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
     known_names = tuple(known_device_names)
     if resolver is None:
         resolver = DeviceNameResolver(known_names)
-    own_plan = resolver.planned_ports.get(resolver.key(owner), {})
+    own_plan, own_peers = (plan.get(resolver.key(owner), {}) for plan in (resolver.planned_ports, resolver.planned_peers))
     for section in _LLDP_SEPARATOR_RE.split(content):
         interface_match = re.search(r"Interface:\s*([^\s,]+)", section, re.IGNORECASE)
         if not interface_match or "\ufffd" in interface_match.group(1):
@@ -726,6 +743,10 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
         # A plan can write "Core Switch 1" with dashes only
         words = raw_device.split()
         raw_device = next((name for name in ("-".join(words), "_".join(words)) if len(words) > 1 and resolver.is_known(name)), raw_device)
+        # Two sites have a border01 each, and a cable between them: the plan says which one is heard here
+        local_port = port_key(interface_match.group(1))
+        raw_device = next((name for name in sorted(own_peers.get(local_port, ()))
+                           if name.casefold().startswith(raw_device.casefold().rstrip(".") + ".")), raw_device) if raw_device else ""
         # devices.yaml and the aggregate schema both require one hostname token.
         # Preserve the neighbor as Unknown in validation, but never serialize a
         # prose/malformed SysName into multiple report columns.
@@ -742,22 +763,27 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
                       (port_id_match and port_id_match.group(1).casefold() == short.casefold() + "-eth0")):
             prefix_names += (short,)
         description = port_description_match.group(1) if port_description_match else None
-        remote_port = normalize_advertised_port(
-            port_id_match.group(1).replace(" ", "") if port_id_match else None, description, own_names=prefix_names)
-        # SONiC and ACI send "local etp1" or "local Eth1/1" beside a name or a description, Juniper a number
+        # SONiC and ACI send "local etp1" or "local Eth1/1" beside a name or a description. A number is
+        # the port of a ProCurve, and means nothing on a Juniper: the plan has it or not.
         local_id = re.search(r"PortID:\s+local\s+(\S+)[ \t]*$", section, re.IGNORECASE | re.MULTILINE)
+        planned = sorted(own_plan.get(local_port, ()))
+        remote_port = normalize_advertised_port(
+            port_id_match.group(1).replace(" ", "") if port_id_match else None, description, own_names=prefix_names,
+            free_text=bool(local_id), planned=planned)
         names = [remote_port] if remote_port else []
         if local_id:
             word = normalize_port_name(local_id.group(1))
-            names += [word] if _looks_like_a_port(word) and not word.isdecimal() else []
+            if word.isdecimal():
+                names = [word] if any(port.isdecimal() for port in planned) else names
+            elif _looks_like_a_port(word):
+                names.append(word)
             names = [name for name in names if not resolver.is_known(name)]
-        planned = sorted(own_plan.get(port_key(interface_match.group(1)), ()))
         # RouterOS puts the bridge in front, "bridge/sfp28-1"
         spelled = [*names, *(tail for name in names for tail in [name.rpartition("/")[2]] if tail != name and tail[0:1].isalpha())]
         meant = next((port for port in planned for name in spelled if is_same_port(port, name)), None)
         if not meant and local_id and planned:
             # Nobody can tell a port that its maker counts in another way from a wrong one
-            names = [name for name in names if port_words(name)[0] in {port_words(port)[0] for port in planned}]
+            names = [name for name in names if any(can_be_compared(port, name) for port in planned)]
         remote_port = meant or next(iter(names), None)
         if remote_port and (resolver.key(device), remote_port) not in resolver.literal_ports:
             remote_port = _strip_device_prefix(remote_port, prefix_names)

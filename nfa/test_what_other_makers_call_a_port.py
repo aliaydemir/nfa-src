@@ -50,6 +50,19 @@ class OnePortTests(unittest.TestCase):
                 found = judge([f"leaf01:swp1 far:{planned}"], {"leaf01": [peer("swp1", name, port_id, description)]})
                 self.assertEqual(found["leaf01", "swp1"], right)
 
+    def test_a_server_names_its_ports_as_it_likes(self):
+        """lldpd sends the MAC address of a port and the name of the interface as its description. udev and the
+        Network Operator give names without a number at their end, and two of them swapped are a fault."""
+        mac = "mac 0c:42:a1:00:00:01"
+        for name in ("net_rail0_plane0", "storage_a", "oob_net0", "enx0c42a1abcdef", "e0c", "lan"):
+            self.check((name, "far", mac, name, ("Pass", "far", name)), ("net_rail1_plane0", "far", mac, name, ("Fail", "far", name)))
+
+    def test_a_number_is_the_port_where_the_plan_has_numbers(self):
+        """A ProCurve calls its ports 1 to 48, and Junos counts them in a way of its own."""
+        self.check(("24", "far", "local 24", "24", ("Pass", "far", "24")), ("24", "far", "local 23", "23", ("Fail", "far", "23")),
+                   ("24", "far", "local 23", "to leaf01 AS 65101", ("Fail", "far", "23")), ("vme", "far", "local 35", "vme", ("Pass", "far", "vme")),
+                   ("1/49", "far", "local Eth1/50", None, ("Fail", "far", "Eth1/50")), ("A1", "far", "local D2", None, ("Fail", "far", "D2")))
+
     def test_a_name_of_several_words(self):
         """No spelling of the plan was right for it: "Wrong Device: Expected Core-Switch-1, Got Unknown"."""
         for planned in ("Core-Switch-1", "core_switch_1"):
@@ -79,7 +92,7 @@ class OnePortTests(unittest.TestCase):
     def test_what_cannot_be_compared_is_no_mismatch(self):
         for planned, port_id, description in (("xe-0/0/0", "local 541", "LEAF01_swp1"), ("xe-0/0/0", "local 541", "eBGP to leaf01 AS 65101"),
                                               ("xe-0/0/0", "local 541", "leaf01"), ("Ethernet0", "local etp1", "leaf01:swp1"),
-                                              ("enp1s0f0np0", "mac 0c:42:a1:00:00:01", "LEAF01_swp1")):
+                                              ("Ethernet0", "local Eth1/1", "to leaf01")):
             with self.subTest(planned=planned, description=description):
                 found = judge([f"leaf01:swp1 far:{planned}"], {"leaf01": [peer("swp1", "far", port_id, description)]})
                 self.assertEqual(found["leaf01", "swp1"], ("No-Info", "far", "Unknown"))
@@ -124,6 +137,13 @@ class WrongSocketTests(unittest.TestCase):
         self.assertEqual(self.found(peer("swp1", "server01", "mac 52:54:00:00:00:01", "eth1"), bmc), ("Pass", "server01", "eth1"))
         self.assertEqual(self.found(bmc), ("No-Info", "None", "None"))         # the server is off
 
+    def test_a_plan_calls_the_management_port_as_it_likes(self):
+        """Generate topology.dot writes "MGMT" as the workbook has it, and a right out-of-band network cried on every port."""
+        for name in ("MGMT", "mgmt0", "BMC", "bf-3 mgmt", "iDRAC", "ma1", "Management"):
+            with self.subTest(name):
+                self.assertEqual(judge(["leaf01:swp1 server01:" + name.replace(" ", "-")], {"leaf01": [peer("swp1", "server01", "mac 52:54:00:00:00:01", "eth0")]})["leaf01", "swp1"],
+                                 ("No-Info", "None", "None"))
+
     def test_a_planned_management_cable_is_not_compared(self):
         self.assertEqual(judge(["leaf01:swp1 server01:eth0"], {"leaf01": [peer("swp1", "server01", "ifname eth0")]}), {})
 
@@ -144,6 +164,22 @@ class TwoSitesTests(unittest.TestCase):
                 found = judge(self.PLAN, heard, self.MANAGED)
                 self.assertEqual({row[0] for row in found.values()}, {"Pass"})
                 self.assertEqual(found["leaf01.fra", "swp49"], ("Pass", "spine01.fra", "swp1"))
+
+    def test_the_plan_says_which_of_two_is_heard(self):
+        """The cable between two sites led from border01 to itself. And a site that came first has names without a site."""
+        managed = ["border01.ams", "border01.fra"]
+        found = judge(["border01.ams:swp1 border01.fra:swp1"], {site: [peer("swp1", "border01", "ifname swp1")] for site in managed}, managed)
+        self.assertEqual(found, {("border01.ams", "swp1"): ("Pass", "border01.fra", "swp1"), ("border01.fra", "swp1"): ("Pass", "border01.ams", "swp1")})
+        managed = ["leaf01", "spine01", "leaf01.fra", "spine01.fra", "agg01"]
+        plan = ["leaf01:swp49 spine01:swp1", "leaf01.fra:swp49 spine01.fra:swp1", "agg01:swp1 leaf01:swp50", "agg01:swp2 leaf01.fra:swp50"]
+        heard = {"leaf01.fra": [peer("swp49", "spine01", "ifname swp1")], "spine01.fra": [peer("swp1", "leaf01", "ifname swp49")],
+                 "leaf01": [peer("swp49", "spine01", "ifname swp1")], "agg01": [peer(port, "leaf01", "ifname swp50") for port in ("swp1", "swp2")]}
+        found = judge(plan, heard, managed)
+        self.assertEqual([found[key][:2] for key in (("leaf01.fra", "swp49"), ("spine01.fra", "swp1"), ("leaf01", "swp49"), ("agg01", "swp1"), ("agg01", "swp2"))],
+                         [("Pass", name) for name in ("spine01.fra", "leaf01.fra", "spine01", "leaf01", "leaf01.fra")])
+        # A part of the name in the list
+        self.assertEqual(judge(["leaf01.pod1.ams:swp1 spine01.pod1.ams:swp1"], {"leaf01.pod1.ams": [peer("swp1", "spine01.pod1", "ifname swp1")]},
+                               ["leaf01.pod1.ams", "spine01.pod1.ams", "spine01.pod1.fra"])["leaf01.pod1.ams", "swp1"], ("Pass", "spine01.pod1.ams", "swp1"))
 
     def test_a_cable_to_the_other_site(self):
         found = judge(self.PLAN, {"leaf01.ams": [peer("swp49", "spine01.fra.example.com", "ifname swp1")]}, self.MANAGED)

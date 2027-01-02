@@ -2999,6 +2999,15 @@ recovery path blocks installation with a reason in the device row.
 
 Precheck is read-only. It refuses a switch with a release before Cumulus Linux
 5.8, whose `onie-install` cannot take the configuration along (`-t`).
+It refuses a switch that is configured by files as well: the installer takes
+the configuration of NVUE along and nothing else, and every switch from 5.9 on
+has one, with `eth0` by DHCP in it. Such files are `/etc/network/interfaces`,
+or one that it sources, with another interface than `eth0` or an address of its
+own, and `/etc/frr/frr.conf` with routing that NVUE does not know; also one of
+NVUE that somebody has changed since. Bring the configuration into NVUE, or
+install the release with the tool that writes those files. A file in
+`interfaces.d` beside a configuration of NVUE is named in the row and is not
+taken along.
 The install worker downloads the image and ZTP hook
 to a private directory under `/var/tmp` on each switch. `onie-install` makes a
 copy in `/tmp` and moves it to `/var/lib/cumulus`. The worker stops before it
@@ -4197,10 +4206,11 @@ pending revision, not only the telemetry settings. Look at the change with
 **Disable Telemetry** is guarded the same way; there is no setting that turns
 the check off.
 
-A switch whose `/etc/network/interfaces` was not written by NVUE, and has more in it than
-`eth0`, is left alone as well: `This switch is configured by files`. The first apply of NVUE
-would replace its interfaces and `frr.conf`. Set telemetry there with the tool that writes
-those files.
+A switch whose `/etc/network/interfaces` or `frr.conf` was not written by NVUE, and has more in it
+than a new switch, is left alone as well: `This switch is configured by files: ...`. NVUE would
+write over them. The same holds for a file of NVUE that somebody has changed since. Set telemetry
+there with the tool that writes those files. What NVUE is told to leave alone does not count
+(`nv set system config apply ignore`, `overwrite controlled`).
 
 `ai-ethernet-stats` came with Cumulus Linux 5.14. On an older switch NFA leaves
 these two commands out and says so; the chart of adaptive routing is empty for
@@ -4470,9 +4480,8 @@ its row says **ZTP runs**. Scan again when it has finished.
 
 The hostname is set with NVUE, without the domain, for NVUE takes none. A switch whose
 name differs in capitals or in the domain alone keeps it. NFA does not set it, and says why, when
-the name has an underscore, when somebody has staged changes on the switch, and when
-`/etc/network/interfaces` was not written by NVUE: the apply would overwrite a switch that is
-configured by files.
+the name has an underscore, when somebody has staged changes on the switch, and when it is
+configured by files, as for Telemetry: the apply would write over them.
 
 NFA 0.1.66 to 0.1.82 left an empty folder `/tmp/ztp-home-*` on a switch each
 time it looked at ZTP. Discovery, scheduled or not, removes them once from every

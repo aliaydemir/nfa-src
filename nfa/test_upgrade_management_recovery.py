@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import files_by_hand
 import upgrade_management as management
 
 
@@ -289,6 +290,8 @@ class IntegrationGuardTests(unittest.TestCase):
         self.calls = []
 
     def command(self, argv, **kwargs):
+        if kwargs.get('input') == files_by_hand.command('install'):
+            return subprocess.CompletedProcess(argv, 0, 'BY_HAND=\nBESIDE=\n', '')
         self.calls.append((argv, kwargs))
         if 'NFA_MGMT_SNAPSHOT=' in kwargs.get('input', '') and 'NFA_UPGRADE_DISPATCHING' not in kwargs['input']:
             stdout = 'NFA_MGMT_SNAPSHOT=' + json.dumps(snapshot_for()) + '\n'

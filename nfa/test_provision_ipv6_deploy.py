@@ -126,6 +126,8 @@ class DeploymentTests(unittest.TestCase):
                 output = 'NFA_MGMT_SNAPSHOT=' + json.dumps(self.management_snapshot) + '\n'
             elif 'NFA_CONFIG_OK' in script:
                 output = 'NFA_CONFIG_OK\n'
+            elif 'NFA_FILES_BY_HAND' in script:
+                output = 'BY_HAND=\nBESIDE=\n'
             elif 'NFA_BASE_OK' in script:
                 output = 'NFA_BASE_OK\nNFA_ZTP_OK\n'
             elif 'echo OK;' in argv[-1]:

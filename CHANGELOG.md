@@ -40,8 +40,11 @@ top. How to update is described in [README.md](README.md#05-update).
   names differ in capitals alone. On a switch that is configured by files that overwrites its interfaces and FRR, and
   elsewhere it applies what somebody else has staged. Neither happens any more, and a name with a domain is set
   without it. The actions of a Scan are for every switch of Inventory, not only for new ones, and the page says so.
-- **Telemetry → Enable** and **Disable** leave a switch alone that is configured by Linux files and not by NVUE. The
-  apply would have replaced its interfaces and FRR with the few things that NVUE knows.
+- **Provision → Upgrade** refuses a switch that is configured by Linux files and not by NVUE. Precheck said `OK`, for
+  every switch from Cumulus Linux 5.9 on has a `startup.yaml`, and the installer takes only that along: **the switch
+  came back without its interfaces and its routing**, with `eth0` by DHCP.
+- **Telemetry → Enable** and **Disable** leave such a switch alone. The apply would have replaced its interfaces and
+  FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well.
 - **Tracepath** knows the networks in which the switch of a host is not the one that routes for it, and says
   where a way is broken. With the gateways on the borders or on a distribution pair, every question failed
   ("No usable route", "not found in any device"), or the path was "border-01, local switching" for two

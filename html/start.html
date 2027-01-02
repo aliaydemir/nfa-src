@@ -67,17 +67,6 @@
             margin-top: 10px;
         }
         
-        .shipped-passwords {
-            background: #302020;
-            border: 1px solid #66332f;
-            border-radius: 6px;
-            color: #efaaa4;
-            font-size: 13px;
-            line-height: 1.5;
-            padding: 10px 14px;
-            margin-bottom: 20px;
-        }
-
         /* Dashboard Overview Stats */
         .dashboard-stats {
             background: #2d2d2d;
@@ -365,8 +354,6 @@
                 Last Updated: <span id="last-updated-time"></span>
             </div>
         </div>
-
-        <div class="shipped-passwords" id="shipped-passwords" hidden></div>
         
         <!-- Dashboard Overview Stats -->
         <div class="dashboard-stats">
@@ -3457,7 +3444,6 @@
                 document.getElementById('nfa-dashboard-title').textContent = dashboardTitle;
                 document.title = dashboardTitle === 'NFA' ? 'NFA · Network Fabric Assistant' : dashboardTitle + ' · NFA';
                 if (NFAAuth.isAdmin()) document.body.classList.add('nfa-admin');
-                NFAAuth.noteShippedPasswords(document.getElementById('shipped-passwords'));
             } catch (error) {
                 console.warn('Could not resolve dashboard role:', error);
             }

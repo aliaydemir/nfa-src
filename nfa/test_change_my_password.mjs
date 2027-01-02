@@ -168,9 +168,8 @@ test('an administrator reads which accounts still have the password NFA was ship
     assert.deepEqual([unseen.hidden, other.sent.length], [true, 0]);
 });
 
-test('both pages have a place for that line', () => {
-    for (const name of ['start.html', 'setup.html']) {
-        assert.match(read(name), /id="shipped-passwords"[^>]* hidden>/);
-        assert.match(read(name), /NFAAuth\.noteShippedPasswords\(document\.getElementById\('shipped-passwords'\)\)/);
-    }
+test('Setup has the place for that line, and the start page none', () => {
+    assert.match(read('setup.html'), /id="shipped-passwords"[^>]* hidden>/);
+    assert.match(read('setup.html'), /NFAAuth\.noteShippedPasswords\(document\.getElementById\('shipped-passwords'\)\)/);
+    for (const name of ['start.html', 'index.html']) assert.doesNotMatch(read(name), /shipped-passwords|noteShippedPasswords/);
 });

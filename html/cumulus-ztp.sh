@@ -223,7 +223,8 @@ function tell_nvue_the_password(){
 
 function keep_the_login(){
     # Since Cumulus Linux 5.9 NVUE takes away what the new config does not say of cumulus: the
-    # account, its password, its keys. "nv config show" prints a password as "*", which locks it.
+    # account, its password, its keys. "nv config show" prints a password as "*", which locks it,
+    # and a saved startup.yaml has the one of the factory until somebody told NVUE another one.
     local applied=""
     local left_out=""
     local type=""
@@ -231,8 +232,8 @@ function keep_the_login(){
 
     if ! applied=$(nv show system aaa user cumulus --applied -o json 2>&1) || [ -z "$applied" ]; then
         case "$applied" in
-            # 5.0 to 5.3 have no accounts in NVUE
-            *"does not exist"*|*"is not one of"*) applied="" ;;
+            # 5.0 to 5.3 have no accounts in NVUE: "invalid choice: 'aaa'", "Invalid Command: show system aaa ..."
+            *"does not exist"*|*"invalid choice"*|*"Invalid Command"*) applied="" ;;
             *)
                 # No answer is not "no such account": ZTP tries again
                 echo "NVUE does not say whether it knows cumulus: $applied" >&2
@@ -251,6 +252,7 @@ for part in document if isinstance(document, list) else [document]:
         part = part.get(name) if isinstance(part, dict) else None
     users.update(part or {})
 known, answer = None, sys.argv[3]
+factory = "$y$j9T$isY/MpDAcSdgMppnXeMtf0$Pml/AJYHmBADK0pgpYmi6pbv46jnndLBCym7QDoDYU1"
 if answer:
     try:
         known = json.JSONDecoder().raw_decode(answer[answer.find("{"):])[0]
@@ -264,7 +266,7 @@ if "cumulus" in users or not users and known is not None:
     keys, had = (((row or {}).get("ssh") or {}).get("authorized-key") or {} for row in (cumulus, known))
     if own and (keys or had) and own[0] not in [(row or {}).get("key") for row in keys.values()]:
         print("key")
-    if str(cumulus.get("hashed-password") or "*") == "*":
+    if str(cumulus.get("hashed-password") or "*") in ("*", factory):
         print("password")
 PYTHON
     ) || return 0

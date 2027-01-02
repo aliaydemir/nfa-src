@@ -27,11 +27,14 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfNfaItself nfa@provision"
 KNOWN = '{"full-name": "cumulus,,,", "hashed-password": "*", "role": "system-admin", "ssh": {"authorized-key": {}}, "state": "enabled"}'
 WITH_KEYS = KNOWN.replace('"authorized-key": {}', '"authorized-key": {"nfa": {"key": "*", "type": "ssh-ed25519"}}')
 MISSING = "Error: The requested item does not exist."
-NO_ACCOUNTS = "Error: 'aaa' is not one of ['control-plane', 'message', 'date-time']"
+# 5.0 and 5.1, and 5.2 and 5.3: they have no accounts
+NO_ACCOUNTS = ("usage: nv show system [options] <attribute> ...\nerror: argument <attribute>: invalid choice: 'aaa' (choose from 'message')",
+               "Error: Invalid Command: show system aaa user cumulus")
+FACTORY = "$y$j9T$isY/MpDAcSdgMppnXeMtf0$Pml/AJYHmBADK0pgpYmi6pbv46jnndLBCym7QDoDYU1"
 NV = """#!/bin/bash
 echo "$*" >> "$CALLS"
 case "$*" in
-    "show system aaa user cumulus --applied -o json") echo "$ANSWER"; [ "${ANSWER::6}" != Error: ]; exit ;;
+    "show system aaa user cumulus --applied -o json") echo "$ANSWER"; [ "${ANSWER::1}" = "{" ]; exit ;;
     "$REFUSED"*) exit 1 ;;
 esac
 """
@@ -92,7 +95,7 @@ class LoginTests(unittest.TestCase):
                     *replace, "set system aaa user cumulus role system-admin", "set system aaa user cumulus hashed-password $6$salt$ofNFA", *apply]), said)
                 self.assertIn("The config names no account; cumulus stays", said)
                 # Before 5.9, and on a switch that came up with a config without it, NVUE leaves the account alone: naming it is refused there
-                for answer in (MISSING, NO_ACCOUNTS):
+                for answer in (MISSING, *NO_ACCOUNTS):
                     self.assertEqual(self.applied(text, answer=answer)[:2], (0, [*replace, *apply]))
                 # Whoever names an account of their own means it
                 for users in (account("admin"), account("cumulus")):
@@ -126,7 +129,7 @@ class LoginTests(unittest.TestCase):
     def test_an_account_without_a_password_keeps_that_of_the_script(self):
         kept = "set system aaa user cumulus hashed-password $6$salt$ofNFA"
         for source, text in SCRIPTS.items():
-            for staged in (account("cumulus", password="'*'"), account("cumulus", password=""), "          cumulus: {}\n", "          cumulus:\n"):
+            for staged in (account("cumulus", password="'*'"), account("cumulus", password=""), account("cumulus", password=FACTORY), "          cumulus: {}\n", "          cumulus:\n"):
                 with self.subTest(source, staged=staged):
                     status, calls, said = self.applied(text, staged=config(staged))
                     self.assertEqual((status, calls[1:]), (0, [kept, "config apply -y", "config save"]), said)

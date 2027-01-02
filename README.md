@@ -4715,7 +4715,8 @@ another one. On a switch without a generated configuration the script tells it, 
 - Without any account NVUE would delete `cumulus`, its home and its keys. The script keeps the
   account, with the password and the key of Quick Settings.
 - `cumulus` without a `hashed-password`, or with `'*'`, which is how `nv config show` prints every
-  password: NVUE would leave the account without a password or lock it for one. The script keeps the
+  password: NVUE would leave the account without a password or lock it for one. A saved `startup.yaml`
+  has the password of the factory until NVUE was told another one. In all three cases the script keeps the
   password of Quick Settings. Another account needs its hash in the file (`openssl passwd -6`).
 
 `nv config show` prints every key as `*` too, and NVUE refuses a whole file with such a key.

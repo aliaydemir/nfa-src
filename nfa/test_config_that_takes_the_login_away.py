@@ -29,6 +29,7 @@ def config(name, *keys, password="hashed-password: $6$salt$hash, "):
 
 
 STAR, NONE = {"password": "hashed-password: '*', "}, {"password": ""}
+FACTORY = {"password": "hashed-password: $y$j9T$isY/MpDAcSdgMppnXeMtf0$Pml/AJYHmBADK0pgpYmi6pbv46jnndLBCym7QDoDYU1, "}
 # The words of a switch
 MISSING = "Error: The requested item does not exist."
 KNOWN = '{"hashed-password": "*", "role": "system-admin", "ssh": {"authorized-key": {%s}}, "state": "enabled"}'
@@ -53,7 +54,7 @@ class LoginTests(unittest.TestCase):
     def test_what_takes_the_login_away(self):
         for content, loss in ((NOBODY, ["account"]), ("set: {system: {aaa: {user: {}}}}\n", ["account"]), (config("cumulus"), []), (config("cumulus", "AAAAadmin", OWN), []),
                               (config("cumulus", "AAAAadmin"), ["key"]), (config("admin", "AAAAadmin", **STAR), ["other"]), ("set: {system: {aaa: {user: {cumulus: }}}}\n", ["password"]),
-                              (config("cumulus", **NONE), ["password"]), (config("cumulus", "AAAAadmin", **STAR), ["key", "password"]),
+                              (config("cumulus", **NONE), ["password"]), (config("cumulus", **FACTORY), ["password"]), (config("cumulus", "AAAAadmin", **STAR), ["key", "password"]),
                               (config("cumulus", "'*'", OWN, **STAR), ["hidden", "password"])):
             self.assertEqual(self.upload(content), loss, content)
             preview = self.action("action_list_generated_configs", {"hostname": "leaf-v4"})
@@ -98,7 +99,7 @@ class LoginTests(unittest.TestCase):
             (root / "answer").write_text(answer)
             (root / "shadow").write_text(shadow)
             for name, text in (("sudo", 'echo "$*" >> "%s/logged"; exec "$@"' % root), ("nv", """echo "$*" >> "%s/calls"
-[ "$1" != show ] || { cat "%s/answer"; ! grep -q ^Error: "%s/answer"; exit; }
+[ "$1" != show ] || { cat "%s/answer"; grep -q "^{" "%s/answer"; exit; }
 [ "$1 $2" != "config apply" ] || [ -z "$REFUSES" ] || { echo "Error: refused" >&2; exit 1; }""" % (root, root, root))):
                 (root / name).write_text("#!/bin/bash\n" + text + "\n")
                 (root / name).chmod(0o755)
@@ -116,7 +117,7 @@ class LoginTests(unittest.TestCase):
             status, calls, said, _logged = self.on_switch(content, KNOWN % "")
             self.assertEqual((status, calls), (43, [self.ASKED]), said)
             self.assertIn(reason, said)
-            for answer in (MISSING, "Error: 'aaa' is not one of ['control-plane', 'message']"):
+            for answer in (MISSING, "error: argument <attribute>: invalid choice: 'aaa' (choose from 'message')", "Error: Invalid Command: show system aaa user cumulus"):
                 self.assertEqual(self.on_switch(content, answer)[:3], (0, [self.ASKED, *self.APPLIED], ""), answer)
             for answer in ("Error: timed out after 60s waiting for nvued response.", ""):
                 status, calls, said, _logged = self.on_switch(content, answer)
@@ -135,7 +136,7 @@ class LoginTests(unittest.TestCase):
     def test_an_account_without_a_password_keeps_that_of_the_switch(self):
         """NVIDIA's own code: "hashed-password value '*' for user cumulus will prevent password login", a warning since 5.13"""
         others = "root:*:1::::::\ncumulus2:$6$other:1::::::\n"
-        for password in (STAR, NONE):
+        for password in (STAR, NONE, FACTORY):
             for shadow, kept in ((others + "cumulus:$6$salt$ofTheSwitch:1::::::\n", ["set system aaa user cumulus hashed-password $6$salt$ofTheSwitch"]), (others, [])):
                 status, calls, said, logged = self.on_switch(config("cumulus", OWN, **password), MISSING, shadow=shadow)
                 self.assertEqual((status, calls), (0, ["config replace", *kept, "config apply -y", "config save"]), said)

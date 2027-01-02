@@ -245,7 +245,7 @@ test('a config that takes the login of NFA away is named after the upload, the s
     assert.match(h.confirmations.at(-1).message, /^2 config\(s\) uploaded\.<br><br><strong>leaf-a\.yaml<\/strong>: no account/);
     h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: ['key', 'password']});
     await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
-    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: keys for netadmin.*<br><br><strong>leaf-a\.yaml<\/strong>: no password of netadmin, or <code>\*<\/code>/);
+    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: keys for netadmin.*<br><br><strong>leaf-a\.yaml<\/strong>: no password of netadmin, or <code>\*<\/code>.*, or that of the factory\./);
     h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: []});
     await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
     assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span>$/);

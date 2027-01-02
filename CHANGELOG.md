@@ -23,7 +23,8 @@ top. How to update is described in [README.md](README.md#05-update).
   and with it the login of NFA, and one with keys of its own took away the key of NFA. The script tells NVUE
   now, keeps the account and adds the key. **Upload** and **Sync** name such files, and **Re-deploy** refuses
   them where a running switch would lose its login. `cumulus` without a hash in the file had an empty password on 5.9
-  and was locked on later releases, as with the `*` that `nv config show` prints; it keeps its password now. Behind a
+  and was locked on later releases, as with the `*` that `nv config show` prints, and a saved `startup.yaml` often has
+  the password of the factory; the switch keeps the password of the script now. Behind a
   firewall that drops ping the script installed no other release; it does not ask for a ping any more. **A saved
   script stays as it is until you open Provision → ZTP, press Apply to Script and Save.** Switches that were set up
   before may have the factory password: try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).

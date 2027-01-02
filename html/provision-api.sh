@@ -10740,6 +10740,11 @@ def validate_generated_config(raw):
     return doc
 
 
+# That of cumulus in the configuration which NVUE starts with, 5.9 to 5.19. A switch saves it with
+# its own one until somebody tells NVUE another password
+FACTORY_PASSWORD_HASH = '$y$j9T$isY/MpDAcSdgMppnXeMtf0$Pml/AJYHmBADK0pgpYmi6pbv46jnndLBCym7QDoDYU1'
+
+
 def config_accounts(document, account):
     """(the accounts that an NVUE configuration names, the settings of *account*, its keys)"""
     def below(value, *names):
@@ -10760,16 +10765,17 @@ def config_login_loss(document, account, public_key):
     Since Cumulus Linux 5.9 it deletes an account of its own that the configuration does not
     name ('account': it names none, 'other': only others), and writes the keys of an account
     from the configuration alone ('key'). Without a hash, or with the * that "nv config show"
-    prints for it, the account is left without a password or locked ('password'). A key that
-    is * is refused, and the whole file with it ('hidden'). *public_key* is a function, asked
-    only where the configuration has keys.
+    prints for it, the account is left without a password or locked, and with that of the
+    factory it has the one that everybody knows ('password'). A key that is * is refused, and
+    the whole file with it ('hidden'). *public_key* is a function, asked only where the
+    configuration has keys.
     """
     users, settings, keys = config_accounts(document, account)
     if account not in users:
         return ['other' if users else 'account']
     own = str(public_key() or '').split()[1:2] if keys and '*' not in keys else []
     return [loss for loss, lost in (('hidden', '*' in keys), ('key', own and own[0] not in keys),
-                                    ('password', str(settings.get('hashed-password') or '*') == '*')) if lost]
+                                    ('password', str(settings.get('hashed-password') or '*') in ('*', FACTORY_PASSWORD_HASH))) if lost]
 
 
 def login_guard_shell(filename, document, account, login_loss):
@@ -10782,9 +10788,9 @@ def login_guard_shell(filename, document, account, login_loss):
     name = shlex.quote(account)
     stop = lambda reason: f'{{ echo {shlex.quote(reason)} >&2; exit 43; }}'
     lines = [
-        # No answer is not "no such account"; 5.0 to 5.3 have no accounts in NVUE
+        # No answer is not "no such account"; 5.0 to 5.3 have no accounts in NVUE and say so in two ways
         f'KNOWN="$(sudo nv show system aaa user {name} --applied -o json 2>&1)" && [ -n "$KNOWN" ] || case "$KNOWN" in',
-        '    *"does not exist"*|*"is not one of"*) KNOWN= ;;',
+        '    *"does not exist"*|*"invalid choice"*|*"Invalid Command"*) KNOWN= ;;',
         f'    *) printf "%s\n" "NVUE does not say whether it knows {account}. Nothing was changed: ${{KNOWN:0:120}}" >&2; exit 43 ;;',
         'esac',
     ]

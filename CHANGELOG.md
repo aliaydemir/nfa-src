@@ -16,6 +16,8 @@ top. How to update is described in [README.md](README.md#05-update).
   switch with 64 ports, and as many into `syslog`, every ten minutes: after three days the logins of people were gone.
 - **Telemetry → Enable** leaves a switch alone that sends its telemetry to a collector of the site. VRF, encryption and
   interval are one for all destinations: its VRF `default` became `mgmt`, 5 seconds became 30, and TLS went.
+- The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,
+  what that costs in the log of the switch, which pages change something there, and what stays.
 - **Timeline**: a switch whose neighbor was shut for a day had 432 rows of the same error there, and they pushed the
   log lines of all the other switches out. Such a line has six rows in a day now, then at most one an hour
   that says `keeps coming`, and the line of a second power supply is another one than that of the first. And a line that

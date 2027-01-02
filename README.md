@@ -3157,6 +3157,40 @@ analysis page waits on its own, so a click on one page does not replace the requ
 another collection holds the pipeline lock, the daemon asks again every three
 seconds. Transceiver scans use their own lock and minimum interval.
 
+### what NFA does on a switch
+
+NFA has no agent there. It logs in by SSH with its key and runs commands. By itself it only reads:
+
+| When | Logins | What |
+|---|---|---|
+| each collection, every 10 minutes | 3 | Assets: serial number and model (`dmidecode`), release, uptime. LLDP: `lldpctl`, state, speed, FEC, MTU and VLANs of the ports, and what the switch does otherwise than its own files say (firewall rules, routes, FRR, files of NVUE, `nv config diff`). Monitor: tables of FRR (`vtysh`), the counters of each port (`nv show interface PORT counters qos`), the modules (`ethtool -m`), `l1-show`, sensors, the journal of the last three hours |
+| Fabric Scan, every 5 minutes and after a collection | 1 | MAC, ARP and route tables, without `sudo` |
+| every 12 hours | 2 | the saved configuration, `/etc/nvue.d/startup.yaml` and `nv config show -o commands` |
+| Discover, where it runs by itself | 1 | serial number, MAC address, name, and the marks that NFA has left |
+| a BGP update storm | 1 | the BGP table of one of the switches, four times within ten seconds |
+| a critical finding, where Ask-AI is set up | 1 | two reading commands on up to three switches, once an hour at most |
+
+The programs that need root run with `sudo -n`, some 40 calls in each collection, one of them for all
+modules together. What the switch notes about that is more than what NFA asks: a leaf with 20 ports
+writes about 1,300 lines into its journal, 500 to 600 each by NVUE and by the audit of Cumulus Linux.
+Nearly all of them come from the question for each port: a longer schedule or `SKIP_PFC_ECN=true` makes
+them fewer. Where TACACS+ accounts for every program that an account starts, a collection with another
+account than `cumulus` is several thousand records for each switch.
+
+Changes are made by these only, and only on the switches that somebody has chosen: Provision (ZTP, Scan,
+Base Config, Set hostname, Re-deploy, Upgrade), Setup → SSH, Telemetry, Fabric Deploy, the Console, and
+Delete of old `cl-support` bundles. Commands, Device Details and Ask-AI take commands that read.
+
+What stays on a switch:
+
+- the key in `~/.ssh/authorized_keys`, and in NVUE as `nfa` where the ZTP script has added it
+- the rule `/etc/sudoers.d/10_nfa_collector`, `10_ACCOUNT` or `10_cumulus`: `sudo` without a password
+- after Base Config its files, those that it replaced as `FILE.before-nfa`, and the marks `/etc/nfa-*`
+- telemetry settings until **Disable**, and `cl-support` bundles in `/var/support` until somebody deletes them
+
+Captures and logs that a page has started lie in `/tmp` until it is closed, or until the next one starts
+an hour later. The folder of a collection, `/tmp/nfa-monitor.*`, goes with its end.
+
 ## [05] update
 
 Install NFA on a separate host if LLDPq is already installed natively. Both products manage the host's nginx web root and provisioning services. For a Docker bridge deployment on a shared host, use separate volumes and set `NFA_PORT` to a free host port. Host-network provisioning requires a separate host if these services are already running.

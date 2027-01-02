@@ -128,7 +128,7 @@ class TelemetryStepTests(unittest.TestCase):
                 (self.root / "bin" / name).unlink()
 
     def test_a_stack_that_cannot_be_removed_is_still_reported(self):
-        self.tool("docker", '[ "$2" = version ]\n')
+        self.tool("docker", '[ "$2" = version ] || [ "$1" = ps ]\n')
         self.assertEqual(self.run_step(), "FAILED: Telemetry compose project/volumes could not be removed")
 
 

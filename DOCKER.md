@@ -253,6 +253,22 @@ on the Docker host, so the forward reaches the published port over the host's ow
 loopback and needs no firewall change. Publish with `-p 127.0.0.1:8080:80`
 instead when the tunnel should be the only way in.
 
+#### Switches or administrators in 172.17.0.0/16
+
+Docker takes `172.17.0.0/16` for its default bridge network, and the ranges behind it for
+further ones. What has an address there and lies behind a router is not reached any more from
+the moment on in which Docker starts: not a switch from the container or the host, and not the
+host from the computer of an administrator. Give Docker ranges that your site does not use, in
+`/etc/docker/daemon.json`, best before it is installed:
+
+```json
+{"bip": "192.168.250.1/24", "default-address-pools": [{"base": "192.168.251.0/24", "size": 26}]}
+```
+
+With a Docker that runs already, `sudo systemctl restart docker` puts the default bridge into the
+new range and restarts its containers; a network that somebody has created keeps its range until
+it is created again.
+
 #### IPv6 management network
 
 Docker's default bridge network gives a container no IPv6 address. Switches

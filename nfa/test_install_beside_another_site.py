@@ -94,7 +94,7 @@ class InstallBesideAnotherSiteTests(unittest.TestCase):
                 self.assertEqual(copy.read_text() if copy.exists() else None, before if kept else None)
         # What is noted is the file as it is after the last change of the installer
         self.assertLess(INSTALL.rindex("sed -i '/listen \\[::]/d' /etc/nginx/sites-available/nfa"),
-                        INSTALL.index("sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256"))
+                        INSTALL.index("sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256.new"))
         self.assertLess(INSTALL.index('|| keep_changed_nginx_site'), INSTALL.index("sudo cp -r etc/* /etc/"))
 
     def test_the_site_of_an_older_version_is_not_a_changed_one(self):

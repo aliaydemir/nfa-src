@@ -2897,6 +2897,17 @@ export FABRIC_LOCK_FILE
 if (umask 0007; : >>"$FABRIC_LOCK_FILE") 2>/dev/null; then
     chmod 660 "$FABRIC_LOCK_FILE" 2>/dev/null || true
 fi
+# Compose knows a stack by the name of its folder: one of the site in a folder "telemetry" too would be started
+# anew with the files of NFA, stopped, or removed with its metrics.
+no_stack_beside() {
+    local others
+    others=$(docker ps -a --filter label=com.docker.compose.project=telemetry --format '{{.Names}}' 2>/dev/null |
+        grep -vxE 'nfa-(otel-collector|prometheus|alertmanager)' | paste -sd' ' || true)
+    [ -n "$others" ] || return 0
+    printf '{"success": false, "error": "Another stack of this server has the same name for Docker Compose, telemetry (%s). Nothing was done. Give that one another name first, with COMPOSE_PROJECT_NAME in the file .env beside its Compose file."}\n' "$others"
+    exit 0
+}
+
 acquire_lock() {
     if ! exec 9>>"$FABRIC_LOCK_FILE" 2>/dev/null; then
         echo '{"success": false, "error": "Could not open config lock file"}'
@@ -14637,6 +14648,7 @@ PYTHON_SAVE_TELEM
         exit 0
         ;;
     start-telemetry-stack)
+        no_stack_beside
         # Start Docker telemetry stack (docker-compose up -d)
         python3 << 'PYTHON_START_STACK'
 import json
@@ -14703,6 +14715,7 @@ PYTHON_START_STACK
         exit 0
         ;;
     stop-telemetry-stack)
+        no_stack_beside
         # Stop Docker telemetry stack (docker-compose stop)
         python3 << 'PYTHON_STOP_STACK'
 import json
@@ -14764,6 +14777,7 @@ PYTHON_STOP_STACK
         exit 0
         ;;
     remove-telemetry-stack)
+        no_stack_beside
         # Remove Docker telemetry stack (down -v: containers + volumes) + mark disabled
         python3 << 'PYTHON_REMOVE_STACK'
 import importlib.util

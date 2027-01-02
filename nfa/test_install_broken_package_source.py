@@ -21,8 +21,9 @@ class BrokenPackageSourceTests(unittest.TestCase):
         """answers: what "apt-get update" says one after another ("" = all is well)."""
         start = INSTALL.index("update_package_lists() {")
         function = INSTALL[start:INSTALL.index("\n}\n", start) + 3]
-        start = INSTALL.index("install_packages() {")
-        function += INSTALL[start:INSTALL.index("\n}\n", start) + 3]
+        for name in ("install_packages() {", "has_cron() {"):
+            start = INSTALL.index(name)
+            function += INSTALL[start:INSTALL.index("\n}\n", start) + 3]
         start = INSTALL.index('    update_package_lists\n    install_packages apt nginx')
         step = INSTALL[start:INSTALL.index("    nginx_takes_nfa_site || exit 1", start)]
         cases = "".join(f"{number}) said='{answer}' ;; " for number, answer in enumerate(answers, 1))

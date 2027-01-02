@@ -829,7 +829,7 @@ render_nfa_cron_file() {
         # Give a full collector scheduled on the same minute enough time to
         # acquire the shared pipeline lock before this best-effort cache scan.
         echo "* * * * * $user /bin/sleep 30 && cd $q_install && ./fabric-scan.sh >/dev/null 2>&1"
-        echo "0 0 * * * $user cd $q_install || exit 0; cp $q_web/topology.dot topology.dot.bkp 2>/dev/null; cp $q_web/topology_config.yaml topology_config.yaml.bkp 2>/dev/null; git add -A; git diff --cached --quiet || git -c commit.gpgsign=false commit -m \"auto: \$(date +\\%Y-\\%m-\\%d)\""
+        echo "0 0 * * * $user cd $q_install || exit 0; cp $q_web/topology.dot topology.dot.bkp 2>/dev/null; cp $q_web/topology_config.yaml topology_config.yaml.bkp 2>/dev/null; git add -A; git diff --cached --quiet || git -c commit.gpgsign=false commit -q -m \"auto: \$(date +\\%Y-\\%m-\\%d)\""
         if [[ "$include_fabric_cron" == "true" ]]; then
             echo "33 3 * * * $user $q_install/fabric-scan-cron.sh"
         fi
@@ -953,15 +953,44 @@ overlay_works() {
     return "$status"
 }
 
+hidden_by_docker() {
+    # The addresses of this site in the networks that a new Docker takes: 172.17.0.0/16 for itself, the next ones
+    # for the stack. It leaves out what the server has a route to, and not what lies behind the default route.
+    local address
+    { sed 's/#.*//' "$NFA_INSTALL_DIR/devices.yaml" 2>/dev/null; echo "${SSH_CONNECTION:-}"; } |
+        grep -oE '(^|[^0-9.])172\.1[7-9](\.[0-9]{1,3}){2}' | grep -oE '172.*' | sort -u |
+        while read -r address; do
+            ip -4 route show match "$address" 2>/dev/null | grep -v '^default' | grep -q . || echo "$address"
+        done
+}
+
 docker_for_telemetry() {
     # Docker and its Compose, for ./install.sh --enable-telemetry and for the question of a new installation.
     # That one ended here where nothing leads to get.docker.com, half done and with cron already running.
-    local script installed_now=false
+    local script installed_now=false hidden sources file
     if ! command -v docker &> /dev/null; then
+        if command -v containerd &> /dev/null; then
+            echo "  [!] containerd is on this server without Docker, as on a Kubernetes node, and the packages of Docker would" >&2
+            echo "      replace it. Run the telemetry on another server, or install Docker yourself." >&2
+            return 1
+        fi
+        hidden=$([[ -f /etc/docker/daemon.json ]] || hidden_by_docker)
+        if [[ -n "$hidden" ]]; then
+            echo "  [!] Docker was not installed. It takes 172.17.0.0/16 and the networks behind it for itself, and this server would" >&2
+            echo "      not reach $(head -n 3 <<< "$hidden" | tr '\n' ' ')any more. Give it networks first that your site does not use, such as" >&2
+            echo '        {"bip": "192.168.250.1/24", "default-address-pools": [{"base": "192.168.251.0/24", "size": 26}]}' >&2
+            echo "      in /etc/docker/daemon.json, then run ./install.sh --enable-telemetry." >&2
+            return 1
+        fi
         echo "  Docker not found. Installing Docker..."
+        sources=$(ls /etc/apt/sources.list.d 2>/dev/null || true)
         script=$(mktemp "${TMPDIR:-/tmp}/nfa-get-docker.XXXXXX") || return 1
         if ! curl -fsSL --connect-timeout 15 https://get.docker.com -o "$script" || ! sudo sh "$script"; then
             rm -f "$script"
+            # Its source of packages without the packages: every later "apt update" of this server would complain
+            for file in docker.list docker.sources; do
+                [[ ! -e "/etc/apt/sources.list.d/$file" ]] || grep -qxF "$file" <<< "$sources" || sudo rm -f "/etc/apt/sources.list.d/$file"
+            done
             echo "  [!] Docker could not be installed from get.docker.com. Install it from a source of your own," >&2
             echo "      then run ./install.sh --enable-telemetry." >&2
             return 1
@@ -990,23 +1019,49 @@ docker_for_telemetry() {
     fi
 
     # vfs works everywhere and keeps every layer as a whole copy: the three images of the stack take
-    # 4.6 GB with it and 0.8 without, and what the site runs later pays the same way.
-    if [[ -f /etc/docker/daemon.json ]] || overlay_works; then
-        :
-    elif [[ "$installed_now" == "true" ]]; then
+    # 4.6 GB with it and 0.8 without, and what the site runs later pays the same way. A Docker that was
+    # there has a driver that works, and another one would hide its images and containers.
+    if [[ "$installed_now" == "true" && ! -f /etc/docker/daemon.json ]] && ! overlay_works; then
         echo "  This server has no overlay file system. Configuring Docker storage driver..."
         sudo mkdir -p /etc/docker
         echo '{"storage-driver": "vfs"}' | sudo tee /etc/docker/daemon.json > /dev/null
         sudo systemctl restart docker
-    else
-        # On a Docker that was already there the change would hide its images and containers
-        echo "  [!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. This host is without overlay support: if the containers do not start, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
     fi
 }
 
+no_stack_beside() {
+    # Compose knows a stack by the name of its folder. One of the site in a folder "telemetry" too, with a Prometheus,
+    # would be taken for that of NFA: started anew with its files, and removed with its metrics
+    local others
+    others=$(sudo docker ps -a --filter label=com.docker.compose.project=telemetry --format '{{.Names}}' 2>/dev/null |
+        grep -vxE 'nfa-(otel-collector|prometheus|alertmanager)' | paste -sd' ' || true)
+    [[ -n "$others" ]] || return 0
+    echo "  [!] Another stack of this server has the same name for Docker Compose, telemetry: $others. Nothing was" >&2
+    echo "      changed. Give that one another name first, with COMPOSE_PROJECT_NAME in the file .env beside its Compose file." >&2
+    return 1
+}
+
+telemetry_ports_free() {
+    local port who taken=""
+    for port in $(sed -n 's/^ *- "\([0-9.]*:\)\{0,1\}\([0-9]\{1,5\}\):[0-9]*".*/\2/p' "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" 2>/dev/null); do
+        who=$(sudo ss -Hltnp "sport = :$port" 2>/dev/null || true)
+        [[ -z "$who" ]] || taken+="${taken:+, }$port$(sed -n 's/.*users:(("\([^"]*\)".*/ (\1)/p;q' <<< "$who")"
+    done
+    [[ -z "$taken" ]] || { echo "  [!] The telemetry stack of NFA needs ports that are taken on this server: $taken" >&2; return 1; }
+}
+
 enable_native_telemetry_stack() (
+    local running
     echo "Starting telemetry stack..."
-    native_telemetry_compose up -d || return 1
+    no_stack_beside || return 1
+    # Compose starts one container after the other, and where the port of the last one is taken, such as 9090 by the
+    # Prometheus of the site, the others went on running
+    running=$(native_telemetry_compose ps -q 2>/dev/null) || running=""
+    [[ -n "$running" ]] || telemetry_ports_free || return 1
+    if ! native_telemetry_compose up -d; then
+        [[ -n "$running" ]] || native_telemetry_compose down > /dev/null 2>&1 || true
+        return 1
+    fi
 
     # Publish the enable flag only after Compose has started the stack.
     acquire_update_config_lock || return 1
@@ -4026,6 +4081,11 @@ except (OSError, RuntimeError) as error:
 PYTHON
 }
 
+has_cron() {
+    # Without it, as in a minimized Ubuntu, everything was installed and nothing ever ran
+    command -v cron >/dev/null 2>&1 || command -v crond >/dev/null 2>&1 || systemctl cat cron.target >/dev/null 2>&1
+}
+
 ensure_update_runtime_dependencies() {
     [[ "$INSTALL_MODE" == "update" ]] || return 0
     local command_name package_name
@@ -4059,6 +4119,10 @@ setfacl acl
 dhcpd isc-dhcp-server
 systemd-analyze systemd
 DEPENDENCIES
+    if ! has_cron; then
+        missing_commands+=" cron"
+        packages+=" cron"
+    fi
 
     if command -v python3 >/dev/null 2>&1; then
         if ! sudo -H -u "$NFA_USER" python3 -c 'import yaml' >/dev/null 2>&1; then
@@ -5302,6 +5366,7 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
         echo "This will completely remove the telemetry stack and all stored metrics."
 
         echo "Stopping and removing telemetry containers and volumes..."
+        no_stack_beside || exit 1
         if ! native_telemetry_compose down -v; then
             echo "[!] Telemetry removal failed. Repair Compose access and retry --disable-telemetry." >&2
             exit 1
@@ -5563,8 +5628,8 @@ apache_sites() {
 }
 
 changed_by_operator() {
-    # Is a file another one than NFA has left there? Versions before 0.1.90 noted nothing: what git knows is theirs.
-    # Without a note and without git nobody can tell, and the file of this version is taken.
+    # Is telemetry/docker-compose.yaml another one than NFA has left there? Versions before 0.1.90 noted nothing:
+    # these are theirs.
     local noted sum
     sudo test -f "$1" || return 1
     sum=$(sudo sha256sum < "$1" | cut -d' ' -f1)
@@ -5572,7 +5637,7 @@ changed_by_operator() {
     if [[ -n "$noted" ]]; then
         [[ "$sum" != "$noted" ]]
     else
-        git rev-parse --git-dir >/dev/null 2>&1 && ! git cat-file -e "$(sudo cat "$1" | git hash-object --stdin)" 2>/dev/null
+        case "$sum" in 3ba98afa9cf5b14f*|75ca3679a5e00ffc*|55814fa3b91368b8*) return 1 ;; esac
     fi
 }
 
@@ -5741,13 +5806,21 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
         fi
     fi
 
+    # On NFS with root_squash the installation ended half-way, with the site and the rules of sudo already written.
+    # Not the program test: that of Ubuntu 26.04 looks at the mode alone, and says so of each home that is closed for others
+    if ! sudo bash -c '[[ -w $1 ]]' _ "$(dirname "$NFA_INSTALL_DIR")"; then
+        echo "  [!] root cannot write in $(dirname "$NFA_INSTALL_DIR"), as in a home on NFS with root_squash." >&2
+        echo "      Install NFA with an account whose home is on a disk of this server." >&2
+        exit 1
+    fi
+
     # Asked before the packages: after a "no" nothing of NFA is on this host
     ! command -v nginx >/dev/null 2>&1 || nginx_takes_nfa_site || exit 1
 
     step "Installing required packages..."
     update_package_lists
     install_packages apt nginx fcgiwrap python3 python3-yaml python3-ruamel.yaml python3-requests util-linux bsdextrautils \
-        openssh-client sshpass iproute2 iputils-ping procps curl unzip acl isc-dhcp-server git || {
+        openssh-client sshpass iproute2 iputils-ping procps curl unzip acl isc-dhcp-server git $(has_cron || echo cron) || {
         echo "[!] Package installation failed"
         echo "    Try running: sudo apt --fix-broken install"
         exit 1
@@ -6687,7 +6760,7 @@ sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
 if [[ -n "$_preserved_dir" && -f "$_preserved_dir/telemetry-compose.yaml" ]]; then
     sudo mv "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml.new"
     sudo cp -a "$_preserved_dir/telemetry-compose.yaml" "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml"
-    echo "    • telemetry/docker-compose.yaml: you changed it, and it stays. The one of this version is docker-compose.yaml.new beside it"
+    echo "    • telemetry/docker-compose.yaml: you changed it, and it stays, with the images that it names. The one of this version is docker-compose.yaml.new beside it"
 fi
 
 # Restore telemetry user config (update mode)
@@ -7628,10 +7701,11 @@ else
     exit 1
 fi
 sudo systemctl restart fcgiwrap
-# How NFA left the file (keep_changed_nginx_site)
-sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256 > /dev/null
+# How NFA left these files (keep_changed_nginx_site). They count once this installation is through: an update that is
+# taken back leaves the files of before, and the next one took them for changed ones
+sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256.new > /dev/null
 # changed_by_operator: of NFA's own, so that the next update finds one that stays again
-(cd telemetry && sha256sum docker-compose.yaml) | sed "s|  |  $NFA_INSTALL_DIR/telemetry/|" | sudo tee /var/lib/nfa/own-files.sha256 > /dev/null
+(cd telemetry && sha256sum docker-compose.yaml) | sed "s|  |  $NFA_INSTALL_DIR/telemetry/|" | sudo tee /var/lib/nfa/own-files.sha256.new > /dev/null
 if [[ "$INSTALL_MODE" == "update" ]]; then
     # Keep nginx stopped until preserved reports are restored and rollback can
     # no longer be needed. The EXIT transaction handler performs the start.
@@ -8021,6 +8095,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     trap - HUP INT PIPE TERM
     unset -f sudo
 fi
+
+for _note in nginx-site own-files; do
+    sudo mv -f "/var/lib/nfa/$_note.sha256.new" "/var/lib/nfa/$_note.sha256" 2>/dev/null || true
+done
 
 # The update replaced the telemetry/ tree; a stack that was already running
 # keeps serving the previous shipped configuration until its containers are

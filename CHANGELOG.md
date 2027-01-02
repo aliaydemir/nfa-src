@@ -21,6 +21,18 @@ top. How to update is described in [README.md](README.md#05-update).
   its images as Docker does by itself: with `vfs` they took 4.6 GB instead of 0.8. Where an earlier version has written
   `{"storage-driver": "vfs"}` and nothing else uses this Docker, delete `/etc/docker/daemon.json`, restart Docker, and
   run `./install.sh --enable-telemetry` again.
+- **Docker for the telemetry is not installed where it would do harm**: a new Docker takes `172.17.0.0/16` and the networks
+  behind it, and switches or administrators with an address there were not reached any more; on a node of Kubernetes its
+  packages replace the `containerd` of the node. The installer says so and goes on without. And where a port of the stack is
+  taken, by the Prometheus of the site on 9090, it starts none of it; two of three containers had gone on running.
+- **A stack of the site in a folder called `telemetry`**: Docker Compose knows a stack by the name of its folder. Each
+  uninstallation of NFA, also where its telemetry was never used, and **Remove Stack** took such a one for that of NFA
+  and deleted its Prometheus with the metrics. Nothing of it is touched now, and NFA says what to do about the name.
+- **A server without `cron`**, as the minimized Ubuntu, had a complete installation in which nothing ever ran: it is installed
+  now, and with the next update. In a home on NFS with `root_squash` the installation ended half-way: it ends before
+  the first change. And the nightly commit sends no mail any more where the server has a mail program.
+- **The uninstallation** names a DHCP server of NFA that goes on. It did not end, but for the message "incomplete", where
+  Docker is installed for something else and switched off.
 - **The uninstallation** takes `www-data` and the account of NFA out of the group `docker` again, in which NFA had put
   them for the telemetry: it is as good as root, for every website of that server. Where an earlier version did
   that, it says so and names the command.

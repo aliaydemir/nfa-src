@@ -2823,7 +2823,11 @@ is stopped with its Compose volumes removed even when selected data is kept.
 
 Of the server these stay, and the uninstaller names them: images (`.bin`, `.img`, `.iso`) in the web folder that were
 not uploaded in NFA, the packages, and an Apache that was stopped for NFA, with the two commands that bring it back.
-A program that NFA had put aside in `/usr/local/bin` gets its name back.
+A program that NFA had put aside in `/usr/local/bin` gets its name back. The DHCP configuration
+(`/etc/dhcp/dhcpd.conf`, `dhcpd.hosts`) and a DHCP server that runs stay as well, with a line that says so. Not named
+are the rights that NFA was given: the access list with which `www-data` may enter the home of the account, `/var/www`
+with the mode 775 and its `.gitconfig`, and in an Ansible project the access lists, the setting `core.sharedRepository`
+and the hooks `post-merge` and `post-checkout`, which do nothing without NFA.
 
 An uninstall does not log in to the switches. What NFA has put there stays: its key in
 `~/.ssh/authorized_keys` of the account (and in NVUE, as `nfa`, where the ZTP script added it), the
@@ -4239,10 +4243,24 @@ Both options install Docker when it is missing, from `get.docker.com`. Where tha
 cannot be reached, a new installation says so and goes on without telemetry: install
 Docker from a source of your own, then run `./install.sh --enable-telemetry`.
 
+A new Docker takes `172.17.0.0/16` for itself and the networks behind it for the stack. Where a
+switch of `devices.yaml`, or the computer from which you are logged in, has an address in
+`172.17` to `172.19` and the server knows no route of its own to it, Docker is not installed:
+it would not be reached any more. Give Docker networks that your site does not use, in
+`/etc/docker/daemon.json`, and run the command again:
+
+```json
+{"bip": "192.168.250.1/24", "default-address-pools": [{"base": "192.168.251.0/24", "size": 26}]}
+```
+
+It is not installed either on a server with `containerd` and without Docker, such as a node of
+Kubernetes: its packages would replace that one. And the stack does not start where one of its
+ports (4317, 4318, 8889, 9090, 9093) is taken, by a Prometheus of your own for instance.
+
 On a host without an overlay file system, and only when it has just installed Docker and
 `/etc/docker/daemon.json` does not exist, the installer writes
 `{"storage-driver": "vfs"}` to that file and restarts Docker. Where Docker was already
-installed, the file and the Docker service are left alone and one line says so. `vfs`
+installed, the file and the Docker service are left alone. `vfs`
 stores every layer as a full copy: the three images of the stack take 4.6 GB with it and
 0.8 GB without. NFA 0.1.89 and earlier wrote the file on every host on which they had installed
 Docker. To set it yourself, add `"storage-driver": "vfs"` to `/etc/docker/daemon.json` and run

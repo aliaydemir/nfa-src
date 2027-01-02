@@ -9,12 +9,14 @@ password file of another site in the web folder were opened to everybody, and de
 
 from pathlib import Path
 import hashlib
+import json
 import os
 import re
 import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -202,6 +204,115 @@ class TheGroupDocker(Server):
         said = self.run_bash(f"{tools}\nDRY_RUN=false\nrun() {{ eval \"$@\"; }}\n{read}\n{back}".replace("! $DRY_RUN", "! false"))
         self.assertIn("If nothing else here needs it: sudo gpasswd -d www-data docker", said)
         self.assertEqual(groups.read_text(), "www-data www-data docker\n")
+        # A program keeps the groups that its account had at its start: the shared fcgiwrap starts behind that
+        self.assertLess(UNINSTALL.index('step "Cleaning group memberships..."'), UNINSTALL.index('step "Restoring shared fcgiwrap service..."'))
+        self.assertLess(start, UNINSTALL.index('step "Restoring shared fcgiwrap service..."'))
+
+
+class AStackOfTheSite(Server):
+    """Compose knows a stack by the name of its folder: one of the site in a folder "telemetry", with a Prometheus, was
+    removed with its metrics by every uninstallation of NFA."""
+    DOCKER = """
+        docker() {
+            case "$*" in
+                "ps -a --filter label=com.docker.compose.project=telemetry "*) printf '%s\\n' $THERE ;;
+                ps) [[ "$RUNS" == yes ]] ;;
+                inspect*) [[ " $THERE " == *" $2 "* ]] ;;
+                "compose version") ;;
+                *) echo "docker $*" ;;
+            esac
+        }
+        docker-compose() { echo "docker-compose $*"; }
+        sudo() { "$@"; }
+        step() { :; }; run() { eval "$1"; }; record_cleanup_failure() { echo "INCOMPLETE: $*"; }
+        """
+
+    def said(self, script, there="", runs="yes", status=0):
+        with mock.patch.dict(os.environ, {"THERE": there, "RUNS": runs}):
+            result = subprocess.run(["bash", "-c", self.DOCKER + script], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stdout + result.stderr
+
+    def test_the_uninstallation(self):
+        (self.root / "telemetry").mkdir()
+        (self.root / "telemetry/docker-compose.yaml").touch()
+        conf = self.put("nfa.conf", 'TELEMETRY_ENABLED="false"\n')
+        start = UNINSTALL.index('step "Removing telemetry stack..."')
+        block = f"DRY_RUN=false NFA_INSTALL_DIR={self.root}\n" + UNINSTALL[start:UNINSTALL.index("# ─── Optional source checkout", start)].replace("/etc/nfa.conf", str(conf))
+        said = self.said(block.replace(" >/dev/null\"\n", "\"\n"), "site-prometheus nfa-prometheus")
+        self.assertEqual(re.findall("(?m)^docker .*", said), ["docker rm -f nfa-prometheus"])
+        self.assertIn("has the same name for Docker Compose, telemetry: site-prometheus\n", said)
+        for there in ("", "nfa-otel-collector nfa-prometheus nfa-alertmanager"):
+            self.assertIn("docker compose down -v\n", self.said(block, there))
+        # A Docker of somebody else that is switched off has nothing of NFA to remove, unless its telemetry is on
+        self.assertIn("nothing to remove", self.said(block, runs="no"))
+        conf.write_text('TELEMETRY_ENABLED="true"\n')
+        self.assertIn("compose down -v", self.said(block, runs="no"))
+
+    def test_nothing_else_touches_it(self):
+        words = "has the same name for Docker Compose, telemetry"
+        self.assertIn(words, self.said(function("no_stack_beside") + "no_stack_beside", "site-prometheus", status=1))
+        self.assertEqual(self.said(function("no_stack_beside") + "no_stack_beside", "nfa-prometheus"), "")
+        api = (ROOT / "html/fabric-api.sh").read_text(encoding="utf-8")
+        refused = self.said(function("no_stack_beside", api) + "no_stack_beside; echo went on", "site-prometheus other.1")
+        self.assertEqual(json.loads(refused)["success"], False)
+        self.assertIn(f"{words} (site-prometheus other.1). Nothing was done.", refused)
+        self.assertEqual(self.said(function("no_stack_beside", api) + "no_stack_beside; echo went on", "nfa-alertmanager"), "went on\n")
+        for action in ("start", "stop", "remove"):
+            self.assertIn(f"    {action}-telemetry-stack)\n        no_stack_beside\n", api)
+        helper = (ROOT / "telemetry/start.sh").read_text(encoding="utf-8").replace('cd "$SCRIPT_DIR"', "cd .")
+        for action, status in (("start", 1), ("stop", 1), ("restart", 1), ("status", 0)):
+            said = self.said(f"set -- {action}\n" + helper, "site-prometheus", status=status)
+            self.assertEqual((words in said, "docker compose" in said), (bool(status), not status), action)
+        # Asked before the first container is started or removed
+        enable = INSTALL[INSTALL.index("enable_native_telemetry_stack() ("):]
+        self.assertLess(enable.index("no_stack_beside || return 1"), enable.index("native_telemetry_compose up -d"))
+        self.assertLess(INSTALL.index("no_stack_beside || exit 1"), INSTALL.index("native_telemetry_compose down -v"))
+
+
+class AnotherKindOfServer(Server):
+    def test_without_cron(self):
+        """A minimized Ubuntu has none: "Installation completed successfully", and nothing ever ran."""
+        tools = self.root / "bin"
+        tools.mkdir()
+        ask = f'PATH={tools}; systemctl() {{ return "$TIMERS"; }}\n' + function("has_cron") + "has_cron && echo yes || echo no"
+        with mock.patch.dict(os.environ, {"TIMERS": "1"}):
+            self.assertEqual(self.run_bash(ask), "no\n")
+            (tools / "crond").write_text("#!/bin/sh\n")
+            (tools / "crond").chmod(0o755)
+            self.assertEqual(self.run_bash(ask), "yes\n")
+            (tools / "crond").unlink()
+            os.environ["TIMERS"] = "0"      # systemd-cron
+            self.assertEqual(self.run_bash(ask), "yes\n")
+        self.assertRegex(INSTALL, r"install_packages apt nginx .*\\\n.* git \$\(has_cron \|\| echo cron\) \|\| \{")
+        self.assertIn('    if ! has_cron; then\n        missing_commands+=" cron"\n        packages+=" cron"\n    fi\n', function("ensure_update_runtime_dependencies"))
+
+    def test_a_home_where_root_is_nobody(self):
+        start = INSTALL.index("    # On NFS with root_squash")
+        block = INSTALL[start:INSTALL.index("\n    fi\n", start) + 8]
+        for allowed in (True, False):
+            result = subprocess.run(["bash", "-c", f"sudo() {{ {'true' if allowed else 'false'}; }}\nNFA_INSTALL_DIR=/home/noc/nfa\n{block}echo goes on"], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (0, "goes on\n") if allowed else (1, ""))
+            self.assertEqual("root cannot write in /home/noc, as in a home on NFS" in result.stderr, not allowed)
+        # The shell itself is asked: the program test of Ubuntu 26.04 knows neither root nor access lists
+        home = self.root / "home"
+        home.mkdir(mode=0o700)
+        run = subprocess.run(["bash", "-c", f"test() {{ false; }}; export -f test\nsudo() {{ \"$@\"; }}\nNFA_INSTALL_DIR={home}/nfa\n{block}echo goes on"], capture_output=True, text=True)
+        self.assertEqual(run.stdout, "goes on\n", run.stderr)
+        self.assertLess(start, INSTALL.index('    step "Installing required packages..."'))
+
+    def test_the_night_sends_no_mail(self):
+        nightly = next(line for line in INSTALL.splitlines() if 'echo "0 0 * * * $user cd $q_install' in line)
+        self.assertIn(" commit -q -m ", nightly)
+
+    def test_a_dhcp_server_that_goes_on_is_named(self):
+        conf = self.put("dhcpd.conf", "# /etc/dhcp/dhcpd.conf - Generated by NFA\n")
+        start = UNINSTALL.index('    echo "  --remove-dhcp not set, leaving DHCP service config alone"')
+        block = UNINSTALL[start:UNINSTALL.index("\nfi\n", start)].replace("/etc/dhcp/dhcpd.conf", str(conf))
+        script = 'sudo() { "$@"; }\nsystemctl() { [[ "$1" == is-active ]]; }\n' + block
+        self.assertIn("[!] The DHCP server of NFA goes on", self.run_bash(script))
+        conf.write_text("# of the site\n")
+        self.assertNotIn("[!]", self.run_bash(script))
 
 
 class AFileThatTheOperatorChanged(Server):
@@ -211,15 +322,13 @@ class AFileThatTheOperatorChanged(Server):
         checkout = self.root / "checkout"
         for name in ("nfa/telemetry", "state", "checkout/telemetry"):
             (self.root / name).mkdir(parents=True)
-        run = lambda *args: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", *args], cwd=checkout, check=True, capture_output=True, text=True)
-        run("init", "-q", "-b", "main")
-        for text in ("version 1\n", "version 2\n"):
-            (checkout / "telemetry/docker-compose.yaml").write_text(text)
-            run("add", "-A"), run("commit", "-qm", text)
+        ours = (ROOT / "telemetry/docker-compose.yaml").read_text()
+        (checkout / "telemetry/docker-compose.yaml").write_text("the next version\n")
         note = part('if [[ -n "$_preserved_dir" && -f "$_preserved_dir/telemetry-compose.yaml" ]]; then', "fi") + next(
-            line for line in INSTALL.splitlines() if line.startswith("(cd telemetry && sha256sum docker-compose.yaml)")).replace("/var/lib/nfa", str(state))
+            line for line in INSTALL.splitlines() if line.startswith("(cd telemetry && sha256sum docker-compose.yaml)"))
+        through = part("for _note in nginx-site own-files; do", "done")
 
-        def update(there, cwd=checkout):
+        def update(there, ends_well=True):
             preserved = self.root / "preserved"
             if preserved.exists():
                 for path in preserved.iterdir():
@@ -232,26 +341,23 @@ class AFileThatTheOperatorChanged(Server):
                 {function("changed_by_operator").replace("/var/lib/nfa", str(state))}
                 if changed_by_operator "{installed}"; then cp -a "{installed}" "{preserved}/telemetry-compose.yaml"; fi
                 cp telemetry/docker-compose.yaml "{installed}"
-                {note}""", cwd=cwd)
+                {(note + chr(10) + through * ends_well).replace("/var/lib/nfa", str(state))}""", cwd=checkout)
             return installed.read_text(), "you changed it, and it stays" in said, (installed.parent / "docker-compose.yaml.new").exists()
-        # Nothing was noted before 0.1.90: an older one of NFA is replaced, another one stays
-        self.assertEqual(update("version 1\n"), ("version 2\n", False, False))
+        # Nothing was noted before 0.1.90: the one of NFA is replaced, another one stays. Offline too, where there is no git
+        self.assertEqual(update(ours), ("the next version\n", False, False))
         (state / "own-files.sha256").unlink()
         self.assertEqual(update("127.0.0.1:9090\n"), ("127.0.0.1:9090\n", True, True))
         # With the note: still changed at the next update, and not when it is the one of NFA
         self.assertEqual(update("127.0.0.1:9090\n"), ("127.0.0.1:9090\n", True, True))
         (installed.parent / "docker-compose.yaml.new").unlink()
-        self.assertEqual(update("version 2\n"), ("version 2\n", False, False))
-        # An offline update has no git, and without a note nobody can tell
-        (state / "own-files.sha256").unlink()
-        plain = self.root / "plain/telemetry"
-        plain.mkdir(parents=True)
-        (plain / "docker-compose.yaml").write_text("version 3\n")
-        with_no_git = {"GIT_CEILING_DIRECTORIES": str(self.root)}
-        os.environ.update(with_no_git)
-        self.addCleanup(os.environ.pop, "GIT_CEILING_DIRECTORIES")
-        self.assertEqual(update("version 1\n", plain.parent), ("version 3\n", False, False))
-        self.assertEqual(update("127.0.0.1:9090\n", plain.parent), ("127.0.0.1:9090\n", True, True))
+        self.assertEqual(update("the next version\n"), ("the next version\n", False, False))
+        # An update that was taken back leaves the file of before, which nobody has changed
+        (checkout / "telemetry/docker-compose.yaml").write_text("a version that fails\n")
+        update("the next version\n", ends_well=False)
+        self.assertEqual(update("the next version\n"), ("a version that fails\n", False, False))
+        # Behind the commit of the update, for both notes
+        self.assertLess(INSTALL.index("if ! nfa_install_exit_handler 0 return; then"), INSTALL.index(through))
+        self.assertEqual(re.findall(r"tee /var/lib/nfa/(?:own-files|nginx-site)\.sha256(?!\.new)", INSTALL), [])
 
 
 class AProjectOfATeam(Server):

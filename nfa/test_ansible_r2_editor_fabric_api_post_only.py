@@ -119,7 +119,8 @@ class FabricApiPostOnlyTests(unittest.TestCase):
         self.assertNotIn("Status: 405", headers)
         self.assertEqual(body, {"success": True, "config_saved": True,
                                 "message": "Collector stack removed (containers + stored metrics)"})
-        self.assertEqual(self.docker_calls(), ["compose down -v"])
+        self.assertEqual(self.docker_calls()[1:], ["compose down -v"])
+        self.assertIn("label=com.docker.compose.project=telemetry", self.docker_calls()[0])
         self.assertEqual(self.config_log.read_text(), '{"TELEMETRY_ENABLED": "false"}\n')
 
     def test_a_stack_that_is_still_there_keeps_the_page(self):

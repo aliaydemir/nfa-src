@@ -696,12 +696,14 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         telemetry = section(README, '\n### installation options\n', '\n### workflow\n')
         install = read('install.sh')
         # One place for a new installation and for --enable-telemetry
-        self.assertIn('if [[ -f /etc/docker/daemon.json ]] || overlay_works; then\n        :\n'
-                      '    elif [[ "$installed_now" == "true" ]]; then\n', install)
-        printed = ('[!] Docker was already installed: /etc/docker/daemon.json and the Docker '
-                   'service are left unchanged.')
-        self.assertEqual(install.count(printed), 1)
-        self.assertIn('the file and the Docker service are left alone and one line says so', ' '.join(telemetry.split()))
+        self.assertIn('if [[ "$installed_now" == "true" && ! -f /etc/docker/daemon.json ]] && ! overlay_works; then\n', install)
+        told = ' '.join(telemetry.split())
+        self.assertIn('the file and the Docker service are left alone', told)
+        example = '{"bip": "192.168.250.1/24", "default-address-pools": [{"base": "192.168.251.0/24", "size": 26}]}'
+        self.assertIn(example, telemetry)
+        self.assertIn(example, install)
+        ports = re.findall(r'- "(\d+):\d+"', read('telemetry/docker-compose.yaml'))
+        self.assertIn(f"ports ({', '.join(sorted(ports))}) is taken", told)
         self.assertIn('`{"storage-driver": "vfs"}`', telemetry)
         self.assertIn('`--disable-telemetry` does not touch the file.', telemetry)
 

@@ -367,6 +367,7 @@ def process_bgp_data_files(data_dir="monitor-results/bgp-data"):
                 bgp_analyzer, hostname, previous_current_stats.get(hostname),
                 "collection_missing"
             )
+    bgp_analyzer.settle_shut_sessions()     # also with what the silent ones had shut before
 
     evpn_data_dir = os.path.join(result_dir, "evpn-data")
     evpn_processed_hosts = set()

@@ -1820,6 +1820,7 @@ void main() {
                 (keys.length > 2 && names.length === keys.length ? 'All analyses' : names.join(', ')) + text)));
         };
         const sessionText = (sessions) => [num(sessions.established) + ' up', sessions.down ? num(sessions.down) + ' down' : '',
+            sessions.waiting ? num(sessions.waiting) + ' not up yet' : '',
             sessions.unread ? num(sessions.unread) + ' not read' : ''].filter(Boolean).join(' · ');
         const verdict = (body, detail, ages) => {
             const old = ages.length > 0 && ages.every((age) => age.old), pill = el('div', { class: 'pill ' + (old && detail.level === 'ok' ? 'unknown' : detail.level) });

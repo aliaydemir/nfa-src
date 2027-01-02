@@ -126,10 +126,14 @@
             // share it and stay one.
             const key = text(row.vrf) + '|' + (text(row.neighbor_ip) || peerName(row.neighbor))
                 + '|' + (text(row.interface) || peerPort(row.neighbor));
-            const session = bgp.sessions.get(key) || { established: true, unread: false, level: 'ok' };
+            const session = bgp.sessions.get(key) || { established: true, unread: false, lost: false, level: 'ok' };
             // The state was not read: neither up nor down.
             if (!judged(row.state)) session.unread = true;
-            else if (upper(row.state) !== 'ESTABLISHED') session.established = false;
+            else if (upper(row.state) !== 'ESTABLISHED') {
+                session.established = false;
+                // One that waits for its other end to be built is no session that is down
+                if (upper(row.health) !== 'WAITING') session.lost = true;
+            }
             session.level = worse(session.level, levelOf(row.health) || 'ok');
             bgp.sessions.set(key, session);
             if (text(row.address_family)) bgp.families.add(text(row.address_family));
@@ -411,17 +415,17 @@
 
         let routing = null;
         if (found && (found.bgp || found.routes || found.asn)) {
-            let established = 0, unread = 0;
+            let established = 0, unread = 0, waiting = 0;
             if (found.bgp) {
                 found.bgp.sessions.forEach((session) => {
-                    if (!session.established) return;
-                    if (session.unread) unread += 1; else established += 1;
+                    if (!session.established) waiting += session.lost ? 0 : 1;
+                    else if (session.unread) unread += 1; else established += 1;
                 });
             }
             routing = {
                 asn: found.asn || null,
-                sessions: found.bgp ? { total: found.bgp.sessions.size, established, unread,
-                                        down: found.bgp.sessions.size - established - unread } : null,
+                sessions: found.bgp ? { total: found.bgp.sessions.size, established, unread, waiting,
+                                        down: found.bgp.sessions.size - established - unread - waiting } : null,
                 families: found.bgp ? Array.from(found.bgp.families).sort() : [],
                 routes: found.routes || null,
             };

@@ -2239,11 +2239,6 @@ def build_fabric_summary():
             # A session has one row per address family and each row repeats
             # its flap counts: key them by session so nothing is counted twice.
             flapping = {}
-            # Who has shut a session to whom: the other end of it only says that it is down
-            try:
-                shut = _correlate_module.shut_at_the_other_end(_current_bgp_stats(bgp), _lldp_cables())
-            except Exception:
-                shut = {}
             for device, stats in _current_bgp_stats(bgp).items():
                 neighbors = _bgp_neighbor_rows(stats)
                 total_sessions += _nonnegative_int(
@@ -2274,7 +2269,7 @@ def build_fabric_summary():
                                 continue
                             why = ', never up since NFA watches it'
                         else:
-                            there, when = shut.get((device, vrf, neighbor)), _bgp_down_for(info)
+                            there, when = info.get('shut_there'), _bgp_down_for(info)
                             why = f", shut down on purpose on {there}" if there else _why_down(info)
                         # One of each session: the tables of its address families are read a second apart
                         down_sessions.setdefault(name if named else f"{name} in VRF {vrf}" if address else f"{device} {name}", {}).setdefault(device, {}).setdefault(
@@ -10127,11 +10122,7 @@ def _build_analysis_v2(mr_dir, devices, cookie, deadline):
     if _correlate_module is None:
         return result
     try:
-        cables = _lldp_cables()
-    except Exception:
-        cables = {}
-    try:
-        anomalies = _correlate_module.collect_anomalies(mr_dir, cables=cables)
+        anomalies = _correlate_module.collect_anomalies(mr_dir)
     except Exception:
         return result
     p2p_conns, _ipam_data, design_source = _v2_active_design()

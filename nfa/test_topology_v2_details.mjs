@@ -74,9 +74,15 @@ test('a switch whose bond has lost a VLAN is no backup for the other one', () =>
 
 test('two address families to one neighbour are one session', () => {
     const detail = D.device(D.index(sources()), 'leaf-1', {});
-    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, down: 1 });
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, waiting: 0, down: 1 });
     assert.deepEqual(detail.routing.families, ['IPv4 Unicast', 'L2VPN EVPN']);
     assert.deepEqual(detail.routing.routes, { vrfs: 2, total: 40, bgp: 33, ecmp: 4 });
+});
+
+test('a session that waits for its other end is not down', () => {
+    const rows = [['leaf-2(swp51)', 'IDLE', 'WAITING'], ['swp9', 'IDLE', 'WAITING'], ['swp9', 'IDLE', 'CRITICAL'], ['spine-1(swp52)', 'ESTABLISHED', 'HEALTHY']]
+        .map(([neighbor, state, health]) => ({ device: 'leaf-9', vrf: 'default', neighbor, state, health }));
+    assert.deepEqual(D.device(D.index({ bgp: { generated_at: 1000, rows } }), 'leaf-9', {}).routing.sessions, { total: 3, established: 1, unread: 0, waiting: 1, down: 1 });
 });
 
 test('two unnumbered sessions to one spine are two sessions', () => {
@@ -88,12 +94,12 @@ test('two unnumbered sessions to one spine are two sessions', () => {
         bgpRow('leaf-9', 'spine-1', { neighbor: 'spine-1(swp2) [IPv4 Unicast]', interface: 'swp2', state: 'IDLE', health: 'CRITICAL' }),
     ] } };
     const detail = D.device(D.index(sources(twoLinks)), 'leaf-9', {});
-    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, down: 1 });
+    assert.deepEqual(detail.routing.sessions, { total: 2, established: 1, unread: 0, waiting: 0, down: 1 });
 
     // An export from before the interface column: the port is in the name.
     const older = { bgp: { generated_at: 1000, rows: twoLinks.bgp.rows.map(({ interface: _port, ...row }) => row) } };
     assert.deepEqual(D.device(D.index(sources(older)), 'leaf-9', {}).routing.sessions,
-        { total: 2, established: 1, unread: 0, down: 1 });
+        { total: 2, established: 1, unread: 0, waiting: 0, down: 1 });
 });
 
 test('a device has the AS its neighbours see it with, when they agree', () => {
@@ -195,7 +201,7 @@ test('an analysis that could not tell never makes a device ok', () => {
     // A session whose state was not read is neither up nor down.
     const unread = only({ bgp: rows(bgpRow('leaf-1', 'spine-1', { state: 'UNKNOWN', health: 'UNKNOWN' })) });
     assert.equal(unread.level, 'unknown');
-    assert.deepEqual(unread.routing.sessions, { total: 1, established: 0, unread: 1, down: 0 });
+    assert.deepEqual(unread.routing.sessions, { total: 1, established: 0, unread: 1, waiting: 0, down: 0 });
     assert.deepEqual(unread.findings.map(f => [f.level, f.text]), [['info', 'BGP: state not known for 1 of 1 session']]);
 
     // A module on a link that is down says nothing about the module.

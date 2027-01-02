@@ -217,7 +217,7 @@ class Summary(Site):
             "leaf-2 → swp50: active, down for 01:00:00, last reset: Hold Timer Expired", "leaf-2 → swp51: idle (administratively shut down)",
             "BGP SESSIONS THAT WERE NEVER ESTABLISHED (60; no scan has seen them up: a server or a peer that is not there yet, or a wrong configuration):",
             "leaf-1: 30 (swp1: idle, swp2: idle, swp3: idle, swp4: idle and 26 more)"])
-        self.sessions(leaf_1=[self.session("spine-1(swp49)", "idle", "02:00:00", admin_down=True)], spine_1=[self.session("leaf-1(swp1)", "active", "02:00:00", last_reset="Peer closed the session")])
+        self.sessions(leaf_1=[self.session("spine-1(swp49)", "idle", "02:00:00", admin_down=True)], spine_1=[self.session("leaf-1(swp1)", "active", "02:00:00", last_reset="Peer closed the session", shut_there="leaf-1")])
         self.assertEqual(self.lines("BGP ISSUES:\n")[:2], ["spine-1 → leaf-1(swp1): active, down for 02:00:00, shut down on purpose on leaf-1", "leaf-1 → spine-1(swp49): idle (administratively shut down)"])
         self.sessions(leaf_1=waiting, leaf_2=[*waiting, self.session("swp50", "active", "01:00:00"), self.session("swp51", "idle", "01:00:00", admin_down=True)])
         listed = self.ai()["build_device_list"](self.devices, self.health)
@@ -653,7 +653,7 @@ class Incidents(Site):
 
     def test_what_is_as_it_should_be_is_no_incident(self):
         self.sessions(leaf_1=[self.session("spine-1(swp49)", "idle", "01:00:00", admin_down=True), self.session("spine-1(swp49)", "idle", "01:00:00", "L2VPN EVPN", admin_down=True)],
-                      spine_1=[self.session("leaf-1(swp1)", "active", "01:00:00")])
+                      spine_1=[self.session("leaf-1(swp1)", "active", "01:00:00", shut_there="leaf-1")])
         now = time.time()
         self.write("pfc_ecn_history.json", {"version": 1, "history": {key: [{"sample_status": "analyzed", "signal": signal, "timestamp": now}] for key, signal in (
             ("leaf-1:swp49", "ecn"), ("spine-1:swp1", "combined"), ("spine-1:swp2", "pfc"))}})
@@ -661,28 +661,14 @@ class Incidents(Site):
         self.assertEqual(self.found(), [])
 
     def test_one_of_two_sessions_was_shut(self):
-        """Two cables to one spine, or a session for each tenant: the lost one was "shut down on purpose" too."""
+        """The one that the BGP report marks is no fault, and the lost one beside it is."""
         down = lambda *rest, **more: self.session(*rest, **{"state": "active", "uptime": "00:40:00", **more})
-        stats = lambda **rows: {name.replace("_", "-"): {"neighbors": found} for name, found in rows.items()}
-        shut = ai_correlate.shut_at_the_other_end
-        two = stats(leaf_1=[down("spine-1(swp51)", admin_down=True), down("spine-1(swp52)")], spine_1=[down("leaf-1(swp1)"), down("leaf-1(swp2)")])
-        cables = {"Leaf-1": {"swp51": {"device": "spine-1", "port": "swp1"}, "swp52": {"device": "spine-1", "port": "swp2"}}}
-        self.assertEqual(shut(two), {})
-        self.assertEqual(shut(two, cables), {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"})
-        two["spine-1"]["neighbors"][0]["last_reset"] = "BGP Notification received (Cease/Administrative Shutdown)"
-        self.assertEqual(shut(two), {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"})
-        # FRR has forgotten who was behind the port
-        two["leaf-1"]["neighbors"][0]["neighbor_name"] = "swp51"
-        self.assertEqual((shut(two), shut(two, cables)), ({}, {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"}))
-        # One is shut at both ends, and the other one was lost
-        two["leaf-1"]["neighbors"][0]["neighbor_name"] = "spine-1(swp51)"
-        two["spine-1"]["neighbors"][0]["admin_down"] = True
-        self.assertEqual((shut(two), shut(two, cables)), ({}, {}))
-        tenants = stats(border_1=[down("core-1(10.1.1.1)", vrf="RED", admin_down=True), down("core-1(10.1.2.1)", vrf="BLUE")],
-                        core_1=[down("border-1(10.1.1.2)", vrf="RED"), down("border-1(10.1.2.2)", vrf="BLUE")])
-        self.assertEqual(shut(tenants), {("core-1", "RED", "border-1(10.1.1.2)"): "border-1"})
-        self.write("bgp_history.json", {"current_bgp_stats": tenants})
+        self.sessions(border_1=[down("core-1(10.1.1.1)", vrf="RED", admin_down=True), down("core-1(10.1.2.1)", vrf="BLUE")],
+                      core_1=[down("border-1(10.1.1.2)", vrf="RED", shut_there="border-1"), down("border-1(10.1.2.2)", vrf="BLUE")])
         self.assertEqual([incident["summary"] for incident in self.found()], ["border-1: bgp active", "core-1: bgp active"])
+        # A neighbor whose cable nobody has plugged yet
+        self.sessions(leaf_1=[down("swp7", uptime="never", not_up_yet=True)])
+        self.assertEqual(self.found(), [])
 
     def test_the_link_that_was_lost_beside_a_server_on_each_leaf(self):
         """One server each was off at sixty leaves for days, and the uplink that was lost an hour ago was a part of "fabric-wide"."""

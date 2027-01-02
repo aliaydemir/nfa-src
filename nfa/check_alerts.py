@@ -1734,7 +1734,8 @@ class NFAAlerts:
                 silent = self._silent_text(device, over=True)
                 self.send_stateful_notification(
                     "BGP Neighbors Recovered",
-                    "All BGP neighbors established" + (f". After a week no longer counted: no prefixes from {silent}" if silent else ""),
+                    "All BGP neighbors established" + (f". After a week no longer counted: no prefixes from {silent}" if silent else "")
+                    + self._not_up_yet_text(device),
                     "RECOVERED", device, "bgp_neighbors", current_state
                 )
 
@@ -3250,7 +3251,8 @@ class NFAAlerts:
                                         "BGP Neighbors Recovered",
                                         "All BGP neighbors established"
                                         + (f", except {shut} administratively shut down" if shut else "")
-                                        + (f". No prefixes come from {silent}" if silent else ""),
+                                        + (f". No prefixes come from {silent}" if silent else "")
+                                        + self._not_up_yet_text(device),
                                         "RECOVERED", device, "bgp_neighbors", "OK",
                                     )
                     if "bgp_session_flaps" in enabled:
@@ -5250,13 +5252,15 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 )
                 down = int(device_bgp.get("down_neighbors", 0) or 0)
                 peers = device_bgp.get("neighbors")
+                # Those whose other end is still to come count neither way
+                waiting = int(device_bgp.get("waiting_neighbors", 0) or 0)
                 all_established = (
                     isinstance(peers, list) and bool(peers)
                     and int(device_bgp.get("total_neighbors", len(peers))) == len(peers)
-                    and int(device_bgp.get("established_neighbors", len(peers))) == len(peers)
+                    and int(device_bgp.get("established_neighbors", len(peers))) + waiting == len(peers)
                     and all(
-                        isinstance(n, dict) and str(n.get("state", "")).lower()
-                        in {"established", "bgpstate.established"} for n in peers
+                        isinstance(n, dict) and (n.get("not_up_yet") or str(n.get("state", "")).lower()
+                        in {"established", "bgpstate.established"}) for n in peers
                     )
                 )
                 if "flap_only_warnings" in device_bgp:
@@ -5339,7 +5343,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
 
     @staticmethod
     def _is_lost(peer):
-        return not (peer.get("admin_down") or str(peer.get("state") or "unknown").lower().rpartition(".")[2] in ("established", "unknown"))
+        return not (peer.get("admin_down") or peer.get("not_up_yet")
+                    or str(peer.get("state") or "unknown").lower().rpartition(".")[2] in ("established", "unknown"))
 
     def _lost_neighbors(self, device):
         """{(VRF, port or address): (peer, where, down since, health)} of the sessions that are down and not shut."""
@@ -5354,9 +5359,11 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     def _shut_there(self, device, name):
         """" (shut down on leaf-03)" for a neighbor of *device*, the switch *name*, where somebody has shut the session
         at that end. Only when each of the sessions of the two that is down there is one of these."""
-        down = [peer for peer in self._sessions(name) if self._session_names(peer)[2].lower() == device.lower()
-                and not str(peer.get("state", "")).lower().endswith("established")]
-        return f" (shut down on {name})" if down and all(peer.get("admin_down") for peer in down) else ""
+        with_each_other = lambda here, there: [peer for peer in self._sessions(here) if self._session_names(peer)[2].lower() == there.lower()
+                                               and not str(peer.get("state", "")).lower().endswith("established")]
+        down, lost = with_each_other(name, device), with_each_other(device, name)
+        return f" (shut down on {name})" if (down and all(peer.get("admin_down") for peer in down)
+                                             or lost and all(peer.get("shut_there") for peer in lost)) else ""
 
     def _no_bfd_there(self, device, name):
         """Whether the switch *name* was read and has no BFD for its sessions with *device*: it never comes up then."""
@@ -5399,6 +5406,12 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                                     for _vrf, _where, _family, name, place, before, _since in self._silent_neighbors(device, over)))
         return "; ".join(silent[:5]) + (f"; and {len(silent) - 5} more" if len(silent) > 5 else "")
 
+    def _not_up_yet_text(self, device):
+        """". Not up yet: swp15", for a message that calls the others established."""
+        names = list(dict.fromkeys(f"{name} ({place})" if place else name for _vrf, _where, name, place in
+                                   (self._session_names(peer) for peer in self._sessions(device) if peer.get("not_up_yet"))))
+        return f". Not up yet: {', '.join(names[:5])}" + (f" and {len(names) - 5} more" if len(names) > 5 else "") if names else ""
+
     def _without_bfd(self, device):
         """[(VRF, port or address, peer, where, hold time)] of the established sessions whose BFD is down, the newest first."""
         found = {}
@@ -5415,7 +5428,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         What else is a warning (a queue, no prefixes, no BFD) is no reason to keep an outage open.
         """
         rows = self._sessions(device)
-        down = [peer for peer in rows if not str(peer.get("state", "")).lower().endswith("established")]
+        down = [peer for peer in rows if not str(peer.get("state", "")).lower().endswith("established") and not peer.get("not_up_yet")]
         if not rows or any(not peer.get("admin_down") for peer in down):
             return None
         return len({self._session_names(peer)[:2] for peer in down})

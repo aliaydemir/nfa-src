@@ -22,6 +22,7 @@ import analysis_events
 import analysis_sidecar
 import export_artifacts
 import bgp_thresholds
+import port_links
 from analysis_state import past_events
 from report_time import local_time
 from collections import Counter
@@ -57,6 +58,8 @@ class BGPHealth(Enum):
     WARNING = "warning"
     CRITICAL = "critical"
     UNKNOWN = "unknown"
+    # Never up, and nobody at the other end yet: no fault
+    WAITING = "waiting"
 
 
 # The table draws a window of its rows (PAGE_ROWS of html/css/row-window.js).
@@ -124,6 +127,45 @@ def get_enum_value(obj):
     if hasattr(obj, 'value'):
         return obj.value
     return str(obj)
+
+def shut_at_the_other_end(current_stats, cables=None, port_of=None):
+    """{(device, VRF, neighbor as its row names it): the switch that has shut this session on purpose}.
+
+    The other end of such a session only says that it is down. Between two switches with two cables, or
+    with a session for each tenant, one can be shut and another one lost: it has the VRF of the one that is
+    shut, and where more are down than shut, it is the one at the far end of that cable (*cables*: the
+    neighbors of lldp_neighbors.json), or the one that was told so. *port_of*: the port of a switch whose link
+    leads to an address, for the sessions that are configured with one.
+    """
+    cables = {str(device).casefold(): ports for device, ports in (cables or {}).items() if isinstance(ports, dict)}
+    shut, down = {}, {}
+    for device, stats in current_stats.items():
+        for row in stats.get("neighbors") or () if isinstance(stats, dict) else ():
+            if not isinstance(row, dict) or coerce_bgp_state(row.get("state")) == BGPState.ESTABLISHED:
+                continue
+            here, name, vrf = str(device).casefold(), str(row.get("neighbor_name") or row.get("neighbor_ip") or "?"), row.get("vrf") or "default"
+            peer, named, rest = name.partition("(")
+            port = str(row.get("interface") or rest.rstrip(")") or peer)
+            port = port_of and port_of(device, port, vrf) or port
+            far = cables.get(here, {}).get(port) or {}
+            # FRR can have forgotten who was behind the port, and of a session that never came up it does not know
+            peer = peer if named or not far.get("device") else str(far["device"])
+            if row.get("admin_down"):
+                shut.setdefault((here, peer.casefold(), vrf), {})[name] = (device, far.get("port"))
+            else:
+                told = "administrative shutdown" in str(row.get("last_reset") or "").lower()
+                down.setdefault((peer.casefold(), here, vrf), {})[name] = (device, port, told)
+    found = {}
+    for pair, closed in shut.items():
+        lost = down.get(pair) or {}
+        # What is shut at both ends explains none that the other end has lost. And where the switch that has shut some has
+        # lost others, a cable is broken beside them: the other end can have forgotten the session that was shut long ago
+        if down.get((pair[1], pair[0], pair[2])) or len(lost) > len(closed) - len(shut.get((pair[1], pair[0], pair[2])) or ()):
+            ends = {port for _device, port in closed.values() if port}
+            lost = {name: at for name, at in lost.items() if at[1] in ends or at[2]}
+        found.update({(at[0], pair[2], name): next(iter(closed.values()))[0] for name, at in lost.items()})
+    return found
+
 
 @dataclass
 class BGPNeighbor:
@@ -194,6 +236,12 @@ class BGPNeighbor:
     prefixes_event: bool = False
     # Of a session that is not established: NFA has seen it up. FRR forgets that with each start and prints "never".
     was_up: bool = False
+    # Nobody has ever seen it up, and its port has had no link either: the switch or server behind it is still to come.
+    not_up_yet: bool = False
+    # The switch at the other end, where somebody has shut it.
+    shut_there: Optional[str] = None
+    # The neighbor is no switch of the inventory: a server that is switched off is no outage for ever.
+    a_host: bool = False
     # Of a lost session, the grade it has at the time of this analysis.
     health: Optional[str] = None
 
@@ -282,6 +330,7 @@ class BGPAnalyzer:
         self.bgp_peers = {}  # hostname -> the switches that it has a session of any kind with
         self.switches = set()  # the inventory, by the first label of the names
         self.bringing = {}  # (VRF, family, AS) -> the neighbors outside of it that bring prefixes
+        self._last_lldp, self._never_linked, self._addresses = None, {}, {}  # the last LLDP check; hostname -> the ports that never had a link, and its addresses
         # Session-flap tracking (slim: 3 ints per peer, sparse events only).
         self.flap_baselines = {}  # hostname -> {"vrf|neighbor": {dropped, established, ts}}
         self.flap_events = {}  # hostname -> [{ts, vrf, neighbor, count, estimated?}]
@@ -667,10 +716,12 @@ class BGPAnalyzer:
             return BGPHealth.UNKNOWN
 
         if neighbor.state != BGPState.ESTABLISHED:
-            if neighbor.admin_down:
-                # An operator shut this session; however long ago, it is not
-                # an outage.
+            if neighbor.admin_down or neighbor.shut_there:
+                # An operator shut this session, here or at the other end;
+                # however long ago, it is not an outage.
                 return BGPHealth.WARNING
+            if neighbor.not_up_yet:
+                return BGPHealth.WAITING
             duration = (
                 None
                 if neighbor.uptime.lower() == "never"
@@ -685,7 +736,7 @@ class BGPAnalyzer:
                     duration = None
             threshold = timedelta(minutes=self.thresholds["bgp_down_minutes"])
             if duration is not None and duration >= threshold:
-                return BGPHealth.CRITICAL
+                return BGPHealth.WARNING if neighbor.a_host and duration >= self.HOST_IS_GONE else BGPHealth.CRITICAL
             return BGPHealth.WARNING
 
         return (
@@ -752,6 +803,93 @@ class BGPAnalyzer:
         """The name of the neighbor, None for one that is known by its address or port alone."""
         name, named, _ = str(row.get("neighbor_name") or "").partition("(")
         return row.get("peer_hostname") or (name if named else None)
+
+    # A server that speaks BGP and is off is critical on its first day, and a warning after that
+    HOST_IS_GONE = timedelta(days=1)
+    # What FRR says of a session whose neighbor it has no route to: 5.9, and 5.19
+    NO_ROUTE_TO_IT = ("waiting for nht", "no path to specified neighbor", "socket error")
+
+    def _nobody_there_yet(self, hostname, neighbor):
+        """A session that no scan has seen up and FRR neither, and whose cable has had no link since the switch started.
+
+        With a link it is a fault all the same: the two ends do not agree.
+        """
+        if neighbor.admin_down or neighbor.was_up or neighbor.prefixes_before or neighbor.uptime.lower() != "never":
+            return False
+        if hostname not in self._never_linked:
+            states = {port: str((row or {}).get("oper") or "") for port, row in (self._lldp("ports").get(hostname) or {}).items()}
+            self._never_linked[hostname] = port_links.never_linked(self.data_dir, hostname, states)
+        port = neighbor.interface or neighbor.neighbor_name
+        try:
+            ipaddress.ip_address(port)
+        except ValueError:
+            pass
+        else:
+            port = self._port_of(hostname, port, neighbor.vrf)
+            if port is None:
+                return str(neighbor.last_reset or "").lower().partition(" (")[0] in self.NO_ROUTE_TO_IT
+        return port.partition(".")[0] in self._never_linked[hostname]
+
+    def _port_of(self, hostname, address, vrf):
+        """The port of a switch whose link leads to *address*, the one with the other address of its /31 or /30. None for a loopback."""
+        try:
+            peer = ipaddress.ip_address(address)
+        except ValueError:
+            return None
+        if hostname not in self._addresses:
+            self._addresses[hostname] = port_links.addresses(self.data_dir, hostname)
+        # Two links with a /31 each lie in one /30: the other address of the /31 first. And two loopbacks beside each other are no link
+        near = [(int(ipaddress.ip_address(own)) ^ 1 != int(peer), interface) for own, interface, place in self._addresses[hostname]
+                if place == vrf and interface not in ("lo", vrf) and self._same_link(own, peer)]
+        return min(near)[1] if near else None
+
+    @staticmethod
+    def _same_link(address, peer):
+        try:
+            return ipaddress.ip_address(address) != peer and peer in ipaddress.ip_network(f"{address}/{30 if peer.version == 4 else 126}", strict=False)
+        except ValueError:
+            return False
+
+    def _lldp(self, part):
+        """The ports or the neighbors of the last LLDP check, {switch: {port: ...}}."""
+        if self._last_lldp is None:
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(self.data_dir)), "lldp-results", "lldp_neighbors.json"), encoding="utf-8") as handle:
+                    self._last_lldp = json.load(handle)
+            except (OSError, ValueError):
+                self._last_lldp = {}
+        found = self._last_lldp.get(part) if isinstance(self._last_lldp, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def settle_shut_sessions(self):
+        """Somebody has shut a session on one switch: a warning there, and it was critical for ever on the other one."""
+        current = {host: stats for host, stats in self.current_bgp_stats.items() if stats.get("data_status", "current") == "current"}
+        # A switch that was not read in this scan has shut what it had shut before, for an hour: one that is drained for its upgrade starts again
+        known = {host: stats.get("last_known_stats") or {} for host, stats in self.current_bgp_stats.items() if host not in current}
+        read = {**current, **{host: stats for host, stats in known.items() if time.time() - (stats.get("captured_ns") or 0) / 1e9 < 3600}}
+        shut = shut_at_the_other_end(read, self._lldp("neighbors"), self._port_of)
+        short, place = lambda name: str(name).lower().partition(".")[0], lambda row: (row.get("vrf") or "default", row.get("address_family"))
+        up = {host: [row for row in stats.get("neighbors") or [] if coerce_bgp_state(row.get("state")) == BGPState.ESTABLISHED] for host, stats in read.items()}
+        switches = self.switches | set(map(short, current))
+        for host, stats in current.items():
+            settled = 0
+            # Who has no session left is cut off, whoever has shut them: the second spine drained beside the first one. One with a server is
+            # none, nor is that with the other switch of an MLAG pair over the peerlink, and EVPN can have sessions of its own
+            left = {place(row) for row in up[host] if not str(row.get("interface") or "").startswith("peerlink") and short(self.peer_host(row)) in switches}
+            for row in stats.get("neighbors") or []:
+                there = shut.get((host, row.get("vrf") or "default", str(row.get("neighbor_name") or row.get("neighbor_ip") or "?")))
+                if not there or coerce_bgp_state(row.get("state")) == BGPState.ESTABLISHED:
+                    continue
+                # A switch that works on with as many as it has shut has taken this one out, and not itself
+                closed = sum(bool(other.get("admin_down")) for other in read[there].get("neighbors") or [] if place(other) == place(row))
+                if place(row) in left or sum(place(other) == place(row) for other in up[there]) >= closed:
+                    row["shut_there"] = there
+                    settled += row.get("health") == BGPHealth.CRITICAL.value
+                    row["health"] = BGPHealth.WARNING.value
+            if settled:
+                for counters in (stats, (self.bgp_history.get(host) or [{}])[-1]):
+                    counters["critical_neighbors"] = max(0, int(counters.get("critical_neighbors") or 0) - settled)
+                    counters["warning_neighbors"] = int(counters.get("warning_neighbors") or 0) + settled
 
     @staticmethod
     def seen_up(row):
@@ -1884,6 +2022,10 @@ class BGPAnalyzer:
                 neighbor.down_since = None
                 continue
             neighbor.was_up = self.seen_up(before.get(neighbor_key(neighbor), {}))
+            neighbor.not_up_yet = self._nobody_there_yet(hostname, neighbor)
+            host = str(self.peer_host(neighbor.__dict__) or "").lower().partition(".")[0]
+            # FRR forgets the name when it starts again: a server that is off for weeks was critical anew with each upgrade of its leaf
+            neighbor.a_host = bool(self.switches and host not in self.switches if host else before.get(neighbor_key(neighbor), {}).get("a_host"))
 
             parsed_duration = (
                 None
@@ -1946,7 +2088,8 @@ class BGPAnalyzer:
             if neighbor.prefixes_before is None:
                 for name in ("prefixes_before", "prefixes_from", "no_prefixes_since", "no_prefixes_look", "no_prefixes", "prefixes_event"):
                     del neighbor_dict[name]
-            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event", "not_spoken", "was_up"):
+            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event", "not_spoken", "was_up",
+                         "not_up_yet", "shut_there", "a_host"):
                 if not neighbor_dict[name]:
                     del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:
@@ -1970,7 +2113,8 @@ class BGPAnalyzer:
         critical_neighbors = sum(
             health == BGPHealth.CRITICAL for health in neighbor_health
         )
-        
+        waiting = sum(health == BGPHealth.WAITING for health in neighbor_health)
+
         # Session-flap alerts have their own severity. Keep queue/policy
         # warnings on the same peer and all down peers in the neighbor alert.
         # Only established peers whose sole issue is flapping are exempt.
@@ -2012,7 +2156,9 @@ class BGPAnalyzer:
             "neighbors": neighbor_dicts,
             "total_neighbors": len(neighbors),
             "established_neighbors": len([n for n in neighbors if n.state == BGPState.ESTABLISHED]),
-            "down_neighbors": len([n for n in neighbors if n.state != BGPState.ESTABLISHED]),
+            "down_neighbors": len([n for n in neighbors if n.state != BGPState.ESTABLISHED]) - waiting,
+            # Never up, and nobody at the other end yet
+            "waiting_neighbors": waiting,
             "warning_neighbors": warning_neighbors,
             "critical_neighbors": critical_neighbors,
             "last_update": datetime.now(timezone.utc).isoformat()
@@ -2030,7 +2176,7 @@ class BGPAnalyzer:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "total_neighbors": len(neighbors),
             "established_count": len([n for n in neighbors if n.state == BGPState.ESTABLISHED]),
-            "down_count": len([n for n in neighbors if n.state != BGPState.ESTABLISHED]),
+            "down_count": len([n for n in neighbors if n.state != BGPState.ESTABLISHED]) - waiting,
             "warning_neighbors": warning_neighbors,
             "critical_neighbors": critical_neighbors,
             "flap_count": int(cycle_flap_count),
@@ -2077,7 +2223,7 @@ class BGPAnalyzer:
                 for n in neighbors:
                     then = previous_neighbors.get(neighbor_key(n))
                     was_up = coerce_bgp_state(then.get("state")) == BGPState.ESTABLISHED if then else not up
-                    if (n.state == BGPState.ESTABLISHED) == up != was_up:
+                    if (n.state == BGPState.ESTABLISHED) == up != was_up and not n.not_up_yet:
                         told.add(n.neighbor_name)
                 listed = sorted(told)
                 return (": " + ", ".join(listed[:3]) + (f" (+{len(listed) - 3} more)" if len(listed) > 3 else "")) if listed else ""
@@ -2694,12 +2840,14 @@ class BGPAnalyzer:
                         "uptime": neighbor.uptime
                     })
         
-        measured_ratio = healthy_neighbors / total_neighbors * 100 if total_neighbors else None
+        waiting = sum(int(stats.get("waiting_neighbors", 0) or 0) for stats in self.current_bgp_stats.values())
+        measured_ratio = healthy_neighbors / (total_neighbors - waiting) * 100 if total_neighbors > waiting else None
         return {
             "total_devices": total_devices,
             "total_neighbors": total_neighbors,
             "established_neighbors": total_established,
             "down_neighbors": total_down,
+            "waiting_neighbors": waiting,
             "warning_neighbors": total_warning,
             "critical_neighbors": total_critical,
             "stale_devices": stale_devices,
@@ -2762,6 +2910,8 @@ class BGPAnalyzer:
                     })
                     continue
 
+                if health == BGPHealth.WAITING:
+                    continue
                 if neighbor.state != BGPState.ESTABLISHED:
                     severity = "critical" if health == BGPHealth.CRITICAL else "warning"
                     anomalies.append({
@@ -2776,6 +2926,8 @@ class BGPAnalyzer:
                         "message": (
                             f"BGP neighbor {neighbor.neighbor_name} is administratively shut down"
                             if neighbor.admin_down else
+                            f"BGP neighbor {neighbor.neighbor_name}: the session is shut down on {neighbor.shut_there}"
+                            if neighbor.shut_there else
                             f"BGP neighbor {neighbor.neighbor_name} is in {get_enum_value(neighbor.state).upper()} state"
                         ),
                         "details": {
@@ -3100,6 +3252,8 @@ class BGPAnalyzer:
         problem_neighbors = (
             summary['warning_neighbors'] + summary['critical_neighbors']
         )
+        waiting_note = (f'; <span title="Never up, and no link at the port so far: the other end is still to come">'
+                        f'{summary["waiting_neighbors"]} not up yet</span>' if summary["waiting_neighbors"] else "")
         if summary['critical_neighbors'] > 0:
             problem_card_class = "card-critical"
             problem_metric_class = "bgp-critical"
@@ -3506,7 +3660,7 @@ class BGPAnalyzer:
                 <div class="summary-card card-info" id="total-neighbors-card" data-metric-key="bgp_total_neighbors" data-metric-value="{summary['total_neighbors']}">
                     <div class="metric" id="total-neighbors">{summary['total_neighbors']}</div>
                     <div class="metric-label">Total Neighbors</div>
-                    <div class="metric-sub" title="The table has one row per address family of a session">{session_count} sessions, one row per address family</div>
+                    <div class="metric-sub" title="The table has one row per address family of a session">{session_count} sessions, one row per address family{waiting_note}</div>
                 </div>
                 <div class="summary-card card-excellent" id="established-card" data-metric-key="bgp_established_neighbors" data-metric-value="{summary['established_neighbors']}">
                     <div class="metric bgp-excellent" id="established-neighbors">{summary['established_neighbors']}</div>
@@ -3743,7 +3897,8 @@ class BGPAnalyzer:
             0 if x['health'] == BGPHealth.CRITICAL else
             1 if x['health'] == BGPHealth.WARNING else
             2 if x['health'] == BGPHealth.UNKNOWN else
-            3
+            3 if x['health'] == BGPHealth.HEALTHY else
+            4
         ))
 
         # Per-row evidence surfaced through an expandable detail panel
@@ -3763,9 +3918,15 @@ class BGPAnalyzer:
                 state_badge_class = 'badge badge-green'
             elif health_val == 'critical':
                 state_badge_class = 'badge badge-red'
+            elif health_val == 'waiting':
+                state_badge_class = 'badge badge-gray'
             else:
                 state_badge_class = 'badge badge-orange'
             
+            health_text = {'waiting': 'NOT UP YET'}.get(health_val, health_val.upper())
+            health_title = ("Never up, and no link at the port so far: the other end is still to come" if health_val == 'waiting'
+                            else f"Shut down on {neighbor.shut_there}" if neighbor.shut_there and health_val != 'healthy' else "")
+            health_title = f' title="{html.escape(health_title, quote=True)}"' if health_title else ""
             # Badge class based on health
             if health_val == 'healthy':
                 health_badge_class = 'badge badge-green'
@@ -3957,7 +4118,7 @@ class BGPAnalyzer:
             <td>{prefixes_received}/{neighbor.prefixes_sent}</td>
             <td>{neighbor.messages_received}/{neighbor.messages_sent}</td>
             <td>{neighbor.in_queue}/{neighbor.out_queue}</td>
-            <td><span class="{health_badge_class}">{health_val.upper()}</span></td>
+            <td><span class="{health_badge_class}"{health_title}>{health_text}</span></td>
             <td>{flaps_cell}</td>
             <td>{timers_cell}</td>
         </tr>
@@ -4715,7 +4876,8 @@ class BGPAnalyzer:
                 'CRITICAL': 0,
                 'WARNING': 1,
                 'UNKNOWN': 2,
-                'HEALTHY': 3
+                'HEALTHY': 3,
+                'NOT UP YET': 4
             };
             
             const aPriority = Object.prototype.hasOwnProperty.call(priority, a) ? priority[a] : 99;
@@ -5047,6 +5209,7 @@ class BGPAnalyzer:
             "total_neighbors": summary["total_neighbors"],
             "established_neighbors": summary["established_neighbors"],
             "problem_neighbors": problem_neighbors,
+            "waiting_neighbors": summary["waiting_neighbors"],
             "warning_neighbors": summary["warning_neighbors"],
             "critical_neighbors": summary["critical_neighbors"],
             "stale_devices": summary["stale_devices"],

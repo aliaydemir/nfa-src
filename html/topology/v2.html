@@ -1158,6 +1158,7 @@
                     body.appendChild(info([
                         ['AS', r.asn],
                         ['BGP', r.sessions ? r.sessions.established + ' established · ' + r.sessions.down + ' not established'
+                            + (r.sessions.waiting ? ' · ' + r.sessions.waiting + ' not up yet' : '')
                             + (r.sessions.unread ? ' · ' + r.sessions.unread + ' not known' : '') : ''],
                         ['Families', r.families.join(', ')],
                         ['Routes', r.routes ? r.routes.total + ' in ' + r.routes.vrfs + (r.routes.vrfs === 1 ? ' VRF' : ' VRFs')

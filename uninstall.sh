@@ -1740,8 +1740,9 @@ remove_managed_provision_root_artifacts() {
                         ;;
                 esac
             fi
-        elif [[ ! -f "$path" ]]; then
-            echo "  left non-regular image-named web artifact: $path"
+        else
+            # No version of NFA kept an image here itself: it is one of the site
+            echo "  left $path: not from NFA"
             continue
         fi
         if $DRY_RUN; then
@@ -1825,10 +1826,6 @@ verify_managed_provision_root_artifacts_absent() {
     image_candidates=("$WEB_ROOT"/*.bin "$WEB_ROOT"/*.img "$WEB_ROOT"/*.iso)
     shopt -u nullglob
     for path in "${image_candidates[@]}"; do
-        if [[ -f "$path" && ! -L "$path" ]]; then
-            record_cleanup_failure "Legacy provision image remains: $path"
-            continue
-        fi
         if [[ -L "$path" ]]; then
             name=$(basename -- "$path")
             target=$(readlink -- "$path" 2>/dev/null || true)
@@ -2913,13 +2910,19 @@ verify_absent "Provision cron source" /etc/cron.d/nfa || true
 step "Removing CLI tools..."
 BIN_TOOLS=(nfa nfa-config nfa-trigger nfa-ai-analyze nfa-provision-scheduler zzh pping send-cmd get-conf)
 for bin in "${BIN_TOOLS[@]}"; do
+    if [[ -e "/usr/local/bin/$bin" && ! -L "/usr/local/bin/$bin" ]] && ! sudo grep -qE 'NFA|LLDPq' "/usr/local/bin/$bin"; then
+        echo "  left /usr/local/bin/$bin: not from NFA"
+        continue
+    fi
     if [[ -e "/usr/local/bin/$bin" || -L "/usr/local/bin/$bin" ]]; then
         run_required "CLI tool could not be removed: /usr/local/bin/$bin" \
             "sudo rm -f '/usr/local/bin/$bin'" && echo "  removed /usr/local/bin/$bin"
+        verify_absent "CLI tool" "/usr/local/bin/$bin" || true
     fi
-done
-for bin in "${BIN_TOOLS[@]}"; do
-    verify_absent "CLI tool" "/usr/local/bin/$bin" || true
+    if [[ -e "/usr/local/bin/$bin.before-nfa" ]]; then
+        run_required "Your own /usr/local/bin/$bin could not be put back" \
+            "sudo mv -n '/usr/local/bin/$bin.before-nfa' '/usr/local/bin/$bin'" && echo "  put your own /usr/local/bin/$bin back"
+    fi
 done
 
 # ─── 5. Sudoers ───────────────────────────────────────────────────────

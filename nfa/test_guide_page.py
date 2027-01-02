@@ -74,12 +74,13 @@ class OneSourceTests(unittest.TestCase):
         first = INSTALL.index('sudo cp README.md "$WEB_ROOT/guide/README.md"\n')
         second = INSTALL.index('    sudo cp DOCKER.md "$WEB_ROOT/guide/DOCKER.md"\n')
         third = INSTALL.index('    sudo cp CHANGELOG.md "$WEB_ROOT/guide/CHANGELOG.md"\n')
-        owner = INSTALL.index('sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/"\n')
+        owner = INSTALL.index('sudo chown -R "$NFA_USER:www-data" "${_web_entries[@]}"\n')
         self.assertLess(pages, first)
         self.assertLess(first, second)
-        # The web root is given to the service account after they are there.
+        # What NFA has in the web root is given to the service account after they are there.
         self.assertLess(second, third)
         self.assertLess(third, owner)
+        self.assertRegex(INSTALL[third:owner], r"printf '%s\\0' \* VERSION guide ")
         self.assertIn('sudo mkdir -p "$WEB_ROOT/guide"\n', INSTALL[pages:first])
         # README.md is part of every source tree install.sh takes.
         self.assertIn('"README.md",', INSTALL)

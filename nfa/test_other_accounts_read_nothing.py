@@ -23,7 +23,7 @@ def read(name):
 class ClosedFolders(unittest.TestCase):
     def test_the_installer_closes_them_after_it_has_opened_the_web_root(self):
         text = read("install.sh")
-        opened = text.index('sudo find "$WEB_ROOT" -type d -exec chmod 775 {} +\n')
+        opened = text.index('sudo find "${_web_entries[@]}" -type d -exec chmod 775 {} +\n')
         closing = re.search(r'sudo chmod 770 ((?:"\$WEB_ROOT/[a-z_-]+"(?: \\\n\s+| )?)+)', text[opened:])
         self.assertEqual(set(re.findall(r'WEB_ROOT/([a-z_-]+)"', closing[1])), CLOSED)
         self.assertNotRegex(text[opened + closing.end():], r'chmod[^\n]*\b7?75\b[^\n]*WEB_ROOT/(?:%s)' % "|".join(CLOSED))

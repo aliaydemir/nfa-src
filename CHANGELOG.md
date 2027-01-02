@@ -5,10 +5,11 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.89 upgrade notes
 
-Four of these ask for a look before or after the update: **ZTP** (one click, and the password of the
+Five of these ask for a look before or after the update: **ZTP** (one click, and the password of the
 switches that it has set up), **Provision → DHCP** (the mask of a pool that an earlier installation
-wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files) and **Fabric
-Check** (its first summary can name many switches at once).
+wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files), **Fabric
+Check** (its first summary can name many switches at once) and, where NFA is not alone on its server,
+**What belongs to the server** (a DHCP server that nobody wanted, files of another website that were opened).
 
 - **Fabric Check** names a switch that does otherwise than its own configuration says, `NOT AS CONFIGURED`.
   Somebody typed a command on it, or a change was applied by half: the configuration looked right, every
@@ -167,6 +168,25 @@ Check** (its first summary can name many switches at once).
   - **BGP and Duplicates**: a switch for layer 2 on which FRR is switched off was `partial` as well.
 - **Messages** name the server behind a session that flaps, `default/swp5 (gpu-07): 3`, and the session
   that somebody has shut. A planned port that hears two neighbors has `two neighbors`, not a wrong one.
+- **What belongs to the server and not to NFA** stays as it is now, in an installation, an update and an uninstallation:
+  - **DHCP**: the package of the DHCP server starts its service at once, with any `dhcpd.conf` that lies there. A server
+    that had one from before gave out the old addresses after the installation, and an update did so where somebody had
+    removed the package on purpose: it came back with the pool of NFA. The service stays off until **Provision → Start**.
+    An update names a server that an earlier version may have started; if nobody wants it,
+    `sudo systemctl disable --now isc-dhcp-server`.
+  - **An Ansible project that a team shares by its group**: every update, and every commit on the page, gave the folder
+    `.git` to the web server, and the next commit of a colleague ended with `Permission denied`. Owner and group stay now,
+    the pages have their right by ACL, and this update gives back what was changed.
+  - **Another website in the same web folder**: every update gave its files to the account of NFA and opened them, a
+    `.htpasswd` as well, and the uninstallation deleted each `.iso`, `.img` and `.bin` there. Look at the modes of such
+    files once after this update: what was opened stays open.
+  - **Packages**: an installation brought `python3-pip`, which NFA does not use, and with it a compiler and a new `libc`, for
+    which Ubuntu restarts the services of the server: some 120 packages instead of 17. It asks whether NFA may be installed before
+    it installs the first one, and names the sites of an Apache that goes off; the uninstallation says how Apache comes back.
+  - **Programs of the site** in `/usr/local/bin` with the name of one of NFA (`get-conf`, `send-cmd`, `pping`, `zzh`) were
+    overwritten, and deleted at the end. They are kept as `NAME.before-nfa` and come back.
+  - **A server with the umask 027 or 077**: the log of the DHCP server stayed empty, `tmux` had an error for every other
+    account, and each update said that the site of nginx had been changed.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 - **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.

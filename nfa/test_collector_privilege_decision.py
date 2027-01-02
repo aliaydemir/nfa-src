@@ -207,7 +207,7 @@ class WebRootOwnershipTests(unittest.TestCase):
     def test_ownership_is_claimed_before_the_recursive_pass(self) -> None:
         own = _require(self.OWN, INSTALL, "install.sh")
         recursive = _require(
-            'sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/"', INSTALL, "install.sh"
+            'sudo chown -R "$NFA_USER:www-data" "${_web_entries[@]}"', INSTALL, "install.sh"
         )
         self.assertLess(own, recursive, "the web root must exist before it is walked")
 

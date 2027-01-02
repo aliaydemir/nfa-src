@@ -90,6 +90,10 @@ export PATH
 
 set -e
 
+# Hardened servers have 027 or 077. nginx, syslog and the other accounts read what goes to /etc and /var/log;
+# files with a secret get their mode by name.
+umask 022
+
 # Root/system services and the web backup/uninstall workflows must never
 # execute copies under NFA_DIR: that tree is intentionally writable by the
 # service account.
@@ -5530,7 +5534,9 @@ keep_changed_nginx_site() {
     # there again, what was closed is open.
     local site=/etc/nginx/sites-available/nfa
     [[ -f "$site" ]] || return 0
-    ! sha256sum --status -c /var/lib/nfa/nginx-site.sha256 2>/dev/null || return 0
+    [[ -r "$site" ]] || sudo chmod 644 "$site"      # written with the umask 027 of the site, up to 0.1.88
+    # sudo: with UMASK 027 in login.defs the note is closed to this account
+    ! sudo sha256sum --status -c /var/lib/nfa/nginx-site.sha256 2>/dev/null || return 0
     ! cmp -s etc/nginx/sites-available/nfa "$site" || return 0
     # Versions before 0.1.85 noted nothing: a file git knows is one of theirs
     ! git cat-file -e "$(git hash-object --no-filters "$site" 2>/dev/null)" 2>/dev/null || return 0
@@ -6181,6 +6187,9 @@ if [[ -f /etc/tmux.conf ]] && [[ ! -f /etc/tmux.conf.pre-nfa ]] && \
     sudo cp -p /etc/tmux.conf /etc/tmux.conf.pre-nfa
 fi
 sudo cp -r etc/* /etc/
+# cp gives a new file the mode of the checkout, which has the umask of its maker
+(cd etc && find . -type f -print0) | (cd /etc && sudo xargs -0 chmod 644) || true
+sudo chmod 755 /etc/systemd/system/fcgiwrap.service.d
 
 # The packaged nginx site hardcodes the default web root; align it with the
 # configured WEB_ROOT (no-op for the default /var/www/html).
@@ -6247,10 +6256,21 @@ sudo chmod o+rx /var/www 2>/dev/null || true
 # $NFA_USER is already in www-data, so the shared group grants that with no
 # privilege escalation, and nginx keeps the read+traverse the same group gives.
 sudo install -d -o "$NFA_USER" -g www-data -m 775 "$WEB_ROOT"
-sudo chown -R "$NFA_USER:www-data" "$WEB_ROOT/"
-sudo find "$WEB_ROOT" -type d -exec chmod 775 {} +
-sudo find "$WEB_ROOT" -type f -exec chmod 664 {} +
-sudo find "$WEB_ROOT" -name '*.sh' -exec chmod 775 {} +
+# Only what is from NFA: a file of the site beside it keeps its owner and its mode.
+_web_entries=()
+while IFS= read -r -d '' _web_entry; do
+    [[ ! -e "$WEB_ROOT/$_web_entry" || -L "$WEB_ROOT/$_web_entry" ]] || _web_entries+=("$WEB_ROOT/$_web_entry")
+done < <(cd html && printf '%s\0' * VERSION guide monaco downloads \
+    hstr configs monitor-results topology generated_config_folder provision-uploads \
+    topology.dot{,.bak,.lock} topology_config.yaml{,.bak,.lock} display-aliases.json{,.bak,.lock} \
+    serial-mapping.txt device-cache.json fabric-scan-cache.json discovery-cache.json inventory.json \
+    assets.ini lldp_results.ini problems-lldp_results.ini .inventory.lock .dhcp-operation.lock .dhcp-validate.lock \
+    authorized_keys cumulus-ztp cl-auto-ztp nvos-ztp.json ai-learnings.json ai-analysis.json ai-analysis-snapshot.json | sort -zu)
+sudo chown -R "$NFA_USER:www-data" "${_web_entries[@]}"
+sudo find "${_web_entries[@]}" -type d -exec chmod 775 {} +
+sudo find "${_web_entries[@]}" -type f ! -name '*.sh' -exec chmod 664 {} +
+sudo find "${_web_entries[@]}" -type f -name '*.sh' -exec chmod 775 {} +
+unset _web_entry _web_entries
 sudo mkdir -p "$WEB_ROOT/hstr" "$WEB_ROOT/configs" "$WEB_ROOT/monitor-results" \
     "$WEB_ROOT/topology" "$WEB_ROOT/generated_config_folder" "$WEB_ROOT/provision-uploads"
 sudo install -d -o "$NFA_USER" -g www-data -m 2770 "$WEB_ROOT/.locks"
@@ -6315,6 +6335,11 @@ echo "  - Copying bin/* to /usr/local/bin/"
 # the install) and chmod only what this installer ships, never the whole dir.
 for _bin_file in bin/*; do
     [[ -f "$_bin_file" ]] || continue
+    _bin_there="/usr/local/bin/${_bin_file##*/}"
+    if [[ -e "$_bin_there" && ! -e "$_bin_there.before-nfa" ]] && ! sudo grep -qE 'NFA|LLDPq' "$_bin_there"; then
+        sudo mv "$_bin_there" "$_bin_there.before-nfa"
+        echo "    [!] $_bin_there was there and is not from NFA: kept as $_bin_there.before-nfa" >&2
+    fi
     sudo cp "$_bin_file" /usr/local/bin/
     sudo chmod 755 "/usr/local/bin/${_bin_file##*/}"
 done
@@ -6643,6 +6668,9 @@ fi
 
 echo "  - Setting permissions on $NFA_INSTALL_DIR"
 sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR"
+# A checkout made with the umask 077 is closed to the web server. Only what it brought is opened.
+(cd nfa && find . -mindepth 1 ! -name '.*' -print0) | (cd "$NFA_INSTALL_DIR" && sudo xargs -0 chmod g+rX 2>/dev/null) || true
+sudo chmod -R g+rX "$NFA_INSTALL_DIR/telemetry"
 sudo chmod 750 "$NFA_INSTALL_DIR"
 sudo chmod 664 "$NFA_INSTALL_DIR/devices.yaml" 2>/dev/null || true
 sudo chmod 664 "$NFA_INSTALL_DIR/tracking.yaml" 2>/dev/null || true
@@ -7575,6 +7603,7 @@ WantedBy=multi-user.target
 UNIT
 sudo mkdir -p /var/log/nfa 2>/dev/null || true
 sudo chown www-data:www-data /var/log/nfa 2>/dev/null || true
+sudo chmod 755 /var/log/nfa 2>/dev/null || true      # syslog writes the DHCP log in it
 
 # Route ISC DHCP server logs to a dedicated file so the Provision "DHCP Logs" panel can
 # read them without journal access. (In Docker, dhcpd -d writes this file directly; on a

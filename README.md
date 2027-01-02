@@ -80,7 +80,11 @@ issue. NFA 0.1.0 includes that fix. To check a switch that ran LLDPq, run
 - a server of its own: NFA takes port 80, and `www-data`, the account of the web
   server, gets administrator rights that another website there would have too.
   Where `/var/www/html` holds another website, NFA uses `/var/www/nfa`; another
-  site of nginx on port 80 answers only to its own `server_name` then
+  site of nginx on port 80 answers only to its own `server_name` then. An Apache there
+  has to stop; the installer names its sites and asks before it changes anything. Other
+  files in the web folder keep their owner and their mode, a program in `/usr/local/bin`
+  with the name of one of NFA is kept as `NAME.before-nfa`, and the DHCP server that comes
+  with the packages stays off until **Provision** starts it
 - the nginx of Ubuntu, not the package of nginx.org
 - a disk of its own for the results is a link, not a mount point: mount it outside of
   `~/nfa` and make `~/nfa/monitor-results` a link to it. An update has to move these
@@ -2657,8 +2661,8 @@ The native online update uses the configured `NFA_SRC` Git checkout, or
 clones the public repository into the NFA service account's home when no
 checkout exists. It requires access to `github.com` and passwordless `sudo` for
 the NFA service account. nginx and fcgiwrap restart during installation, so
-the page may disconnect briefly; the detached update continues and Setup
-reconnects to its log.
+the page is away for some twenty seconds, and with it every other site of this nginx;
+the detached update continues and Setup reconnects to its log.
 
 For an air-gapped native host:
 
@@ -2781,6 +2785,10 @@ and data in separately configured Ansible/project directories are likewise
 outside the uninstall targets. An uninstall that ended as incomplete can be
 started again: what its first run has kept stays. The native telemetry stack
 is stopped with its Compose volumes removed even when selected data is kept.
+
+Of the server these stay, and the uninstaller names them: images (`.bin`, `.img`, `.iso`) in the web folder that were
+not uploaded in NFA, the packages, and an Apache that was stopped for NFA, with the two commands that bring it back.
+A program that NFA had put aside in `/usr/local/bin` gets its name back.
 
 An uninstall does not log in to the switches. What NFA has put there stays: its key in
 `~/.ssh/authorized_keys` of the account (and in NVUE, as `nfa`, where the ZTP script added it), the
@@ -4986,8 +4994,10 @@ The pages themselves save in the project as the web server (`www-data`). What
 they saved goes to the account of NFA before each run, and the group keeps the
 right to write. The installer and **Setup → Integrate Ansible** give `www-data`
 the rights it needs. Runs in `backups/`, private keys and a private vault password
-that `ansible.cfg` names stay private. A project of somebody else has to be opened
-to both accounts. In a shell of the account of NFA, here `nfa`:
+that `ansible.cfg` names stay private. Owner and group of the project stay as they are. Its `.git`
+keeps its owner, too, and the group of a team that shares the project; where nobody does, it has
+the group of the web server. A project of
+somebody else has to be opened to both accounts. In a shell of the account of NFA, here `nfa`:
 
 ```bash
 sudo setfacl -m u:www-data:x,u:nfa:x /home/OWNER    # when that home is closed

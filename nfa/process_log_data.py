@@ -1966,6 +1966,49 @@ class LogAnalyzer:
             message = re.sub(what, instead, message)
         return message
 
+    # A line that keeps coming has so many rows on the Timeline in a day, and then at most one in an hour
+    ROWS_OF_A_LINE = 6
+    KEEPS_COMING = " (keeps coming, at most one row an hour)"
+
+    def _rows_for_the_timeline(self, events):
+        """The events without the rows that say what stands there already.
+
+        A switch whose neighbor is shut writes the same error every ten seconds, and
+        every scan brought three more rows of it. The Timeline keeps 2,000 of a kind:
+        within days those of all the other switches were gone. And a line that left
+        the section of its daemon came again under the name of the next one.
+        """
+        try:
+            with open(os.path.join(self.data_dir, analysis_events.EVENTS_SUBDIR, "log.json"), encoding="utf-8") as handle:
+                stored = [(event, int(event["ts"])) for event in json.load(handle)["events"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            stored = []
+        room = analysis_events.DETAIL_MAX_LEN - len(self.KEEPS_COMING)
+
+        def line_of(event):
+            text = re.sub(r'^(?:\d{4}-\d{2}-\d{2}[T ]\S+|\w{3}\s+\d+\s+[\d:]+)\s+\S+\s+', '',
+                          str(event["detail"]).strip().removesuffix(self.KEEPS_COMING)[:room])
+            # The number of a part is none that changes: the second supply is another fault than the first one
+            parts = re.findall(r'(?i)\b(?:(?:psu|fan|slot|bay|lane|sensor|core|unit|disk|port)s?[ :#=/-]*\d{1,3}|(?:vlan|vni|vrf)[ :#=/-]*\d+)\b', text)
+            return event["device"], event["kind"], self._repeat_key(text), *(part.lower() for part in parts)
+
+        told = defaultdict(list)
+        for event, at in stored:
+            told[line_of(event)].append(at)
+        rows = []
+        for event in sorted(events, key=lambda event: event["ts"]):
+            at, times = event["ts"], told[line_of(event)]
+            if at in times:
+                continue
+            day = [then for then in times if at - 86400 < then < at]
+            if len(day) >= self.ROWS_OF_A_LINE:
+                if at - max(day) < 3600:
+                    continue
+                event = {**event, "detail": event["detail"].strip()[:room] + self.KEEPS_COMING}
+            times.append(at)
+            rows.append(event)
+        return rows
+
     def save_summary_data(self):
         """Save summary data for dashboard and AI integration"""
         clock_off = self.clocks_off()
@@ -2079,7 +2122,7 @@ class LogAnalyzer:
                         "kind": "log-%s" % severity,
                         "detail": str(entry.get("message") or ""),
                     })
-        analysis_events.publish_events(self.data_dir, "log", timeline_events)
+        analysis_events.publish_events(self.data_dir, "log", self._rows_for_the_timeline(timeline_events))
 
         print(f"Log summary data saved: {summary_file}")
     

@@ -309,7 +309,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   a critical segment of EVPN Multihoming stand there for each of their switches.
   A BGP drop stands at the time FRR gives for it, beside its log lines; most other
   events have the time of the first scan that saw them, so which of two in the same
-  scan came first is not known. Analyzers publish
+  scan came first is not known. A log line that a switch keeps writing, such as the
+  error of a session whose other end is shut, has six rows in a day and then at most
+  one an hour, which says so. Analyzers publish
   compact per-domain sidecars under `monitor-results/events/` (capped at 2000
   events of each kind / 30 days; best-effort, outside the analyzer rollback
   transaction), so the page stays lightweight at any fabric size. Detail

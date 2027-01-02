@@ -3993,7 +3993,7 @@ class BGPAnalyzer:
                 <tbody>
                     <tr><td>Critical Down Time</td><td>__BGP_DOWN_THRESHOLD__</td><td>Shorter non-established periods remain warnings</td></tr>
                     <tr><td>Session Flaps</td><td>__BGP_FLAPS_THRESHOLD__</td><td>Drops of a session in the last hour. One that is up again is a warning in the table</td></tr>
-                    <tr><td>Update Storm</td><td>__BGP_STORM_THRESHOLD__</td><td>Updates a minute above the usual rate of the session</td></tr>
+                    <tr><td>Update Storm</td><td>__BGP_STORM_THRESHOLD__</td><td>Updates a minute above the lowest rate of the session, and three times its usual one</td></tr>
                     <tr><td>High Queue Depth</td><td>__BGP_QUEUE_THRESHOLD__</td><td>Processing delays or congestion</td></tr>
                     <tr><td>No Prefixes Any More</td><td>0 in two scans in a row</td><td>An established session that brought some before; until they return, for a week at most</td></tr>
                     <tr><td>BFD Down</td><td>in two scans in a row</td><td>An established session whose BFD worked before, or one between two switches: a dead neighbor is noticed after the hold time only</td></tr>

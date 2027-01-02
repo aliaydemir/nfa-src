@@ -1445,7 +1445,7 @@ __COVERAGE_BANNER__
       <b>Not the same everywhere</b> (critical) &mdash; the gateway address of a VNI, the MAC of the gateway, its
       subnet or its VRF, or the L3VNI of a VRF, is another one on some switches: a server behind them
       reaches nobody, and works behind all others. <b>Used twice</b> (critical) &mdash; a router ID, a VTEP address
-      or a link net (/30, /31) that one switch or one link alone may have. Both compare the collected configurations
+      or a link net (/30, /31, /126, /127) that one switch or one link alone may have. Both compare the collected configurations
       of the switches in <code>devices.yaml</code> that BGP sessions connect, so a mistake is seen with the next
       collection. Two sites or two pods, which have spines of their own, may have gateways and L3VNIs of their own; the
       shared VTEP address of an MLAG pair and an anycast loopback are no fault either.

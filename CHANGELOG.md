@@ -5,9 +5,9 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.89 upgrade notes
 
-Five of these ask for a look before or after the update: **ZTP** (one click, and the password of the
-switches that it has set up), **Provision → DHCP** (the mask of a pool that an earlier installation
-wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files, and a step down to
+Five of these ask for a look after the update, and none before it: **ZTP** (two clicks, and the password of
+the switches that an earlier version has set up or upgraded), **Provision → DHCP** (the pool that an earlier
+installation wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files, and a step down to
 an older release), **Fabric Check** (its first summary can name many switches at once) and, where NFA is
 not alone on its server, **What belongs to the server** (a DHCP server that nobody wanted, files of another
 website that were opened).
@@ -21,29 +21,43 @@ website that were opened).
   configuration that was applied and not saved. What drops packets is critical. They stand in the
   messages with the rule, the route or the line itself, on the Timeline, among the Open Issues, in Device
   Details and in what Ask-AI knows. The first summary after this update can name many switches at once: those
-  whose configuration was never saved (`nv config save`). See
+  where something was applied and not saved. **Enable Telemetry**, **Disable Telemetry** and **Set hostname** of
+  NFA do that too, on a switch that does not save by itself (`auto-save`): its next start takes the setting away.
+  `nv config save` on the switch keeps it, and ends the finding. Each switch makes the comparison itself at every
+  scan, as root (`python3` through `sudo`), which its log shows; it reads only. See
   [README.md](README.md#a-switch-that-is-not-as-configured) for what is compared, and how to
   leave out a file that is changed by hand on purpose.
 - **Provision → ZTP: the password of a new switch did not last**, with Cumulus Linux 5.9 and later. The script sets it
-  as a hash, NVUE was not told, and the next `nv config apply`, such as the one of **Set hostname**, put the
-  password of the factory back. The script tells NVUE now. **What to do:** open the **ZTP** tab, press **Apply to
-  Script** and **Save**; a saved script stays as it is until then. Then try the password on the switches that were set
-  up before. Where it is that of the factory, set it again on the switch: `sudo passwd cumulus` tells NVUE. Behind a
-  firewall that drops ping the script installed no other release; it asks for no ping any more.
+  as a hash, NVUE was not told, and the next `nv config apply`, such as the one of **Set hostname**, or the next restart
+  put the password of the factory back. The script tells NVUE now. What to do:
+  - Open the **ZTP** tab, press **Apply to Script** and **Save**; a saved script stays as it is until then. An orange line
+    that stays under the password says what to do with a script that somebody has edited.
+  - Ask the switches that were set up or upgraded before. That your password works today says nothing. Where
+    `send-cmd -c "sudo grep -c isY/MpDAcSdgMppnXeMtf0 /etc/nvue.d/startup.yaml"` prints 1, NVUE has the password of the
+    factory. Tell it yours on that switch: `nv set system aaa user cumulus password` asks for it, then `nv config apply`
+    and `nv config save`.
+  - **Leave a switch alone that is configured by Linux files** (`/etc/network/interfaces`, FRR). It prints 1 as well, and
+    an apply would write over them. So would `passwd`, which tells NVUE and applies by itself.
+- **Provision → ZTP**: behind a firewall that drops ping the script installed no other release. It asks for no ping any more.
 - **Provision: a configuration that says only a part of the account `cumulus`** took the login away, without a word.
   With no account under `system aaa user` NVUE deletes `cumulus`; with keys of its own but not that of NFA, NFA is
   out; without a password the account was open on 5.9 and locked on later releases. `nv config show` prints every
   password as `*`, which locks it as well, and a saved `startup.yaml` often has the password of the factory. The ZTP
   script fills in what is missing now, **Upload** and **Sync** name such files, and **Re-deploy** changes nothing where
-  a running switch would lose its login.
+  a running switch would lose its login. What NVUE refuses is not left staged on the switch any more. What an earlier
+  **Re-deploy** left there is the whole file, and the next `sudo nv config apply` would try it again: a **Scan** that has a
+  hostname to set says `Somebody has staged changes on this switch` then. Look at `sudo nv config diff` there, and drop it
+  with `sudo nv config detach`.
 - **Provision → DHCP**: the first pool of a new installation has the mask and the router of its server. It was a /24
   with .1 as the router on every network: a server with a /26 offered addresses of other networks once somebody
   pressed **Start**, and scanned them. Gateway, DNS server and domain may stay empty now and are not sent then; the
   gateway and `example.com` had gone out instead; a pool in another network than NFA needs one. An update changes no
-  existing pool: compare its mask with that of the server.
+  existing pool: compare its mask, its range and its gateway with those of the server, and clear a DNS server and a
+  domain that are not yours.
 - **Provision → Inventory**: **Bulk Import** takes MAC addresses as `48B02D000001`, `48-B0-2D-00-00-01` and
   `48b0.2d00.0001`, and a list without roles takes the roles that `devices.yaml` has from the address plan; every
-  switch had been refused. **Export** on a fabric that NFA does not know yet gives the lines for Bulk Import.
+  switch had been refused. **Discover → Export to devices.yaml** on a fabric that NFA does not know yet gives the lines
+  for Bulk Import.
 - **Provision → Discover**: a **Scan** gave a switch the hostname of Inventory with `nv config apply` also where the
   names differ in capitals alone. On a switch that is configured by files that overwrites its interfaces and FRR, and
   elsewhere it applies what somebody else has staged. Neither happens any more, and a name with a domain is set
@@ -56,19 +70,22 @@ website that were opened).
 - **Provision → Upgrade** refuses a step down to an older release. NVUE there refuses the saved configuration as a whole for
   one name that it does not know, and from 5.10 to 5.9 or from 5.15 to 5.14 the configuration that a switch is shipped with
   has one already: the switch came back without a configuration, and the page said `Upgraded`.
-- **Telemetry → Enable** and **Disable** leave such a switch alone. The apply would have replaced its interfaces and
-  FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well, also
-  `authorized_keys`: where NVUE has keys for the account, its next apply takes one away that `ssh-copy-id` put there, as
-  that of NFA.
+- **Telemetry → Enable** and **Disable** leave a switch alone that is configured by Linux files. The apply would have
+  replaced its interfaces and FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand
+  since counts as well, also `authorized_keys`: where NVUE has keys for the account, the next apply, whoever starts it,
+  takes one away that `ssh-copy-id` put there, as that of NFA. [Give NVUE that key](README.md#enable-on-switches).
 - **Provision → Upgrade** tells NVUE the password of Quick Settings where the configuration that it restores still has
   that of the factory, which the next `nv config apply` brought back.
 - **A scan asks sudo for no password.** Where the key of NFA works and sudo wants a password, as after
   `send-key.sh --no-sudo` or an installation that brought the key back alone, each scan was fifty failed logins, and from
   Cumulus Linux 5.15 on the fifth one locks the account of the switch for everybody, for 15 seconds or as long as the site says.
+  The **Scan** of Provision → Discover, which also runs every five minutes by itself, asked twice each time, and asks for
+  none either.
 - **Setup → SSH** and `send-key.sh` try a password on one switch at a time until one takes it, and after two refusals
   on no other one. Twenty or fifty at once locked the account everywhere where RADIUS, TACACS+ or LDAP checks it.
 - **Provision → Base Config** keeps what it replaces at the first time, as `FILE.before-nfa` beside it. An automatic
   logout in `/etc/bash.bashrc`, a banner or a `.profile` of the site was gone, also after a **Scan** that deploys it by itself.
+  What an earlier version has replaced is kept nowhere: put an automatic logout that your site asks for back there.
 - **Device Details**: a live capture, a log or a PCAP that starts clears only files of NFA in `/tmp` of the switch. It
   deleted every `capture_*.pcap`, `live_*.txt` and `tail_*.txt` there that was an hour old, whoever had made it.
 - A scan started a program for the name of every interface, three times: with 2,000 VXLAN or VLAN interfaces a switch
@@ -145,11 +162,13 @@ website that were opened).
   update above all, it can still name one.
 - **PFC/ECN**: packets that a switch drops in a class that is not lossless are no finding any more. Without
   RoCE, and in its lossy modes, a full buffer drops packets as it is meant to; the page, the start page
-  and the prediction were red by them. The collected configuration says which it is.
+  and the prediction were red by them. The collected configuration says which it is, and pause frames of that
+  class at a port of the switch say that it is meant to be lossless, by a file of the switch or for the others of the fabric.
 - **LLDP**: a right cable was a wrong one, with a message, when its far end says nothing that can be
   compared. Network cards of Broadcom, Intel and NVIDIA speak LLDP by themselves, without the name of
   their server or with that of the card (`Broadcom Adv. Dual 25Gb Ethernet`). Beside the server they
-  are left out now; alone they are `NO INFO`, `The neighbor sends no name`. Where card and server speak
+  are left out now; alone they are `NO INFO`, `The neighbor sends no name`. That says nothing of the cable: a wrong one
+  behind such a card is no failed one any more either, until `lldpd` runs on the server. Where card and server speak
   by turns from one address, the card keeps the name of its server. The same goes for the right device
   whose port has no interface name, such as ESXi or a router that sends a description, and the port of
   an Onyx switch is read.
@@ -157,12 +176,14 @@ website that were opened).
   that has none, is up. Cumulus Linux prints `NoNeg` for it: the coverage of that switch was partial
   for good, and `BGP Neighbors Down` never had its end there. Sessions of the Unreachability and
   Flowspec families may be without routes: they have some only while something is wrong.
-- **MLAG**: a pair is `Broken` only when `clagd` holds a bond down. A conflict that it names, such as an
+- **MLAG**: of the bonds only one that `clagd` holds down makes a pair `Broken`. A conflict that it names, such as an
   MLAG id on one switch alone, and the minutes after the start of `clagd` are a warning. So is what it
   finds different between the two switches as a whole, `Peerlink MTU mismatch between clag peers` for
   instance: it stood in its answer, and the pair was healthy.
 - **Alarms that a healthy network had for good**, for it was built in another way than the one they were
-  written on, end with this update:
+  written on, do not come any more. Three that stand while you update can stay, for NFA cannot tell them from a fault
+  that is there: a VRF `without its BGP routes` for a week at most, an `isolated` VNI until another switch of its site
+  has it again, and a critical segment of EVPN Multihoming until both switches have the VLAN:
   - **Routes**: a VRF of a tenant that lost routes to single hosts alone has lost none. When the last server
     behind another leaf was switched off, each leaf of the VRF was `without its BGP routes` for a week,
     and where a third of the servers is shut down each evening the route tables `shrank` each evening.
@@ -188,10 +209,11 @@ website that were opened).
     `sudo systemctl disable --now isc-dhcp-server`.
   - **An Ansible project that a team shares by its group**: every update, and every commit on the page, gave the folder
     `.git` to the web server, and the next commit of a colleague ended with `Permission denied`. Owner and group stay now,
-    the pages have their right by ACL, and this update gives back what was changed.
+    the pages have their right by ACL, and this update gives back what was changed; not one with `--admin-update`, and the
+    container still gives a project to its own accounts.
   - **Another website in the same web folder**: every update gave its files to the account of NFA and opened them, a
-    `.htpasswd` as well, and the uninstallation deleted each `.iso`, `.img` and `.bin` there. Look at the modes of such
-    files once after this update: what was opened stays open.
+    `.htpasswd` as well, and the uninstallation deleted each `.iso`, `.img` and `.bin` there. Look at the owner and the
+    mode of such files once after this update: what was opened stays open.
   - **Packages**: an installation brought `python3-pip`, which NFA does not use, and with it a compiler and a new `libc`, for
     which Ubuntu restarts the services of the server: some 120 packages instead of 17. It asks whether NFA may be installed before
     it installs the first one, and names the sites of an Apache that goes off; the uninstallation says how Apache comes back.

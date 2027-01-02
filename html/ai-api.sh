@@ -5222,12 +5222,12 @@ Fields: hostname, ip, mac (mgmt), serial, model (e.g. "SN5600"), release (Cumulu
 ## bgp_history.json
 Format: {{hostname: {{neighbor_ip: {{state, prefixes, uptime}}}}}}
 - state="Established" = up. Idle/Connect/Active/OpenSent/OpenConfirm = DOWN. Established with flaps in the last hour = unstable: report it.
-- prefixes=0 with Established = session up but no routes exchanged (policy issue).
+- prefixes=0 with Established = session up but no routes exchanged: a policy, or the peer does not speak this address family (another row of the same neighbor has prefixes), which is no fault.
 - Fewer sessions than peers of same role = missing connections.
 
 ## lldp_results.ini
 Format: [hostname] port = neighbor(port) Status
-- Pass = expected match. Fail = wrong neighbor or port down. No-Info = port up and nobody answers, or the switch was not read.
+- Pass = expected match. Fail = wrong neighbor or port down. No-Info = port up and nobody answers, or who answers sends no name or port that can be compared (a network card, ESXi), or the switch was not read. It says neither that the cable is right nor that it is wrong.
 - Only No-Info on one device = the switch was not read, or its LLDP does not run.
 
 ## discovery-cache.json
@@ -5248,8 +5248,8 @@ rx_dBm / tx_dBm (light levels), temp_C, voltage, bias_mA, link margin, health.
 
 ## INTERFACE FRAME ERRORS / PHY BER (per host:port, when present)
 frameErrorShare is the share of errored frames in the worse direction (0.005 = 1 in 200;
-warning from 1 in 1,000,000, critical from 1 in 10,000, both from 10 errored frames on, and
-kept until the errors have fallen to a tenth: reason= then names an earlier sample); it is
+warning from 1 in 1,000,000, critical from 1 in 10,000, both from 10 errored frames on (also
+ten within an hour when every sample in a row is over 1 in 10,000), and kept until the errors have fallen to a tenth: reason= then names an earlier sample); it is
 NOT physical BER. raw_ber is pre-FEC PHY BER and effective_ber is post-FEC PHY BER. grade combines available signals; rxErr/txErr and dErr are interface counters.
 - Rising dErr / poor grade can indicate an optic/cable/connector issue; cross-check
   raw/effective BER, OPTICAL, and flap evidence before inferring physical degradation.

@@ -1292,8 +1292,8 @@ __COVERAGE_BANNER__
       <h4>&#916; and anomalies</h4>
       <b>&#916;</b> compares this sample with the previous analyzer sample per device/VRF.
       A <b>route count drop</b> is flagged when a table that had &ge; __DROP_MIN__ routes loses more than
-      __DROP_PCT__% between two consecutive samples; not when the VRF of a tenant lost only routes to
-      single hosts, which come and go with them. A <b>VRF disappeared</b> event is flagged when a VRF
+      __DROP_PCT__% between two consecutive samples; when the VRF of a tenant lost only routes to
+      single hosts, which come and go with them, one scan later and only if other switches still have them. A <b>VRF disappeared</b> event is flagged when a VRF
       that previously carried routes vanishes while the device is still reporting. Anomalies are retained
       for 30 days. A VRF whose BGP routes are all gone stays critical and counted until some are back, for a week at
       most; one that is gone from the device is shown for a day.

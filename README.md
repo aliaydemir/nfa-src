@@ -344,8 +344,8 @@ is now in the group `www-data`, and a shell that was open before is not.
   breakdown (bgp/kernel/static/other), ECMP route count and widest nexthop
   group, plus per-VRF ARP counts. A compact per-device history shard drives
   delta columns; sudden drops (>20% loss on tables with >=50 routes between
-  consecutive samples; not when a tenant's VRF lost only routes to single hosts)
-  and VRFs that disappear while a device is still reporting are flagged as
+  consecutive samples; when a tenant's VRF lost only routes to single hosts, one
+  scan later and only if other switches still have them) and VRFs that disappear while a device is still reporting are flagged as
   anomalies (30-day event log). A VRF whose BGP routes
   are all gone stays critical until some are back, for a week at most, and
   counts as an anomaly for as long; a VRF that is gone from the device is shown
@@ -428,7 +428,11 @@ compares itself with its own files, which takes it a fraction of a second:
   names only what a policy names as well is not found. Left out are rules of Docker and of BGP FlowSpec, and
   those of a port with 802.1X.
 - A file that you have told NVUE to leave alone (`nv set system config apply ignore <file>`) is no finding,
-  and with `nv set system config apply overwrite controlled` no file is.
+  and with `nv set system config apply overwrite controlled` no file is. That counts once the configuration
+  was collected again, twice a day or with **Collect Configs**.
+- **Enable Telemetry**, **Disable Telemetry** and **Set hostname** of NFA apply and do not save. On a switch
+  without `auto-save`, which is off where the configuration does not name it, that is a finding too, and the
+  next start of the switch takes the setting away: `nv config save` there.
 - It needs the passwordless sudo of the switch account. A part that could not be read keeps what it
   said before.
 
@@ -1898,6 +1902,7 @@ it adds up, and every line leads to its page:
 - Ports that their switch has shut (BPDU guard, link flap protection) and that are not in the
   plan. One of the plan is a failed row of LLDP
 - BGP, BER, Link Flap and Hardware: critical and warning
+- BGP update storms: the switches with a session in one
 - EVPN-MH: critical, warning, bypass active, inactive or down
 - MLAG: pairs that are critical or have a warning
 - EVPN: switches with a VNI that reaches no other switch
@@ -4100,12 +4105,12 @@ that CA is in `/usr/local/share/ca-certificates/` (`.crt`) and
 - **duplicate**: authoritative active/quiesced IP-DAD counts and collection coverage
 - **fabric availability**: total-fabric outage and recovery from current Assets reachability
 - **recovery**: automatic notifications when issues resolve
-- **ports and packets**: a port that its switch itself has shut (BPDU guard, link flap protection) and that is in no design, where a cable of the design is a failed one of LLDP; ports that discard packets of the lossless class, as none or some (not where the configuration of the switch has none: no RoCE or one of its lossy modes, no PFC); and a BGP update storm, with its switches, the route that comes and goes and who sends it (`172.31.79.0/31 from leaf-06 comes and goes`; while a storm lasts the scan reads the BGP table of one of its switches four times within ten seconds, never one of more than 50,000 paths; where many routes change and each of them once, as on a morning when everybody starts to work, it is no storm, as long as there are as many as the messages need). Each once two scans in a row have seen it
+- **ports and packets**: a port that its switch itself has shut (BPDU guard, link flap protection) and that is in no design, where a cable of the design is a failed one of LLDP; ports that discard packets of the lossless class, as none or some (not where the configuration of the switch has none, no RoCE or one of its lossy modes, no PFC, and no pause frames of that class pass its ports); and a BGP update storm (a session gets 30 messages a minute more than at its quietest, critical from 120, and three times its usual number), with its switches, the route that comes and goes and who sends it (`172.31.79.0/31 from leaf-06 comes and goes`; while a storm lasts the scan reads the BGP table of one of its switches four times within ten seconds, never one of more than 50,000 paths; where many routes change and each of them once, as on a morning when everybody starts to work, it is no storm, as long as there are as many as the messages need). Each once two scans in a row have seen it
 - **only in `immediate` mode**: a configuration that changed, and each switch of a BGP update storm in a message of its own
 
 ### how it works:
 - **smart detection**: individual alerts are stateful and deduplicated; the default summary mode also sends scheduled health summaries at its configured times (09:00 and 17:00 by default)
-- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, BGP, asset, LLDP and duplicate counts; when a critical log line, or a port with critical flaps, critical errors or a critical optic, comes that it did not name yet; of the log lines first what is there once, the oldest of it before what followed (that one of several is over is no message). Servers reboot all day, so that the link of a port, or the session with a host on an interface or with a dynamic neighbor, went down is one line for all switches with their number (`12 links, as 14:05 leaf-08: ...`). When three servers or more behind a switch leave within half an hour, with eight links or sessions at least, the switch has a line of its own (`14:02 leaf-08: 20+ links, as ...`): a rack went dark. A configured neighbor with an address, a provider, a firewall or a host, is told by its name, and so is one that somebody removes; one of a `listen range` counts with the hosts. A line is in the report for three hours, so each has the time when it was written, by the clock of the server. What the last summary named and the log does not say any more is in the next one, as "no new line for three hours, which does not say that it is over"; that alone is no message while something else is critical. The summary is also re-sent when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, a BGP session brings no prefixes any more, the MACs of a VLAN begin to move between two switches (a possible loop), a port lacks a VLAN of its configuration or the two ends of a link differ in MTU, speed or FEC, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics, BER, BGP, logs and flapping ports only none or some counts, because on a large fabric a few are always there: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out with the next scan, at most one summary in the minimum repeat interval unless the whole got worse. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
+- **summary changes**: between its scheduled times the summary is re-sent only when one of the counts it tracks changes: warning, critical, down, unplugged, unknown and coverage counts, and the device, BGP, asset, LLDP and duplicate counts; when a critical log line, or a port with critical flaps, critical errors or a critical optic, comes that it did not name yet; of the log lines first what is there once, the oldest of it before what followed (that one of several is over is no message). Servers reboot all day, so that the link of a port, or the session with a host on an interface or with a dynamic neighbor, went down is one line for all switches with their number (`12 links, as 14:05 leaf-08: ...`). When three servers or more behind a switch leave within half an hour, with eight links or sessions at least, the switch has a line of its own (`14:02 leaf-08: 20+ links, as ...`): a rack went dark. A configured neighbor with an address, a provider, a firewall or a host, is told by its name, and so is one that somebody removes; one of a `listen range` counts with the hosts. A line is in the report for three hours, so each has the time when it was written, by the clock of the server. What the last summary named and the log does not say any more is in the next one, as "no new line for three hours, which does not say that it is over"; that alone is no message while something else is critical. The summary is also re-sent when an MLAG pair breaks, gets a warning or is healthy again; and when a VRF loses its BGP routes or disappears, an EVPN Multihoming segment gets critical, a VNI of a switch reaches no other switch any more, a BGP session brings no prefixes any more, the MACs of a VLAN begin to move between two switches (a possible loop), a port lacks a VLAN of its configuration or the two ends of a link differ in MTU, speed or FEC, a switch does otherwise than its configuration says or is in maintenance mode, configurations disagree, a MAC address is at a server port of two switches, a switch shuts a port, packets of the lossless class are discarded or a BGP update storm begins, and when that is over. Devices or ports moving between Excellent and Good, and BER ports moving between graded, idle and awaiting a sample, do not trigger a new summary. Of the warnings of Hardware, optics, BER, BGP, logs and flapping ports only none or some counts, because on a large fabric a few are always there: while one is open, a second one shows on its page and in the scheduled summaries. A critical one goes out with the next scan, at most one summary in the minimum repeat interval unless the whole got worse. A service that does not run and a clock that nobody sets are named (`frr is not running on leaf-04`), and each of them counts.
 - **open issues in the summary**: up to 25 lines, the critical ones first. Of these, what the last summary did not say stands above the rest. A line names three of its ports or switches, the new ones first.
 - **BER and optics in the summary**: BER ports that are idle (no traffic and no errors: unused or down) or still collecting a traffic sample are shown as `Idle` and `Awaiting Sample` in the BER block; neither raises an issue or turns the summary into a warning. Unplugged optics are counted per port (`N ports with an expected module unplugged`), so one module pulled from a 4x breakout cage reads as 4 ports.
 - **a few symbol errors**: a port with new PHY symbol errors has a warning on the Link Error page for that scan. When that is all, it sends no message in any mode and is no issue in the summary, which counts it in the BER block (`Warnings: 3 (2 for symbol errors alone)`). From 1,000 in ten minutes on they are critical and are told.
@@ -4233,6 +4238,9 @@ pending revision, not only the telemetry settings. Look at the change with
 **Disable Telemetry** is guarded the same way; there is no setting that turns
 the check off.
 
+Both apply and do not save. A switch without `auto-save` loses the setting with its
+next start, and **Fabric Check** names it: run `nv config save` on it.
+
 A switch whose `/etc/network/interfaces` or `frr.conf` was not written by NVUE, and has more in it
 than a new switch, is left alone as well: `This switch is configured by files: ...`. NVUE would
 write over them. The same holds for a file of NVUE that somebody has changed since. Set telemetry
@@ -4241,8 +4249,8 @@ there with the tool that writes those files. What NVUE is told to leave alone do
 
 Such a file is `authorized_keys` of the account too, where NVUE has keys for it and somebody has
 added one to the file, as `ssh-copy-id` does with that of NFA: NVUE would write its own again, and
-NFA could not log in any more. Give the key to NVUE: `nv set system aaa user cumulus ssh
-authorized-key nfa key KEY`, and `type`.
+NFA could not log in any more, whoever starts that apply. Give the key to NVUE: `nv set system aaa user
+cumulus ssh authorized-key nfa key KEY`, the same with `type ssh-ed25519` (or `ssh-rsa`), and `nv config apply`.
 
 `ai-ethernet-stats` came with Cumulus Linux 5.14. On an older switch NFA leaves
 these two commands out and says so; the chart of adaptive routing is empty for
@@ -4510,7 +4518,8 @@ a fabric if it has shell files or a ZTP of its own.
 None of them is applied while the ZTP script of NFA still works on the switch;
 its row says **ZTP runs**. Scan again when it has finished. A switch whose ZTP script has
 failed says **ZTP failed** and is left alone as well: ZTP starts the script again and again, and
-switching it off would leave the switch without its configuration.
+switching it off would leave the switch without its configuration. `sudo journalctl -u ztp` on the
+switch says why it failed.
 
 The hostname is set with NVUE, without the domain, for NVUE takes none. A switch whose
 name differs in capitals or in the domain alone keeps it. NFA does not set it, and says why, when
@@ -4811,10 +4820,15 @@ crypt hash; the message then continues
   script editor back to `echo 'cumulus:<password>' | chpasswd` and save.
 
 To verify on a switch after ZTP:
-`sudo getent shadow cumulus | cut -d: -f2 | cut -c1-3` prints `$6$`, and
-`sudo chage -l cumulus | head -2` must not ask for a password change. `$y$` after an
-`nv config apply` is the factory password: the script was saved by a release before 0.1.89
-and not applied again.
+`sudo getent shadow cumulus | cut -d: -f2 | cut -c1-11` begins with `$6$`, and
+`sudo chage -l cumulus | head -2` must not ask for a password change. `$y$j9T$isY/` is the
+factory password (`$y$` alone is not: `passwd` writes that too). NVUE puts it back with the
+next `nv config apply` or restart where `sudo grep -c isY/MpDAcSdgMppnXeMtf0 /etc/nvue.d/startup.yaml`
+prints 1, also while another one still works: the script was saved by a release before 0.1.89
+and not applied again. `nv set system aaa user cumulus password`, which asks for it,
+`nv config apply` and `nv config save` tell NVUE another one. Not on a switch that is configured by
+Linux files: it prints 1 as well, and the apply would write over them. `passwd` tells NVUE and applies
+by itself; to change the password there, put `PASSWORD_NVUE_SYNC=no` into `/etc/default/nvued` first.
 
 ### Upgrade Tab
 
@@ -4888,7 +4902,8 @@ Deploy standard switch tools and configs to selected devices:
 - **Files deployed**: `bash.bashrc`, `motd.sh`, `tmux.conf`, `nanorc`, `cmd`, `nvc`, `nvt`, `exa`
 - **What it replaces**: `/etc/bash.bashrc`, `/etc/profile.d/motd.sh`, `/etc/tmux.conf` and `/etc/nanorc`, the same files of
   `cumulus`, its `.profile`, and its `.bash_login` goes. The first deployment keeps each of them beside it as
-  `FILE.before-nfa`: look there for an automatic logout or a banner that your site asks for
+  `FILE.before-nfa`: look there for an automatic logout or a banner that your site asks for. Releases before
+  0.1.89 kept none
 - **Parallel deploy**: 20 concurrent SSH/SCP workers
 - **Progress table**: per-device OK/FAIL status
 - **ZTP disable** option after deploy

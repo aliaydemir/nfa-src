@@ -41,8 +41,8 @@ top. How to update is described in [README.md](README.md#05-update).
   counts devices with a folder in `host_vars` and names the VRFs that only a group has.
 - **Generate topology.dot**: port 49 of a switch, written `49/1`, is `swp49` where the last LLDP run lists that port
   unsplit, and no longer `swp49s0`. `1/49`, `1/0/24` and `1/1/48` are unit, slot and port of another make: they
-  stay as they are, and LLDP compares them with `Ethernet1/49` and `Gi1/0/24`. One port `1/0/24` of a Catalyst
-  switch had stopped the whole plan.
+  stay as they are, and LLDP compares them with `Ethernet1/49` and `Gi1/0/24`. One port `1/0/24` of a stack
+  of Catalyst switches had stopped the whole plan.
 
 ## NFA 0.1.89 upgrade notes
 

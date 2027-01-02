@@ -145,13 +145,12 @@ class PortTests(unittest.TestCase):
             self.assertEqual((issue["kind"], issue["count"], [issue["message"]]), ("port-not-read", 2, unread))
             self.assertIn("leaf01 %s/1, leaf01 %s/49" % (slot, slot), issue["message"])
         # A stack of Catalyst switches: one such port of the out-of-band network stopped the whole plan
-        for port in ("1/0/24", "2/0/1", "1/1/48"):
-            plan, unread = self.plan(("leaf01", "48", "oob01", port), ("leaf01", "49", "spine01", "1")), []
-            self.assertEqual(self.dot(plan, unread=unread), ['"leaf01":"swp48" -- "oob01":"%s"' % port, '"leaf01":"swp49" -- "spine01":"swp1"'])
-            self.assertEqual((ai_generate.validate_p2p(plan)["issues"], unread), ([], []))
-        for port in ("1/0", "1/1/0"):       # a lane that somebody counts from 0
+        plan, unread = self.plan(("leaf01", "48", "oob01", "1/0/24"), ("leaf02", "48", "oob01.lab", "2/0/1"), ("leaf03", "48", "oob02", "1/1/48")), []
+        self.assertEqual(self.dot(plan, unread=unread), ['"leaf01":"swp48" -- "oob01":"1/0/24"', '"leaf02":"swp48" -- "oob01.lab":"2/0/1"', '"leaf03":"swp48" -- "oob02":"1/1/48"'])
+        self.assertEqual((ai_generate.validate_p2p(plan)["issues"], unread), ([], []))
+        for port in ("1/0", "1/1/0", "1/0/1"):       # a lane that somebody counts from 0
             with self.assertRaisesRegex(ValueError, "numbers start at 1"):
-                self.dot(self.plan(("leaf01", port, "spine01", "1")))
+                self.dot(self.plan(("leaf01", port, "spine01", "1"), ("leaf02", "48", "oob01", "1/0/24")))
         # Eight lanes are the most that a port has
         eight = self.plan(*(("leaf01", "1/%d" % lane, "srv%02d" % lane, "eth1") for lane in range(1, 9)))
         self.assertEqual(self.dot(eight, scope="full")[7], '"leaf01":"swp1s7" -- "srv08":"eth1"')

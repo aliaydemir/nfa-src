@@ -54,12 +54,9 @@ def _clean(value):
 
 
 def _checked_port(port):
-    """Breakout columns in a cabling sheet start at 1, OS lane suffixes at 0.
-
-    1/0/24 is no breakout: a stack of Catalyst switches counts its ports so, as Gi1/0/24.
-    """
+    """Breakout columns in a cabling sheet start at 1, OS lane suffixes at 0."""
     low = ai_p2p._port_text(port)
-    if re.fullmatch(r"\d+(?:/\d+){1,2}", low) and not re.fullmatch(r"\d+/0/0*[1-9]\d*", low) and any(
+    if re.fullmatch(r"\d+(?:/\d+){1,2}", low) and any(
             not field.strip('0') for field in low.split('/')[1:]):
         raise ValueError(f'Invalid breakout {port!r}. Group and lane numbers start at 1.')
     return low
@@ -85,8 +82,6 @@ def _os_port(port):
     # (resolve_port_map covers every named three-part endpoint first) but kept
     # aligned with its singleton fitting: lane = (Y-1)*max(1,Z) + (Z-1).
     match = re.match(r"^(\d+)/(\d+)/(\d+)$", low)
-    if match and not int(match.group(2)):
-        return raw
     if match:
         y, z = int(match.group(2)), int(match.group(3))
         return "swp%ss%d" % (match.group(1), (y - 1) * max(1, z) + (z - 1))
@@ -123,6 +118,8 @@ def port_namer(connections, live, resolved):
                     int((cage.group(2) or "s0")[1:]))
 
     def name(dev, port):
+        if ai_p2p.is_stack_port(resolved, dev, port):
+            return _clean(port)
         os_port = plain(dev, port)
         cage = _SWP_CAGE.fullmatch(os_port)
         if not cage or "/" not in ai_p2p._port_text(port):
@@ -360,8 +357,9 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         a_dev, b_dev = _clean(link.get("a_dev")), _clean(link.get("b_dev"))
         # Reject bad input before either the pre-fitted three-part port or
         # the sw-to-sw scope filter can hide it.
-        _checked_port(link.get("a_port"))
-        _checked_port(link.get("b_port"))
+        for dev, port in ((a_dev, link.get("a_port")), (b_dev, link.get("b_port"))):
+            if not ai_p2p.is_stack_port(resolved, dev, port):
+                _checked_port(port)
         a_port = port_name(a_dev, link.get("a_port"))
         b_port = port_name(b_dev, link.get("b_port"))
         # Switch membership includes display labels. Keep port filtering on
@@ -601,7 +599,8 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
             dev = _clean(record.get(side + "_name"))
             raw_port = _clean(record.get(side + "_port"))
             try:
-                _checked_port(raw_port)
+                if not ai_p2p.is_stack_port(resolved, dev, raw_port):
+                    _checked_port(raw_port)
             except ValueError as exc:
                 issues.append({"severity": "error", "kind": "invalid-breakout",
                                "message": f"{dev} at {_loc(sheet, row)}. {exc}",

@@ -1563,12 +1563,23 @@ class _DevicePortMap(dict):
     def __init__(self, device_key):
         super().__init__()
         self.device_key = device_key
+        self.stacks = set()         # see is_stack_port()
 
 
 def _index_keys(index, name):
     if isinstance(index, _DevicePortMap):
         return (index.device_key(name),)
     return _ordered_device_keys(name)
+
+
+def is_stack_port(resolved, name, port):
+    """True for 1/0/24, the port of a stack of Catalyst switches, which they call Gi1/0/24.
+
+    That such a device is meant, and no breakout that somebody counts from 0, shows a port
+    above eight: no port of a Cumulus switch has more lanes.
+    """
+    return bool(re.fullmatch(r"\d+/0+/0*[1-9]\d*", _port_text(port))) and any(
+        key in resolved.stacks for key in _index_keys(resolved, name))
 
 
 def design_device_key(conns, live_ports=None):
@@ -1671,6 +1682,8 @@ def _fit_breakout_ports(conns, live_ports=None):
             device_max_z[dev] = max(device_max_z.get(dev, 1), int(m.group(3)))
     live = _live_port_index(live_ports, device_key)
     resolved = _DevicePortMap(device_key)
+    resolved.stacks.update(dev for (dev, _x), entries in groups.items()
+                           if any(not y and z > _BREAKOUT_STEPS[-1] for y, z, _port in entries))
     fits = []
     for (dev, x), entries in groups.items():
         own_y = max(entry[0] for entry in entries)

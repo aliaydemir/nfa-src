@@ -198,26 +198,34 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertLessEqual(len(event["summary"]), 280)
 
     def test_keeps_newest_events_when_capped_and_reports_truncation(self):
-        rows = [{
-            "timestamp": NOW - 500 + index,
-            "sample_status": "analyzed",
-            "signal": "quiet" if index % 2 == 0 else "loss",
-            "loss_delta": index % 2,
-        } for index in range(10)]
-        self.write_monitor("pfc_ecn_history.json", {"history": {"leaf01:swp1": rows}})
-        timeline = build_timeline(
-            monitor_dir=self.monitor,
-            web_root=self.web,
-            window="1h",
-            now=NOW,
-            max_events=3,
-        )
+        def told(ports):
+            self.write_monitor("pfc_ecn_history.json", {"history": {f"leaf01:{port}": [
+                {"timestamp": NOW - 500 + index, "sample_status": "analyzed", "signal": "quiet" if index % 2 == 0 else "loss", "loss_delta": index % 2}
+                for index in indexes] for port, indexes in ports.items()}})
+            return build_timeline(monitor_dir=self.monitor, web_root=self.web, window="1h", now=NOW, max_events=3)
+        timeline = told({f"swp{index}": (index - 1, index) for index in (1, 3, 5, 7, 9)})
         self.assertTrue(timeline["truncated"])
-        self.assertEqual(len(timeline["events"]), 3)
-        self.assertEqual(
-            [event["ts"] for event in timeline["events"]],
-            [NOW - 495, NOW - 493, NOW - 491],
-        )
+        self.assertEqual([event["ts"] for event in timeline["events"]], [NOW - 495, NOW - 493, NOW - 491])
+        # The same port again and again is one event, and nothing is lost with it
+        timeline = told({"swp1": range(10)})
+        self.assertEqual([(event["ts"], event["times"], event["since"]) for event in timeline["events"]], [(NOW - 491, 5, NOW - 499)])
+        self.assertFalse(timeline["truncated"])
+
+    def test_a_morning_of_faults_does_not_push_out_the_night(self):
+        """Of 530 events the newest 200 were read, and of those 13 had room: the last six minutes of a night."""
+        def row(seconds, device, detail, severity="warning"):
+            return {"ts": NOW - seconds, "device": device, "kind": "x", "object": "bgp", "severity": severity, "detail": detail}
+        self.write_monitor("events/mlag.json", {"updated_at": NOW, "since": NOW - 90000, "events": [row(30000, "leaf-night", "the pair is broken", "critical")]})
+        self.write_monitor("events/routes.json", {"updated_at": NOW, "since": NOW - 90000, "events": [
+            row(600 + n, f"leaf-{n:03}", f"routes of {chr(97 + n % 26)}{chr(97 + n // 26)} lost", "critical" if n == 400 else "warning") for n in range(500)]})
+        timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window="24h", now=NOW, max_events=200)
+        told = json.loads(timeline_prompt_context(timeline, 10000).split("\n", 1)[1])
+        for events in (timeline["events"], told["events"]):
+            self.assertEqual([event["device"] for event in events if event["severity"] == "critical"], ["leaf-night", "leaf-400"])
+            self.assertEqual([event["device"] for event in events], [event["device"] for event in sorted(timeline["events"], key=lambda event: event["ts"]) if event["device"] in {row["device"] for row in events}])
+        self.assertEqual((len(timeline["events"]), timeline["truncated"], told["truncated"]), (200, True, True))
+        self.assertGreater(len(told["events"]), 40)
+        self.assertIn("of 200 events", told["events_without_room"])
 
     def test_pfc_shard_directory_is_preferred_and_merged(self):
         # A leftover monolith must be ignored once the shard store exists;
@@ -608,7 +616,7 @@ class AskAiInsightsTest(unittest.TestCase):
         self.write_monitor("events/bgp.json", {"updated_at": NOW, "since": NOW - 90000, "dropped_through": 0, "events": [
             row(30, "bgp-neighbors-down", "of two days ago"), row(11, "bgp-session-flap", "leaf02 vrf default 192.0.2.9 (1 drop)", "192.0.2.9", "leaf02"),
             row(10, "bgp-neighbors-down", "down neighbors 0 → 1 (of 8)"), row(9, "bgp-neighbors-recovered", "down neighbors 1 → 0 (of 8)", severity="info"),
-            row(9, "bgp-update-storm", "too many updates"), row(2, "bgp-neighbors-down", "down neighbors 0 → 1 (of 8)"),
+            row(8, "bgp-update-storm", "too many updates"), row(2, "bgp-neighbors-down", "down neighbors 0 → 1 (of 8)"),
             row(1, "bgp-session-flap", "leaf02 vrf default 192.0.2.9 (2 drops)", "192.0.2.9", "leaf02")]})
         # A session that was back at the next scan: the history of the scans does not have it
         now_told.append((1, "leaf02", "192.0.2.9", "leaf02 vrf default 192.0.2.9 (2 drops)", "warning"))
@@ -616,7 +624,8 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual(events, [
             (11, "leaf02", "192.0.2.9", "leaf02 vrf default 192.0.2.9 (1 drop)", "warning"),
             (10, "leaf01", "bgp", "down neighbors 0 → 1 (of 8)", "warning"),
-            (9, "leaf01", "bgp", "down neighbors 1 → 0 (of 8)", "info"), *now_told])
+            (9, "leaf01", "bgp", "down neighbors 1 → 0 (of 8)", "info"),
+            (8, "leaf01", "bgp", "too many updates", "warning"), *now_told])
         self.assertEqual((coverage["status"], coverage["detail"]), ("ok", ""))
         # Cut, not old enough, from before anybody noted since when, not written for a day
         for page in ({"since": NOW - 90000, "dropped_through": NOW - 3600 * 12}, {"since": NOW - 7200}, {},
@@ -1449,14 +1458,12 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertLessEqual(len(output), 1000)
 
     def test_per_source_candidates_are_bounded_before_public_cap(self):
-        history = {}
-        for port in ("swp1", "swp2"):
-            history["leaf01:" + port] = [{
-                "timestamp": NOW - 2000 + index,
-                "sample_status": "analyzed",
-                "signal": "quiet" if index % 2 == 0 else "loss",
-                "loss_delta": index % 2,
-            } for index in range(1000)]
+        history = {f"leaf{number % 20:02}:swp{number}": [{
+            "timestamp": NOW - 2000 + number + index,
+            "sample_status": "analyzed",
+            "signal": "quiet" if index % 2 == 0 else "loss",
+            "loss_delta": index % 2,
+        } for index in range(2)] for number in range(1000)}
         self.write_monitor("pfc_ecn_history.json", {"history": history})
         timeline = build_timeline(
             monitor_dir=self.monitor,

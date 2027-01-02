@@ -1369,6 +1369,7 @@ function renderTimeline(timeline) {
         if (when) parts.push(when);
         if (device) parts.push(device);
         if (text) parts.push(text);
+        if (event.times > 1) parts.push(`${event.times} times since ${formatEvidenceTimestamp(event.since)}`);
         if (source) parts.push(source);
         const severity = compactDisplay(event.severity || 'info', 16);
         body.appendChild(createTraceRow(event.category || 'event', parts.join(' · '), severity, evidenceRowState(severity, '')));

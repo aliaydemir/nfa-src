@@ -207,6 +207,34 @@ class ReportReuseTests(unittest.TestCase):
         self.assertEqual(self.hour(), [])
         self.assertIsNone(self.hour())
 
+    def test_what_the_last_timeline_had_no_room_for_is_no_news(self):
+        events, coverage, cut = [], [{"source": "bgp", "status": "ok"}], [False]
+        self.ns["_build_timeline"] = lambda *_, **__: {"to": self.now, "coverage": list(coverage), "truncated": cut[0], "events": list(events)}
+        def event(name, hours, source="bgp", summary=""):
+            events.append({"id": name, "ts": self.now + 3600 - 3600 * hours, "source": source, "device": "leaf-01", "subject": "x", "summary": summary})
+        self.hour()
+        event("written down late", 2)
+        self.assertEqual(self.hour(), [])
+        # The choice of what has room changes from hour to hour
+        cut[0] = True
+        self.assertIsNone(self.hour())
+        event("had no room an hour ago", 5)
+        self.assertIsNone(self.hour())
+        event("new", 0)
+        self.assertEqual(self.hour(), [])
+        # A source that the version before the update did not read
+        coverage.append({"source": "cables", "status": "ok"})
+        event("swp1 goes to srv-02", 9, "cables")
+        self.assertIsNone(self.hour())
+        # The same line of a switch every hour
+        coverage.append({"source": "log_critical", "status": "ok"})
+        event("line 1", 0, "log_critical", "fan 3 failed at 10:00")
+        self.assertEqual(self.hour(), [])
+        event("line 2", 0, "log_critical", "fan 3 failed at 11:00")
+        self.assertIsNone(self.hour())
+        event("line 3", 0, "log_critical", "fan failed in PSU 2")
+        self.assertEqual(self.hour(), [])
+
     def test_a_wrong_cable_and_a_critical_log_line_are_changes(self):
         self.cables("Pass", "Pass", "Pass")
         self.hour()

@@ -102,6 +102,8 @@ test('timeline renderer shows correlations, events, coverage, and truncation', (
       device: 'leaf01',
       summary: 'session dropped <b>now</b>',
       source: 'bgp_history.json',
+      times: 30,
+      since: 1_699_990_000,
     }],
     correlations: [{
       start_ts: 1_700_000_000,
@@ -115,7 +117,7 @@ test('timeline renderer shows correlations, events, coverage, and truncation', (
 
   assert.match(panel.textContent, /Timeline — 1 event · 1 correlation · 24h · truncated/);
   assert.match(panel.textContent, /Events coincide; causation is not proven\./);
-  assert.match(panel.textContent, /session dropped <b>now<\/b>/);
+  assert.match(panel.textContent, /session dropped <b>now<\/b> · 30 times since .*2023/);
   assert.match(panel.textContent, /BGP: current/);
   assert.ok(panel.children[1].children.some(row => row.className.includes('fail')));
   assert.ok(panel.children[1].children.some(row => row.className.includes('warn')));

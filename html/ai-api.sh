@@ -4518,12 +4518,25 @@ def _timeline_news(timeline, prior):
                 and event.get('routine') is not True}
     try:
         until = float(prior['to'])
+        had = {row.get('source') for row in prior['coverage']}
         read = {row.get('source') for row in prior['coverage'] if row.get('status') in ('ok', 'partial', 'empty')}
     except (AttributeError, KeyError, TypeError, ValueError):
-        until, read = 0, set()
+        until, had, read = 0, set(), set()
     known = listed(prior)
-    return [event for name, event in listed(timeline).items() if name not in known and not (
-        event.get('earlier') is True and event.get('source') in read and float(event.get('ts') or 0) <= until)]
+
+    def line(event):
+        return event.get('source'), event.get('device'), event.get('subject'), re.sub(r'[0-9]+', '#', str(event.get('summary')))
+    lines = {line(event) for event in known.values()}
+
+    def was_there(event):
+        source = event.get('source')
+        # A line that a switch writes every hour is no news every hour
+        if source == 'log_critical' and line(event) in lines:
+            return True
+        # The prior one had no room for all of them, or an earlier version did not read this source
+        return float(event.get('ts') or 0) <= until and (
+            source in read and (event.get('earlier') is True or prior.get('truncated') is True) or bool(had) and source not in had)
+    return [event for name, event in listed(timeline).items() if name not in known and not was_there(event)]
 
 
 def build_transceiver_context(hosts=None, max_chars=9000):

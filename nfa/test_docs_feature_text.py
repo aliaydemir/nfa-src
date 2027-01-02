@@ -695,15 +695,13 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
     def test_docker_storage_driver_of_the_native_installer(self):
         telemetry = section(README, '\n### installation options\n', '\n### workflow\n')
         install = read('install.sh')
-        self.assertEqual(install.count(
-            'if [[ ! -f /etc/docker/daemon.json ]] && [[ "$_docker_installed_now" == "true" ]]; then'),
-            2)
+        # One place for a new installation and for --enable-telemetry
+        self.assertIn('if [[ -f /etc/docker/daemon.json ]] || overlay_works; then\n        :\n'
+                      '    elif [[ "$installed_now" == "true" ]]; then\n', install)
         printed = ('[!] Docker was already installed: /etc/docker/daemon.json and the Docker '
                    'service are left unchanged.')
-        self.assertEqual(install.count(printed), 2)
-        self.assertIn('`' + printed + ' ...`', telemetry)
-        self.assertIn('Configuring Docker storage driver...', install)
-        self.assertIn('(`Configuring Docker storage driver...`)', telemetry)
+        self.assertEqual(install.count(printed), 1)
+        self.assertIn('the file and the Docker service are left alone and one line says so', ' '.join(telemetry.split()))
         self.assertIn('`{"storage-driver": "vfs"}`', telemetry)
         self.assertIn('`--disable-telemetry` does not touch the file.', telemetry)
 

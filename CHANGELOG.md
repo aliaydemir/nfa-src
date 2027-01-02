@@ -16,6 +16,13 @@ top. How to update is described in [README.md](README.md#05-update).
   switch with 64 ports, and as many into `syslog`, every ten minutes: after three days the logins of people were gone.
 - **Telemetry → Enable** leaves a switch alone that sends its telemetry to a collector of the site. VRF, encryption and
   interval are one for all destinations: its VRF `default` became `mgmt`, 5 seconds became 30, and TLS went.
+- **A new installation with telemetry on a server without a way to `get.docker.com`** ended one step before its end, with
+  cron already running. It says that Docker is missing now, and goes on. And Docker that the installer fetches keeps
+  its images as Docker does by itself: with `vfs` they took 4.6 GB instead of 0.8. Where an earlier version has written
+  `{"storage-driver": "vfs"}` and nothing else uses this Docker, delete `/etc/docker/daemon.json`, restart Docker, and
+  run `./install.sh --enable-telemetry` again.
+- **An update keeps `telemetry/docker-compose.yaml`** when it was changed. Whoever had closed the ports of Prometheus there, as
+  the manual advises, had them open again after each update. The file of the new version stands beside it.
 - The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,
   what that costs in the log of the switch, which pages change something there, and what stays.
 - **Timeline**: a switch whose neighbor was shut for a day had 432 rows of the same error there, and they pushed the

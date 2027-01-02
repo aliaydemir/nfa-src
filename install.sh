@@ -932,6 +932,70 @@ native_telemetry_compose() (
         sudo docker compose "$@" || sudo docker-compose "$@"
 )
 
+overlay_works() {
+    # As Docker would do it, on the disk where its images are going to be
+    local folder status=1
+    folder=$(sudo mktemp -d /var/lib/docker/nfa-overlay.XXXXXX) || return 1
+    sudo mkdir "$folder/lower" "$folder/upper" "$folder/work" "$folder/merged"
+    if sudo mount -t overlay overlay -o "lowerdir=$folder/lower,upperdir=$folder/upper,workdir=$folder/work" "$folder/merged" 2>/dev/null; then
+        status=0
+        sudo umount "$folder/merged"
+    fi
+    sudo rm -rf -- "$folder"
+    return "$status"
+}
+
+docker_for_telemetry() {
+    # Docker and its Compose, for ./install.sh --enable-telemetry and for the question of a new installation.
+    # That one ended here where nothing leads to get.docker.com, half done and with cron already running.
+    local script installed_now=false
+    if ! command -v docker &> /dev/null; then
+        echo "  Docker not found. Installing Docker..."
+        script=$(mktemp "${TMPDIR:-/tmp}/nfa-get-docker.XXXXXX") || return 1
+        if ! curl -fsSL --connect-timeout 15 https://get.docker.com -o "$script" || ! sudo sh "$script"; then
+            rm -f "$script"
+            echo "  [!] Docker could not be installed from get.docker.com. Install it from a source of your own," >&2
+            echo "      then run ./install.sh --enable-telemetry." >&2
+            return 1
+        fi
+        rm -f "$script"
+        installed_now=true
+        sudo usermod -aG docker "$NFA_USER"
+        echo "  Docker installed successfully"
+        echo "  [!] NOTE: You may need to logout/login for Docker group to take effect"
+    else
+        echo "  Docker found: $(docker --version)"
+    fi
+
+    if ! command -v docker-compose &> /dev/null && ! docker compose version &> /dev/null; then
+        echo "  Installing docker-compose..."
+        # -f + temp staging: an HTTP error page must never land in PATH as
+        # an executable.
+        script=$(mktemp "${TMPDIR:-/tmp}/nfa-docker-compose.XXXXXX") || return 1
+        if curl -fsSL --connect-timeout 15 "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o "$script"; then
+            sudo install -m 0755 -- "$script" /usr/local/bin/docker-compose
+            echo "  docker-compose installed"
+        else
+            echo "  [!] docker-compose download failed" >&2
+        fi
+        rm -f "$script"
+    fi
+
+    # vfs works everywhere and keeps every layer as a whole copy: the three images of the stack take
+    # 4.6 GB with it and 0.8 without, and what the site runs later pays the same way.
+    if [[ -f /etc/docker/daemon.json ]] || overlay_works; then
+        :
+    elif [[ "$installed_now" == "true" ]]; then
+        echo "  This server has no overlay file system. Configuring Docker storage driver..."
+        sudo mkdir -p /etc/docker
+        echo '{"storage-driver": "vfs"}' | sudo tee /etc/docker/daemon.json > /dev/null
+        sudo systemctl restart docker
+    else
+        # On a Docker that was already there the change would hide its images and containers
+        echo "  [!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. This host is without overlay support: if the containers do not start, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
+    fi
+}
+
 enable_native_telemetry_stack() (
     echo "Starting telemetry stack..."
     native_telemetry_compose up -d || return 1
@@ -5214,50 +5278,13 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
         echo "Enabling Streaming Telemetry..."
         echo ""
 
-        _docker_installed_now=false
-        if ! command -v docker &> /dev/null; then
-            echo "Docker not found. Installing Docker..."
-            curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
-            sudo sh /tmp/get-docker.sh
-            _docker_installed_now=true
-            sudo usermod -aG docker "$(whoami)"
-            rm /tmp/get-docker.sh
-            echo "Docker installed successfully"
-            echo "[!] NOTE: You may need to logout/login for Docker group to take effect"
-        else
-            echo "Docker found: $(docker --version)"
-        fi
+        docker_for_telemetry || exit 1
 
         # The web UI runs as www-data and nfa scripts as the current user; both need
         # Docker socket access to (re)start the telemetry stack from the UI later.
         sudo usermod -aG docker www-data 2>/dev/null || true
         sudo usermod -aG docker "$(whoami)" 2>/dev/null || true
         sudo systemctl restart fcgiwrap 2>/dev/null || sudo service fcgiwrap restart 2>/dev/null || true
-
-        if ! command -v docker-compose &> /dev/null && ! docker compose version &> /dev/null; then
-            echo "Installing docker-compose..."
-            # -f + temp staging: an HTTP error page must never land in PATH as
-            # an executable.
-            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-docker-compose.XXXXXX")
-            if curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o "$_compose_tmp"; then
-                sudo install -m 0755 -- "$_compose_tmp" /usr/local/bin/docker-compose
-                echo "docker-compose installed"
-            else
-                echo "[!] docker-compose download failed" >&2
-            fi
-            rm -f "$_compose_tmp"
-        fi
-
-        # Only a Docker this run installed is switched to vfs: on a Docker that
-        # was already there the change would hide its images and containers.
-        if [[ ! -f /etc/docker/daemon.json ]] && [[ "$_docker_installed_now" == "true" ]]; then
-            echo "Configuring Docker storage driver..."
-            sudo mkdir -p /etc/docker
-            echo '{"storage-driver": "vfs"}' | sudo tee /etc/docker/daemon.json > /dev/null
-            sudo systemctl restart docker
-        elif [[ ! -f /etc/docker/daemon.json ]]; then
-            echo "[!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. On a host without overlay support, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
-        fi
 
         enable_native_telemetry_stack || exit 1
 
@@ -5525,6 +5552,20 @@ apache_sites() {
         names+="${names:+, }$(basename "$file" .conf)"
     done
     [[ -z "$names" ]] || printf 'Apache with %s' "$names"
+}
+
+changed_by_operator() {
+    # Is a file another one than NFA has left there? Versions before 0.1.90 noted nothing: what git knows is theirs.
+    # Without a note and without git nobody can tell, and the file of this version is taken.
+    local noted sum
+    sudo test -f "$1" || return 1
+    sum=$(sudo sha256sum < "$1" | cut -d' ' -f1)
+    noted=$(sudo awk -v file="$1" '$2 == file { print $1 }' /var/lib/nfa/own-files.sha256 2>/dev/null)
+    if [[ -n "$noted" ]]; then
+        [[ "$sum" != "$noted" ]]
+    else
+        git rev-parse --git-dir >/dev/null 2>&1 && ! git cat-file -e "$(sudo cat "$1" | git hash-object --stdin)" 2>/dev/null
+    fi
 }
 
 keep_changed_nginx_site() {
@@ -6043,6 +6084,12 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         sudo cp -a "$NFA_INSTALL_DIR/telemetry/config" \
             "$_preserved_dir/telemetry-config" || {
             echo "[!] Could not preserve telemetry configuration; update was not started" >&2
+            exit 1
+        }
+    fi
+    if changed_by_operator "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml"; then
+        sudo cp -a "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" "$_preserved_dir/telemetry-compose.yaml" || {
+            echo "[!] Could not preserve telemetry/docker-compose.yaml; update was not started" >&2
             exit 1
         }
     fi
@@ -6626,6 +6673,14 @@ copy_telemetry -rT telemetry "$NFA_INSTALL_DIR/telemetry"    # -T: also into a f
 sudo chown -R "$NFA_USER:www-data" "$NFA_INSTALL_DIR/telemetry"
 sudo chmod 755 "$NFA_INSTALL_DIR/telemetry/start.sh"
 sudo chmod 644 "$NFA_INSTALL_DIR/telemetry/config/"*.yaml 2>/dev/null || true
+
+# The guide lets an operator close the ports of the stack in this file: with the one of NFA they were open again,
+# and the stack started with it at once.
+if [[ -n "$_preserved_dir" && -f "$_preserved_dir/telemetry-compose.yaml" ]]; then
+    sudo mv "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml" "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml.new"
+    sudo cp -a "$_preserved_dir/telemetry-compose.yaml" "$NFA_INSTALL_DIR/telemetry/docker-compose.yaml"
+    echo "    • telemetry/docker-compose.yaml: you changed it, and it stays. The one of this version is docker-compose.yaml.new beside it"
+fi
 
 # Restore telemetry user config (update mode)
 if [[ -n "$_preserved_dir" ]] && [[ -d "$_preserved_dir/telemetry-config" ]]; then
@@ -7567,6 +7622,8 @@ fi
 sudo systemctl restart fcgiwrap
 # How NFA left the file (keep_changed_nginx_site)
 sha256sum /etc/nginx/sites-available/nfa | sudo tee /var/lib/nfa/nginx-site.sha256 > /dev/null
+# changed_by_operator: of NFA's own, so that the next update finds one that stays again
+(cd telemetry && sha256sum docker-compose.yaml) | sed "s|  |  $NFA_INSTALL_DIR/telemetry/|" | sudo tee /var/lib/nfa/own-files.sha256 > /dev/null
 if [[ "$INSTALL_MODE" == "update" ]]; then
     # Keep nginx stopped until preserved reports are restored and rollback can
     # no longer be needed. The EXIT transaction handler performs the start.
@@ -7812,48 +7869,7 @@ if [[ "$INSTALL_MODE" == "fresh" ]]; then
     if [[ "$TELEMETRY_ENABLED" == "true" ]]; then
         echo ""
         echo "  Checking Docker installation..."
-
-        _docker_installed_now=false
-        if ! command -v docker &> /dev/null; then
-            echo "  Docker not found. Installing Docker..."
-            curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
-            sudo sh /tmp/get-docker.sh
-            _docker_installed_now=true
-            sudo usermod -aG docker "$NFA_USER"
-            rm /tmp/get-docker.sh
-            echo "  Docker installed successfully"
-            echo "  [!] NOTE: You may need to logout/login for Docker group to take effect"
-        else
-            echo "  Docker found: $(docker --version)"
-        fi
-
-        if ! command -v docker-compose &> /dev/null && ! docker compose version &> /dev/null; then
-            echo "  Installing docker-compose..."
-            # -f + temp staging: an HTTP error page must never land in PATH as
-            # an executable.
-            _compose_tmp=$(mktemp "${TMPDIR:-/tmp}/nfa-docker-compose.XXXXXX")
-            if curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o "$_compose_tmp"; then
-                sudo install -m 0755 -- "$_compose_tmp" /usr/local/bin/docker-compose
-                echo "  docker-compose installed"
-            else
-                echo "  [!] docker-compose download failed" >&2
-            fi
-            rm -f "$_compose_tmp"
-        fi
-
-        # Configure Docker storage driver if needed (for VMs without overlay support)
-        # Only a Docker this run installed is switched to vfs: on a Docker that
-        # was already there the change would hide its images and containers.
-        if [[ ! -f /etc/docker/daemon.json ]] && [[ "$_docker_installed_now" == "true" ]]; then
-            echo "  Configuring Docker storage driver..."
-            sudo mkdir -p /etc/docker
-            echo '{"storage-driver": "vfs"}' | sudo tee /etc/docker/daemon.json > /dev/null
-            sudo systemctl restart docker
-        elif [[ ! -f /etc/docker/daemon.json ]]; then
-            echo "  [!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. On a host without overlay support, add \"storage-driver\": \"vfs\" to /etc/docker/daemon.json and run 'sudo systemctl restart docker' yourself (this hides the existing images and containers)."
-        fi
-
-        if ! enable_native_telemetry_stack; then
+        if ! docker_for_telemetry || ! enable_native_telemetry_stack; then
             TELEMETRY_ENABLED=false
             echo "[!] Telemetry setup failed. Retry with ./install.sh --enable-telemetry." >&2
         fi

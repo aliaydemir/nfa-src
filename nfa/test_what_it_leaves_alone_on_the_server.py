@@ -174,6 +174,56 @@ class Programs(Server):
                 self.assertRegex(path.read_text(encoding="utf-8", errors="replace"), "NFA|LLDPq", path.name)
 
 
+class AFileThatTheOperatorChanged(Server):
+    def test_the_compose_file_of_the_telemetry(self):
+        """Its ports were closed as the manual says, and open again after the next update."""
+        installed, state = self.root / "nfa/telemetry/docker-compose.yaml", self.root / "state"
+        checkout = self.root / "checkout"
+        for name in ("nfa/telemetry", "state", "checkout/telemetry"):
+            (self.root / name).mkdir(parents=True)
+        run = lambda *args: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", *args], cwd=checkout, check=True, capture_output=True, text=True)
+        run("init", "-q", "-b", "main")
+        for text in ("version 1\n", "version 2\n"):
+            (checkout / "telemetry/docker-compose.yaml").write_text(text)
+            run("add", "-A"), run("commit", "-qm", text)
+        note = part('if [[ -n "$_preserved_dir" && -f "$_preserved_dir/telemetry-compose.yaml" ]]; then', "fi") + next(
+            line for line in INSTALL.splitlines() if line.startswith("(cd telemetry && sha256sum docker-compose.yaml)")).replace("/var/lib/nfa", str(state))
+
+        def update(there, cwd=checkout):
+            preserved = self.root / "preserved"
+            if preserved.exists():
+                for path in preserved.iterdir():
+                    path.unlink()
+            preserved.mkdir(exist_ok=True)
+            installed.write_text(there)
+            said = self.run_bash(f"""
+                sudo() {{ "$@"; }}
+                NFA_INSTALL_DIR={self.root}/nfa _preserved_dir={preserved}
+                {function("changed_by_operator").replace("/var/lib/nfa", str(state))}
+                if changed_by_operator "{installed}"; then cp -a "{installed}" "{preserved}/telemetry-compose.yaml"; fi
+                cp telemetry/docker-compose.yaml "{installed}"
+                {note}""", cwd=cwd)
+            return installed.read_text(), "you changed it, and it stays" in said, (installed.parent / "docker-compose.yaml.new").exists()
+        # Nothing was noted before 0.1.90: an older one of NFA is replaced, another one stays
+        self.assertEqual(update("version 1\n"), ("version 2\n", False, False))
+        (state / "own-files.sha256").unlink()
+        self.assertEqual(update("127.0.0.1:9090\n"), ("127.0.0.1:9090\n", True, True))
+        # With the note: still changed at the next update, and not when it is the one of NFA
+        self.assertEqual(update("127.0.0.1:9090\n"), ("127.0.0.1:9090\n", True, True))
+        (installed.parent / "docker-compose.yaml.new").unlink()
+        self.assertEqual(update("version 2\n"), ("version 2\n", False, False))
+        # An offline update has no git, and without a note nobody can tell
+        (state / "own-files.sha256").unlink()
+        plain = self.root / "plain/telemetry"
+        plain.mkdir(parents=True)
+        (plain / "docker-compose.yaml").write_text("version 3\n")
+        with_no_git = {"GIT_CEILING_DIRECTORIES": str(self.root)}
+        os.environ.update(with_no_git)
+        self.addCleanup(os.environ.pop, "GIT_CEILING_DIRECTORIES")
+        self.assertEqual(update("version 1\n", plain.parent), ("version 3\n", False, False))
+        self.assertEqual(update("127.0.0.1:9090\n", plain.parent), ("127.0.0.1:9090\n", True, True))
+
+
 class AProjectOfATeam(Server):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=ROOT)  # /tmp of a container may know no ACL

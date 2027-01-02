@@ -4231,16 +4231,19 @@ real-time telemetry dashboard with OTEL Collector + Prometheus (optional feature
 ./install.sh --enable-telemetry    # installs Docker, starts stack automatically
 ```
 
-Both options install Docker when it is missing. Only then, and only when
+Both options install Docker when it is missing, from `get.docker.com`. Where that
+cannot be reached, a new installation says so and goes on without telemetry: install
+Docker from a source of your own, then run `./install.sh --enable-telemetry`.
+
+On a host without an overlay file system, and only when it has just installed Docker and
 `/etc/docker/daemon.json` does not exist, the installer writes
-`{"storage-driver": "vfs"}` to that file and restarts Docker
-(`Configuring Docker storage driver...`). Where Docker was already installed,
-the file and the Docker service are left alone and one line says so:
-`[!] Docker was already installed: /etc/docker/daemon.json and the Docker service are left unchanged. ...`
-`vfs` is needed only on a host without overlay support. To set it yourself,
-add `"storage-driver": "vfs"` to `/etc/docker/daemon.json` and run
+`{"storage-driver": "vfs"}` to that file and restarts Docker. Where Docker was already
+installed, the file and the Docker service are left alone and one line says so. `vfs`
+stores every layer as a full copy: the three images of the stack take 4.6 GB with it and
+0.8 GB without. NFA 0.1.89 and earlier wrote the file on every host on which they had installed
+Docker. To set it yourself, add `"storage-driver": "vfs"` to `/etc/docker/daemon.json` and run
 `sudo systemctl restart docker`: the images and containers that exist then
-are no longer shown, and `vfs` stores every layer as a full copy. LLDPq versions up
+are no longer shown. LLDPq versions up
 to 4.2.x wrote the file also for a Docker installation that was already there
 and had none. On such a host the file stays; to return to the default driver,
 delete it and restart Docker (the telemetry images are then pulled again).
@@ -4400,6 +4403,13 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 | OTEL Collector | 8889 | Metrics for Prometheus |
 | Prometheus | 9090 | Web UI & API |
 | Alertmanager | 9093 | Alert notifications |
+
+These ports are open on every address of the server and ask for no login, and Docker opens them
+past `ufw`. The switches need 4317 only. Who can reach 9090 can read every metric and, by the admin
+API of Prometheus, delete them: on a network that others share, follow
+[the hardening in DOCKER.md](DOCKER.md#streaming-telemetry) in
+`~/nfa/telemetry/docker-compose.yaml` as well. An update keeps that file when you have changed it, and puts the
+one of the new version beside it as `docker-compose.yaml.new`: look at the versions of the images there.
 
 ### pre-configured alerts
 - **HighInterfaceErrors**: more than 10 errors/sec for 5 minutes

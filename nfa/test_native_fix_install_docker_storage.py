@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
-"""Checks the telemetry step leaves an existing Docker's storage driver alone.
+"""Docker for the telemetry stack: what is installed, and what stays as it is.
 
 Both copies of the step - `./install.sh --enable-telemetry` and the question a
-fresh install asks - ended with:
+fresh install asks - wrote {"storage-driver": "vfs"} where there was no
+daemon.json. That is also the default state of a Docker that somebody else
+installed and is using: switching its driver restarts every container and
+shows none of the existing images and containers until the file is removed.
+And vfs keeps every layer as a whole copy, 4.6 GB for three images instead of
+0.8: it is for a host without an overlay file system only.
 
-    if [[ ! -f /etc/docker/daemon.json ]]; then
-        echo '{"storage-driver": "vfs"}' | sudo tee /etc/docker/daemon.json
-        sudo systemctl restart docker
-    fi
+Without a way to get.docker.com a new installation ended in this step, with
+cron already running and the last steps missing.
 
-The only condition was the missing file, which is also the default state of a
-Docker that somebody else installed and is using. Switching its storage driver
-restarts every container and, afterwards, shows none of the existing images
-and containers until the file is removed again.
-
-The vfs file exists for a Docker that this run installed on a VM without
-overlay support; nothing can be lost there. A Docker that was already present
-is now left alone and gets one warning line naming the manual step.
-
-The blocks are cut out of install.sh and run with stand-in curl, docker and
-sudo; /etc/docker and the downloaded installer are redirected into a temporary
-directory, so nothing here needs Docker or root.
+The function is cut out of install.sh and run with stand-in curl, docker and
+sudo; /etc/docker is redirected into a temporary directory, so nothing here
+needs Docker or root.
 """
 
 from __future__ import annotations
@@ -41,27 +35,9 @@ BASH = shutil.which("bash")
 VFS_MARKER = '{"storage-driver": "vfs"}'
 OPERATOR_CONFIG = '{"data-root": "/srv/docker"}\n'
 
-# Anchors chosen to exist both before and after the fix, so a regression fails
-# on an assertion rather than on a missing slice.
-SITES = {
-    "--enable-telemetry": 'echo "Enabling Streaming Telemetry..."',
-    "fresh install": 'echo "  Checking Docker installation..."',
-}
-_DETECTION_END = "if ! command -v docker-compose &> /dev/null"
-_DRIVER_START = "if [[ ! -f /etc/docker/daemon.json ]]"
-
-
-def _site_block(anchor: str) -> str:
-    """Docker detection/installation plus the storage-driver step of one copy.
-
-    The docker-compose download and the /etc/nfa.conf edit between the two
-    are left out: they do not take part in the decision.
-    """
-    start = INSTALL.index(anchor)
-    detection = INSTALL[start:INSTALL.index(_DETECTION_END, start)]
-    driver_start = INSTALL.index(_DRIVER_START, start)
-    driver = INSTALL[driver_start:INSTALL.index("\n        fi", driver_start) + len("\n        fi")]
-    return detection + driver
+def _functions() -> str:
+    start = INSTALL.index("\noverlay_works() {\n") + 1
+    return INSTALL[start:INSTALL.index("\nenable_native_telemetry_stack", start) + 1]
 
 
 # `sudo` is a shell function so the block can run unprivileged: every call is
@@ -70,7 +46,9 @@ SUDO_SHIM = """
 sudo() {
     printf '%s\\n' "$*" >> "$SUDO_LOG"
     case "$1" in
-        mkdir|tee|sh) "$@" ;;
+        mktemp) echo "$OVERLAY_HERE" ;;
+        mkdir|tee|sh) [[ "$*" == *"$OVERLAY_HERE"* ]] || "$@" ;;
+        mount) [[ "$OVERLAY" == yes ]] ;;
     esac
 }
 """
@@ -78,6 +56,7 @@ sudo() {
 # "Downloads" a Docker installer that only leaves a trace when it is run.
 FAKE_CURL = """#!/bin/sh
 out=""
+[ "$INTERNET" = yes ] || { echo "curl: (28) Connection timed out" >&2; exit 28; }
 while [ $# -gt 0 ]; do
     [ "$1" = "-o" ] && out="$2"
     shift
@@ -104,14 +83,13 @@ class FakeHost:
         self.bin.mkdir()
         self.docker_etc = self.root / "etc-docker"
         self.daemon_json = self.docker_etc / "daemon.json"
-        self.installer = self.root / "get-docker.sh"
         self.sudo_log = self.root / "sudo.log"
         self.installer_log = self.root / "installer.log"
         self._add("curl", FAKE_CURL)
         self._add("whoami", FAKE_WHOAMI)
         if docker_present:
             self._add("docker", FAKE_DOCKER)
-        for tool in ("sh", "rm", "mkdir", "tee"):
+        for tool in ("sh", "rm", "mkdir", "tee", "mktemp", "uname"):
             (self.bin / tool).symlink_to(shutil.which(tool))
 
     def _add(self, name: str, body: str) -> None:
@@ -122,39 +100,19 @@ class FakeHost:
     def close(self) -> None:
         self._tmp.cleanup()
 
-    def script(self, anchor: str) -> str:
-        block = _site_block(anchor)
-        block = block.replace("/etc/docker", "@DOCKER_ETC@")
-        block = block.replace("/tmp/get-docker.sh", "@INSTALLER@")
+    def run(self, **overrides: str) -> subprocess.CompletedProcess:
+        block = _functions().replace("/etc/docker", str(self.docker_etc)).replace("/usr/local/bin/", f"{self.root}/")
         # Nothing may be left that points at the machine running the test.
-        for real_path in ("/etc/", "/tmp/", "/var/", "/usr/"):
+        for real_path in ("/etc/", "/usr/"):
             if real_path in block:
                 raise AssertionError(f"block still names {real_path}")
-        block = block.replace("@DOCKER_ETC@", str(self.docker_etc))
-        block = block.replace("@INSTALLER@", str(self.installer))
-        # install.sh runs under `set -e`.
-        return SUDO_SHIM + "set -e\n" + block
-
-    def run(self, anchor: str, **overrides: str) -> subprocess.CompletedProcess:
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key != "_docker_installed_now"
-        }
-        env.update(
-            PATH=str(self.bin),
-            SUDO_LOG=str(self.sudo_log),
-            INSTALLER_LOG=str(self.installer_log),
-            NFA_USER="nfa-test-user",
-        )
+        env = dict(os.environ)
+        env.update(PATH=str(self.bin), TMPDIR=str(self.root), SUDO_LOG=str(self.sudo_log), INSTALLER_LOG=str(self.installer_log),
+                   NFA_USER="nfa-test-user", OVERLAY="no", OVERLAY_HERE="/nowhere/nfa-overlay", INTERNET="yes")
         env.update(overrides)
-        return subprocess.run(
-            [BASH, "-c", self.script(anchor)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=env,
-        )
+        # install.sh runs under `set -e`.
+        return subprocess.run([BASH, "-c", SUDO_SHIM + "set -e\n" + block + "docker_for_telemetry || { echo went on; exit 3; }\necho done"],
+                              capture_output=True, text=True, timeout=30, env=env)
 
     def sudo_calls(self) -> list[str]:
         if not self.sudo_log.exists():
@@ -176,99 +134,72 @@ class DockerStorageDriverTests(unittest.TestCase):
             "the Docker service was restarted",
         )
         self.assertEqual(
-            [call for call in calls if call.startswith(("mkdir", "tee"))],
+            [call for call in calls if call.startswith(("mkdir", "tee")) and "nfa-overlay" not in call],
             [],
             "something was written below /etc/docker",
         )
 
-    # ---------- the blocks themselves ----------
     def test_install_sh_stays_valid_shell(self):
         subprocess.run([BASH, "-n", str(ROOT / "install.sh")], check=True)
 
-    def test_both_copies_are_located_unambiguously(self):
-        for site, anchor in SITES.items():
-            with self.subTest(site=site):
-                self.assertEqual(INSTALL.count(anchor), 1)
-                self.assertIn("get.docker.com", _site_block(anchor))
-                self.assertEqual(_site_block(anchor).count("sudo tee "), 1)
-        # No third copy of the step anywhere else in the installer.
-        self.assertEqual(INSTALL.count("sudo tee /etc/docker/"), len(SITES))
+    def test_both_places_take_the_one_function(self):
+        self.assertEqual(INSTALL.count("get.docker.com -o"), 1)
+        self.assertEqual(INSTALL.count("sudo tee /etc/docker/"), 1)
+        self.assertIn("        docker_for_telemetry || exit 1\n", INSTALL)
+        self.assertIn("        if ! docker_for_telemetry || ! enable_native_telemetry_stack; then\n            TELEMETRY_ENABLED=false\n", INSTALL)
 
-    # ---------- Docker installed by this run: unchanged behaviour ----------
-    def test_a_docker_installed_by_this_run_still_gets_the_vfs_driver(self):
-        for site, anchor in SITES.items():
-            with self.subTest(site=site):
+    def test_without_the_internet_the_installation_goes_on(self):
+        host = self.host(docker_present=False)
+        result = host.run(INTERNET="no")
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (3, "went on"))
+        self.assertIn("[!] Docker could not be installed from get.docker.com", result.stderr)
+        self.assertEqual(host.sudo_calls(), [])
+        self.assertEqual(sorted(path.name for path in host.root.iterdir()), ["bin"])
+
+    def test_vfs_is_for_a_host_without_overlay(self):
+        for overlay in ("no", "yes"):
+            with self.subTest(overlay=overlay):
                 host = self.host(docker_present=False)
-                result = host.run(anchor)
+                result = host.run(OVERLAY=overlay)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(
-                    host.installer_log.read_text(encoding="utf-8"), "installed\n"
-                )
-                self.assertEqual(
-                    host.daemon_json.read_text(encoding="utf-8"), VFS_MARKER + "\n"
-                )
-                self.assertEqual(
-                    host.sudo_calls().count("systemctl restart docker"), 1
-                )
-                self.assertIn("Configuring Docker storage driver...", result.stdout)
+                self.assertEqual(host.installer_log.read_text(encoding="utf-8"), "installed\n")
+                self.assertIn("usermod -aG docker nfa-test-user", host.sudo_calls())
                 self.assertNotIn("already installed", result.stdout)
+                if overlay == "no":
+                    self.assertEqual(host.daemon_json.read_text(encoding="utf-8"), VFS_MARKER + "\n")
+                    self.assertEqual(host.sudo_calls().count("systemctl restart docker"), 1)
+                else:
+                    self.assertIn("umount /nowhere/nfa-overlay/merged", host.sudo_calls())
+                    self.assertFalse(host.docker_etc.exists())
+                    self.assertNotIn("systemctl restart docker", host.sudo_calls())
+                self.assertIn("rm -rf -- /nowhere/nfa-overlay", host.sudo_calls())
 
-    # ---------- Docker that was already there: the defect ----------
     def test_an_existing_docker_keeps_its_storage_driver_and_keeps_running(self):
-        for site, anchor in SITES.items():
-            with self.subTest(site=site):
+        for overlay in ("no", "yes"):
+            with self.subTest(overlay=overlay):
                 host = self.host(docker_present=True)
-                result = host.run(anchor)
+                result = host.run(OVERLAY=overlay)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Docker found: Docker version", result.stdout)
                 self.assertFalse(host.installer_log.exists())
-                self.assertFalse(
-                    host.docker_etc.exists(), "daemon.json was created anyway"
-                )
+                self.assertFalse(host.docker_etc.exists(), "daemon.json was created anyway")
                 self.assert_docker_untouched(host)
-                self.assertNotIn("Configuring Docker storage driver", result.stdout)
+                warnings = [line for line in result.stdout.splitlines() if "[!]" in line]
+                self.assertEqual(len(warnings), int(overlay == "no"), result.stdout)
+                for word in ("already installed", "without overlay support", '"storage-driver": "vfs"', str(host.daemon_json), "sudo systemctl restart docker") if warnings else ():
+                    self.assertIn(word, warnings[0])
 
-    def test_the_operator_is_told_the_manual_step_in_one_line(self):
-        for site, anchor in SITES.items():
-            with self.subTest(site=site):
-                host = self.host(docker_present=True)
-                result = host.run(anchor)
-                warnings = [
-                    line for line in result.stdout.splitlines() if "[!]" in line
-                ]
-                self.assertEqual(len(warnings), 1, result.stdout)
-                warning = warnings[0]
-                self.assertIn("already installed", warning)
-                self.assertIn("without overlay support", warning)
-                self.assertIn('"storage-driver": "vfs"', warning)
-                self.assertIn(str(host.daemon_json), warning)
-                self.assertIn("sudo systemctl restart docker", warning)
-
-    def test_the_decision_cannot_be_inherited_from_the_environment(self):
-        for site, anchor in SITES.items():
-            with self.subTest(site=site):
-                host = self.host(docker_present=True)
-                result = host.run(anchor, _docker_installed_now="true")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(host.docker_etc.exists())
-                self.assert_docker_untouched(host)
-
-    # ---------- an existing daemon.json was never touched; keep it so ----------
     def test_an_existing_daemon_json_is_never_rewritten(self):
-        for site, anchor in SITES.items():
-            for docker_present in (True, False):
-                with self.subTest(site=site, docker_present=docker_present):
-                    host = self.host(docker_present)
-                    host.docker_etc.mkdir()
-                    host.daemon_json.write_text(OPERATOR_CONFIG, encoding="utf-8")
-                    result = host.run(anchor)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(
-                        host.daemon_json.read_text(encoding="utf-8"),
-                        OPERATOR_CONFIG,
-                    )
-                    self.assert_docker_untouched(host)
-                    self.assertNotIn("[!] Docker was already", result.stdout)
+        for docker_present in (True, False):
+            with self.subTest(docker_present=docker_present):
+                host = self.host(docker_present)
+                host.docker_etc.mkdir()
+                host.daemon_json.write_text(OPERATOR_CONFIG, encoding="utf-8")
+                result = host.run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(host.daemon_json.read_text(encoding="utf-8"), OPERATOR_CONFIG)
+                self.assert_docker_untouched(host)
+                self.assertNotIn("[!] Docker was already", result.stdout)
 
     # ---------- uninstall.sh --remove-docker still recognises the file ----------
     def test_the_written_file_is_the_one_uninstall_removes(self):
@@ -276,7 +207,7 @@ class DockerStorageDriverTests(unittest.TestCase):
             INSTALL.count(
                 f"echo '{VFS_MARKER}' | sudo tee /etc/docker/daemon.json > /dev/null"
             ),
-            len(SITES),
+            1,
         )
         self.assertEqual(
             UNINSTALL.count(

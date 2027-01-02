@@ -166,6 +166,11 @@ opens Prometheus from another machine).
   had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
   been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
   **Scan and apply** or **Scan only**.
+- **ZTP** takes no switch down to a release that does not know its model. The target release is one for all: an SN5610 that
+  came with 5.14 into a fabric of 5.9 was taken down to 5.9 and would have started without its ports. It keeps its release now
+  and says why. The same goes for a model that NVIDIA's list of minimum releases does not have, such as the SN5640 and the
+  SN4600C. Such a switch needs a configuration that its release takes, see [README.md](README.md#ztp-tab).
+  Not tried on a real switch. **A script that you have saved needs it**: open **Provision → ZTP**, press **Apply to Script** and **Save**.
 
 ## NFA 0.1.89 upgrade notes
 

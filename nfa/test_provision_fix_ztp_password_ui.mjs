@@ -226,6 +226,38 @@ test('a script saved by an earlier version keeps the login of NFA once it is app
     assert.match(h.context.configLoginNotes({account: ['a.yaml']}), /The ZTP script keeps the account once it was applied and saved again\./);
 });
 
+test('a new model keeps a release that knows it, by one list in the script and beside the target', () => {
+    const block = text => text.slice(text.indexOf('# "nvidia,sn5610"'), text.indexOf('function init_ztp(){'));
+    const step = text => text.match(/^ *STAYS=[\s\S]*?^ *fi\n/m)[0];
+    const own = '    ntp_server=192.0.2.123   # our own addition';
+    const current = savedScript(HASHED_LINE).replace('function init_ztp(){\n', 'function init_ztp(){\n' + own + '\n');
+    const h = harness(current);
+    // The packaged script and the one that the page writes say the same
+    const written = h.context.generateZTPTemplate('5.9.3', 'x', '192.0.2.250', '');
+    assert.ok(block(shipped).length > 1500);
+    assert.deepEqual([block(written), step(written)], [block(shipped), step(shipped)]);
+    // A script that was saved before gets it, and keeps what somebody added
+    const old = current.replace(block(current), '').replace(step(current), '');
+    assert.ok(!old.includes('STAYS') && old.includes(own));
+    const saved = harness(old);
+    saved.context.applyQuickSettings();
+    assert.equal(saved.editor(), current);
+    assert.match(saved.events.at(-1).message, /the script repaired, which takes a new model down to a release that does not know it/);
+    assert.equal(h.context.ztpScriptFaults(current), '');
+    for (const script of ['#!/bin/bash\necho custom\n', old.replace('function init_ztp(){', 'function my_own(){')]) assert.equal(h.context.withModelCheck(script), script);
+    // Which models that are stands beside the target
+    const note = release => h.context.ztpTargetNote(release);
+    assert.equal(note('5.9.3'), 'A new switch that comes with a later release is taken down to 5.9.3. Not a model that needs a later one, SN2201-M (5.11.0), SN5610 (5.13.1), ' +
+        "SN6600-LD (5.18.2), and none that is missing in NVIDIA's list of minimum releases: it keeps its release. sudo journalctl -u ztp on the switch " +
+        'says why, and whether that release takes a configuration that was written for 5.9.3.');
+    assert.match(note('5.0.1'), /later one, SN4410, SN4600, SN4700 \(5\.1\.0\), SN2201 \(5\.2\.0\), SN5600 \(5\.8\.0\)/);
+    assert.match(note('5.19.0'), /^A new switch that comes with a later release is taken down to 5\.19\.0, but not a model that is missing in NVIDIA's list of minimum releases: it keeps/);
+    assert.deepEqual([note(''), note('__TARGET_OS_VERSION__'), note('5.9')], ['', '', '']);
+    h.element('ztpTargetOS').value = '5.10.0';
+    h.context.noteZtpTarget();
+    assert.match(h.element('ztpTargetNote').textContent, /taken down to 5\.10\.0\./);
+});
+
 test('a config that takes the login of NFA away is named after the upload, the synchronization and before a deployment', async () => {
     const h = harness(savedScript(HASHED_LINE));
     assert.equal(h.context.configLoginNotes(undefined) + h.context.configLoginNotes({}), '');

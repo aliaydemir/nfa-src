@@ -4898,6 +4898,19 @@ root contain a regular file with the same name, their contents must agree.
 The ZTP script handles: OS version check + upgrade, password change, sudo fix, SSH key installation,
 and the generated configuration of the switch.
 
+The target release is one for all switches. A new switch with an older release is upgraded to it, and
+one with a later release is taken down to it, but not below what its model needs: the script has the list
+of NVIDIA, [Minimum Cumulus Linux Release for Each Switch Model](https://docs.nvidia.com/networking-ethernet-software/knowledge-base/Support/Support-Offerings/Minimum-Cumulus-Linux-Release-for-Each-Switch-Model/),
+as it stood on 2 January 2027. An older release than that starts such a switch without its ports, and the
+installer does not object. The switch keeps the release that it came with, and the output of ZTP says why
+(`sudo journalctl -u ztp`): `SN5610 needs 5.13.1 or later: it keeps 5.14.0 and is not taken down to 5.9.3`. A model that is
+not in the list, such as the SN5640 or the SN4600C, is not taken down either. Such a switch gets its configuration where its
+release takes it: NVUE refuses the whole file for one name that it does not know, and some have moved (`service syslog` of
+5.9 is `system syslog` in 5.13, the addresses of an interface stand elsewhere since 5.15). ZTP says so and tries
+again until there is a configuration for that release.
+The ZTP tab names the models beside the target release. This follows the list and the packages of NVIDIA and was not
+tried on a real switch of these models.
+
 Since Cumulus Linux 5.9 `cumulus` is an account of NVUE, with the factory password until NVUE is told
 another one. On a switch without a generated configuration the script tells it, so that the next
 `nv config apply` leaves the password alone. A configuration decides itself:
@@ -5065,7 +5078,7 @@ New switch powers on
       - ZTP options (239, 72, 114) come only from pools that have a
         provision URL
   → ZTP script runs automatically (cumulus-ztp.sh):
-      - Check/upgrade OS version (onie-install if needed)
+      - Check/upgrade OS version (onie-install if needed, and never below what the model needs)
       - Change default password
       - Configure passwordless sudo
       - Install SSH public key

@@ -301,6 +301,50 @@ function apply_generated_config(){
     echo "Config applied and saved for ${MY_HOSTNAME-unknown}"
 }
 
+# "nvidia,sn5610" and "mlnx,x86_MSN2700" are SN5610 and SN2700. The first Spectrum switches are all "mlnx,x86"
+function switch_model(){
+    local name
+    name=$(platform-detect 2>/dev/null | tr 'a-z' 'A-Z' | sed -nE 's/^[^,]*,(.*_)?M?(SN[0-9].*)$/\2/p')
+    [ -n "$name" ] || name=$(dmidecode -s system-product-name 2>/dev/null | tr 'a-z' 'A-Z' | sed -nE 's/^M?(SN2[0-9]{3}).*$/\1/p' | head -n 1)
+    echo "$name" | tr '_' '-'
+}
+
+# The oldest release for a model, as NVIDIA names it in "Minimum Cumulus Linux Release for Each Switch Model"
+# (docs.nvidia.com, knowledge base; read on 2027-01-02). Nothing for a model that is not in that list.
+function oldest_release_for(){
+    case "$1" in
+        SN2010|SN2100|SN2700) echo 3.3.0 ;;
+        SN2410) echo 3.5.0 ;;
+        SN3700|SN3700C) echo 4.0.0 ;;
+        SN3420) echo 4.2.0 ;;
+        SN4410|SN4600|SN4700) echo 5.1.0 ;;
+        SN2201) echo 5.2.0 ;;
+        SN5600) echo 5.8.0 ;;
+        SN5400) echo 5.9.0 ;;
+        SN2201-M) echo 5.11.0 ;;
+        SN5610) echo 5.13.1 ;;
+        SN6600-LD) echo 5.18.2 ;;
+    esac
+}
+
+function is_older(){
+    [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+
+# Why the switch keeps its release, or nothing. One that does not know the model starts it without its ports, and
+# the installer does not object: it looks at the processor alone.
+function why_it_keeps_its_release(){
+    local model oldest
+    is_older "$CUMULUS_TARGET_RELEASE" "$CUMULUS_CURRENT_RELEASE" || return 0
+    model=$(switch_model)
+    oldest=$(oldest_release_for "$model")
+    if [ -z "$oldest" ]; then
+        echo "${model:-The model of this switch} is not in NVIDIA's list of minimum releases: it keeps $CUMULUS_CURRENT_RELEASE and is not taken down to $CUMULUS_TARGET_RELEASE"
+    elif is_older "$CUMULUS_TARGET_RELEASE" "$oldest"; then
+        echo "$model needs $oldest or later: it keeps $CUMULUS_CURRENT_RELEASE and is not taken down to $CUMULUS_TARGET_RELEASE"
+    fi
+}
+
 function init_ztp(){
     echo "Running ZTP..."
 
@@ -399,6 +443,12 @@ function main(){
     fi
 
     echo "Checking if the device is running the correct version..."
+    STAYS=$(why_it_keeps_its_release)
+    if [ -n "$STAYS" ]; then
+        echo "$STAYS"
+        init_ztp
+        return
+    fi
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
         if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then

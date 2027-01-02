@@ -1239,7 +1239,8 @@
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 15px;">
             <div>
                 <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">TARGET OS VERSION</label>
-                <input type="text" class="form-input" id="ztpTargetOS" autocomplete="off" style="width: 100%;" placeholder="e.g. 5.14.0">
+                <input type="text" class="form-input" id="ztpTargetOS" autocomplete="off" style="width: 100%;" placeholder="e.g. 5.14.0" oninput="noteZtpTarget()">
+                <div id="ztpTargetNote" style="margin-top: 4px; font-size: 11px; color: #888;"></div>
             </div>
             <div>
                 <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">DEFAULT PASSWORD</label>
@@ -5459,6 +5460,7 @@ async function useImageForZTP(name) {
                 // Image selection must never replay the entire Quick Settings form.
                 editor.value = repairedZtpScript(target.update(version));
             }
+            noteZtpTarget();
             const submitted = editor.value;
             if (await saveZTPScript(name)) {
                 showToast(`ZTP now uses ${name}`, 'success');
@@ -5819,8 +5821,19 @@ function syncSavedZtpSettings(content, reset = false) {
         if (reset || field.value === field.dataset.saved) field.value = saved;
         field.dataset.saved = saved;
     }
+    noteZtpTarget();
     noteZtpKey();
     syncUpgradeServerIPFromZTP();
+}
+
+function noteZtpTarget() {
+    // What the script does that the switches get: an update does not touch a saved one
+    const saved = document.getElementById('ztpEditor').ztpSaved || '';
+    document.getElementById('ztpTargetNote').textContent = ztpPlaceholder(saved) || saved.includes('why_it_keeps_its_release')
+        ? ztpTargetNote(document.getElementById('ztpTargetOS').value.trim())
+        : 'The saved script takes each new switch with a later release down to its target, also a model that this release does not know. ' +
+            (ztpTemplateNeedsUpgrade(saved) || withModelCheck(saved) !== saved ? 'Press Apply to Script, then Save.'
+                : 'Somebody has changed it there, and NFA cannot add the check: empty the editor, press Apply to Script, and bring your own lines in again.');
 }
 
 // A new switch gets the key that stands in the saved script. After an import or a
@@ -5909,15 +5922,41 @@ function withLoginKept(content) {
     return places.every(([place]) => place.test(content)) ? places.reduce((text, [place, put]) => text.replace(place, put), content) : content;
 }
 
+// A new model that comes with 5.14 into a fabric of 5.9 was taken down to a release that does not know it.
+function withModelCheck(content) {
+    if (content.includes('why_it_keeps_its_release')) return content;
+    const template = generateZTPTemplate('', '', '', '');
+    const functions = template.match(/^# "nvidia,sn5610"[\s\S]*?(?=^function init_ztp\(\))/m)[0];
+    const step = template.match(/^ *STAYS=\$\(why_it_keeps_its_release\)\n[\s\S]*?^ *fi\n/m)[0];
+    const places = [
+        [/^function init_ztp\(\)/m, found => functions + found],
+        [/^ *if \[ "\$CUMULUS_TARGET_RELEASE" != "\$CUMULUS_CURRENT_RELEASE" \]; then\n/m, found => step + found],
+    ];
+    return places.every(([place]) => place.test(content)) ? places.reduce((text, [place, put]) => text.replace(place, put), content) : content;
+}
+
+// Which models the script would not take down to this release, by its own list
+function ztpTargetNote(release) {
+    const number = text => text.split('.').reduce((sum, part) => sum * 1000 + (parseInt(part, 10) || 0), 0);
+    if (!/^\d+\.\d+\.\d+/.test(release)) return '';
+    const later = [...generateZTPTemplate('', '', '', '').matchAll(/^ +(SN[\w|-]+)\) echo ([\d.]+) ;;$/gm)]
+        .filter(([, , oldest]) => number(oldest) > number(release)).map(([, models, oldest]) => `${models.replace(/\|/g, ', ')} (${oldest})`);
+    return `A new switch that comes with a later release is taken down to ${release}` +
+        (later.length ? `. Not a model that needs a later one, ${later.join(', ')}, and none` : ', but not a model') +
+        " that is missing in NVIDIA's list of minimum releases: it keeps its release. sudo journalctl -u ztp on the switch says why, " +
+        `and whether that release takes a configuration that was written for ${release}.`;
+}
+
 function repairedZtpScript(content) {
     // What the script has downloaded by then came from the same server: a closed ping says nothing
-    return withLoginKept(withOldInstallerCheck(content)).replace(/^ *ping_until_reachable "\$IMAGE_SERVER_PING_TARGET" \|\| return 1\n/m, '');
+    return withModelCheck(withLoginKept(withOldInstallerCheck(content))).replace(/^ *ping_until_reachable "\$IMAGE_SERVER_PING_TARGET" \|\| return 1\n/m, '');
 }
 
 function ztpScriptFaults(content) {
     return [
         withOldInstallerCheck(content) !== content && 'fails on switches that come with a release before Cumulus 5.9',
         withLoginKept(content) !== content && 'loses the password of cumulus on Cumulus 5.9 and later',
+        withModelCheck(content) !== content && 'takes a new model down to a release that does not know it',
         /^ *ping_until_reachable "\$IMAGE_SERVER_PING_TARGET" \|\| return 1$/m.test(content) && 'installs nothing where a firewall drops ping',
     ].filter(Boolean).join(', ');
 }
@@ -6347,6 +6386,50 @@ function apply_generated_config(){
     echo "Config applied and saved for \${MY_HOSTNAME-unknown}"
 }
 
+# "nvidia,sn5610" and "mlnx,x86_MSN2700" are SN5610 and SN2700. The first Spectrum switches are all "mlnx,x86"
+function switch_model(){
+    local name
+    name=$(platform-detect 2>/dev/null | tr 'a-z' 'A-Z' | sed -nE 's/^[^,]*,(.*_)?M?(SN[0-9].*)$/\\2/p')
+    [ -n "$name" ] || name=$(dmidecode -s system-product-name 2>/dev/null | tr 'a-z' 'A-Z' | sed -nE 's/^M?(SN2[0-9]{3}).*$/\\1/p' | head -n 1)
+    echo "$name" | tr '_' '-'
+}
+
+# The oldest release for a model, as NVIDIA names it in "Minimum Cumulus Linux Release for Each Switch Model"
+# (docs.nvidia.com, knowledge base; read on 2027-01-02). Nothing for a model that is not in that list.
+function oldest_release_for(){
+    case "$1" in
+        SN2010|SN2100|SN2700) echo 3.3.0 ;;
+        SN2410) echo 3.5.0 ;;
+        SN3700|SN3700C) echo 4.0.0 ;;
+        SN3420) echo 4.2.0 ;;
+        SN4410|SN4600|SN4700) echo 5.1.0 ;;
+        SN2201) echo 5.2.0 ;;
+        SN5600) echo 5.8.0 ;;
+        SN5400) echo 5.9.0 ;;
+        SN2201-M) echo 5.11.0 ;;
+        SN5610) echo 5.13.1 ;;
+        SN6600-LD) echo 5.18.2 ;;
+    esac
+}
+
+function is_older(){
+    [ "$1" != "$2" ] && [ "$(printf '%s\\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+
+# Why the switch keeps its release, or nothing. One that does not know the model starts it without its ports, and
+# the installer does not object: it looks at the processor alone.
+function why_it_keeps_its_release(){
+    local model oldest
+    is_older "$CUMULUS_TARGET_RELEASE" "$CUMULUS_CURRENT_RELEASE" || return 0
+    model=$(switch_model)
+    oldest=$(oldest_release_for "$model")
+    if [ -z "$oldest" ]; then
+        echo "\${model:-The model of this switch} is not in NVIDIA's list of minimum releases: it keeps $CUMULUS_CURRENT_RELEASE and is not taken down to $CUMULUS_TARGET_RELEASE"
+    elif is_older "$CUMULUS_TARGET_RELEASE" "$oldest"; then
+        echo "$model needs $oldest or later: it keeps $CUMULUS_CURRENT_RELEASE and is not taken down to $CUMULUS_TARGET_RELEASE"
+    fi
+}
+
 function init_ztp(){
     echo "Running ZTP..."
 
@@ -6445,6 +6528,12 @@ function main(){
     fi
 
     echo "Checking if the device is running the correct version..."
+    STAYS=$(why_it_keeps_its_release)
+    if [ -n "$STAYS" ]; then
+        echo "$STAYS"
+        init_ztp
+        return
+    fi
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
         if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then

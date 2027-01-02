@@ -1755,14 +1755,14 @@ except Exception as e:
 PYTHON
 }
 
-# Trace path from source IP to destination IP
+# Trace path from source IP to destination IP, or from a switch itself (fifth argument)
 trace_path_ip() {
     local source_ip="$1"
     local dest_ip="$2"
     local vrf="$3"
     local dst_vrf_param="$4"
     
-    python3 - "$source_ip" "$dest_ip" "$vrf" "$dst_vrf_param" <<'PYTHON'
+    python3 - "$source_ip" "$dest_ip" "$vrf" "$dst_vrf_param" "${5:-}" <<'PYTHON'
 import collections
 import json
 import os
@@ -1775,6 +1775,7 @@ source_ip = sys.argv[1]
 dest_ip = sys.argv[2]
 vrf_hint = sys.argv[3]
 dst_vrf_hint = sys.argv[4]
+source_device = sys.argv[5] if len(sys.argv) > 5 else ''
 
 nfa_dir = os.environ.get('NFA_DIR', os.path.expanduser('~/nfa'))
 tables_dir = f"{nfa_dir}/monitor-results/fabric-tables"
@@ -1796,7 +1797,7 @@ def require_ipv4(value, label):
         raise SystemExit(0)
     return str(parsed)
 
-source_ip = require_ipv4(source_ip, "source")
+source_ip = source_device or require_ipv4(source_ip, "source")
 dest_ip = require_ipv4(dest_ip, "destination")
 
 warnings = []
@@ -3369,7 +3370,14 @@ try:
         ends_known = resolved_endpoints or {}
         from_vrf = ends_known.get('source_vrf') or vrf_hint
         to_vrf = ends_known.get('destination_vrf') or dst_vrf_hint or vrf_hint
-        levels, routes_at, vrf, ends, missing, error = way_of(source_ip, from_vrf, dest_ip, to_vrf)
+        source = source_ip
+        if source_device:
+            levels, routes_at, vrf, ends, missing = follow_from({(source_device, from_vrf or 'default')}, dest_ip, to_vrf)
+            error = None
+            # An answer comes back to an address that the switch has in this VRF
+            source = min((ip for ip, owners in switch_owned.items() if (source_device, from_vrf or 'default') in owners), default='')
+        else:
+            levels, routes_at, vrf, ends, missing, error = way_of(source_ip, from_vrf, dest_ip, to_vrf)
         if not levels:
             return None, error, missing
         there = None if holders(dest_ip) else seat(dest_ip, to_vrf)
@@ -3431,7 +3439,9 @@ try:
         if inside and leaves:
             # A firewall routes between two VRFs, and it is in no table. The way of the answer
             # shows where the traffic comes back, and the tables there how it goes on.
-            back, _, _, back_ends, _, error = way_of(dest_ip, to_vrf, source_ip, vrfs[0])
+            at = {name for _, name in holders(dest_ip)} or {arp.get('vrf') or 'default' for _, arp in there['entries']}
+            to_vrf = to_vrf if to_vrf in at else min(at)
+            back, _, _, back_ends, _, error = way_of(dest_ip, to_vrf, source, vrfs[0])
             entry = back and all(via for _, _, via in back_ends) and follow_from(
                 {(device, name) for device, names in back[-1].items() for name in names}, dest_ip, to_vrf)
             if not entry or not entry[0] or all(via for _, _, via in entry[3]):
@@ -3700,10 +3710,18 @@ try:
             del warnings[warnings_before:]
             warning_codes.intersection_update(row['code'] for row in warnings)
             message, details = error, {}
-        reasons = [text for text in reasons if error or 'has no usable route' not in text]
+        reasons = [text for text in reasons if error or source_device or 'has no usable route' not in text]
         if reasons:
             add_warning('way_breaks_off', 'The tables lead no further: ' + '; '.join(reasons) + '.')
         emit_trace_error(message, **details)
+
+    if source_device:
+        if no_tables(source_device):
+            emit_trace_error(f"NFA has no tables of {source_device}.")
+        others = [vrf for vrf in sorted(all_data[source_device]['routes']) if vrf not in ('mgmt', vrf_hint or 'default')
+                  and best_route(source_device, vrf, dest_ip)[1] > 0]
+        no_way(f"No way from {source_device} to {dest_ip} in VRF {vrf_hint or 'default'}."
+               + (f" It has a route to it in VRF {', '.join(others)}." if others else ''))
 
     source_leaf, detected_vrf = find_device_prefer_leaf(
         source_ip, vrf_hint, require_vrf=bool(vrf_hint)
@@ -5044,6 +5062,18 @@ except Exception as e:
 PYTHON
 }
 
+# The path from a switch, for Ask-AI, over all next hops and ports. trace_path follows one next
+# hop by its address; its answer counts where it arrives and the other way does not.
+trace_from_switch() {
+    local answer other
+    answer=$(trace_path_ip "" "$1" "$2" "" "$3")
+    if [[ "$answer" != '{"path":'* ]]; then
+        other=$(trace_path "$1" "$2" "$3")
+        [[ "$other" == *'"is_destination": true'* ]] && answer="$other"
+    fi
+    printf '%s\n' "$answer"
+}
+
 # Search cached fabric tables (fast)
 search_cached_tables() {
     local table_type="$1"
@@ -5374,7 +5404,7 @@ case "$ACTION" in
         IP=$(get_query_param ip)
         VRF=$(get_query_param vrf)
         SOURCE=$(get_query_param source)
-        trace_path "$IP" "$VRF" "$SOURCE"
+        trace_from_switch "$IP" "$VRF" "$SOURCE"
         ;;
     "find-ip-vrf")
         IP=$(echo "$QUERY_STRING" | grep -oE 'ip=[^&]+' | cut -d= -f2 | python3 -c "import sys, urllib.parse; print(urllib.parse.unquote(sys.stdin.read().strip()))")

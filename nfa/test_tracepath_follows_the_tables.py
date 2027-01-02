@@ -18,7 +18,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from test_tracepath_resolution import heredoc, warning_codes
+from test_tracepath_resolution import API, heredoc, warning_codes
 
 SPINES = ["spine-01", "spine-02"]
 
@@ -110,6 +110,15 @@ class Net:
         if change:
             assert program.count(change[0]) == 1
             program = program.replace(*change)
+        return self.ask([sys.executable, "-", source, target, vrf, target_vrf], program, "tables not followed: KeyError" if change else "")
+
+    def trace_from_switch(self, name, target, vrf=""):
+        """As Ask-AI asks: [PATH: leaf-01 10.1.30.11]."""
+        functions = [API[API.index(f"\n{name}() {{\n"):] for name in ("trace_path_ip", "trace_path", "trace_from_switch")]
+        script = "".join(text[:text.index("\n}\n") + 3] for text in functions)
+        return self.ask(["bash", "-s", "--", target, vrf, name], script + 'trace_from_switch "$@"\n')
+
+    def ask(self, command, program, log=""):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "nfa/monitor-results/fabric-tables"
             folder.mkdir(parents=True)
@@ -124,9 +133,9 @@ class Net:
                 lines += [f"{port} Pass {other} {far} {other} {far} UP" for a, port, other, far in
                           self.cables + [(b, q, a, p) for a, p, b, q in self.cables] if a == name]
             (Path(tmp) / "lldp_results.ini").write_text("\n".join(lines) + "\n")
-            done = subprocess.run([sys.executable, "-", source, target, vrf, target_vrf], input=program,
-                                  capture_output=True, text=True, env=dict(os.environ, NFA_DIR=str(Path(tmp) / "nfa"), WEB_ROOT=tmp))
-        assert ("tables not followed: KeyError" in done.stderr) if change else not done.stderr, done.stderr
+            done = subprocess.run(command, input=program, capture_output=True, text=True,
+                                  env=dict(os.environ, NFA_DIR=str(Path(tmp) / "nfa"), WEB_ROOT=tmp))
+        assert log in done.stderr if log else not done.stderr, done.stderr
         return json.loads(done.stdout)
 
 
@@ -486,6 +495,30 @@ class TenantsTests(unittest.TestCase):
         for target, right in ((DB2, f"leaf-01 > {MIDDLE} > leaf-03"), ("198.51.100.7", f"leaf-01 > {MIDDLE} > {EDGE} > (External Network)")):
             result = net.trace(WEB1, target, "red", change=("            return follow_tables()\n", "            raise KeyError('ip')\n"))
             self.assertEqual(way(result), right)
+
+
+class FromASwitchTests(unittest.TestCase):
+    """Ask-AI can ask from a switch on. In a routed fabric it got that one switch back, as if the path ended there."""
+
+    def test_over_all_next_hops_and_ports(self):
+        net = routed()
+        for target, right in (("10.1.30.11", f"leaf-01 > {MIDDLE} > leaf-02"), ("10.0.0.3", f"leaf-01 > {MIDDLE} > leaf-03"),
+                              ("198.51.100.7", f"leaf-01 > {MIDDLE} > {EDGE} > (External Network)")):
+            with self.subTest(target=target):
+                self.assertEqual(way(net.trace_from_switch("leaf-01", target)), right)
+        self.assertEqual(way(layer_2_leaves("red").trace_from_switch("border-01", DB2, "red")), f"border-01 > {MIDDLE} > {EAST}")
+        self.assertEqual(way(tenant().trace_from_switch("leaf-01", DB2, "red")), f"leaf-01 > {MIDDLE} > leaf-03")
+
+    def test_where_it_breaks_off(self):
+        net = routed()
+        for spine in SPINES:
+            table = net.tables[spine]["routes"]
+            table["default"] = [row for row in table["default"] if row["prefix"] != "10.1.30.0/24" and row["prefix"] != "0.0.0.0/0"]
+        result = net.trace_from_switch("leaf-01", "10.1.30.11")
+        self.assertIn("No way from leaf-01 to 10.1.30.11 in VRF default", result["error"])
+        self.assertIn("spine-01 has no usable route to 10.1.30.11 in VRF default", messages(result))
+        # The VRF was not named
+        self.assertIn("It has a route to it in VRF red", tenant().trace_from_switch("leaf-01", DB2)["error"])
 
 
 class FaultsThatLookedWholeTests(unittest.TestCase):

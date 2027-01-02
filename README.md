@@ -2493,6 +2493,10 @@ Admin-only **Setup** page (`http://<server>/setup.html`) — a guided, 12-step w
 | 11 | Update NFA | Online Git update or validated offline tarball update, with live output |
 | 12 | NetAgent | Optional add-on — install the NetAgent AI agent from its archive, see its version and the state of its service |
 
+Three places stand below the steps, without a number: **Users** (`setup.html?step=users`), who can sign
+in to NFA and with which password (see [user management](#user-management-admin-only)); **BMC Mappings**
+(`?step=bmc`, see [BMC connections](#02k-bmc-connections)); and **Uninstall NFA** (`?step=uninstall`).
+
 Step 8 also exposes the update-safe dashboard instance name. `NFA_HOSTNAME`
 defaults to `nfa` and changes only the title above the main dashboard logo;
 it does not modify the operating-system hostname. The value is stored in
@@ -3853,8 +3857,8 @@ admin / admin         # full access (includes Ansible Config Editor if configure
 operator / operator   # limited access
 ```
 
-Change both after the installation. While an account still has the password it was shipped
-with, **Setup** says so to administrators, with a link to the dialog.
+Change both after the installation, under **Setup → Users**. While an account still has the
+password it was shipped with, **Setup** says so to administrators, with a link to that place.
 
 ### features:
 - **session-based login**: login page with 8-hour session timeout
@@ -4012,8 +4016,7 @@ image and the Ubuntu `nginx` package have them; a reduced build such as
 
 ### user management (admin only):
 1. login as admin
-2. click username in sidebar
-3. select "User Management"
+2. open **Setup → Users** (`setup.html?step=users`), or click username in sidebar and select "User Management"
 
 **capabilities:**
 - view all existing users and their roles
@@ -4028,11 +4031,10 @@ image and the Ubuntu `nginx` package have them; a reduced build such as
 
 ### change passwords:
 1. login as admin
-2. click username in sidebar
-3. select "Change Passwords"
-4. choose user and set new password
+2. open **Setup → Users**, or click username in sidebar and select "Change Passwords"
+3. choose user and set new password
 
-An operator finds **Change my password** in the same menu. It asks for the
+An operator finds **Change my password** in the menu under the username. It asks for the
 current password, and wrong ones count as attempts to sign in.
 
 Changing a password ends every other session of that user at once; only the

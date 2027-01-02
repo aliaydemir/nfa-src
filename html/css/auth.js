@@ -288,43 +288,30 @@ const NFAAuth = {
         }
     },
     
-    // Show password change modal; target: the account it is opened for
-    showPasswordModal(target) {
+    // Show password change modal
+    showPasswordModal() {
         const modal = document.getElementById('password-modal');
         if (modal) {
             modal.style.display = 'flex';
             document.getElementById(this.isAdmin() ? 'pw-target-user' : 'pw-current-password').focus();
         }
-        if (this.isAdmin()) this.loadUserList().then(() => {
-            if (target) document.getElementById('pw-target-user').value = target;
-        });
+        if (this.isAdmin()) this.loadUserList();
         document.getElementById('user-dropdown')?.classList.remove('show');
     },
 
-    // A line for administrators: the accounts that NFA came with and whose password nobody has changed
-    async noteShippedPasswords(box) {
-        if (!box || !this.isAdmin()) return;
-        if (!box.dataset.watching) {
-            box.dataset.watching = 'yes';
-            window.addEventListener('storage', event => { if (event.key === 'nfa_password_changed') this.noteShippedPasswords(box); });
-        }
-        let names = [];
-        try {
-            const data = await (await fetch('/auth-api?action=list-users')).json();
-            names = (data.users || []).filter(user => user.shipped_password).map(user => user.username);
-        } catch (e) { /* no answer: say nothing rather than warn wrongly */ }
+    // The line of Setup: the accounts that NFA came with and whose password nobody has changed
+    noteShippedPasswords(box, users) {
+        const names = users.filter(user => user.shipped_password).map(user => user.username);
         box.hidden = !names.length;
         if (!names.length) return;
         box.replaceChildren(`Still with the password NFA was shipped with: ${names.join(', ')}. Whoever reaches this page can sign in with it. `);
-        const shell = this.getTopWindow();      // has the dialog; a page opened in a tab of its own has none
-        if (!shell.NFAAuth || !shell.document.getElementById('password-modal')) return;
         const change = document.createElement('a');
         change.href = '#';
         change.style.cssText = 'color:#76b900;white-space:nowrap';
         change.textContent = 'Change it';
         change.onclick = event => {
             event.preventDefault();
-            shell.NFAAuth.showPasswordModal(names[0]);
+            window.showUsers(names[0]);
         };
         box.append(change);
     },
@@ -359,12 +346,17 @@ const NFAAuth = {
             });
             
             const data = await response.json();
-            // The pages in the other frames and tabs hear of it (noteShippedPasswords)
-            if (data.success) try { localStorage.setItem('nfa_password_changed', String(Date.now())); } catch (e) {}
+            if (data.success) await this.accountsChanged();
             return data;
         } catch (e) {
             return { success: false, error: 'Connection error' };
         }
+    },
+
+    // This page shows the change, and the other frames and tabs hear of it (loadUserList)
+    async accountsChanged() {
+        try { localStorage.setItem('nfa_accounts_changed', String(Date.now())); } catch (e) {}
+        if (this.isAdmin()) await this.loadUserList();
     },
     
     // Create password modal HTML
@@ -480,14 +472,18 @@ const NFAAuth = {
         document.getElementById('um-success').style.display = 'none';
     },
     
-    // Load user list
+    // The accounts as they are now, in the dialogs of the shell or in Setup -> Users
     async loadUserList() {
+        const listDiv = document.getElementById('um-user-list');
+        if (!this.hearsOfAccounts) {
+            this.hearsOfAccounts = true;
+            window.addEventListener('storage', event => { if (event.key === 'nfa_accounts_changed') this.loadUserList(); });
+        }
         try {
             const response = await fetch('/auth-api?action=list-users');
             const data = await response.json();
             
             if (data.success && data.users) {
-                const listDiv = document.getElementById('um-user-list');
                 listDiv.innerHTML = data.users.map(user => `
                     <div class="user-list-item">
                         <div class="user-list-info">
@@ -500,9 +496,14 @@ const NFAAuth = {
                 
                 // Update password modal select options
                 this.updatePasswordUserSelect(data.users);
+                const note = document.getElementById('shipped-passwords');
+                if (note) this.noteShippedPasswords(note, data.users);
+            } else {
+                listDiv.textContent = data.error || 'The users could not be read';
             }
         } catch (e) {
             console.error('Failed to load users:', e);
+            listDiv.textContent = 'The users could not be read: ' + e.message;
         }
     },
     
@@ -557,7 +558,7 @@ const NFAAuth = {
                 successDiv.style.display = 'block';
                 document.getElementById('um-new-username').value = '';
                 document.getElementById('um-new-password').value = '';
-                await this.loadUserList();
+                await this.accountsChanged();
                 
                 setTimeout(() => { successDiv.style.display = 'none'; }, 3000);
             } else {
@@ -587,6 +588,9 @@ const NFAAuth = {
         const errorDiv = document.getElementById('um-error');
         const successDiv = document.getElementById('um-success');
         
+        errorDiv.style.display = 'none';
+        successDiv.style.display = 'none';
+        
         try {
             const response = await fetch('/auth-api?action=delete-user', {
                 method: 'POST',
@@ -599,7 +603,7 @@ const NFAAuth = {
             if (data.success) {
                 successDiv.textContent = data.message;
                 successDiv.style.display = 'block';
-                await this.loadUserList();
+                await this.accountsChanged();
                 
                 setTimeout(() => { successDiv.style.display = 'none'; }, 3000);
             } else {

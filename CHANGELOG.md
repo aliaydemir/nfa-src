@@ -192,6 +192,9 @@ Check** (its first summary can name many switches at once) and, where NFA is not
     overwritten, and deleted at the end. They are kept as `NAME.before-nfa` and come back.
   - **A server with the umask 027 or 077**: the log of the DHCP server stayed empty, `tmux` had an error for every other
     account, and each update said that the site of nginx had been changed.
+- **Setup → Users** is a place of its own for the accounts of NFA, below the steps: who can sign in, a new user,
+  one less, another password. The menu under your name offers the same as before. The line about the passwords
+  that NFA was shipped with leads there.
 - **Device Configs** says that no configuration has been collected yet, where it asked to select a
   device above an empty list.
 - **`send-cmd`** takes `last reboot`, `which reboot`, `systemctl status ztp` and `nv show system reboot`.

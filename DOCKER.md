@@ -511,7 +511,7 @@ below for that workflow. See Docker's
 > with host networking the whole network does. On a switch permit only the web
 > port in the control-plane ACL.
 > The web defaults are `admin/admin` and `operator/operator`; change
-> both immediately from **User Management**. The login page also offers
+> both immediately under **Setup → Users**. The login page also offers
 > **Cable Check**: the LLDP, Matrix, Link Flap, BER and Hardware views and the LLDP
 > check, without a login, to anyone who reaches the page; where that is not
 > wanted, switch it off under **Setup → Run NFA → Cable Check** (see
@@ -824,7 +824,7 @@ network, [HTTPS](#https), or a TLS reverse proxy:
 4. Select the devices and enter their password.
 5. Click **Run Setup** to generate and distribute SSH keys.
 6. Retry failed devices with the appropriate password.
-7. Change both default web passwords immediately from **User Management**.
+7. Change both default web passwords immediately under **Setup → Users**.
    Changing a password ends that user's other sessions, so a session opened
    with the default password does not outlive it.
 

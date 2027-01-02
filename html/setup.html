@@ -95,6 +95,7 @@
         .key-input { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0 4px; }
         .key-input input { flex:1; min-width:220px; padding:10px 12px; background:#1a1a1a; color:#d4d4d4; border:1px solid #404040; border-radius:6px; font-size:14px; }
         .key-input input:focus { outline:none; border-color:#76b900; }
+        .key-input select { padding:10px 12px; font-size:14px; }
         .note { background:#2a2a1a; border:1px solid #4a4424; border-radius:6px; padding:10px 14px; color:#d6ca8a; font-size:12.5px; line-height:1.55; margin-bottom:14px; }
         .note.danger-note { background:#302020; border-color:#66332f; color:#efaaa4; }
         .sched-card.danger-card { border-color:#63332f; }
@@ -137,6 +138,16 @@
         .alias-arrow { color:#76b900; }
         .alias-remove { min-width:34px; justify-content:center; padding:8px; }
         .alias-bulk { min-height:72px !important; }
+
+        /* Users: NFAAuth.loadUserList() makes the rows, here and in the dialog of the user menu */
+        .user-list { font-size:13px; }
+        .user-list-item { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:30px; padding:6px 0; border-bottom:1px solid #2a2a2a; }
+        .user-list-info { display:flex; align-items:center; gap:10px; }
+        .user-list-role { padding:2px 8px; border-radius:10px; font-size:11px; font-weight:700; background:rgba(255,255,255,.1); color:#999; }
+        .user-list-role.admin { background:rgba(118,185,0,.2); color:#76b900; }
+        .btn-delete-user { padding:5px 12px; background:none; border:1px solid #66332f; border-radius:5px; color:#ef9a94; font-size:12px; cursor:pointer; }
+        .btn-delete-user:hover { background:#302020; }
+        .protected-badge { color:#8f8f8f; font-size:12px; }
         @media (max-width:760px) {
             .alias-row { flex-wrap:wrap; }
             .alias-row .alias-real, .alias-row .alias-label { flex:1; width:auto; min-width:180px; }
@@ -690,6 +701,36 @@
                     </div>
                 </div>
 
+                <!-- Users: the ids are those of the dialogs of the user menu, and so are the functions (css/auth.js). -->
+                <div class="su-panel" data-step-key="users">
+                    <h2>Users</h2>
+                    <p class="p-desc">Who can sign in to NFA. An <strong>admin</strong> can do everything, an <strong>operator</strong> sees the reports and changes no settings. The menu under your name at the top left offers the same.</p>
+                    <div class="key-card">
+                        <label class="key-lbl">Existing users</label>
+                        <div id="um-user-list" class="user-list">Loading&hellip;</div>
+                        <label class="key-lbl" for="um-new-username" style="margin-top:18px;">Create a user (operator role)</label>
+                        <div class="key-input">
+                            <input type="text" id="um-new-username" autocomplete="off" spellcheck="false" placeholder="Username (3-20 chars)">
+                            <input type="password" id="um-new-password" autocomplete="new-password" placeholder="Password (min 6 chars)" aria-label="Password of the new user" onkeydown="if (event.key === 'Enter' && !event.repeat) NFAAuth.createUser()">
+                            <button class="btn primary" type="button" onclick="NFAAuth.createUser()">Create User</button>
+                        </div>
+                        <div class="status err" id="um-error" style="display:none;"></div>
+                        <div class="status ok" id="um-success" style="display:none;"></div>
+                    </div>
+                    <div class="key-card">
+                        <label class="key-lbl" for="pw-target-user">Change a password</label>
+                        <div class="key-input">
+                            <select class="sched-sel" id="pw-target-user"></select>
+                            <input type="password" id="pw-new-password" autocomplete="new-password" placeholder="New password (min 6 chars)" aria-label="New password">
+                            <input type="password" id="pw-confirm-password" autocomplete="new-password" placeholder="Confirm new password" aria-label="Confirm new password" onkeydown="if (event.key === 'Enter' && !event.repeat) NFAAuth.handlePasswordChange()">
+                            <button class="btn primary" type="button" onclick="NFAAuth.handlePasswordChange()">Change Password</button>
+                        </div>
+                        <div class="status err" id="pw-error" style="display:none;"></div>
+                        <div class="status ok" id="pw-success" style="display:none;"></div>
+                    </div>
+                    <div class="note">A new password ends every other session of that user at once, and a deleted user is signed out.</div>
+                </div>
+
                 <!-- BMC inventory shares the editor with the BMC page. -->
                 <div class="su-panel" data-step-key="bmc">
                     <h2>BMC Mappings</h2>
@@ -912,27 +953,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     const ok = await NFAAuth.check();
     if (!ok) return;
     checkContainerStorage();
-    NFAAuth.noteShippedPasswords(document.getElementById('shipped-passwords'));
     if (!NFAAuth.isAdmin()) {
         document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">Access denied. Setup is admin only.</div>';
         return;
     }
     initDirtyGuards();
     renderSteps();
+    NFAAuth.loadUserList();     // also fills the line about shipped passwords above the steps
     // Allow deep-linking to a step, e.g. setup.html?step=update (used by the index "Update Available" popup).
     var startIdx = 0;
-    var startBMC = false;
+    var startPlace = null;
     var startUninstall = restoreUninstallJobState();
     try {
         var sp = new URLSearchParams(location.search).get('step') || (location.hash || '').replace('#', '');
-        if (sp === 'bmc') startBMC = true;
+        if (sp === 'users') startPlace = showUsers;
+        else if (sp === 'bmc') startPlace = showBMCMappings;
         else if (sp === 'uninstall') startUninstall = true;
         else if (sp) { var si = STEPS.findIndex(function (s) { return s.key === sp; }); if (si >= 0) startIdx = si; }
     } catch (e) {}
     if (startUninstall) {
         showUninstall();
         if (uninstallCommitted && uninstallJobId) resumeUninstallJobStatus();
-    } else if (startBMC) showBMCMappings();
+    } else if (startPlace) startPlace();
     else goStep(startIdx);
     // A successful self-update reloads with a one-use cache-busting query so
     // the browser cannot keep executing the pre-update inline JavaScript.
@@ -977,17 +1019,22 @@ function renderSteps() {
         copy.append(label, desc); step.append(num, copy); c.appendChild(step);
     });
 
-    const bmcSeparator = document.createElement('div');
-    bmcSeparator.className = 'su-sep'; bmcSeparator.textContent = 'OOB Connections';
-    const bmc = document.createElement('div'); bmc.className = 'su-step'; bmc.id = 'step-bmc';
-    bmc.setAttribute('role', 'button'); bmc.setAttribute('tabindex', '0');
-    bmc.addEventListener('click', showBMCMappings);
-    bmc.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showBMCMappings(); } });
-    const bmcMark = document.createElement('div'); bmcMark.className = 'num'; bmcMark.textContent = 'B';
-    const bmcCopy = document.createElement('div');
-    const bmcLabel = document.createElement('div'); bmcLabel.className = 'lbl'; bmcLabel.textContent = 'BMC Mappings';
-    const bmcDesc = document.createElement('div'); bmcDesc.className = 'desc'; bmcDesc.textContent = 'Switch / port / MAC / hostname';
-    bmcCopy.append(bmcLabel, bmcDesc); bmc.append(bmcMark, bmcCopy); c.append(bmcSeparator, bmc);
+    // Places without a number: the manual and the installer name the steps by theirs
+    [['Access', 'users', 'U', 'Users', 'Accounts & passwords', function () { showUsers(); }],
+     ['OOB Connections', 'bmc', 'B', 'BMC Mappings', 'Switch / port / MAC / hostname', showBMCMappings]
+    ].forEach(function ([group, key, sign, name, about, show]) {
+        const sep = document.createElement('div');
+        sep.className = 'su-sep'; sep.textContent = group;
+        const row = document.createElement('div'); row.className = 'su-step'; row.id = 'step-' + key;
+        row.setAttribute('role', 'button'); row.setAttribute('tabindex', '0');
+        row.addEventListener('click', show);
+        row.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(); } });
+        const num = document.createElement('div'); num.className = 'num'; num.textContent = sign;
+        const text = document.createElement('div');
+        const lbl = document.createElement('div'); lbl.className = 'lbl'; lbl.textContent = name;
+        const desc = document.createElement('div'); desc.className = 'desc'; desc.textContent = about;
+        text.append(lbl, desc); row.append(num, text); c.append(sep, row);
+    });
 
     const separator = document.createElement('div');
     separator.className = 'su-sep';
@@ -1063,20 +1110,32 @@ function goStep(i) {
     } catch (e) { /* deep-link state is non-critical */ }
 }
 
-function showBMCMappings() {
+function showBMCMappings() { showPlace('bmc', 'BMC Mappings'); }
+
+// account: the one whose password is to be changed
+function showUsers(account) {
+    showPlace('users', 'Users');
+    NFAAuth.loadUserList();
+    if (!account) return;
+    document.getElementById('pw-target-user').value = account;
+    document.getElementById('pw-new-password').focus();
+}
+
+function showPlace(key, name) {
     if (uninstallCommitted || uninstallStarting) return;
     if (current === STEPS.length) invalidateUninstallPreview('', true);
     current = STEPS.length + 1;
     document.querySelectorAll('.su-step').forEach(function (el) {
-        const active = el.id === 'step-bmc';
+        const active = el.id === 'step-' + key;
         el.classList.toggle('active', active);
         if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+        if (active) el.scrollIntoView({ block: 'nearest' });       // it stands below the steps
     });
-    document.querySelectorAll('.su-panel').forEach(function (el) { el.classList.toggle('active', el.dataset.stepKey === 'bmc'); });
-    document.getElementById('nav-ind').textContent = 'BMC Mappings';
+    document.querySelectorAll('.su-panel').forEach(function (el) { el.classList.toggle('active', el.dataset.stepKey === key); });
+    document.getElementById('nav-ind').textContent = name;
     document.getElementById('nav-back').disabled = true;
     document.getElementById('nav-next').style.visibility = 'hidden';
-    try { const u = new URL(location.href); u.searchParams.set('step', 'bmc'); u.hash = ''; history.replaceState(null, '', u.pathname + u.search); } catch (e) {}
+    try { const u = new URL(location.href); u.searchParams.set('step', key); u.hash = ''; history.replaceState(null, '', u.pathname + u.search); } catch (e) {}
 }
 
 function showUninstall() {

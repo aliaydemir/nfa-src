@@ -49,8 +49,9 @@ class LocalAnalyzerAlertTests(unittest.TestCase):
             return True
 
         with (
-            mock.patch.object(checker, "get_alert_state",
-                              create=True, return_value=state),
+            # Fabric Check has a second one, for what the switches do otherwise than their configuration
+            mock.patch.object(checker, "get_alert_state", create=True,
+                              side_effect=lambda _device, key: "UNKNOWN" if key == "fabric_switches" else state),
             mock.patch.object(checker, "should_send_alert",
                               create=True, return_value=should_send),
             mock.patch.object(checker, "send_stateful_notification",

@@ -227,10 +227,13 @@ class MessageTests(faults.Site):
                  r"^spine-03 since 30 Dec 00:19: in maintenance mode\. The other switches route around it, or the ports are shut, until somebody switches it off\. See the Fabric-Check analysis page\.$"),
                 (self.check(one, ("spine-04", "all-interfaces")), "WARNING", "Switch in Maintenance Mode", r"^spine-03 since 30 Dec 00:19, spine-04 since 30 Dec 00:19: in maintenance mode\. The other switches route around them,"),
                 (nothing, "RECOVERED", "Maintenance Mode Over", r"^spine-03, spine-04 are no longer in maintenance mode, and no link that is up has a finding of Fabric Check\. See the Fabric-Check analysis page\.$"),
-                (both, "CRITICAL", "Fabric Link Mismatches", r"^1 speed mismatch \(leaf-01/swp1 ↔ spine-01/swp3\); 1 switch in maintenance mode \(spine-03 since 30 Dec 00:19\)\. See"),
-                (nothing, "RECOVERED", "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. "),
-                (self.check(one), "WARNING", "Switch in Maintenance Mode", "^spine-03 since"),
-                (nothing, "RECOVERED", "Maintenance Mode Over", r"^spine-03 is no longer in maintenance mode, and")):
+                # Two messages, and the end of the one is told while the other goes on
+                (both, "CRITICAL", "Fabric Link Mismatches", r"^1 speed mismatch \(leaf-01/swp1 ↔ spine-01/swp3\)\. See"),
+                (both, "WARNING", "Switch in Maintenance Mode", "^spine-03 since"),
+                (self.check(one), "RECOVERED", "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. "),
+                (speed, "CRITICAL", "Fabric Link Mismatches", r"^1 speed mismatch "),
+                (speed, "RECOVERED", "Maintenance Mode Over", r"^spine-03 is no longer in maintenance mode\. See"),
+                (nothing, "RECOVERED", "Fabric Links Consistent", r"^No link that is up has")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
             now = time.time()
             (self.root / "monitor-results/summary/fabric-check-summary.json").write_text(json.dumps(
@@ -240,9 +243,9 @@ class MessageTests(faults.Site):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(checker.check_fabric_check_alerts())
                 self.assertTrue(checker.check_fabric_check_alerts())       # told once
-            self.assertEqual(sent[-1][:2], (severity, title))
-            self.assertRegex(sent[-1][2], text)
-        self.assertEqual(len(sent), 7)
+            self.assertIn((severity, title), [message[:2] for message in sent[-2:]])
+            self.assertRegex(next(message for message in reversed(sent) if message[:2] == (severity, title))[2], text)
+        self.assertEqual(len(sent), 9)
 
 
 if __name__ == "__main__":

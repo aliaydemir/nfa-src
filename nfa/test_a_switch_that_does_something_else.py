@@ -904,8 +904,13 @@ class MessageTests(faults.Site):
                 (self.check(self.WARNING), "WARNING", "Switch Not as Configured", r"^1 switch that has not saved what is applied \(leaf-02 nv set interface swp5 link mtu 9000\)\. See the Fabric-Check"),
                 (self.check(self.CRITICAL, self.WARNING), "CRITICAL", "Switch Not as Configured", r"^1 address missing on its interface \(Leaf-01 vlan102 10\.15\.50\.1/24\); 1 switch that has not saved"),
                 (nothing, "RECOVERED", "Switch as Configured Again", r"^leaf-01, leaf-02 do what their own configuration says again, and no link that is up has a finding of Fabric Check\. See"),
-                (both, "CRITICAL", "Fabric Link Mismatches", r"^1 speed mismatch \(leaf-01/swp1 ↔ spine-01/swp3\); 1 switch that has not saved what is applied \("),
-                (nothing, "RECOVERED", "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. ")):
+                (both, "WARNING", "Switch Not as Configured", r"^1 switch that has not saved what is applied \("),
+                (both, "CRITICAL", "Fabric Link Mismatches", r"^1 speed mismatch \(leaf-01/swp1 ↔ spine-01/swp3\)\. See"),
+                # The link is right again, and the configuration is not saved for weeks: nobody heard of the link
+                (self.check(self.WARNING), "RECOVERED", "Fabric Links Consistent", r"^No link that is up has a finding of Fabric Check\. "),
+                ({**self.check(self.WARNING), "open_checks": self.check(self.WARNING)["open_checks"] + [["not-the-same", [["leaf-01", "vrf RED"]]]], "config_faults": 1},
+                 "CRITICAL", "Switch Not as Configured", r"1 setting that is not the same everywhere \(.*; 1 switch that has not saved"),
+                (nothing, "RECOVERED", "Switches as Configured Again", r"^No switch does otherwise than its configuration or the other switches, and no link")):
             (self.root / "notifications.yaml").write_text("notifications: {enabled: true, slack: {enabled: true, webhook: 'https://example.invalid/x'}}\nfrequency: {min_interval_minutes: 0, send_recovery: true}\n")
             now = time.time()
             (self.root / "monitor-results/summary/fabric-check-summary.json").write_text(json.dumps(
@@ -915,9 +920,9 @@ class MessageTests(faults.Site):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(checker.check_fabric_check_alerts())
                 self.assertTrue(checker.check_fabric_check_alerts())       # told once
-            self.assertEqual(sent[-1][:2], (severity, title))
-            self.assertRegex(sent[-1][2], text)
-        self.assertEqual(len(sent), 5)
+            self.assertIn((severity, title), [message[:2] for message in sent[-2:]])
+            self.assertRegex(next(message for message in reversed(sent) if message[:2] == (severity, title))[2], text)
+        self.assertEqual(len(sent), 8)
 
 
 if __name__ == "__main__":

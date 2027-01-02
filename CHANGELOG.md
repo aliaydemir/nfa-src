@@ -104,6 +104,8 @@ Check** (its first summary can name many switches at once) and, where NFA is not
   Device Details. On the Timeline there is now when that address began and ended, and the same for an IP
   address that two machines answer for, a possible loop and a critical EVPN Multihoming segment.
   With so many kinds the summary has up to 25 open issues: in a bad night 15 lines had room for the critical ones alone.
+  And **Fabric Check** has two messages in the `immediate` mode, one for the links and one for what a switch does otherwise
+  than its configuration: that can stand for weeks, and the end of a link's fault is told beside it.
 - **Duplicates** finds a host whose address stands on the VLAN interface of a switch as well, by one wrong
   digit for instance. Who was behind that switch reached the switch and not the host, and the page
   stayed empty: it compared the addresses of hosts with each other. It is an active IP duplicate with the

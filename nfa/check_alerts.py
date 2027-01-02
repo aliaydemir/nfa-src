@@ -4852,6 +4852,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
     MAINTENANCE = (("maintenance-mode", "switch in maintenance mode", "switches in maintenance mode"),)
     # A switch that does otherwise than its own configuration says; each finding has its own grade
     OWN = tuple((check, one, more) for check, (_page, one, more) in not_as_configured.CHECKS.items())
+    # These are of switches and not of links, and can stand for weeks
+    STANDING = {*not_as_configured.CHECKS, "not-the-same", "used-twice", "maintenance-mode"}
 
     @staticmethod
     def _open_links(stats):
@@ -4903,11 +4905,27 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         return "; ".join(parts)
 
     def check_fabric_check_alerts(self):
-        """Fabric-wide stateful alert for link consistency mismatches."""
+        """Two fabric-wide stateful alerts: for the links, and for what the switches do otherwise than their configuration.
+
+        The end of one finding among several is not told. Beside a route that somebody typed by hand, and that stands
+        for weeks, nobody heard that a link is right again.
+        """
         stats = self._load_domain_summary("fabric-check-summary.json")
         if not stats:
             self.had_error = True
             return False
+        standing = [check for check in stats.get("open_checks") or [] if check[0] in self.STANDING]
+        links = {**stats, "maintenance_modes": 0, "config_faults": 0, "not_as_configured": 0}
+        if "open_checks" in stats:
+            links["open_checks"] = [check for check in stats["open_checks"] if check[0] not in self.STANDING]
+        told = self._tell_fabric_check(links, "fabric_check")
+        if not standing and self.get_alert_state("_fabric", "fabric_switches") == "UNKNOWN":
+            return told
+        return self._tell_fabric_check({**stats, "open_checks": standing, "links_open": bool(links.get("open_checks")), **dict.fromkeys((
+            "mtu_mismatches", "speed_mismatches", "fec_mismatches", "autoneg_mismatches", "config_mtu_mismatches", "vlans_missing", "unverified_checks"), 0)},
+            "fabric_switches") and told
+
+    def _tell_fabric_check(self, stats, key):
         mtu = int(stats.get("mtu_mismatches") or 0)
         speed = int(stats.get("speed_mismatches") or 0)
         fec = int(stats.get("fec_mismatches") or 0)
@@ -4939,14 +4957,16 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         pending = int(stats.get("unverified_checks") or 0)
         vlans = self._links_of(stats, "vlan-missing")
         critical_open = any(grade > 1 for _check, grade in self._graded_links(stats, checks))
-        own = bool(checks) and {kind for kind, _ends in checks} <= {*not_as_configured.CHECKS}
+        found = {kind for kind, _ends in checks}
+        of_switches = ("Switch Not as Configured" if found & {*not_as_configured.CHECKS} else "Configurations Disagree" if found & {"not-the-same", "used-twice"}
+                       else "Switch in Maintenance Mode")
         if mtu or speed or fec or critical_open:
             severity = "CRITICAL"
-            title = ("Switch Not as Configured" if own else "Configurations Disagree" if {kind for kind, _ends in checks} <= {"not-the-same", "used-twice"} and checks else
+            title = (of_switches if key == "fabric_switches" else
                      "Fabric Link Mismatches" if len(checks) > len(vlans) or not vlans else "VLAN Missing on a Port")
         elif autoneg or config or maintenance or stats.get("not_as_configured"):
             severity = "WARNING"
-            title = ("Fabric Link Warnings" if autoneg or config else "Switch Not as Configured" if own or not maintenance else "Switch in Maintenance Mode")
+            title = of_switches if key == "fabric_switches" else "Fabric Link Warnings"
         else:
             severity = "OK"
             title = ("Fabric Links Consistent" if coverage == "current"
@@ -4954,24 +4974,25 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         state = ":".join(map(str, (severity, mtu, speed, fec, autoneg, config)))
         if checks:
             state += ":" + json.dumps(checks, separators=(",", ":"))
-        previous_state = self.get_alert_state("_fabric", "fabric_check")
+        previous_state = self.get_alert_state("_fabric", key)
         graded = lambda found: {json.dumps(check): grade for check, grade in self._graded_links(stats, found)}
         try:
             told_checks = json.loads(previous_state.split(":", 6)[6])
             before = graded(told_checks)
         except (IndexError, ValueError):
             told_checks, before = [], {}
-        news, told_now = self._news("_fabric", "fabric_check", graded(checks), before)
+        news, told_now = self._news("_fabric", key, graded(checks), before)
         if severity == "OK" and (previous_state == "UNKNOWN" or stats.get("checks_retired")):
             # A device or configured MTU rule left scope. No measurement
             # verified a repair of the old cable.
             return self.record_state_without_delivery(
-                "_fabric", "fabric_check", state
+                "_fabric", key, state
             )
-        if checks and not news and self._state_severity_rank(previous_state) and self._nothing_new("_fabric", "fabric_check", state, previous_state):
+        if checks and not news and self._state_severity_rank(previous_state) and self._nothing_new("_fabric", key, state, previous_state):
             return True
-        if not self.should_send_alert("_fabric", "fabric_check", state, news=bool(news)):
+        if not self.should_send_alert("_fabric", key, state, news=bool(news)):
             return True
+        rest = "" if stats.get("links_open") else ", and no link that is up has a finding of Fabric Check"
         kinds = (*self.LINK_FAULTS, *self.OWN, *self.LINK_WARNINGS, *self.MAINTENANCE)
         numbers = {"mtu-mismatch": mtu, "speed-mismatch": speed, "fec-mismatch": fec, "autoneg-mismatch": autoneg,
                    "config-mtu-mismatch": config, "vlan-missing": int(stats.get("vlans_missing") or 0)}
@@ -4999,26 +5020,29 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
         elif {kind for kind, _ends in told_checks} == {"maintenance-mode"}:
             hosts = list(dict.fromkeys(ends[0][0] for _kind, ends in told_checks))
             title = "Maintenance Mode Over"
-            message = (f"{self._names_text(hosts)} {'are' if len(hosts) > 1 else 'is'} no longer in maintenance mode, "
-                       "and no link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
+            message = (f"{self._names_text(hosts)} {'are' if len(hosts) > 1 else 'is'} no longer in maintenance mode{rest}. "
+                       "See the Fabric-Check analysis page.")
         elif told_checks and {kind for kind, _ends in told_checks} <= {*not_as_configured.CHECKS}:
             hosts = list(dict.fromkeys(ends[0][0] for _kind, ends in told_checks))
             title = "Switch as Configured Again"
-            message = (f"{self._names_text(hosts)} {'do' if len(hosts) > 1 else 'does'} what {'their' if len(hosts) > 1 else 'its'} own configuration says again, "
-                       "and no link that is up has a finding of Fabric Check. See the Fabric-Check analysis page.")
+            message = (f"{self._names_text(hosts)} {'do' if len(hosts) > 1 else 'does'} what {'their' if len(hosts) > 1 else 'its'} own configuration says again{rest}. "
+                       "See the Fabric-Check analysis page.")
+        elif key == "fabric_switches":
+            title = "Switches as Configured Again"
+            message = f"No switch does otherwise than its configuration or the other switches{rest}. See the Fabric-Check analysis page."
         if coverage != "current":
             message += self._partial_coverage_note(stats, "devices_covered")
         if severity == "OK":
             if not self.config.get('frequency', {}).get('send_recovery', True):
                 return self.record_state_without_delivery(
-                    "_fabric", "fabric_check", state
+                    "_fabric", key, state
                 )
             notification_severity = "RECOVERED"
         else:
             notification_severity = severity
         return self.send_stateful_notification(
             title, message, notification_severity, "_fabric",
-            "fabric_check", state, after=told_now,
+            key, state, after=told_now,
         )
 
     def should_send_summary_alert(self, current_signature, *,

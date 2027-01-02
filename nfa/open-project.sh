@@ -31,10 +31,12 @@ done < <(sed -nE 's/^[[:space:]]*vault_(password_file|identity_list)[[:space:]]*
     sed -E 's/;.*//' | tr ',' '\n' | sed -E 's/^[[:space:]]*([^@]*@)?//; s/[[:space:]]+$//')
 
 {
-    # X: a folder that cannot be entered is of no use
-    "${all[@]}" \( "${ours[@]}" \) -exec chmod g+rwX {} +
+    # X: a folder that cannot be entered is of no use. Only where it is missing: the kernel takes the s from a folder
+    # with each chmod by an account that is not in its group, and the hooks of git run this after every pull
+    "${all[@]}" \( "${ours[@]}" \) \( ! -perm -060 -o ! -perm -010 \( -type d -o -perm /0111 \) \) -exec chmod g+rwX {} +
     # New files get this group (s), too: that of their maker may be everybody's
-    "${all[@]}" -type d \( "${ours[@]}" \) -exec chmod g+s {} + -exec setfacl -d -m g::rwX {} +
+    "${all[@]}" -type d \( "${ours[@]}" \) ! -perm -2000 -exec chmod g+s {} +
+    "${all[@]}" -type d \( "${ours[@]}" \) -exec setfacl -d -m g::rwX {} +
     all+=(! \( "${ours[@]}" \))
     # Closed since the last time: the right of its group is still there, masked
     "${all[@]}" ! -perm /070 -exec setfacl -m g::- {} +

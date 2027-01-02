@@ -76,6 +76,16 @@ class OpenProjectTests(unittest.TestCase):
         self.assertEqual((self.project / "inventory/host_vars/leaf1.yaml").stat().st_mode & 0o070, 0o060)
         self.assertEqual((self.project / "roles/x/tasks.yaml").stat().st_mode & 0o070, 0o060)
         self.assert_private_things_stay_private()
+        # After a pull in a shell that is not in this group yet, chmod would take the s from each folder: it is called for what lacks the right
+        tools, called = self.root / "tools", self.root / "called"
+        tools.mkdir()
+        (tools / "chmod").write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" >> {called}\nexec /bin/chmod "$@"\n')
+        (tools / "chmod").chmod(0o755)
+        (self.project / "inventory/new.sh").write_text("x")
+        (self.project / "inventory/new.sh").chmod(0o764)
+        self.open(ME, PATH=f"{tools}:{os.environ['PATH']}")
+        self.assertEqual(called.read_text().splitlines(), ["g+rwX", "./inventory/new.sh"])
+        self.assertEqual((self.project / "inventory/new.sh").stat().st_mode & 0o777, 0o774)
 
     def rights(self, name):
         shown = subprocess.run(["getfacl", "-pcE", str(self.project / name)], capture_output=True, text=True)

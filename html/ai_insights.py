@@ -2467,6 +2467,10 @@ def _source_evidence(name: str, source: Mapping[str, Any], now: float) -> Dict[s
         freshness = "current"
         status = "ok"
         detail = "Current source snapshot"
+    elif source.get("but_for_silent") is True:
+        freshness = "current"
+        status = "ok"
+        detail = "Current but for the switches that did not answer"
     elif complete is False:
         freshness = "partial"
         status = "warning"
@@ -2634,6 +2638,11 @@ def _confidence(
             if degradations else
             "Evidence coverage is missing, stale, or failed; conclusions require verification."
         )
+    silent = collection_metadata.get("not_read")
+    if collection_complete and isinstance(silent, list) and silent:
+        names = [_redacted_detail(name, 64) for name in silent[:5]]
+        reason += " No answer from %s%s: what %s is unknown." % (
+            ", ".join(names), " (+%d more)" % (len(silent) - 5) if len(silent) > 5 else "", "it does" if len(silent) == 1 else "they do")
     return {
         "level": level,
         "reason": reason,

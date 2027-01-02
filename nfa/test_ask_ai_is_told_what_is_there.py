@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -288,13 +289,86 @@ class Summary(Site):
             self.assertEqual("NFA WATCHES THIS FABRIC SINCE" in self.ai()["build_fabric_summary"]()[0], told)
 
     def test_one_switch_that_is_off_does_not_make_the_others_doubtful(self):
-        silent = {"not_read": ["leaf-2"], "generation": {"current": True}, "assets_snapshot_valid": True, "sources": {
-            "bgp": {"required": True, "available": True, "current": False, "all_but_unread": True}, "assets": {"required": True, "available": True, "current": True}}}
+        silent = {"complete": True, "not_read": ["leaf-2"], "generation": {"current": True}, "assets_snapshot_valid": True, "sources": {
+            "bgp": {"required": True, "available": True, "current": False, "but_for_silent": True}, "assets": {"required": True, "available": True, "current": True}}}
         say = self.ai()["format_collection_metadata"]
+        self.assertIn("bgp=current but for the switches that did not answer", say(silent))
         self.assertIn("NOT READ: leaf-2 did not answer in the last scan: what they do is UNKNOWN, say so. Every other switch answered and can be judged, but for what a line above says could not be read.", say(silent))
         self.assertNotIn("do not conclude", say(silent))
-        silent["sources"]["bgp"]["all_but_unread"] = False
+        silent["complete"] = False
         self.assertIn("do not conclude that the fabric is healthy", say(silent))
+
+
+class OneThatIsOff(Site):
+    """A switch that is off for weeks: every answer about the other 39 had a low confidence, and nothing was ever resolved."""
+
+    NAMES = ("leaf-1", "leaf-2", "leaf-3", "spine-1", "spine-2")
+
+    def scan(self, silent=("leaf-3",), **damage):
+        self.inventory(*self.NAMES, **{name.replace("-", "_"): {"status": "unreachable"} for name in silent})
+        read = [name for name in self.NAMES if name not in silent]
+        now = datetime.now().astimezone()
+        self.write(".nfa-current.json", {"status": "current", "pipeline_complete": True, "pipeline_id": "p1", "device_count": len(self.NAMES), "completed_at": now.isoformat(), "max_age_seconds": 1800})
+        self.write(".pipeline-inputs/collection_status.json", {
+            "pipeline_id": "p1", "expected_devices": len(self.NAMES), "counts": {"current": len(read), "unavailable": len(silent), "failed": 0},
+            "devices": {name: {"status": "unavailable" if name in silent else "current"} for name in self.NAMES}})
+        rows = "".join(f"{name:<20} 192.0.2.{n} 48:b0:2d:00:00:0{n} SN{n} SN5600 5.14.0 up-9-days {'UNREACHABLE' if name in silent else 'OK'} {now:%Y-%m-%d_%H:%M}\n" for n, name in enumerate(self.NAMES, 1))
+        self.write("assets.ini", f"Created on {now:%Y-%m-%d %H-%M-%S}\n\nDEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n{rows}", self.root / "nfa")
+        self.write("lldp_results.ini", "Created on now\n", self.www)
+        without = sorted({*silent, *damage.get("bgp", ())})
+        self.write("bgp_history.json", {"current_bgp_stats": {}, "collection_coverage": {"expected_devices": 5, "current_bgp_devices": 5 - len(without), "unavailable_bgp_devices": without}})
+        self.write("log_summary.json", {"collection_status": "partial" if silent else "current", "coverage": {"expected_devices": list(self.NAMES), "current_devices": read, "partial": bool(silent)}})
+        self.write("fabric-tables/summary.json", {"complete": not silent, "devices": [{"hostname": name, "status": "stale" if name in silent else "current"} for name in self.NAMES]})
+        self.program = self.ai()
+        self.program["_insights_build_evidence"] = ai_insights.build_evidence
+        with mock.patch.dict(os.environ, {"NFA_DEVICES_FILE": str(self.root / "nfa/devices.yaml")}):
+            return self.program["build_collection_metadata"](self.devices, self.health)
+
+    def verdict(self, metadata, **more):
+        confidence = self.program["_build_evidence"](metadata, **more)["confidence"]
+        return confidence["level"], confidence["reason"], confidence["complete"]
+
+    def test_the_others_are_judged_and_it_is_named(self):
+        whole = self.scan(silent=())
+        self.assertEqual((whole["complete"], whole["status"], whole["not_read"]), (True, "current", []))
+        self.assertEqual(self.verdict(whole), ("high", "Required collection sources are current and no live check failed.", True))
+        metadata = self.scan()
+        self.assertEqual((metadata["complete"], metadata["status"], metadata["not_read"]), (True, "current", ["leaf-3"]))
+        self.assertEqual(self.verdict(metadata), ("high", "Required collection sources are current and no live check failed. No answer from leaf-3: what it does is unknown.", True))
+        self.assertEqual({record["source"]: record["freshness"] for record in self.program["_build_evidence"](metadata)["records"] if record["source"] in ("bgp", "logs", "fabric_tables")},
+                         dict.fromkeys(("bgp", "logs", "fabric_tables"), "current"))
+        self.assertIn("NOT READ: leaf-3 did not answer in the last scan", self.program["format_collection_metadata"](metadata))
+        # The same where the program that weighs the evidence is missing
+        self.program["_insights_build_evidence"] = None
+        self.assertEqual(self.verdict(metadata), ("high", "Current, complete collection coverage. No answer from leaf-3: what they do is unknown.", True))
+
+    def test_what_is_missing_of_a_switch_that_answered_is_a_gap(self):
+        metadata = self.scan(bgp=("leaf-1",))
+        self.assertEqual((metadata["complete"], metadata["status"]), (False, "current-partial"))
+        level, reason, _complete = self.verdict(metadata)
+        self.assertEqual(level, "low")
+        self.assertNotIn("No answer from", reason)
+
+    def test_most_of_the_switches_are_silent(self):
+        for silent, complete in ((self.NAMES[:2], True), (self.NAMES[:3], False), (self.NAMES, False)):
+            self.assertEqual(self.scan(silent=silent)["complete"], complete, silent)
+
+    def test_an_old_scan_is_not_complete(self):
+        self.scan()
+        old = time.time() - 3 * 3600
+        os.utime(self.results / "bgp_history.json", (old, old))
+        self.assertIs(self.program["build_collection_metadata"](self.devices, self.health)["complete"], False)
+
+    def test_its_findings_stay_open(self):
+        metadata = self.scan(silent=())
+        finding = lambda device, text: {"severity": "CRITICAL", "category": "BGP", "device": device, "description": text}
+        found = [finding("leaf-1", "a session is down"), finding("leaf-3", "a fan stands still"), finding("fabric", "VNI 10 is missing on leaf-3"), finding("fabric", "VNI 20 is missing on leaf-30 alone")]
+        classify = lambda metadata, found: {(row["device"], row["description"]): row["status"] for row in self.program["_classify_findings"](
+            found, self.program["_covered_devices_for_findings"](self.devices, metadata["complete"]))}
+        self.assertEqual(set(classify(metadata, found).values()), {"NEW"})
+        self.assertEqual(classify(self.scan(), []), {("leaf-1", "a session is down"): "RESOLVED", ("fabric", "VNI 20 is missing on leaf-30 alone"): "RESOLVED"})
+        # It is back, and what it had is over
+        self.assertEqual(classify(self.scan(silent=()), []), {("leaf-3", "a fan stands still"): "RESOLVED", ("fabric", "VNI 10 is missing on leaf-3"): "RESOLVED"})
 
 
 class Sources(Site):

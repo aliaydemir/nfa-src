@@ -1508,7 +1508,12 @@ def _optical_source_freshness():
 
 
 def build_collection_metadata(devices, device_health):
-    """Describe source age and device coverage without claiming missing data is healthy."""
+    """Describe source age and device coverage without claiming missing data is healthy.
+
+    A switch that is off for weeks is missing in every scan. Where nothing is missing but what such switches have, and
+    they are fewer than the others, the scan is complete: ``not_read`` has their names, which go with every answer,
+    and their findings stay open.
+    """
     sources = {
         'assets': _source_freshness(os.path.join(NFA_DIR, 'assets.ini'), required=True),
         'device_cache': _source_freshness(os.path.join(WEB_ROOT, 'device-cache.json'), required=True),
@@ -1615,7 +1620,13 @@ def build_collection_metadata(devices, device_health):
 
     expected = len(inventory_hosts)
     generation = _pipeline_generation_state(inventory_hosts)
-    core_current = all(source['current'] for source in sources.values() if source['required'])
+    not_read = sorted(inventory_hosts & _hosts_not_read())
+    if generation.get('current') and 2 * len(not_read) < expected:
+        for source in sources.values():
+            if source['required'] and not source['current'] and source.get('all_but_unread') and \
+                    _nonnegative_int(source.get('age_seconds')) <= _max_collection_age_seconds():
+                source['but_for_silent'] = True
+    core_current = all(source['current'] or source.get('but_for_silent') for source in sources.values() if source['required'])
     coverage_complete = expected > 0 and len(covered_hosts) == expected
     complete = bool(core_current and asset_valid and coverage_complete)
     if generation.get('current'):
@@ -1640,7 +1651,7 @@ def build_collection_metadata(devices, device_health):
         'assets_snapshot_valid': bool(asset_valid),
         'assets_snapshot_authoritative': bool(asset_authoritative),
         'asset_status_counts': asset_status_counts,
-        'not_read': sorted(inventory_hosts & _hosts_not_read()),
+        'not_read': not_read,
         'sources': sources,
     }
 
@@ -1663,8 +1674,7 @@ def format_collection_metadata(metadata):
         if not source.get('available'):
             state = 'missing'
         elif not source.get('current'):
-            state = 'current but for the switches that did not answer' if source.get('all_but_unread') and _nonnegative_int(
-                source.get('age_seconds')) <= _max_collection_age_seconds() else 'stale/partial'
+            state = 'current but for the switches that did not answer' if source.get('but_for_silent') else 'stale/partial'
         else:
             state = 'current'
         age = source.get('age_seconds')
@@ -1678,8 +1688,7 @@ def format_collection_metadata(metadata):
         "signals as UNKNOWN, state the limitation, and do not conclude that the fabric is healthy."
     )
     silent = metadata.get('not_read') or []
-    if silent and warning and generation.get('current') and metadata.get('assets_snapshot_valid') and all(
-            source.get('current') or source.get('all_but_unread') for source in metadata.get('sources', {}).values() if source.get('required')):
+    if silent and metadata.get('complete'):
         # One switch of forty that is off for weeks made every answer about the others doubtful
         warning = (f"\nNOT READ: {_names(silent)} did not answer in the last scan: what they do is UNKNOWN, say so. Every other switch answered "
                    "and can be judged, but for what a line above says could not be read.")
@@ -3292,6 +3301,8 @@ def _fallback_evidence(collection_metadata, tools_used=None, timeline=None):
         reasons.append('Historical coverage is stale, partial, or truncated.')
     if not reasons:
         reasons.append('Current, complete collection coverage.')
+    if complete and collection_metadata.get('not_read'):
+        reasons.append(f"No answer from {_names(collection_metadata['not_read'])}: what they do is unknown.")
     if not complete or failed_tools or (timeline_present and not timeline_usable):
         level = 'low'
     elif timeline_limited:
@@ -4354,10 +4365,12 @@ def _classify_findings(findings, covered_devices, persist=True):
     """Diff findings against findings-state.json (flock-serialized) and stamp
     NEW / ONGOING(duration) / RESOLVED plus worsened/reopened flags. A device
     absent from the current collection never resolves its findings — they are
-    carried as unknown in the state file instead. With persist=False the run
+    carried as unknown in the state file instead, and so is one that names a
+    switch that did not answer. With persist=False the run
     classifies against the ledger read-only: the ledger only advances together
     with a report that is actually persisted."""
     now = int(time.time())
+    silent = [str(host).lower() for host in _hosts_not_read()]
 
     def _mutate(raw):
         stored = raw.get('findings') if isinstance(raw, dict) else None
@@ -4427,9 +4440,10 @@ def _classify_findings(findings, covered_devices, persist=True):
                 state.pop(fingerprint, None)
                 continue
             device = str(entry.get('device') or 'fabric').strip().lower()
+            about = f"{device} {entry.get('description') or ''}".lower()
             resolvable = covered_devices is not None and (
                 device == 'fabric' or device in covered_devices
-            )
+            ) and not any(re.search(rf'(?<![\w.-]){re.escape(host)}(?![\w-])', about) for host in silent)
             if resolvable:
                 classified.append({
                     'severity': entry.get('severity'),
@@ -10586,7 +10600,7 @@ Correlations show temporal coincidence only and do not prove causation.""")
             scan_findings, _scan_prose = _parse_findings_json(scan_result['text'])
         if scan_findings is not None:
             scan_findings = _apply_suppressions(scan_findings, devices)
-        if scan_findings == [] and collection_complete:
+        if scan_findings == [] and collection_complete and not collection_metadata.get('not_read'):
             # A clean verdict is trustworthy only with complete device
             # coverage. With explicit unavailable devices, continue to full
             # synthesis so the saved report names the blind spots as UNKNOWN.
@@ -10920,8 +10934,8 @@ Correlations show temporal coincidence only and do not prove causation.""")
 
     # Persist a report from every transactionally current generation, including
     # explicit unavailable devices. Coverage gaps remain UNKNOWN in the report;
-    # only complete coverage may advance the comparison snapshot used for
-    # removals/resolutions and steady-state reuse.
+    # only a complete scan, by build_collection_metadata, may advance the
+    # comparison snapshot used for removals/resolutions and steady-state reuse.
     persisted = False
     snapshot_updated = False
     if report_persistable:

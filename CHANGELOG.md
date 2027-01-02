@@ -166,6 +166,9 @@ opens Prometheus from another machine).
   had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
   been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
   **Scan and apply** or **Scan only**.
+- **Ask-AI** with one switch of forty that had been off for weeks: every answer had the confidence `low`, the hourly analysis
+  compared itself with the state of before that, and no finding was ever resolved. A scan is complete now when nothing is
+  missing but what silent switches have. Their names stand in the line of the confidence, and their findings stay open.
 - **Assets** marks a switch whose `cumulus` still has the password that it was shipped with, and one where only NVUE still has
   it, so that the next `nv config apply` would bring it back: NFA up to 0.1.88 left switches with Cumulus Linux 5.9 and later so
   after ZTP. No password and no hash leaves the switch, and no message goes out.

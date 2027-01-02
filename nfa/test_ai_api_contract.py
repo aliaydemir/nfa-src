@@ -152,7 +152,7 @@ class AskAiApiContractTest(unittest.TestCase):
             "if not isinstance(prev_snap, dict) or not prev_snap:", PYTHON_TEXT
         )
         self.assertIn(
-            "if scan_findings == [] and collection_complete:", PYTHON_TEXT
+            "if scan_findings == [] and collection_complete and not collection_metadata.get('not_read'):", PYTHON_TEXT
         )
         commit = ast.get_source_segment(
             PYTHON_TEXT, next(node for node in TREE.body

@@ -63,6 +63,7 @@ class LedgerCase(unittest.TestCase):
             AI_STATE_DIR=str(self.state),
             FINDINGS_STATE_FILE=str(self.ledger),
             _ensure_state_dir=lambda: None,
+            _hosts_not_read=lambda: set(),
         )
         self.clock = 1_000_000
 
@@ -357,7 +358,7 @@ class AnalysisTests(LedgerCase):
             AI_STATE_DIR=str(self.state), WEB_ROOT=str(self.root / "web"),
             ANALYSIS_FILE=str(self.state / "analysis.json"),
             FINDINGS_STATE_FILE=str(self.ledger),
-            _ensure_state_dir=lambda: None,
+            _ensure_state_dir=lambda: None, _hosts_not_read=lambda: set(),
             _generation_still_current=lambda *_args: True,
         )
 

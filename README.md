@@ -854,7 +854,7 @@ correlations, and the checks performed by the agent.
   transceiver and cable/bundle metadata from the active P2P design.
 - `[IPAM: <ip>|<hostname>]` looks up intended address/subnet ownership and
   expected host BGP loopback/ASN data from the active IPAM design.
-- Analysis findings carry **NEW** / **ONGOING** / **RESOLVED** badges (plus worsened/reopened) tracked across runs; a device missing from the current collection is never marked resolved. The analysis is given the findings it tracks, each with an id: an issue the model reports again under its id goes on as **ONGOING** however the model words it this time, as long as it is about the same device and category. A finding without an id is known by the words of its description, as before.
+- Analysis findings carry **NEW** / **ONGOING** / **RESOLVED** badges (plus worsened/reopened) tracked across runs; a finding about a device that is missing from the current collection is never marked resolved. The analysis is given the findings it tracks, each with an id: an issue the model reports again under its id goes on as **ONGOING** however the model words it this time, as long as it is about the same device and category. A finding without an id is known by the words of its description, as before.
 - Known-benign findings can be acknowledged with `suppress: <device|*|@role> [CATEGORY] <regex> [ttl=7d] [because ...]` and removed with `unsuppress: <id or fragment>`. Suppressions expire on TTL and auto-reopen when the finding's severity worsens past the acknowledged level.
 - Recent fabric changes (24h git log of the Ansible directory plus running-config drift) are correlated into analysis and change-related chat questions.
 - The analysis is told by name what is wrong now: on **Hardware**, a switch that does not answer, MLAG pairs, EVPN Multihoming segments, **Fabric Check**, duplicate addresses, optics, PFC/ECN discards and switches whose PFC/ECN counters could not be read (15 of each kind, the critical ones first), cables, lost BGP neighbors and ports with link errors. Reboots, restarted services and hardware problems that began or ended are events of the timeline.
@@ -905,8 +905,14 @@ location and expected peer/cable/transceiver data. Of the active IPAM design
 the analysis is told the file and the number of its records; Ask-AI looks
 addresses, names and BGP data up in it (`[IPAM: ...]`, see above).
 A transactionally current report can be saved when some devices are
-explicitly unavailable; those devices stay `UNKNOWN`, and the trusted
-comparison snapshot advances only after complete coverage.
+explicitly unavailable; those devices stay `UNKNOWN`. A switch that does not
+answer, because it is off or was taken out, does not make the scan incomplete:
+when nothing else is missing, and more than half of the switches answered, the
+others are judged as in any scan, the report is compared with the one before, and the
+line of the confidence names the silent ones, `No answer from leaf-38: what it does is
+unknown`. A finding about such a switch is not called resolved. When a part of
+another switch could not be read, the scan is incomplete, and the comparison
+waits for the next complete one.
 
 In **Ask-AI → Settings**, select **Nvidia (inference)** to choose a primary
 and fallback model. GPT-6.2 Astra is the default primary and Claude Opus 5.5

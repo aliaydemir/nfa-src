@@ -2298,9 +2298,11 @@ bootstrap workspace; it is different from the operational device table under
   and `Dest Device`, `A-End Port`, `Device B`, `From` and `To`, `Switch Port` and
   `NIC`. A name, rack or unit in a merged cell counts for all of its rows. A
   master or summary sheet whose cables are all on other sheets is not counted
-  twice. What is not read is named in the card of the upload: a sheet with device
+  twice. The ports of patch panels, cassettes and trays between the two ends are
+  passed over. What is not read is named in the card of the upload: a sheet with device
   and port columns, a hidden sheet with cables, a second table to the right of the
-  first, and rows where Excel has made a date of a port or a unit (`1/1`, `1-8`:
+  first, another device or port column (`Console Port`, a second cable in the same
+  row), and rows where Excel has made a date of a port or a unit (`1/1`, `1-8`:
   format such columns as Text). When two tabs with the same
   cable suggest different networks, a tab named after an InfiniBand or compute
   network (IB, NDR, XDR, DGX, Rail ...) decides; Leaf, Spine or SU alone fits
@@ -2363,7 +2365,10 @@ Fabric Migration enrichment.
 
 **Port spellings.** A workbook port may be the name the switch gives it
 (`swp64s1`), `port/sub` counted from 1 (`64/2` is `swp64s1`, `64/1` also
-answers for an unsplit `swp64`) or the port number alone (`64` is `swp64`).
+answers for an unsplit `swp64`, and is that port in a generated `topology.dot`
+where the last LLDP run lists it unsplit) or the port number alone (`64` is `swp64`).
+No port has more than eight lanes: `1/49` is port 49 in slot 1 of another make and
+stays as it is.
 A hyphen between the numbers reads as the slash: `64-2` is `64/2` and
 `31-2-1` is `31/2/1`. The design keeps the port as the workbook wrote it. A
 port that is not made of numbers alone (`BF3-1`, `eth1-2`) is left as it is,

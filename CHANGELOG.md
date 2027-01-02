@@ -15,6 +15,12 @@ top. How to update is described in [README.md](README.md#05-update).
   without a domain is the switch of the same site. So is one with the DNS domain behind it,
   `leaf01.ams.example.com`.
 - **LLDP** names a server whose `eth0` is plugged in where its `eth1` belongs. The row said that no LLDP was received.
+- **Cabling workbooks** with patch panels: the port of the panel was taken for the one of the far switch, and every
+  cable was a mismatch. The ports of panels, cassettes and trays are passed over now. Of a server with both of its
+  cables in one row only the first was read, without a word, or one cable was made from `Switch A` to `Switch B`:
+  the card of the upload names the columns that are not read. Upload such a workbook again.
+- **Generate topology.dot**: port 49 of a switch, written `49/1`, is `swp49` where the last LLDP run lists that port
+  unsplit, and no longer `swp49s0`. `1/49` is port 49 in slot 1 of another make and stays as it is, with a warning.
 
 ## NFA 0.1.89 upgrade notes
 

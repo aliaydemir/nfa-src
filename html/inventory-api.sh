@@ -1197,14 +1197,12 @@ def _design_inputs(design, warnings=None, *, include_ports=True):
         used_ports = set()
         if ambiguous and not devices:
             live = ai_p2p.design_live_ports(live_ports, device_aliases)
-            resolved = ai_p2p.resolve_port_map(design, live)
+            port_name = ai_generate.port_namer(design, live, ai_p2p.resolve_port_map(design, live))
             for row in ai_p2p._records_of(design):
                 if row.get('unresolved'):
                     continue
                 for side in ('source', 'dest'):
-                    dev, port = row.get(side + '_name'), row.get(side + '_port')
-                    os_port = ai_p2p.resolved_os_port(resolved, dev, port) or ai_generate._os_port(port)
-                    used_ports.add(os_port.lower())
+                    used_ports.add(port_name(row.get(side + '_name'), row.get(side + '_port')).lower())
         for key in sorted(ambiguous):
             if devices and key in used_devices:
                 fail('Ambiguous display name "%s" maps to multiple devices. '
@@ -1304,8 +1302,9 @@ def unknown_switches(content):
         return ''
     known = {name for row in managed for name in (row['hostname'].casefold(), row['hostname'].casefold().split('.', 1)[0])}
     plan = {}
-    for name in re.findall(r'"([^"]+)":"swp\d+(?:s\d+)?"', content):
-        plan.setdefault(name.casefold(), name)
+    for name, port in re.findall(r'"([^"]+)":"([^"]+)"', content):
+        if ai_generate._SWITCH_PORT_RE.match(port):
+            plan.setdefault(name.casefold(), name)
     missing = [name for key, name in plan.items() if key not in known and key.split('.', 1)[0] not in known]
     if not missing or not managed:      # a server without an inventory: that step comes next
         return ''
@@ -1358,16 +1357,17 @@ def action_generate_topology():
             raise
         except Exception:
             switch_names = set()
-    left_out, unnamed = {}, []
+    left_out, unnamed, unread = {}, [], []
     try:
         content = ai_generate.p2p_to_topology_dot(
             data, device_aliases=device_aliases, port_aliases=port_aliases,
             scope=scope, include_mgmt=include_mgmt,
-            switch_names=switch_names or None, live_ports=live_ports, left_out=left_out, unnamed=unnamed)
+            switch_names=switch_names or None, live_ports=live_ports, left_out=left_out, unnamed=unnamed, unread=unread)
     except ValueError as exc:
         fail(str(exc))
     if unnamed:
         port_warnings.append(ai_generate.unnamed_links(unnamed) + '.')
+    port_warnings += unread
     if left_out:
         # A tab called only Leaf, Spine or SU counts as InfiniBand as well.
         sheets = sorted(left_out, key=left_out.get, reverse=True)

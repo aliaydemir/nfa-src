@@ -45,7 +45,7 @@ import ai_ipam  # noqa: E402
 _WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 _SWP_CAGE = re.compile(r"swp(\d+)(s\d+)?")
 # Names that LLDP never reports: 33.1 of any device, Ethernet33/1 of a Cumulus switch
-_ODD_PORT = re.compile(r"\d+[.:]\d+")
+_ODD_PORT = re.compile(r"\d+[.:]\d+|\d+(?:/\d+){1,2}")
 _ODD_SWITCH_PORT = re.compile(r"(?:ethernet|eth|et|port|p|e)\d+(?:[/.:]\d+)+", re.IGNORECASE)
 
 
@@ -92,6 +92,44 @@ def _os_port(port):
     return raw
 
 
+def port_namer(connections, live, resolved):
+    """name(device, design port): the port in topology.dot and in Validate, as its switch calls it.
+
+    49/1 is swp49 where the switch has that port unsplit and the design no other lane of it, as
+    49/1/1 is (ai_p2p.resolve_port_map). No port has more than eight lanes: 1/49 is port 49 of
+    slot 1, as other makes count. The ports of such a slot stay as they are written, and
+    unread_ports() names them.
+    """
+    reported = ai_p2p._live_port_index(live, resolved.device_key)
+    lanes = {}
+
+    def plain(dev, port):
+        return ai_p2p.resolved_os_port(resolved, dev, port) or _os_port(port)
+
+    for record in ai_p2p._records_of(connections):
+        for side in ("source", "dest"):
+            dev = record.get(side + "_name")
+            try:
+                cage = _SWP_CAGE.fullmatch(plain(dev, record.get(side + "_port")))
+            except ValueError:      # said where the row is read
+                continue
+            if cage:
+                lanes.setdefault((resolved.device_key(dev), int(cage.group(1))), set()).add(
+                    int((cage.group(2) or "s0")[1:]))
+
+    def name(dev, port):
+        os_port = plain(dev, port)
+        cage = _SWP_CAGE.fullmatch(os_port)
+        if not cage or "/" not in ai_p2p._port_text(port):
+            return os_port
+        key, number = resolved.device_key(dev), int(cage.group(1))
+        used = lanes.get((key, number), {0})
+        if max(used) >= ai_p2p._BREAKOUT_STEPS[-1]:
+            return _clean(port)
+        return "swp%d" % number if used == {0} and reported.get(key, {}).get(number) == -1 else os_port
+    return name
+
+
 def _bad_token(text):
     """True when a device/port cannot appear in topology.dot (empty /
     whitespace / double quote, which would corrupt the quoted DOT tokens)."""
@@ -104,6 +142,16 @@ def unnamed_links(endpoints):
     return ("%d link(s) are left out of topology.dot, because a device or a port name in them has a blank or a quotation "
             "mark: %s%s. Correct the plan, or enter the plan's name as the display alias of the real one"
             % (len(endpoints), ", ".join(names[:4]), " and %d more" % (len(names) - 4) if len(names) > 4 else ""))
+
+
+def unread_ports(used):
+    """(count, what to say) of the ports that no switch calls so; used is {device: {port: design name of the device}}."""
+    switches = {key for key, ports in used.items() if any(_SWP_CAGE.fullmatch(port) for port in ports)}
+    odd = ["%s %s" % (ports[port], port) for key, ports in used.items() for port in ports
+           if _ODD_PORT.fullmatch(port) or key in switches and _ODD_SWITCH_PORT.fullmatch(port)]
+    return len(odd), ("%d port(s) are written in a way that no switch reports and go to topology.dot as "
+                      "they are: %s%s. Write 33, 33/1 or swp33s0."
+                      % (len(odd), ", ".join(odd[:4]), " and %d more" % (len(odd) - 4) if len(odd) > 4 else ""))
 
 
 def _design_live_ports(live_ports, device_aliases=None):
@@ -146,7 +194,8 @@ _MGMT_PORT_RE = re.compile(
 # OS spelling of a switch front-panel port — the sw-to-sw fallback heuristic
 # keeps a link only when BOTH normalized endpoints look like this (host ends
 # are HCA/BMC/mgmt/enP* names and rarely normalize to swpN[sM]).
-_SWITCH_PORT_RE = re.compile(r"^swp\d+(?:s\d+)?$")
+# Numbers alone are a switch port as well, also where port_namer leaves them as written.
+_SWITCH_PORT_RE = re.compile(r"^swp\d+(?:s\d+)?$|^\d+(?:/\d+){1,2}$")
 # Storage appliances name their NICs swp-style in some designs (VAST cbox/dbox),
 # which fools the port-form heuristic; p2p-parser solves this with device roles.
 # This name filter is only the no-IPAM fallback — the IPAM fabric sheet is the
@@ -229,7 +278,7 @@ def _link_in_scope(ctype, ntype, a_dev, a_port, b_dev, b_port, scope,
 
 def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                         port_aliases=None, scope="full", include_mgmt=False,
-                        switch_names=None, live_ports=None, left_out=None, unnamed=None):
+                        switch_names=None, live_ports=None, left_out=None, unnamed=None, unread=None):
     """Render resolved physical P2P links as a topology.dot GraphViz graph.
 
     Only resolved links are emitted (ai_p2p already drops tbd/blank/customer
@@ -262,7 +311,8 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
     left_out, a dict to fill, counts by design sheet the links that sw-to-sw or
     eth-only drops only because the design counts them as InfiniBand. unnamed,
     a list to fill, gets the endpoints whose names topology.dot cannot hold,
-    one for each link that is dropped for it.
+    one for each link that is dropped for it. unread, a list to fill, gets what
+    unread_ports() says of the ports in it.
     """
     name = re.sub(r'["\\\x00-\x1f]', "", str(graph_name or "FABRIC")).strip() or "FABRIC"
     device_aliases = device_aliases or {}
@@ -278,12 +328,14 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
 
     grouped = {}
     used_endpoints = {}
+    used_ports = {}
     cage_modes = {}
     seen_edges = set()
     # Group-fitted breakout resolution for three-part 'X/Y/Z' ports (needs the
     # whole design for context); _os_port stays as the per-port fallback.
     live = _design_live_ports(live_ports, device_aliases)
     resolved = ai_p2p.resolve_port_map(connections, live)
+    port_name = port_namer(connections, live, resolved)
     if scope == "sw-to-sw" and switch_names:
         # A short-only inventory can describe a unique FQDN in the design.
         # Include names from both sources before granting that alias.
@@ -305,10 +357,8 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
         # the sw-to-sw scope filter can hide it.
         _checked_port(link.get("a_port"))
         _checked_port(link.get("b_port"))
-        a_port = (ai_p2p.resolved_os_port(resolved, a_dev, link.get("a_port"))
-                  or _os_port(link.get("a_port")))
-        b_port = (ai_p2p.resolved_os_port(resolved, b_dev, link.get("b_port"))
-                  or _os_port(link.get("b_port")))
+        a_port = port_name(a_dev, link.get("a_port"))
+        b_port = port_name(b_dev, link.get("b_port"))
         # Switch membership includes display labels. Keep port filtering on
         # the original OS names so an alias cannot turn a host NIC into a switch.
         if not _link_in_scope(ctype, ntype, a_dev, a_port.lower(),
@@ -351,7 +401,13 @@ def p2p_to_topology_dot(connections, graph_name="FABRIC", device_aliases=None,
                     raise ValueError("%s port swp%d is cabled both whole and as breakout. "
                                      "Correct the P2P design before generating topology." % cage)
         seen_edges.add(edge_key)
+        used_ports.setdefault(left[0], {})[a_port] = a_dev
+        used_ports.setdefault(right[0], {})[b_port] = b_dev
         grouped.setdefault(ctype, []).append((a_dev, a_port, b_dev, b_port))
+
+    odd, message = unread_ports(used_ports)
+    if odd and unread is not None:
+        unread.append(message)
 
     lines = ["graph \"%s\" {" % name]
     ordered = [c for c, _ in _CTYPE_LABELS if c in grouped]
@@ -499,6 +555,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
 
     live = _design_live_ports(live_ports, device_aliases)
     resolved, fits = ai_p2p._fit_breakout_ports(connections, live)
+    port_name = port_namer(connections, live, resolved)
     device_key = resolved.device_key
     records = ai_p2p._reconciled_records(records, warnings, device_key=device_key)
     # LLDP may report only part of a switch. Check fitted lanes where we
@@ -545,8 +602,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
                                "message": f"{dev} at {_loc(sheet, row)}. {exc}",
                                "device": dev, "port": raw_port, "row": row})
                 continue
-            os_port = (ai_p2p.resolved_os_port(resolved, dev, raw_port)
-                       or _os_port(raw_port))
+            os_port = port_name(dev, raw_port)
             endpoints.append((dev, raw_port, (port_aliases or {}).get(os_port.lower(), os_port)))
 
         if len(endpoints) != 2:
@@ -607,7 +663,7 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
             # swpNsM child cabled on the same device is a design inconsistency.
             m = _SWP_CAGE.fullmatch(os_port)
             if m:
-                if m.group(2) and ai_p2p.resolved_os_port(resolved, dev, raw_port):
+                if m.group(2) and "/" in ai_p2p._port_text(raw_port):
                     seen = reported.get((dev_key, "swp" + m.group(1)))
                     if seen and os_port not in seen:
                         issues.append({
@@ -638,14 +694,9 @@ def validate_p2p(connections, live_ports=None, device_aliases=None, port_aliases
     if unnamed:
         issues.append({"severity": "warning", "kind": "unusable-name", "message": unnamed_links(unnamed) + ".",
                        "count": len(unnamed)})
-    switches = {key for key, ports in used_ports.items() if any(_SWP_CAGE.fullmatch(port) for port in ports)}
-    odd = ["%s %s" % (ports[port], port) for key, ports in used_ports.items() for port in ports
-           if _ODD_PORT.fullmatch(port) or key in switches and _ODD_SWITCH_PORT.fullmatch(port)]
+    odd, message = unread_ports(used_ports)
     if odd:
-        issues.append({"severity": "warning", "kind": "port-not-read", "count": len(odd),
-                       "message": "%d port(s) are written in a way that no switch reports and go to topology.dot as "
-                       "they are: %s%s. Write 33, 33/1 or swp33s0."
-                       % (len(odd), ", ".join(odd[:4]), " and %d more" % (len(odd) - 4) if len(odd) > 4 else "")})
+        issues.append({"severity": "warning", "kind": "port-not-read", "count": odd, "message": message})
 
     row_of = {}           # (device_key, design port text) -> first row_number
     for record in records:

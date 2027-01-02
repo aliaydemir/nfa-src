@@ -1905,8 +1905,8 @@ left out), BER ports, link-flap ports and devices (Hardware). Warnings do not
 lower it, except in Assets, where every device that is not successful does.
 Log messages are not part of it. The result is rounded down, and it stays at
 99% or below while one hard failure is open. A switch that does not answer
-lowers Assets, and the reports that lack nothing but such switches count with
-what they have read. One that lacks more is left out of the average, and so is an
+lowers Assets, and it counts as not healthy in each report that could not read it, except in
+LLDP, where its neighbors see its links: with 3 of 10 switches silent the figure is 73%. One that lacks more is left out of the average, and so is an
 analysis that is switched off. The figure reads `N/A` when a report cannot be read or when the
 reports are not current: while a collection is running, after one failed, or
 past the freshness window; holding the pointer over it names the reason. It is green from 95%, light green from 85%, orange

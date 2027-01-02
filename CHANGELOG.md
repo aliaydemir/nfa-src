@@ -110,6 +110,8 @@ top. How to update is described in [README.md](README.md#05-update).
   unsplit, and no longer `swp49s0`. `1/49`, `1/0/24` and `1/1/48` are unit, slot and port of another make: they
   stay as they are, and LLDP compares them with `Ethernet1/49` and `Gi1/0/24`. One port `1/0/24` of a stack
   of Catalyst switches had stopped the whole plan.
+- **Overall Health** counts a switch that does not answer as not healthy in each report that could not read it:
+  with 3 of 10 switches silent it is 73%. The others alone had made it 96%.
 
 ## NFA 0.1.89 upgrade notes
 

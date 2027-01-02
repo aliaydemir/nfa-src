@@ -24,15 +24,15 @@ function shell() {
 }
 
 // A fabric of ten switches with 32 ports each, of which these do not answer
-function reports(silent = [], more = {}) {
-    const names = Array.from({ length: 10 }, (_, i) => `leaf-${i + 1}`);
+function reports(silent = [], more = {}, size = 10) {
+    const names = Array.from({ length: size }, (_, i) => `leaf-${i + 1}`);
     const { context } = shell();
     const assetsData = context.summarizeAssetsReport('Created on 2026-12-29 10-00-00\nDEVICE-NAME IP ETH0-MAC SERIAL MODEL RELEASE UPTIME STATUS LAST-SEEN\n'
-        + names.map(name => `${name} 192.0.2.1 aa S M R up ${silent.includes(name) ? 'UNREACHABLE' : 'OK'} now`).join('\n'), 10);
+        + names.map(name => `${name} 192.0.2.1 aa S M R up ${silent.includes(name) ? 'UNREACHABLE' : 'OK'} now`).join('\n'), size);
     const lldpData = context.summarizeLldpReport('Created on 2026-12-29 10-00-00\n' + names.map(name =>
         `======= ${name} =======\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n` + Array.from({ length: 18 }, (_, i) =>
             `swp${i} ${silent.includes(name) ? 'No-Info x y None None N/A' : 'Pass x y x y UP'}`).join('\n')).join('\n'));
-    const report = (more = {}) => ({ coverageExpected: 10, coverageCurrent: 10 - silent.length, coveragePartial: silent.length > 0, ...more });
+    const report = (more = {}) => ({ coverageExpected: size, coverageCurrent: size - silent.length, coveragePartial: silent.length > 0, ...more });
     const data = { assetsData, lldpData, bgpData: report(), evpnMhData: report(), opticalData: report({ unknown: 0 }), berData: report(),
         pfcData: report({ notReady: 0 }), flapData: report(), hardwareData: report({ unknown: 0 }), logData: report(), dupData: report(),
         routesData: { devicesExpected: 10, devicesReporting: 10 - silent.length, coveragePartial: silent.length > 0 },
@@ -68,24 +68,38 @@ test('what has another reason is still counted beside it', () => {
 
 // With one silent switch the percentage was that of Assets and LLDP alone: 99% with half of the hardware critical
 test('the health goes on measuring when a switch does not answer', () => {
-    const health = data => {
+    const health = (data, devices = 9) => {
         const { context } = shell();
         const figures = { bgpData: { totalNeighbors: 100 }, evpnMhData: { total: 10 }, opticalData: { totalPorts: 100 }, berData: { totalPorts: 100 },
-            flapData: { totalPorts: 100 }, hardwareData: { totalDevices: 9 } };
+            flapData: { totalPorts: 100 }, hardwareData: { totalDevices: devices } };
         for (const [name, numbers] of Object.entries(figures)) data[name] = { ...numbers, ...data[name] };
         Object.assign(context, data, { blockingAnalysisProblems: false, criticalOnlyCount: 1 });
         return vm.runInContext('(() => {' + cut('            const healthDomains = [];', '            // Update dashboard stats') + 'return overallHealth; })()', context);
     };
     const silent = ['leaf-7'], partial = more => ({ coverageExpected: 10, coverageCurrent: 9, coveragePartial: true, ...more });
     assert.equal(health(reports()), 99);
-    // 9 of 10 switches answer; LLDP: none failed
-    assert.equal(health(reports(silent)), 98);
-    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }) })), 86);
-    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }), bgpData: partial({ critical: 100 }) })), 73);
+    // 9 of 10 switches answer, in seven of the eight; LLDP: none failed
+    assert.equal(health(reports(silent)), 91);
+    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }) })), 80);
+    assert.equal(health(reports(silent, { hardwareData: partial({ unknown: 0, critical: 9 }), bgpData: partial({ critical: 100 }) })), 68);
     // A report that lacks a switch which does answer is left out as before, and so is one that says nothing of its coverage
-    assert.equal(health(reports(silent, { bgpData: { coverageExpected: 10, coverageCurrent: 8, coveragePartial: true, critical: 100 } })), 98);
+    assert.equal(health(reports(silent, { bgpData: { coverageExpected: 10, coverageCurrent: 8, coveragePartial: true, critical: 100 } })), 91);
     assert.equal(health(reports([], { bgpData: partial({ critical: 100 }) })), 99);
-    assert.equal(health(reports(silent, { flapData: { coveragePartial: true, critical: 100 } })), 98);
+    assert.equal(health(reports(silent, { flapData: { coveragePartial: true, critical: 100 } })), 91);
+});
+
+// The others were healthy, and the figure said 96% with 3 of 10 switches silent and 90% with 8 of 10
+test('switches that do not answer are not healthy', () => {
+    const figure = (size, silent) => {
+        const names = Array.from({ length: silent }, (_, i) => `leaf-${i + 1}`);
+        const data = reports(names, {}, size);
+        const { context } = shell();
+        for (const [name, numbers] of Object.entries({ bgpData: { totalNeighbors: 100 }, evpnMhData: { total: 10 }, opticalData: { totalPorts: 100 },
+            berData: { totalPorts: 100 }, flapData: { totalPorts: 100 }, hardwareData: { totalDevices: size - silent } })) data[name] = { ...numbers, ...data[name] };
+        Object.assign(context, data, { blockingAnalysisProblems: false, criticalOnlyCount: 1 });
+        return vm.runInContext('(() => {' + cut('            const healthDomains = [];', '            // Update dashboard stats') + 'return overallHealth; })()', context);
+    };
+    assert.deepEqual([figure(10, 3), figure(10, 8), figure(55, 1), figure(55, 0)], [73, 30, 98, 99]);
 });
 
 // The list of issues alone told of both: the row of Fabric Check read 0, 0, 0 and was green

@@ -3209,29 +3209,31 @@
             // Average comparable domain health ratios.  Raw log-message volume
             // is an issue signal, not a population of healthy network objects.
             const healthDomains = [];
-            function addHealthDomain(healthy, total, data, allowPartial = false) {
+            function addHealthDomain(healthy, total, data, answered = 1, allowPartial = answered < 1) {
                 const healthyNumber = Number(healthy);
                 const totalNumber = Number(total);
                 if (data?.unavailable || (data?.coveragePartial && !allowPartial) ||
                     !Number.isFinite(healthyNumber) || !Number.isFinite(totalNumber) ||
                     totalNumber <= 0) return;
-                healthDomains.push(Math.max(0, Math.min(1, healthyNumber / totalNumber)));
+                healthDomains.push(Math.max(0, Math.min(1, healthyNumber / totalNumber)) * answered);
             }
-            // A report that lacks nothing but the switches that do not answer counts, as in Open Issues
+            // A report that lacks nothing but the switches that do not answer counts, as in Open Issues:
+            // the share of those that it read. With 3 of 10 silent the others alone made it 96%.
             const silentSwitches = (assetsData.silent || []).length;
-            const lacksOnlySilent = (name, data) => {
+            const answered = (name, data) => {
                 const missing = data ? missingSwitches(name, data) : null;
-                return missing !== null && missing > 0 && missing <= silentSwitches;
+                return missing !== null && missing > 0 && missing <= silentSwitches
+                    ? (assetsData.totalDevices - missing) / assetsData.totalDevices : 1;
             };
             // Assets has an explicit successful population, so every non-success
             // status lowers its domain health even when the issue is advisory.
             addHealthDomain(assetsData.successful, assetsData.totalDevices, assetsData);
             addHealthDomain(lldpData.totalConnections - (lldpData.failed || 0), lldpData.totalConnections, lldpData);
-            addHealthDomain(bgpData.totalNeighbors - (bgpData.critical || 0), bgpData.totalNeighbors, bgpData, lacksOnlySilent('bgp/evpn', bgpData));
+            addHealthDomain(bgpData.totalNeighbors - (bgpData.critical || 0), bgpData.totalNeighbors, bgpData, answered('bgp/evpn', bgpData));
             addHealthDomain(
                 evpnMhData.total - (evpnMhData.critical || 0),
                 evpnMhData.total,
-                evpnMhData, lacksOnlySilent('evpn-mh', evpnMhData)
+                evpnMhData, answered('evpn-mh', evpnMhData)
             );
             const opticalComparablePorts = Number(opticalData.totalPorts) -
                 Number(opticalData.unplugged || 0) -
@@ -3242,10 +3244,11 @@
                 Number(opticalData.coverageCollected) >=
                     Number(opticalData.coverageExpected);
             addHealthDomain(opticalComparablePorts - (opticalData.critical || 0),
-                opticalComparablePorts, opticalData, opticalHostCoverageComplete || lacksOnlySilent('optical', opticalData));
-            addHealthDomain(berData.totalPorts - (berData.critical || 0), berData.totalPorts, berData, lacksOnlySilent('ber', berData));
-            addHealthDomain(flapData.totalPorts - (flapData.critical || 0), flapData.totalPorts, flapData, lacksOnlySilent('flap', flapData));
-            addHealthDomain(hardwareData.totalDevices - (hardwareData.critical || 0), hardwareData.totalDevices, hardwareData, lacksOnlySilent('hardware', hardwareData));
+                opticalComparablePorts, opticalData, answered('optical', opticalData),
+                opticalHostCoverageComplete || answered('optical', opticalData) < 1);
+            addHealthDomain(berData.totalPorts - (berData.critical || 0), berData.totalPorts, berData, answered('ber', berData));
+            addHealthDomain(flapData.totalPorts - (flapData.critical || 0), flapData.totalPorts, flapData, answered('flap', flapData));
+            addHealthDomain(hardwareData.totalDevices - (hardwareData.critical || 0), hardwareData.totalDevices, hardwareData, answered('hardware', hardwareData));
 
             // A perfect 100% must never show while a hard failure (red) is open,
             // even if the domain ratios round up.

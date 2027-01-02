@@ -202,7 +202,7 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
         anomaly, = ai_correlate._collect_pfc_ecn(str(result), now=now)
         self.assertIn("at least 200", anomaly["detail"])
 
-    def _write_sample(self, result, stamp, discard, *, issue=None):
+    def _write_sample(self, result, stamp, discard, *, issue=None, pause=None):
         os.environ["PFC_ECN_PRIORITY"] = "3"
         qos = {}
         for group, field in analyzer.COUNTER_PATHS.values():
@@ -211,6 +211,8 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
             value = discard if field == "tx-uc-buffer-discards" else 1000
             if issue == "counter_reset" and field == "ecn-marked-frames":
                 value = 0
+            if pause and field == pause[0]:
+                value = pause[1]
             qos.setdefault(group, {}).setdefault("3", {})[field] = value
         raw = result / "pfc-ecn-data/leaf1_pfc_ecn.txt"
         raw.write_text(RAW_PORT.replace("ERROR:124", "OK:0").replace(
@@ -238,6 +240,24 @@ class PfcEcnHistoryShardTests(unittest.TestCase):
                 result / "pfc-ecn-history", now - 900, now, 1200)
             self.assertEqual([event["severity"] for event in events], ["warning"])
             self.assertEqual(len(ai_correlate._collect_pfc_ecn(str(result), now=now)), 1)
+
+    def test_pause_frames_tell_that_somebody_counts_on_the_class(self):
+        """The collected configuration gives no lossless class. A file of the switch may, or the other switches have one and this one was
+        forgotten: its discards were no finding."""
+        now = time.time()
+        fields = [analyzer.COUNTER_PATHS[name][1] for name in ("tx_pause_frames", "rx_pause_frames")]
+        for pause, signal, active in ((None, "quiet", 0), ((fields[0], 1001), "loss", 1), ((fields[1], 1001), "loss", 1), ((fields[1], 7), "loss", 1), ((fields[1], 0), "counter_reset", 0)):
+            with self.subTest(pause):
+                result = self._result_tree(["leaf1"])
+                (result / "configs").mkdir()
+                (result / "configs/leaf1.txt").write_text("nv set system hostname leaf1\n")
+                with mock.patch.dict(os.environ, {"NFA_FABRIC_CHECK_CONFIGS_DIR": str(result / "configs")}):
+                    self._write_sample(result, now - 300, 1000)
+                    row = self._write_sample(result, now - 60, 1200, pause=pause)
+                    summary = json.loads((result / "summary/pfc-ecn-summary.json").read_text())
+                    self.assertEqual((row["signal"], row["loss_delta"], summary["discard_active_ports"]), (signal, 200, active))
+                    # The same file once more, as after "Run Analysis"
+                    self.assertEqual(self._write_sample(result, now - 60, 1200, pause=pause), row)
 
     def test_future_capture_and_legacy_future_baseline_cannot_block_loss(self):
         result = self._result_tree(["leaf1"])

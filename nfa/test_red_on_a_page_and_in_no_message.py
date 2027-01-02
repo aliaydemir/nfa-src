@@ -52,7 +52,7 @@ class SummaryTests(faults.Site):
             **{f"swp{port}": {"oper": "UP"} for port in range(1, 9)}, **{port: {"oper": "DOWN", "shut_by": why} for (device, port), why in shut.items() if device == leaf}} for leaf in read}}))
         os.utime(neighbors, (at, at))
         (self.root / "monitor-results/export/pfc-ecn.json").write_text(json.dumps({"generated_at": at, "rows": [
-            {"device": leaf, "interface": f"swp{port}", "loss_delta": lost.get((leaf, f"swp{port}"), 0)} for leaf in read for port in (5, 6)]}))
+            {"device": leaf, "interface": f"swp{port}", "signal": "loss", "loss_delta": lost.get((leaf, f"swp{port}"), 0)} for leaf in read for port in (5, 6)]}))
         problem_events.run(self.root / "monitor-results", self.root / "lldp-results", set(faults.LEAVES))
         reports = {"bgp": {"update_storms": storms}}
         if mode == "summary":

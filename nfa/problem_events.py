@@ -21,7 +21,6 @@ import lldp_report
 import open_problems
 from not_as_configured import CHECKS as OWN_CHECKS
 from collection_freshness import read_asset_snapshot
-from process_fabric_check_data import has_lossless_class
 
 
 def _load(path):
@@ -156,18 +155,14 @@ def optics(results, _lldp):
 
 
 def discards(results, _lldp):
-    lossless = {}
-
     def judge(port, row):
         lost, least = row.get("loss_delta"), ""
         if lost is None and row.get("loss_minimum"):      # a counter that began again with a reboot, or one of the two that was not read
             lost, least = row["loss_minimum"], "at least "
         if not isinstance(lost, int):
             return None
-        device = row.get("device")
-        if lost > 0 and device not in lossless:
-            lossless[device] = has_lossless_class(device)
-        return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 and lossless[device] else True
+        # The report has a loss in a lossless class alone
+        return ("critical", f"{port} discarded {least}{lost:,} packet{'s'[:lost != 1]}") if lost > 0 and row.get("signal") == "loss" else True
 
     rows, at = _export(results, "pfc-ecn")
     return _by_switch(rows, "discards", judge), at

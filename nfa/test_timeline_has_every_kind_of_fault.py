@@ -19,6 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import problem_events  # noqa: E402
+from process_fabric_check_data import has_lossless_class  # noqa: E402
 
 LEAVES = ("leaf-01", "leaf-02")
 MTU = {"check": "mtu-mismatch", "severity": "critical", "device_a": "leaf-01", "port_a": "swp1", "value_a": "1500",
@@ -39,7 +40,7 @@ class TimelineTests(unittest.TestCase):
         self.start = int(time.time()) - 86400
         self.minute = 0
 
-    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=(), least=None, since=None):
+    def scan(self, pair=None, read=LEAVES, cables=None, shut=None, optics=None, lost=None, links=(), waiting=(), inventory=LEAVES, down=(), once=(), routed=(), least=None, since=None, signal="loss"):
         """One scan ten minutes after the last; what is not named is well. Returns the events that it adds."""
         self.minute += 10
         now = self.start + self.minute * 60
@@ -64,7 +65,7 @@ class TimelineTests(unittest.TestCase):
         os.utime(self.lldp / "lldp_neighbors.json", (now, now))
         write(self.results / "export/optical.json", {"rows": [{"device": leaf, "interface": "swp1", "health": health, "anomalies": why}
               for leaf in read for health, why in [(optics or {}).get(leaf, ("excellent", ""))]]})
-        write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "loss_delta": (lost or {}).get(leaf, 0), "loss_minimum": (least or {}).get(leaf)} for leaf in read]})
+        write(self.results / "export/pfc-ecn.json", {"rows": [{"device": leaf, "interface": "swp1", "signal": signal, "loss_delta": (lost or {}).get(leaf, 0), "loss_minimum": (least or {}).get(leaf)} for leaf in read]})
         ends = lambda row: sorted([row[f"device_{end}"].casefold(), row[f"port_{end}"]] for end in "ab" if row.get(f"device_{end}"))
         write(self.results / "summary/fabric-check-summary.json", {"open_checks": [[row["check"], ends(row)] for row in (*links, *waiting)],
                                                                    "open_since": [[row["check"], ends(row), (since or {}).get(row["port_a"], now)] for row in (*links, *waiting)],
@@ -252,8 +253,9 @@ class TimelineTests(unittest.TestCase):
                     (configs / "leaf-01.txt").unlink(missing_ok=True)
                     if text is not None:
                         (configs / "leaf-01.txt").write_text(text)
+                    self.assertEqual(has_lossless_class("leaf-01"), bool(found))
                     self.scan()
-                    self.assertEqual(len(self.scan(lost={"leaf-01": 1200})), found)
+                    self.assertEqual(len(self.scan(lost={"leaf-01": 1200}, signal="loss" if found else "quiet")), found)
                     for _ in range(problem_events.CALM.get("discards", 1) + 1):
                         self.scan()
 

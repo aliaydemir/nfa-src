@@ -43,6 +43,8 @@ top. How to update is described in [README.md](README.md#05-update).
 - **Container**: the logs of its web server grew for as long as it lives. Over 20 MiB they are cut to their last 5 MiB each night.
 - The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,
   what that costs in the log of the switch, which pages change something there, and what stays.
+- **Logs**: an SN2410 or SN2700 was critical at each start, for its SATA ports without a disk, `SATA link down (SStatus 0 ...)`.
+  The disk of a running switch that is gone is known by what the kernel writes of the disk itself.
 - **Timeline**: a switch whose neighbor was shut for a day had 432 rows of the same error there, and they pushed the
   log lines of all the other switches out. Such a line has six rows in a day now, then at most one an hour
   that says `keeps coming`, and the line of a second power supply is another one than that of the first. And a line that

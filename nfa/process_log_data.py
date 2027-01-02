@@ -80,6 +80,9 @@ class LogAnalyzer:
         'JOURNALCTL_PRIORITY_LOGS': 'error',
     }
     WARNING_SECTION = 'JOURNALCTL_WARNING_LOGS'
+    # The link to the disk of a running switch is lost (action 0xe: made anew from the ground), and it has left its bus:
+    # "disabled" says kernel 5.10, and "disable device" the later 6.1, as a warning
+    DISK_GONE = r'\bata\d+(?:(?:\.\d+)?: exception emask .*\baction 0xe frozen|\.\d+: disable(?:d| device)\s*$)'
     # switchd: "sync_port.c:1036 WARN swp1: set port fec=0x2 failed. err=1"
     _SWITCHD_RE = re.compile(r'\bswitchd\[\d+\]: [\w./-]+:\d+ (?:(CRIT|ERR|WARN) )?')
     SWITCHD_LEVELS = {'CRIT': 'critical', 'ERR': 'error', 'WARN': 'warning'}
@@ -133,8 +136,10 @@ class LogAnalyzer:
             # Each member of a bond, at every start of a switch and when NVUE makes the bond: a port
             # has to be down before it is put in, and its link is looked at a moment after that
             r'\benslaving as an? (?:active|backup) interface with an? (?:up|down) link',
-            # A start: the driver of a Spectrum-4 resets the chip by its PCI link
+            # A start: the driver of a Spectrum-4 resets the chip by its PCI link, and a SATA port without a disk is "down"
+            # (0 and 4: no device there). That of a disk which is gone writes the same, and a second line: see below
             r'\bsxd_kernel: .*\breset-flow: set bridge link down',
+            r'\bata\d+(?:\.\d+)?: sata link down \(sstatus [04] ',
             # Once a day: the leap seconds that an image came with have a date, and no new one is planned
             r'\bntpd\b.*: clock: leapsecond file \(.*\): (?:expired|will expire) ',
             # A server that restarts. The kernel says the same of the port itself
@@ -174,6 +179,7 @@ class LogAnalyzer:
                 r'\b(down|offline|unreachable|disconnected)\b.*\b(interface|link|connection|peer|neighbor)\b',
                 r'\b(interface|link|connection|peer|neighbor)\b.*\b(down|offline|unreachable|disconnected)\b',
                 r'\b(kernel panic|segmentation fault|out of memory|disk full)\b',
+                self.DISK_GONE,
                 # Network-specific critical patterns
                 r'\b(ospf.*down|routing.*failed|switching.*failed)\b',
                 # "[BGP-LLDP]" is the name of a part of FRR: "hostapd state down"
@@ -317,9 +323,9 @@ class LogAnalyzer:
             return priority_severity
 
         # journalctl --priority=4..4 collected this section: every line in it
-        # is a warning, whatever words it uses ("error", "failed").
+        # is a warning, whatever words it uses ("error", "failed"). But one.
         if section == self.WARNING_SECTION:
-            return 'warning'
+            return 'critical' if re.search(self.DISK_GONE, line_lower) else 'warning'
         
         # nvued writes its own level, and a DEBUG line prints whole settings:
         # "{'state': 'disabled', 'timeout': 600}". The `nv config diff` of the

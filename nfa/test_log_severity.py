@@ -38,8 +38,13 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                 ("kernel: bond1: (slave swp1): Enslaving as an active interface with an up link", "info"),
                 ("kernel: bond1: (slave swp1): link status definitely down, disabling slave", "critical"),
                 ("kernel: sxd_kernel: [0000:01:00.0] reset-flow: set bridge link DOWN", "info"),
-                # A port without a disk says so at a start, and the disk of a running switch that is gone as well
-                ("kernel: ata3: SATA link down (SStatus 0 SControl 300)", "critical"),
+                # A port without a disk says so at a start, and the disk of a running switch that is gone as well. That one has a second line
+                ("kernel: ata3: SATA link down (SStatus 0 SControl 300)", "info"),
+                ("kernel: ata1: SATA link down (SStatus 1 SControl 300)", "critical"),
+                ("kernel: ata1.00: disabled", "critical"),
+                ("kernel: ata1: exception Emask 0x10 SAct 0x0 SErr 0x4050000 action 0xe frozen", "critical"),
+                ("kernel: ata1.00: exception Emask 0x0 SAct 0x1 SErr 0x0 action 0x0", "error"),
+                ("kernel: ata1.00: disable device", "critical"),
                 ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): expired less than 5 days ago", "info"),
                 ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): will expire in less than 20 days", "info"),
                 ("ntpd[912]: CLOCK: leapsecond file ('/usr/share/zoneinfo/leap-seconds.list'): stat failed: No such file or directory", "error"),
@@ -58,6 +63,9 @@ class SyslogPriorityFieldTests(unittest.TestCase):
                 ("kernel: mlxsw_minimal 2-0048: Reg cmd access failed (reg_id=1002(mgir),type=query)", "error")):
             with self.subTest(line):
                 self.assertEqual(self.analyzer.categorize_log_line(head + line, "JOURNALCTL_PRIORITY_LOGS" if severity != "critical" else None), severity)
+        # The kernel writes that one as a warning
+        for line, severity in (("kernel: ata1.00: disable device", "critical"), ("kernel: ata1.00: failed to enable AA (error_mask=0x1)", "warning")):
+            self.assertEqual(self.analyzer.categorize_log_line(head + line, "JOURNALCTL_WARNING_LOGS"), severity)
 
     def test_message_text_is_not_read_as_a_priority_field(self):
         for line in (

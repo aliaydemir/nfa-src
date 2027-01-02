@@ -1177,9 +1177,8 @@ def set_hostname_shell(name):
         "echo 'This switch is configured by files, which NVUE would overwrite. Set its hostname there.' >&2; exit 5; fi; "
         "pending=$(sudo nv config diff) || [ -n \"$pending\" ] || { echo 'NVUE does not answer.' >&2; exit 4; }; "
         "if [ -n \"$(printf %s \"$pending\" | tr -d '[:space:][]{}')\" ]; then "
-        "echo 'Somebody has staged changes on this switch (nv config diff). Apply or detach them, then scan again.' >&2; exit 3; fi; "
-        f"sudo nv set system hostname {quoted}; "
-        "sudo nv config apply -y; "
+        "echo 'Somebody has staged changes on this switch (sudo nv config diff). Apply or detach them, then scan again.' >&2; exit 3; fi; "
+        f"sudo nv set system hostname {quoted} && sudo nv config apply -y || {{ sudo nv config detach >/dev/null 2>&1; exit 1; }}; "
         f"test \"$(hostname)\" = {quoted}; "
         f"printf '%s\\n' {quoted} | sudo tee {HOSTNAME_STATE_FILE} >/dev/null"
     )
@@ -11055,8 +11054,8 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                                              'could log in any more. Nothing was changed. Add the account to the file.') + ' >&2',
                    '    exit 43',
                    'fi'] if login_loss == 'account' else []),
-                'sudo nv config replace "$TMP"',
-                'sudo nv config apply -y',
+                # What NVUE refuses must not stay behind as a staged change: the next apply of anybody would try it again
+                'sudo nv config replace "$TMP" && sudo nv config apply -y || { sudo nv config detach >/dev/null 2>&1; exit 1; }',
                 'sudo nv config save',
                 'echo NFA_CONFIG_OK',
             ]) + '\n'

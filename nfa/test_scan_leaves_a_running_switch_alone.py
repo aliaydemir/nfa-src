@@ -72,8 +72,9 @@ class HostnameTests(markers.LldpqMarkerTests):
         status, calls, said, _name = self.on_a_switch("leaf-01", staged="- unset:\n    vrf: {red: {}}\n")
         self.assertEqual((status, calls), (3, ["config diff"]))
         self.assertIn("Somebody has staged changes on this switch", said[0])
+        # What NVUE refuses does not stay behind as a change that somebody has staged
         status, calls, said, _name = self.on_a_switch("refused")
-        self.assertEqual((status, calls[1:], said), (1, ["set system hostname refused"], ["Error: 'refused' does not match"]))
+        self.assertEqual((status, calls[1:], said), (1, ["set system hostname refused", "config detach"], ["Error: 'refused' does not match"]))
 
     def scan(self, wanted, answer=(0, "")):
         """(the action, the reason, the commands that set a name) of a Scan of a switch that calls itself dc1-leaf-01"""
@@ -87,7 +88,7 @@ class HostnameTests(markers.LldpqMarkerTests):
             if "ssh" not in command:
                 return subprocess.CompletedProcess(command, 1, "", "")
             if "nv set system hostname" in command[-1]:
-                sent.append(re.search(r"nv set system hostname (\S+);", command[-1]).group(1))
+                sent.append(re.search(r"nv set system hostname (\S+) &&", command[-1]).group(1))
                 return subprocess.CompletedProcess(command, answer[0], "", answer[1])
             reply = ("NFA_OK\nNFA_SERIAL=SERIAL1\nNFA_MGMT_MAC=aa:bb:cc:dd:ee:10\nNFA_HOSTNAME=dc1-leaf-01\n"
                      f"NFA_BASE_HASH={'a' * 64}\nNFA_ZTP_DISABLED=1\n" if "NFA_OK" in command[-1] else "")

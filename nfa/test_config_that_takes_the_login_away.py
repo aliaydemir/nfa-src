@@ -82,7 +82,8 @@ class LoginTests(unittest.TestCase):
         for known in (True, False):
             with self.subTest(known=known), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                for name, text in (("sudo", 'exec "$@"'), ("nv", 'echo "$*" >> "%s"; [ "$1" != show ] || %s' % (root / "calls", "echo role" if known else "{ echo Error >&2; exit 1; }"))):
+                for name, text in (("sudo", 'exec "$@"'), ("nv", 'echo "$*" >> "%s"; [ "$1 $2" != "config apply" ] || [ -z "$REFUSES" ] || { echo "Error: refused" >&2; exit 1; }; [ "$1" != show ] || %s' % (
+                        root / "calls", "echo role" if known else "{ echo Error >&2; exit 1; }"))):
                     (root / name).write_text("#!/bin/bash\n" + text + "\n")
                     (root / name).chmod(0o755)
                 (root / "script").write_text("\n".join(["set -eu", *commands]) + "\n")
@@ -94,6 +95,9 @@ class LoginTests(unittest.TestCase):
                     self.assertIn("leaf-v4.yaml names no account under system aaa user. NVUE would delete cumulus, and nobody could log in any more. Nothing was changed.", ran.stderr)
                 else:
                     self.assertEqual((ran.returncode, calls[2:], "NFA_CONFIG_OK" in ran.stdout), (0, ["config apply -y", "config save"], True), ran.stderr)
+                    (root / "calls").unlink()
+                    ran = self.real_run(["bash", str(root / "script")], env={"PATH": f"{root}:/usr/bin:/bin", "REFUSES": "1"}, capture_output=True, text=True, timeout=20)
+                    self.assertEqual((ran.returncode, (root / "calls").read_text().splitlines()[2:], ran.stderr), (1, ["config apply -y", "config detach"], "Error: refused\n"))
 
 
 if __name__ == "__main__":

@@ -699,6 +699,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(result['summary']['ok'], 1, result)
         script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
         home = [line for line in script.splitlines() if '/home/cumulus/' in line]
+        # The first one keeps what stood there
+        self.assertRegex(home.pop(0), r'^\[ -e \S+ \] \|\| sudo sh -c .*before-nfa.* sh .*/home/cumulus/\.profile$')
         self.assertEqual(len(home), 3, home)
         for line in home:
             self.assertRegex(line, r'(^|\| )sudo (install|rm|tee) [^>]*/home/cumulus/\.\w+', line)

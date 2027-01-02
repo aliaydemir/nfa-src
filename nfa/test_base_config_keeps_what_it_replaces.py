@@ -32,7 +32,8 @@ class BaseConfigTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         (self.root / "bin").mkdir()
-        (self.root / "bin/sudo").write_text('#!/bin/bash\nexec "$@"\n')
+        # Only root sees what lies in the home of cumulus
+        (self.root / "bin/sudo").write_text(f'#!/bin/bash\nchmod 700 "{self.root}/home" 2>/dev/null\n"$@"\n')
         (self.root / "bin/sudo").chmod(0o755)
         self.sent = []
         self.api = dict(hashlib=hashlib, json=json, os=os, re=re, shlex=shlex, subprocess=subprocess, uuid=uuid, NFA_USER="nfa",
@@ -52,7 +53,11 @@ class BaseConfigTests(unittest.TestCase):
         keep = next(line for line in script.splitlines() if "before-nfa" in line)
         self.assertLess(script.index(keep), script.index("sudo install "))
         keep = re.sub(r"(?<= )/(?=etc|home|usr)", f"{self.root}/", keep)
+        if (self.root / "home").exists():
+            (self.root / "home").chmod(0)
         ran = subprocess.run(["bash", "-euc", keep], env={"PATH": f"{self.root}/bin:/usr/bin:/bin"}, capture_output=True, text=True, timeout=20)
+        if (self.root / "home").exists():
+            (self.root / "home").chmod(0o700)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
         return {str(path.relative_to(self.root)): path.read_text() for path in sorted(self.root.rglob("*.before-nfa"))}
 

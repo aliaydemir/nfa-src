@@ -68,7 +68,7 @@ SWITCHES = {
 }
 STAND_INS = {
     "timeout": '#!/bin/sh\nwhile :; do case "$1" in -k) shift 2 ;; -*) shift ;; *) break ;; esac; done\nshift\nexec "$@"\n',
-    "sudo": '#!/bin/sh\ncase "$1 $2" in "test -r") exit 0 ;; "grep -i") exec grep -i "$3" "$ANSWERS/log" ;;\n'
+    "sudo": '#!/bin/sh\n[ "$1" != -n ] || shift\ncase "$1 $2" in "test -r") exit 0 ;; "grep -i") exec grep -i "$3" "$ANSWERS/log" ;;\n'
             '/usr/sbin/bridge*) shift; exec bridge "$@" ;; esac\nexec "$@"\n',
     "vtysh": '#!/bin/sh\ncat "$ANSWERS/$(echo "$2" | tr " " _)" 2>/dev/null; true\n',
     "bridge": '#!/bin/sh\ncat "$ANSWERS/fdb"\n',

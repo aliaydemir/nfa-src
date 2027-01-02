@@ -6644,13 +6644,15 @@ def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
     # Step 3: Install and verify through a fail-fast remote script. Optional
     # actions cannot change the exit status of preceding file operations.
     install_commands = list(verify_commands)
-    # The first time, what the site had there stays beside it: an automatic logout, a prompt, a banner
+    # The first time, what the site had there stays beside it: an automatic logout, a prompt, a banner.
+    # As root: another account does not see the home of cumulus
     replaced = [target['dest'] for fname in files for target in FILE_DEPLOY_MAP[fname]]
     if 'bash.bashrc' in files:
         replaced += ['/home/cumulus/.bash_login', '/home/cumulus/.profile']
     install_commands.append(
-        f'[ -e {LEGACY_BASE_MARKER} ] || for file in {shlex.join(replaced)}; do '
-        '[ ! -e "$file" ] || [ -e "$file.before-nfa" ] || sudo cp -a -- "$file" "$file.before-nfa"; done')
+        f'[ -e {LEGACY_BASE_MARKER} ] || sudo sh -c ' + shlex.quote(
+            'for file; do [ ! -e "$file" ] || [ -e "$file.before-nfa" ] || cp -a -- "$file" "$file.before-nfa" || exit 1; done')
+        + f' sh {shlex.join(replaced)}')
     # Invalidate any previous success before touching the first target.
     # A non-digest marker also overrides legacy success markers in Discover
     # and requires explicit repair rather than an automatic rollout.

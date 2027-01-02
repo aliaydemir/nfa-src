@@ -92,6 +92,8 @@ Check** (its first summary can name many switches at once) and, where NFA is not
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are
   a disk that became read-only and one that has no room for more files, though `df` says that it has.
+- **Hardware**: `fan_rpm_critical` and `fan_rpm_warning` of the notifications count again where NVUE gives no answer, as on a
+  switch without `nvued`, when somebody has changed them. The shipped 3,000 and 4,000 RPM say nothing there.
 - **Messages**: four faults were red or orange on a page and no message told them, or only the immediate mode.
   The summary names each once two scans in a row have seen it: a MAC address at a server port of two
   switches (a server that is moved is at both for a moment), a port that its switch has shut and that

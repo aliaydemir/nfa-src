@@ -195,6 +195,9 @@ PSU2Fan1                  29000      2500       6000                 ok'''
         for speeds, said in (('Chassis Fan Drawer-1:  0 RPM\nChassis Fan Drawer-2:  5400 RPM\n', 'Chassis Fan Drawer-1: 0 RPM'), ('fan1:  5400 RPM\ndps460-i2c-10-59\nfan1:  0 RPM\n', 'fan1 of dps460-i2c-10-59: 0 RPM'), ('Chassis Fan Drawer-1:  2000 RPM\nChassis Fan Drawer-2:  6400 RPM\nChassis Fan Drawer-3:  6400 RPM\n', 'Chassis Fan Drawer-1: 2000 RPM')):
             result = evaluate_fan_health(silent + speeds, limits)
             self.assertEqual((result['grade'], result['summary']), ('CRITICAL', said + ' (state: not reported)'))
+        # Limits that somebody typed are for these very switches, as where nvued is off for good
+        slow = silent + 'Chassis Fan Drawer-1 Tach 1:  1500 RPM\nChassis Fan Drawer-2 Tach 1:  1500 RPM\n'
+        self.assertEqual([evaluate_fan_health(slow, {'fan_rpm_critical': critical, 'fan_rpm_warning': 4000})['grade'] for critical in (3000, 2000, 1000)], [None, 'CRITICAL', 'WARNING'])
 
     def test_a_supply_that_is_gone_is_told_at_once(self):
         """As every release prints it: no row calls the bay optional, and a supply that was pulled looks like one that never was."""

@@ -244,7 +244,8 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         complete = False
     complete = complete and not malformed
     # NVUE has limits for every model. Where it gave no answer this time, the speed alone says nothing: the slowest step
-    # of NVIDIA's own control is 3,100 RPM on an SN4600C and 1,830 on the supplies of an SN2700.
+    # of NVIDIA's own control is 3,100 RPM on an SN4600C and 1,830 on the supplies of an SN2700. Other limits than the shipped
+    # ones were typed by somebody who knows the switches, as where nvued is off for good.
     no_answer = general_present and not general_ok or detailed_present and not detailed_ok
     for row in rows.values():
         states = row.pop('states')
@@ -286,7 +287,8 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
             if ((minimum is not None and rpm < minimum * (1 - FAN_LIMIT_TOLERANCE))
                     or (maximum is not None and rpm > maximum * (1 + FAN_LIMIT_TOLERANCE))):
                 grade = 'CRITICAL'
-            if thresholds is not None and minimum is None and not no_answer:
+            if thresholds is not None and minimum is None and (not no_answer or (
+                    thresholds.get('fan_rpm_critical', 3000), thresholds.get('fan_rpm_warning', 4000)) != (3000, 4000)):
                 # Configured RPM bands are the fallback for sensors without
                 # platform limits; NVUE's model-specific minimum takes priority.
                 if rpm < thresholds.get('fan_rpm_critical', 3000):

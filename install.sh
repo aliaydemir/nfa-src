@@ -6911,6 +6911,38 @@ closed_in_project() {
         done' _ "$ANSIBLE_DIR" || echo "$ANSIBLE_DIR"
 }
 
+# The git folder of the project belongs to the owner of the project, and the pages and the playbooks work in it,
+# whoever writes there next. Up to 0.1.88 it was given to the account of NFA and the group www-data: a team
+# that shares the project by a group of its own could not commit any more.
+open_project_git() {
+    local git="$1/.git" owner group
+    [[ -d "$git" && ! -L "$git" ]] || return 0
+    owner=$(stat -c %u -- "$1") group=$(stat -c %g -- "$1")
+    if ! getfacl -cp -- "$1" 2>/dev/null | grep -q '^group::.w' && ! grep -qxF "$group" < <(id -G www-data | tr ' ' '\n'); then
+        # Nobody shares this one, and its group can be that of the whole company ("domain users"), which is not
+        # to read a config with a token in it: .git has the group of the web server, as before
+        sudo chown -hR "$owner:www-data" -- "$git" 2>/dev/null || true
+        sudo chmod -R g+rwX -- "$git" 2>/dev/null || true
+        sudo find "$git" -type d -exec chmod g+s {} + 2>/dev/null || true
+        [[ "$owner" == "$(id -u "$NFA_USER")" ]] || ! sudo setfacl -R -m "u:$NFA_USER:rwX" -- "$git" 2>/dev/null ||
+            sudo find "$git" -type d -exec setfacl -d -m "u:$NFA_USER:rwX" {} + 2>/dev/null || true
+        return 0
+    fi
+    # What sudo, the pages and an earlier version left there goes back to the team
+    sudo find "$git" \( -user root -o -user www-data -o -group www-data \) -exec chown -h "$owner:$group" {} + 2>/dev/null || true
+    if [[ -g "$git" ]]; then
+        # An account outside of the group that makes a folder there takes this bit from it, and what a colleague
+        # writes in it next has his own group, closed to the others
+        sudo find "$git" ! -gid "$group" -exec chgrp -h "$group" {} + 2>/dev/null || true
+        sudo find "$git" -type d ! -perm -2000 -exec chmod g+s {} + 2>/dev/null || true
+    fi
+    if sudo setfacl -R -m "u:www-data:rwX,u:$NFA_USER:rwX" -- "$git" 2>/dev/null; then
+        sudo find "$git" -type d -exec setfacl -d -m "u:www-data:rwX,u:$NFA_USER:rwX" {} + 2>/dev/null || true
+    elif ! grep -qxF "$group" < <(id -G www-data | tr ' ' '\n'); then
+        echo "  [!] This file system has no ACL, and the group $(stat -c %G -- "$1") shares the project: the pages cannot use git in it"
+    fi
+}
+
 # Configure Ansible directory permissions (if not NoNe and exists)
 if [[ "$ADMIN_UPDATE" == "true" ]]; then
     echo "  Keeping existing Ansible permissions and hooks"
@@ -6926,6 +6958,8 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
     sudo find "$ANSIBLE_DIR/backups" -mindepth 1 -maxdepth 1 -type d -user www-data -exec chmod g-rwx {} + 2>/dev/null || true
     sudo chown -hR --from=www-data "$NFA_USER" "$ANSIBLE_DIR" 2>/dev/null || true
     "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true
+    # Last: this shell is not in the group www-data yet, and its chmod takes the bit that hands the group on
+    open_project_git "$ANSIBLE_DIR"
     _closed_dir=$(closed_in_project www-data)
     if [[ -z "$_closed_dir" ]]; then
         echo "  www-data can write in the project"
@@ -6935,10 +6969,6 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
 
     if [[ -d "$ANSIBLE_DIR/.git" ]]; then
         echo "  Setting up git hooks for permission management..."
-        # Try to make .git writable for current user; may already be owned by another user
-        sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
-        sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
-
         _our_hook=$(printf '%s\n' '#!/bin/bash' '# Fix permissions after git pull/merge' \
             "helper=$(printf %q "$NFA_INSTALL_DIR/open-project.sh")" \
             '[ ! -x "$helper" ] || "$helper" "$(git rev-parse --show-toplevel)" www-data > /dev/null 2>&1 || true')
@@ -6954,6 +6984,7 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
                 echo "  Keeping the project's own git hook ${_git_hook##*/}"
             elif sudo tee "$_git_hook" >/dev/null 2>&1 <<< "$_our_hook"; then
                 sudo chmod +x "$_git_hook" 2>/dev/null || true
+                sudo chown --reference="$ANSIBLE_DIR/.git" "$_git_hook" 2>/dev/null || true
                 echo "  Git hook created: ${_git_hook##*/}"
             else
                 echo "  [!] Could not write Ansible git hook ${_git_hook##*/} (skipped, non-fatal)"
@@ -6970,9 +7001,6 @@ elif [[ "$ANSIBLE_DIR" != "NoNe" ]] && [[ -n "$ANSIBLE_DIR" ]] && [[ -d "$ANSIBL
     sudo -u www-data git config --global --add safe.directory "$ANSIBLE_DIR" 2>/dev/null || true
 
     git -C "$ANSIBLE_DIR" config core.sharedRepository group 2>/dev/null || true
-    sudo chown -R "$NFA_USER:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
-    sudo chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
-    sudo find "$ANSIBLE_DIR/.git" -type d -exec chmod g+s {} + 2>/dev/null || true
 
     echo "  Ansible directory configured"
 elif [[ "$ANSIBLE_DIR" != "NoNe" && -n "$ANSIBLE_DIR" && "$INSTALL_MODE" != "update" ]]; then

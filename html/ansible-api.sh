@@ -68,11 +68,19 @@ chmod 775 "$DEPLOY_STATE_DIR" 2>/dev/null || true
 # Fix git directory permissions after git operations
 fix_git_permissions() {
     if [ -d "$ANSIBLE_DIR/.git" ]; then
-        # Get the original owner of the ansible directory
-        local owner=$(stat -c '%U' "$ANSIBLE_DIR" 2>/dev/null || stat -f '%Su' "$ANSIBLE_DIR" 2>/dev/null)
-        # Fix ownership: owner:www-data with group write
-        sudo -n chown -R "$owner:www-data" "$ANSIBLE_DIR/.git" 2>/dev/null || true
-        sudo -n chmod -R g+rwX "$ANSIBLE_DIR/.git" 2>/dev/null || true
+        # What this page wrote goes to the owner of the repository. Its group, which
+        # may be the one of a team, and the files of everybody else stay as they are.
+        local me owner
+        me=$(id -un) owner=$(stat -c '%u' "$ANSIBLE_DIR/.git" 2>/dev/null)
+        find "$ANSIBLE_DIR/.git" -user "$me" ! -type l -exec chmod g+rwX {} + 2>/dev/null || true
+        sudo -n chown -hR --from="$me" "$owner" "$ANSIBLE_DIR/.git" 2>/dev/null || true
+        # A folder that an account outside of its group makes loses the bit that hands the group on: what a
+        # colleague writes in it next would have his own group, closed to the team
+        [ ! -g "$ANSIBLE_DIR/.git" ] || find "$ANSIBLE_DIR/.git" -type d ! -perm -2000 -print0 2>/dev/null |
+            xargs -0r sudo -n chmod g+s 2>/dev/null || true
+        # Where the file system has no ACL, what somebody wrote in a shell is closed to a group of this account
+        find "$ANSIBLE_DIR/.git" ! -type l \( -false $(printf -- '-o -gid %s ' $(id -G)) \) ! -perm -020 -print0 2>/dev/null |
+            xargs -0r sudo -n chmod g+rwX 2>/dev/null || true
     fi
 }
 

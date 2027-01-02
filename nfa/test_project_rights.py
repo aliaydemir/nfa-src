@@ -356,7 +356,7 @@ class InstallerTests(unittest.TestCase):
         (hooks / "post-checkout").write_text(
             "#!/bin/bash\n# Fix permissions after git pull/merge\n"
             'chmod -R g+rw "$(git rev-parse --show-toplevel)" 2>/dev/null || true\n')
-        start = INSTALL.index('    if [[ -d "$ANSIBLE_DIR/.git" ]]; then\n')
+        start = INSTALL.index('    if [[ -d "$ANSIBLE_DIR/.git" ]]; then\n        echo "  Setting up git hooks')
         block = INSTALL[start:INSTALL.index("    fi\n\n", start) + 7]
         for _ in range(2):  # an update finds what the last one left
             said = self.run_block(block, ANSIBLE_DIR=str(project), NFA_USER=ME, NFA_INSTALL_DIR=str(nfa))
@@ -390,7 +390,7 @@ class InstallerTests(unittest.TestCase):
         (nfa / "open-project.sh").write_text("#!/bin/bash\n")
         (nfa / "open-project.sh").chmod(0o755)
         start = INSTALL.index('    "$NFA_INSTALL_DIR/open-project.sh" "$ANSIBLE_DIR" www-data || true\n')
-        block = self.closed_in_project() + INSTALL[start:INSTALL.index("    fi\n", start) + 7]
+        block = "open_project_git() { :; }\n" + self.closed_in_project() + INSTALL[start:INSTALL.index("    fi\n", start) + 7]
         folder = project / "inventory/host_vars"
         self.addCleanup(folder.chmod, 0o755)
         for rights, says in ((0o755, "  www-data can write in the project\n"),

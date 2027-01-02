@@ -230,7 +230,7 @@ API_NAMES = (
     'validate_removed_pools', 'validate_pool_protected_addresses',
     'render_dhcp_conf', 'dhcp_config_revision', 'default_discovery_range', '_action_save_dhcp_config_locked',
     'read_serial_mapping', 'check_serial_inventory', 'valid_generated_config_name',
-    'generated_config_index', 'check_generated_config_name', '_action_save_bindings_locked',
+    'generated_config_index', 'check_generated_config_name', 'take_monitored_roles', '_action_save_bindings_locked',
 )
 
 

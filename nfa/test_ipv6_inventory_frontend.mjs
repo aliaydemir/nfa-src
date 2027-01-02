@@ -2074,8 +2074,33 @@ test('Discover exports a switch outside every pool as a static one and names tho
     const h = harness();
     h.setDiscovered(found.slice(2));
     await h.context.exportDiscoveredToDevicesYaml();
-    assert.match(h.confirmations[0].message, /No hostname is known for these devices.*sw-&lt;new&gt;/s);
+    assert.match(h.confirmations[0].message, /These devices are not in Inventory.*sw-&lt;new&gt;/s);
+    assert.doesNotMatch(h.confirmations[0].message, /Bulk Import/);      // no name that Inventory takes
     assert.deepEqual([h.confirmations[0].callback, h.requests.length, h.events.length], [null, 0, 0]);
+    // NFA comes to a running fabric: its switches have names, and Bulk Import takes them as they stand there
+    const running = harness();
+    running.setDiscovered([{...found[2], actual_hostname: 'leaf41', serial: 'MT2345X00041'}, {...found[2], ip: '192.168.100.216', actual_hostname: 'leaf42', discovered_mac: ''},
+        {...found[2], ip: '192.168.100.217', actual_hostname: 'cumulus'}]);
+    await running.context.exportDiscoveredToDevicesYaml();
+    const [, lines] = running.confirmations[0].message.match(/<pre[^>]*>([^<]*)<\/pre>/);
+    assert.equal(lines, 'leaf41  02:00:00:00:00:12  192.168.100.215  MT2345X00041\nleaf42  -  192.168.100.216  -');
+    assert.deepEqual([...running.context.parseBulkText(lines).entries].map(row => [row.hostname, row.mac, row.ip, row.serial]),
+        [['leaf41', '02:00:00:00:00:12', '192.168.100.215', 'MT2345X00041'], ['leaf42', '-', '192.168.100.216', '']]);
+});
+
+test('Bulk Import takes a MAC address in the spelling of a label, a spreadsheet or another maker', () => {
+    const h = harness();
+    for (const mac of ['48:b0:2d:00:0a:01', '48:B0:2D:00:0A:01', '48-B0-2D-00-0A-01', '48b0.2d00.0a01', '48b0-2d00-0a01', '48B02D000A01', '0x48b02d000a01']) {
+        for (const line of [`leaf-01  ${mac}  192.0.2.11  MT1  leaf`, `leaf-01,${mac},192.0.2.11,MT1,leaf`, `leaf-01\t${mac}\t192.0.2.11\tMT1\tleaf`, `leaf-01 ${mac}`]) {
+            const {entries, errors} = h.context.parseBulkText(line);
+            assert.deepEqual([errors.length, entries[0]?.mac], [0, '48:b0:2d:00:0a:01'], line);
+        }
+    }
+    for (const mac of ['48B02D000A0', '48B02D000A01FF', '48-B0.2D-00-0A-01', '48b0.2d00-0a01', 'MT2345X00001']) {
+        assert.equal(h.context.parseBulkText(`leaf-01  ${mac}  192.0.2.11`).errors.length, 1, mac);
+    }
+    // A place holder stays what it is
+    assert.equal(h.context.parseBulkText('leaf-01  xx:xx:xx:xx:xx:xx  192.0.2.11').entries[0].mac, 'xx:xx:xx:xx:xx:xx');
 });
 
 test('a DHCP configuration that cannot be read says why', async () => {

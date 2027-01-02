@@ -207,6 +207,23 @@ class InventoryMoveTests(ApiFixture):
                       'leaf1: role leaf in Inventory, role old-role in devices.yaml. ', reply['error'])
         self.assertNotIn('leaf2', reply['error'])
 
+    def test_a_list_without_roles_takes_those_of_the_address_plan(self):
+        """devices.yaml came from the plan, with roles, and the list of the supplier has none: every switch "differs"."""
+        self.original(3)
+        self.inventory.write_text('{}')
+        document = yaml.safe_load(self.devices_file.read_text())
+        document['devices']['10.0.0.3'].pop('role')
+        self.devices_file.write_text(yaml.safe_dump(document))
+        rows = [dict(self.binding(1, '10.0.0.1'), role=''), dict(self.binding(2, '10.0.0.2'), role='', hostname='LEAF2'), dict(self.binding(3, '10.0.0.3'), role='')]
+        saved = self.assert_saved(rows)
+        self.assertEqual([saved[f'10.0.0.{i}'].get('role') for i in (1, 2, 3)], ['old-role', 'old-role', None])
+        self.assertEqual([row['role'] for row in json.loads(self.inventory.read_text())['bindings']], ['old-role', 'old-role', ''])
+        # A second save agrees with the first one, and a role that is taken away later is taken away
+        rows = json.loads(self.inventory.read_text())['bindings']
+        self.assert_saved(rows, expect_dhcp_validation=False)
+        rows[0]['role'] = ''
+        self.assertNotIn('role', self.assert_saved(rows, expect_dhcp_validation=False)['10.0.0.1'])
+
     def test_first_save_cannot_claim_a_different_ipam_address(self):
         for mode in ('empty', 'absent', 'planned', 'legacy'):
             with self.subTest(mode=mode):

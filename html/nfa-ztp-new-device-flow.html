@@ -402,7 +402,7 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
         <div class="branch">
             <div class="branch-path yes">
                 <div class="branch-label">DONE — already provisioned</div>
-                <div class="branch-text">Skip all actions. Status: <span style="color:#aaa;">Yes</span> (already deployed).</div>
+                <div class="branch-text">No Base Config. Disable ZTP and the hostname have a state of their own. Status: <span style="color:#aaa;">Yes</span> (already deployed).</div>
             </div>
             <div class="branch-path no">
                 <div class="branch-label">NEW — first time</div>
@@ -422,12 +422,13 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
         </div>
         <div class="step active">
             <div class="step-title">Set hostname from inventory binding</div>
-            <div class="step-desc"><span class="step-code">(sudo nv set system hostname HOSTNAME && sudo nv config apply -y || true)</span></div>
+            <div class="step-desc"><span class="step-code">sudo nv set system hostname HOSTNAME; sudo nv config apply -y</span>, without the domain. Left alone where the switch has the name
+            but for capitals or the domain, where somebody has staged changes, and where the interfaces are configured by files and not by NVUE.</div>
         </div>
         <div class="step active">
             <div class="step-title">Write marker file</div>
             <div class="step-desc"><span class="step-code">sudo touch /etc/nfa-base-deployed</span> — only written if SCP succeeded.<br>
-            Next scan will see this marker and skip post-provision.</div>
+            The next scan will see this marker and leave Base Config alone.</div>
         </div>
         <div class="step active">
             <div class="step-title">Write discovery cache</div>

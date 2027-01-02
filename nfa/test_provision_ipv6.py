@@ -715,7 +715,7 @@ class DiscoveryTests(ApiFixture):
             '_deploy_to_device': mock.Mock(side_effect=AssertionError('IPv6 deployment attempted')),
             'forget_host_key': mock.Mock(),
         })
-        for name in ('normalize_identity_mac', 'disable_ztp_shell', 'run_subnet_scan'):
+        for name in ('normalize_identity_mac', 'disable_ztp_shell', 'same_switch_name', 'set_hostname_shell', 'run_subnet_scan'):
             exec(extract_source(name), self.api)
 
     def run_scan(self):

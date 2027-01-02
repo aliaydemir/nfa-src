@@ -875,7 +875,7 @@
             </div>
             <div>
                 <div class="section-title" style="font-size: 13px; margin-bottom: 8px;">Post-Provision Actions</div>
-                <div class="section-desc" style="margin-bottom: 8px; font-size: 11px;">Run by the <strong>Scan</strong> button on newly provisioned IPv4 devices (SSH key auth OK + no marker). A scheduled scan only looks. For IPv6, use Base Config or Upgrade explicitly.</div>
+                <div class="section-desc" style="margin-bottom: 8px; font-size: 11px;">Run by the <strong>Scan</strong> button on every IPv4 switch of Inventory that lets NFA in and was verified: Base Config and Disable ZTP where that was not done yet, also on a switch that has been in service for years, and the hostname where the switch has another one. A scheduled scan only looks. For IPv6, use Base Config or Upgrade explicitly.</div>
                 <div style="display: flex; flex-direction: column; gap: 6px;">
                     <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: #ccc;">
                         <input type="checkbox" id="autoBaseConfig" checked> Deploy Base Config (sw-base files)
@@ -1201,7 +1201,7 @@
     <!-- SSH Key Section -->
     <div style="margin-bottom: 20px; padding: 15px; background: #1e1e1e; border-radius: 6px; border: 1px solid #76b900;">
         <div class="section-title" style="font-size: 14px; margin-bottom: 5px;">SSH Key</div>
-        <div class="section-desc" style="margin-bottom: 10px;">Single key pair used for ZTP provisioning and device management (Assets SSH Setup).</div>
+        <div class="section-desc" style="margin-bottom: 10px;">Single key pair used for ZTP provisioning and device management (Assets SSH Setup). The ZTP script gives it to <code>cumulus</code> and <code>root</code>. Where devices.yaml has another account for a switch, the configuration of that switch has to bring the key.</div>
         <div style="display: flex; gap: 15px; align-items: flex-start; flex-wrap: wrap;">
             <div style="flex: 1; min-width: 300px;">
                 <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">PUBLIC KEY</label>
@@ -2554,9 +2554,9 @@ function dhcpPoolCardHtml(index, pool) {
             ${dhcpPoolCell('NETMASK', 'netmask', p.netmask || '', '255.255.255.0', 'oninput="onDHCPPoolNetworkInput(this)"')}
             ${dhcpPoolCell('DYNAMIC RANGE START', 'range_start', p.range_start || '', '192.168.100.210', '', 'Leave both range fields empty for reservations only.')}
             ${dhcpPoolCell('DYNAMIC RANGE END', 'range_end', p.range_end || '', '192.168.100.249')}
-            ${dhcpPoolCell('GATEWAY (ROUTER)', 'gateway', p.gateway || '', '192.168.100.1')}
-            ${dhcpPoolCell('DNS SERVER', 'dns', p.dns || '', '192.168.100.1')}
-            ${dhcpPoolCell('DOMAIN NAME', 'domain', p.domain || '', 'example.com')}
+            ${dhcpPoolCell('GATEWAY (ROUTER)', 'gateway', p.gateway || '', '192.168.100.1', '', 'Empty: the switches get no default route.')}
+            ${dhcpPoolCell('DNS SERVER', 'dns', p.dns || '', '192.168.100.1', '', 'Empty: none is sent.')}
+            ${dhcpPoolCell('DOMAIN NAME', 'domain', p.domain || '', 'example.com', '', 'Empty: none is sent.')}
             ${dhcpPoolCell('ZTP PROVISION URL', 'provision_url', url, 'http://192.168.100.200/cumulus-ztp.sh', 'oninput="onDHCPPoolUrlInput(this)"', 'Empty means no provisioning options are sent for this pool: ZTP is off.')}
             ${dhcpPoolCell('DEFAULT LEASE TIME (sec)', 'lease_time', p.lease_time || '', '172800')}
         </div>
@@ -2806,8 +2806,8 @@ async function saveDHCPConfig() {
             showToast(`${label}: name may be at most ${DHCP_POOL_NAME_MAX} characters and contain only letters, digits, spaces, "-", "_" and "."`, 'error');
             return;
         }
-        if (!pool.subnet || !pool.netmask || !pool.gateway) {
-            showToast(`${label}: Subnet, Netmask and Gateway are required`, 'error');
+        if (!pool.subnet || !pool.netmask) {
+            showToast(`${label}: Subnet and Netmask are required`, 'error');
             return;
         }
         pools.push(pool);
@@ -2853,7 +2853,8 @@ function checkPrivateRange(rangeStr) {
     const parts = firstIp.split('.');
     if (parts.length !== 4) return '';
     const first = parseInt(parts[0]), second = parseInt(parts[1]);
-    if (first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)) return '';
+    if (first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168) ||
+        (first === 100 && second >= 64 && second <= 127)) return '';
     return `Warning: "${firstIp}" is not a private IP (RFC1918). Did you mean 192.${parts.slice(1).join('.')}? Save anyway?`;
 }
 
@@ -3066,6 +3067,12 @@ function serialKey(value) {
     return inventorySerial(value).toLowerCase();
 }
 
+// 48B02D000001, 48-B0-2D-00-00-01 and 48b0.2d00.0001, as labels, spreadsheets and other makers have them
+function colonMac(value) {
+    const other = /^(?:(?:0x)?[0-9a-f]{12}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|[0-9a-f]{4}([.-])[0-9a-f]{4}\1[0-9a-f]{4})$/i.test(value);
+    return other ? value.replace(/^0x(?=.{12}$)|[.-]/gi, '').match(/../g).join(':').toLowerCase() : value;
+}
+
 function parseBulkText(text) {
     // Do not trim the complete payload: a line may end with empty columns.
     const lines = String(text || '').split(/\r?\n/);
@@ -3151,6 +3158,7 @@ function parseBulkText(text) {
             dhcp: !!dhcpText,
             commented: !!disabledText,
         };
+        parts[1] = colonMac(clean(parts[1])) || parts[1];
         let mac = clean(parts[1]) || '';
         let ip = clean(parts[2]) || '';
         let serial = inventorySerial(parts[3]);
@@ -4284,11 +4292,15 @@ async function exportDiscoveredToDevicesYaml() {
     if (!ready()) return;
     const discoverySnapshot = allDiscovered;
     const provisioned = discoverySnapshot.filter(d => d.device_type === 'provisioned' && d.hostname);
-    const nameless = discoverySnapshot.filter(d => d.device_type === 'provisioned' && !d.hostname)
-        .map(d => escHtml(d.ip + (d.actual_hostname ? ` (calls itself ${d.actual_hostname})` : '')));
+    const unknown = discoverySnapshot.filter(d => d.device_type === 'provisioned' && !d.hostname);
+    const nameless = unknown.map(d => escHtml(d.ip + (d.actual_hostname ? ` (calls itself ${d.actual_hostname})` : '')));
     if (provisioned.length === 0) {
+        const own = unknown.filter(d => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(d.actual_hostname || '') && d.actual_hostname !== 'cumulus');
         if (nameless.length) showConfirmModal('Export to devices.yaml',
-            `No hostname is known for these devices. Add them in Inventory first:<br>${nameless.join('<br>')}`, null, undefined, 'Close');
+            `These devices are not in Inventory. Add them there first:<br>${nameless.join('<br>')}` + (!own.length ? '' :
+            '<br><br>Bulk Import takes these lines, with the names that the switches have themselves:' +
+            `<pre style="max-height:180px;overflow:auto;user-select:all;">${own.map(d => escHtml(
+                [d.actual_hostname, d.discovered_mac || '-', d.ip, d.serial || '-'].join('  '))).join('\n')}</pre>`), null, undefined, 'Close');
         else showToast('No provisioned devices found. Run a scan first.', 'error');
         return;
     }
@@ -5329,7 +5341,9 @@ function normalizeImageSize(img) {
 function renderOSImages(images, activeTarget, activeImage) {
     const container = document.getElementById('imageList');
     document.getElementById('activeZtpTarget').innerHTML = activeTarget
-        ? `Active ZTP Target: <span style="color:#76b900;font-family:monospace;">${escHtml(activeTarget)}</span>`
+        ? `Active ZTP Target: <span style="color:#76b900;font-family:monospace;">${escHtml(activeTarget)}</span>` +
+            (activeImage || (images || []).some(img => (img.version || imageVersionFromName(img.name)) === activeTarget) ? '' :
+            ' <span style="color:#ff9800;">There is no image of it: a switch that comes with another release stops there. Releases have three numbers, 5.14.0.</span>')
         : 'Active ZTP Target: <span style="color:#ff9800;">not set</span>';
 
     if (!images || images.length === 0) {

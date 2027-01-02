@@ -4454,10 +4454,20 @@ state:
 |---|---|
 | Deploy Base Config | `/etc/nfa-base-config.sha256` matches the deployed manifest |
 | Disable ZTP | `/etc/nfa-ztp-disabled` and live ZTP state agree |
-| Set hostname | `/etc/nfa-hostname-target` and the running hostname match the inventory target |
+| Set hostname | The switch calls itself by the name in Inventory |
+
+They are for every IPv4 switch of Inventory that lets NFA in, also for one that has been in
+service for years when NFA comes to it: switch them off before the first **Scan** of such
+a fabric if it has shell files or a ZTP of its own.
 
 None of them is applied while the ZTP script of NFA still works on the switch;
 its row says **ZTP runs**. Scan again when it has finished.
+
+The hostname is set with NVUE, without the domain, for NVUE takes none. A switch whose
+name differs in capitals or in the domain alone keeps it. NFA does not set it, and says why, when
+the name has an underscore, when somebody has staged changes on the switch, and when
+`/etc/network/interfaces` was not written by NVUE: the apply would overwrite a switch that is
+configured by files.
 
 NFA 0.1.66 to 0.1.82 left an empty folder `/tmp/ztp-home-*` on a switch each
 time it looked at ZTP. Discovery, scheduled or not, removes them once from every
@@ -4626,6 +4636,13 @@ handed out from it: a client keeps its address until the lease expires and then
 finds nothing. If that subnet's range had been added to the Discovery Range by
 hand, it must be cleaned up manually, as must the relay/helper configuration on
 the gateway.
+
+A new installation writes one pool, for the network that the server itself is in: its mask,
+the router that the server uses there, and up to 40 addresses near the end of that network for
+switches that nobody has entered yet. Gateway, DNS server and domain may stay empty, and are then
+not sent. The server does not start before somebody presses **Start**. A DHCP server with a
+`dhcpd.conf` of your own needs the line `include "/etc/dhcp/dhcpd.hosts";` in it for the
+reservations of Inventory, and option 239 with `http://<nfa>/cumulus-ztp.sh` for ZTP.
 
 Only the first pool's subnet feeds the default Discovery Range. To scan
 multiple pools, enter all desired ranges in the Discovery Range field,

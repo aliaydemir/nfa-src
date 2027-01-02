@@ -26,6 +26,18 @@ top. How to update is described in [README.md](README.md#05-update).
   installed no other release; it does not ask for a ping any more. **A saved script stays as it is until you open
   Provision → ZTP, press Apply to Script and Save.** Switches that were set up before may have the factory password:
   try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).
+- **Provision → DHCP**: the first pool of a new installation has the mask and the router of its server. It was a /24
+  with .1 as the router on every network: a server with a /26 offered addresses of other networks once somebody
+  pressed **Start**, and scanned them. Gateway, DNS server and domain may stay empty now and are not sent then; the
+  gateway and `example.com` had gone out instead. An update changes no existing pool: compare its mask with that of
+  the server.
+- **Provision → Inventory**: **Bulk Import** takes MAC addresses as `48B02D000001`, `48-B0-2D-00-00-01` and
+  `48b0.2d00.0001`, and a list without roles takes the roles that `devices.yaml` has from the address plan; every
+  switch had been refused. **Export** on a fabric that NFA does not know yet gives the lines for Bulk Import.
+- **Provision → Discover**: a **Scan** gave a switch the hostname of Inventory with `nv config apply` also where the
+  names differ in capitals alone. On a switch that is configured by files that overwrites its interfaces and FRR, and
+  elsewhere it applies what somebody else has staged. Neither happens any more, and a name with a domain is set
+  without it. The actions of a Scan are for every switch of Inventory, not only for new ones, and the page says so.
 - **Tracepath** knows the networks in which the switch of a host is not the one that routes for it, and says
   where a way is broken. With the gateways on the borders or on a distribution pair, every question failed
   ("No usable route", "not found in any device"), or the path was "border-01, local switching" for two

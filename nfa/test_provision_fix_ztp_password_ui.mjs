@@ -569,6 +569,10 @@ test('Use for ZTP selects the exact image even when both candidates have the sam
     const first = 'cumulus-linux-5.16.0-site-a.bin';
     const second = 'cumulus-linux-5.16.0-site-b.bin';
     const images = [first, second].map(name => ({name, version: '5.16.0', served: true}));
+    h.context.renderOSImages(images, '5.16', '');
+    assert.match(h.element('activeZtpTarget').innerHTML, /There is no image of it: a switch that comes with another release stops there/);
+    h.context.renderOSImages(images, '5.16.0', '');
+    assert.doesNotMatch(h.element('activeZtpTarget').innerHTML, /no image/);
     h.context.renderOSImages(images, '5.16.0', first);
     assert.equal(h.element('imageList').innerHTML.match(/Active ZTP<\/span>/g).length, 1);
     await h.context.useImageForZTP(second);

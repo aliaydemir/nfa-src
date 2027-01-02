@@ -837,7 +837,7 @@ class DiscoveryTests(ApiFixture):
         self.api['_deploy_to_device'].assert_called_once()
         self.assertEqual(set(result['post_provision_action_results']), {'192.0.2.10'})
         mutation_commands = [command for command in self.commands if 'ssh' in command
-                             and ('sudo ztp -d' in command[-1] or 'sudo nv set system hostname' in command[-1])]
+                             and ('sudo -n ztp -d' in command[-1] or 'sudo -n nv set system hostname' in command[-1])]
         self.assertEqual(len(mutation_commands), 2)
         self.assertTrue(all(command[-2] == 'cumulus@192.0.2.10' for command in mutation_commands))
 

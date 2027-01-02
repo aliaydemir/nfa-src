@@ -157,7 +157,7 @@ class MonitoredIdentityTest(unittest.TestCase):
     def test_the_guard_on_the_switch_ignores_the_case_of_a_serial_number(self):
         tools = Path(self._tmp.name) / "bin"
         tools.mkdir()
-        for name, script in (("sudo", 'exec "$@"'), ("dmidecode", "echo MT2210X90210"), ("cat", "exit 1")):
+        for name, script in (("sudo", 'shift; exec "$@"'), ("dmidecode", "echo MT2210X90210"), ("cat", "exit 1")):
             (tools / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
             (tools / name).chmod(0o755)
         environment = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")

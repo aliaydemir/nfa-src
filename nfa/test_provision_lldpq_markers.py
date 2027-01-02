@@ -81,20 +81,22 @@ class LldpqMarkerTests(ApiFixture):
                     or command[:3] == ['ip', '-6', 'neigh']:
                 return subprocess.CompletedProcess(command, 1, '', '')
             if 'ssh' in command:
+                # Without -n each call of sudo is a failed login where sudo wants a password
+                self.assertNotRegex(command[-1], r'sudo (?!-n )')
                 if not ssh:
                     return subprocess.CompletedProcess(command, 255, '', 'connection timed out')
                 reply = (f'NFA_OK\nNFA_SERIAL={getattr(self, "serial", "SERIAL1")}\n'
                          'NFA_MGMT_MAC=aa:bb:cc:dd:ee:10\nNFA_HOSTNAME=leaf-01\n')
                 if 'NFA_OK' in command[-1]:
                     reply += self.marker_output(command[-1])
-                elif 'sudo ztp -d' in command[-1]:
-                    check = command[-1].replace('sudo ztp -d', 'true').replace(
-                        'sudo tee ', 'tee ').replace('sudo cat ', 'cat ')
+                elif 'sudo -n ztp -d' in command[-1]:
+                    check = command[-1].replace('sudo -n ztp -d', 'true').replace(
+                        'sudo -n tee ', 'tee ').replace('sudo -n cat ', 'cat ')
                     self.assertNotIn('sudo ', check)
                     return self.real_run(['bash', '-c', self.systemctl() + check], capture_output=True, text=True)
                 elif 'ztp-home-' in command[-1]:
                     sweep = command[-1].replace('/var/run/', f'{self.switch_etc}/').replace(
-                        'sudo find /tmp ', f'find {self.switch_etc}/tmp ')
+                        'sudo -n find /tmp ', f'find {self.switch_etc}/tmp ')
                     self.assertNotIn('sudo ', sweep)
                     return self.real_run(['bash', '-c', sweep], capture_output=True, text=True)
                 return subprocess.CompletedProcess(command, 0, reply, '')
@@ -108,7 +110,7 @@ class LldpqMarkerTests(ApiFixture):
 
     def ztp_disable_commands(self):
         return [command for command in self.commands
-                if 'ssh' in command and 'sudo ztp -d' in command[-1]]
+                if 'ssh' in command and 'sudo -n ztp -d' in command[-1]]
 
     def test_numeric_role_keeps_the_next_device_ssh_user(self):
         (self.nfa_dir / 'devices.yaml').write_text(

@@ -33,7 +33,7 @@ class BaseConfigTests(unittest.TestCase):
         self.root = Path(folder.name)
         (self.root / "bin").mkdir()
         # Only root sees what lies in the home of cumulus
-        (self.root / "bin/sudo").write_text(f'#!/bin/bash\nchmod 700 "{self.root}/home" 2>/dev/null\n"$@"\n')
+        (self.root / "bin/sudo").write_text(f'#!/bin/bash\nchmod 700 "{self.root}/home" 2>/dev/null\nshift; "$@"\n')
         (self.root / "bin/sudo").chmod(0o755)
         self.sent = []
         self.api = dict(hashlib=hashlib, json=json, os=os, re=re, shlex=shlex, subprocess=subprocess, uuid=uuid, NFA_USER="nfa",
@@ -51,7 +51,7 @@ class BaseConfigTests(unittest.TestCase):
         self.assertTrue(result["success"], result)
         script = next(text for text in self.sent if "NFA_BASE_OK" in text)
         keep = next(line for line in script.splitlines() if "before-nfa" in line)
-        self.assertLess(script.index(keep), script.index("sudo install "))
+        self.assertLess(script.index(keep), script.index("sudo -n install "))
         keep = re.sub(r"(?<= )/(?=etc|home|usr)", f"{self.root}/", keep)
         if (self.root / "home").exists():
             (self.root / "home").chmod(0)

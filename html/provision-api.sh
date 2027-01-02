@@ -1174,12 +1174,12 @@ def set_hostname_shell(name):
     quoted = shlex.quote(name)
     return (
         guard_shell('apply', 'This switch is configured by files ({files}), which NVUE would overwrite. Set its hostname there.') +
-        "pending=$(sudo nv config diff) || [ -n \"$pending\" ] || { echo 'NVUE does not answer.' >&2; exit 4; }; "
+        "pending=$(sudo -n nv config diff) || [ -n \"$pending\" ] || { echo 'NVUE does not answer.' >&2; exit 4; }; "
         "if [ -n \"$(printf %s \"$pending\" | tr -d '[:space:][]{}')\" ]; then "
         "echo 'Somebody has staged changes on this switch (sudo nv config diff). Apply or detach them, then scan again.' >&2; exit 3; fi; "
-        f"sudo nv set system hostname {quoted} && sudo nv config apply -y || {{ sudo nv config detach >/dev/null 2>&1; exit 1; }}; "
+        f"sudo -n nv set system hostname {quoted} && sudo -n nv config apply -y || {{ sudo -n nv config detach >/dev/null 2>&1; exit 1; }}; "
         f"test \"$(hostname)\" = {quoted}; "
-        f"printf '%s\\n' {quoted} | sudo tee {HOSTNAME_STATE_FILE} >/dev/null"
+        f"printf '%s\\n' {quoted} | sudo -n tee {HOSTNAME_STATE_FILE} >/dev/null"
     )
 
 
@@ -1363,7 +1363,7 @@ def remote_identity_guard_shell(expected_mac='', expected_serial=''):
     return f'''EXPECTED_MAC={shlex.quote(expected_mac)}
 EXPECTED_SERIAL={shlex.quote(expected_serial)}
 ACTUAL_MAC="$(cat /sys/class/net/eth0/address 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]' || true)"
-ACTUAL_SERIAL="$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1 || true)"
+ACTUAL_SERIAL="$(sudo -n dmidecode -s system-serial-number 2>/dev/null | head -1 || true)"
 IDENTITY_MATCHES=0
 if [ -n "$EXPECTED_MAC" ] && [ -n "$ACTUAL_MAC" ]; then
   if [ "$EXPECTED_MAC" != "$ACTUAL_MAC" ]; then
@@ -3335,9 +3335,9 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     ztp_at_work = "ztp=; test \"$(cat /proc/$(cat /var/run/ztp.run 2>/dev/null)/comm 2>/dev/null)\" != ztp || ztp=runs; "
     probe_command = (
         "echo NFA_OK; "
-        "printf 'NFA_SERIAL=%s\\n' \"$(sudo dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
+        "printf 'NFA_SERIAL=%s\\n' \"$(sudo -n dmidecode -s system-serial-number 2>/dev/null | head -1)\"; "
         "printf 'NFA_MGMT_MAC=%s\\n' \"$(cat /sys/class/net/eth0/address 2>/dev/null | head -1)\"; "
-        f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
+        f"printf 'NFA_BASE_HASH=%s\\n' \"$(sudo -n head -n 1 {shlex.quote(BASE_STATE_FILE)} 2>/dev/null || true)\"; "
         # A switch provisioned by LLDPq carries /etc/lldpq-* markers
         # instead. They count as completed, so the first Scan after
         # moving to NFA is not a rollout across the whole fabric.
@@ -3424,7 +3424,7 @@ def run_subnet_scan(apply_post_provision=True, heartbeat=None, *, approval=None)
     due = {ip: switch for ip, switch in due.items() if swept.get(ip) != switch}
     if due:
         sweep_command = ztp_at_work + (
-            "test -n \"$ztp\" || { sudo find /tmp -mindepth 1 -maxdepth 1 -type d -name 'ztp-home-*' "
+            "test -n \"$ztp\" || { sudo -n find /tmp -mindepth 1 -maxdepth 1 -type d -name 'ztp-home-*' "
             "-mmin +60 -empty -delete && echo NFA_SWEPT; }")
         for ip, _code, stdout, _stderr in ssh_sweep({ip: probe_target(ip) for ip in due}, sweep_command, 60):
             if 'NFA_SWEPT' in stdout:
@@ -6497,10 +6497,10 @@ def disable_ztp_shell():
     "state: disabled". The form of NVIDIA's guide, "State   disabled", was
     looked for, and no switch ever passed."""
     return (
-        "sudo ztp -d; "
+        "sudo -n ztp -d; "
         "test \"$(systemctl is-enabled ztp.service 2>/dev/null)\" = disabled; "
-        f"printf '%s\\n' disabled | sudo tee {ZTP_STATE_FILE} >/dev/null; "
-        f"test \"$(sudo cat {ZTP_STATE_FILE})\" = disabled"
+        f"printf '%s\\n' disabled | sudo -n tee {ZTP_STATE_FILE} >/dev/null; "
+        f"test \"$(sudo -n cat {ZTP_STATE_FILE})\" = disabled"
     )
 
 
@@ -6657,35 +6657,35 @@ def _send_base_snapshot(device, files, disable_ztp, stage, manifest):
     if 'bash.bashrc' in files:
         replaced += ['/home/cumulus/.bash_login', '/home/cumulus/.profile']
     install_commands.append(
-        f'[ -e {LEGACY_BASE_MARKER} ] || sudo sh -c ' + shlex.quote(
+        f'[ -e {LEGACY_BASE_MARKER} ] || sudo -n sh -c ' + shlex.quote(
             'for file; do [ ! -e "$file" ] || [ -e "$file.before-nfa" ] || cp -a -- "$file" "$file.before-nfa" || exit 1; done')
         + f' sh {shlex.join(replaced)}')
     # Invalidate any previous success before touching the first target.
     # A non-digest marker also overrides legacy success markers in Discover
     # and requires explicit repair rather than an automatic rollout.
     install_commands.extend([
-        f"printf '%s\\n' installing | sudo tee {BASE_STATE_FILE} >/dev/null",
-        f'test "$(sudo cat {BASE_STATE_FILE})" = installing',
+        f"printf '%s\\n' installing | sudo -n tee {BASE_STATE_FILE} >/dev/null",
+        f'test "$(sudo -n cat {BASE_STATE_FILE})" = installing',
     ])
     has_bashrc = False
     for fname in files:
         for target in FILE_DEPLOY_MAP[fname]:
             source = f'{remote_dir}/{fname}'
             install_commands.append(
-                f"sudo install -m {target['mode']} -- {shlex.quote(source)} {shlex.quote(target['dest'])}"
+                f"sudo -n install -m {target['mode']} -- {shlex.quote(source)} {shlex.quote(target['dest'])}"
             )
         if fname == 'bash.bashrc':
             has_bashrc = True
 
     if has_bashrc:
         # NFA may log in with another account than cumulus.
-        install_commands.append('sudo rm -f /home/cumulus/.bash_login')
-        install_commands.append("printf '%s\\n' '[ -f ~/.bashrc ] && . ~/.bashrc' | sudo tee /home/cumulus/.profile >/dev/null")
+        install_commands.append('sudo -n rm -f /home/cumulus/.bash_login')
+        install_commands.append("printf '%s\\n' '[ -f ~/.bashrc ] && . ~/.bashrc' | sudo -n tee /home/cumulus/.profile >/dev/null")
 
     install_commands.extend([
-        f'sudo touch {LEGACY_BASE_MARKER}',
-        f"printf '%s\\n' {shlex.quote(manifest)} | sudo tee {BASE_STATE_FILE} >/dev/null",
-        f"test \"$(sudo cat {BASE_STATE_FILE})\" = {shlex.quote(manifest)}",
+        f'sudo -n touch {LEGACY_BASE_MARKER}',
+        f"printf '%s\\n' {shlex.quote(manifest)} | sudo -n tee {BASE_STATE_FILE} >/dev/null",
+        f"test \"$(sudo -n cat {BASE_STATE_FILE})\" = {shlex.quote(manifest)}",
         "echo NFA_BASE_OK",
     ])
     if disable_ztp:

@@ -339,7 +339,7 @@ class DeploymentTests(unittest.TestCase):
         ssh = [argv for argv, _ in self.calls if 'ssh' in argv]
         self.assertTrue(any('cumulus@2001:db8::10' in argv for argv in ssh))
         self.assertTrue(any('cumulus@fe80::12%eth0' in argv for argv in ssh))
-        self.assertFalse(any('sudo ztp -d' in (kwargs.get('input') or '') for _, kwargs in self.calls))
+        self.assertFalse(any('sudo -n ztp -d' in (kwargs.get('input') or '') for _, kwargs in self.calls))
 
     def test_invalid_generated_config_preserves_existing_file_and_cannot_be_queued(self):
         path = self.generated / 'leaf-v4.yaml'
@@ -686,10 +686,10 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(actual, [expected])
         script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
         self.assertIn(hashlib.sha256(expected).hexdigest(), script)
-        self.assertLess(script.index('sha256sum -c'), script.index('sudo install'))
-        self.assertLess(script.index('sha256sum -c'), script.index('installing | sudo tee'))
-        self.assertLess(script.index('installing | sudo tee'), script.index('sudo install'))
-        self.assertLess(script.rindex('sudo install'), script.rindex('sudo tee'))
+        self.assertLess(script.index('sha256sum -c'), script.index('sudo -n install'))
+        self.assertLess(script.index('sha256sum -c'), script.index('installing | sudo -n tee'))
+        self.assertLess(script.index('installing | sudo -n tee'), script.index('sudo -n install'))
+        self.assertLess(script.rindex('sudo -n install'), script.rindex('sudo -n tee'))
         self.assertFalse(list(Path(self.api['deploy_jobs_dir']()).glob('.base-*')))
 
     def test_base_config_writes_the_home_of_cumulus_also_with_another_login(self):
@@ -700,10 +700,10 @@ class DeploymentTests(unittest.TestCase):
         script = next(kw['input'] for _, kw in self.calls if 'NFA_BASE_OK' in (kw.get('input') or ''))
         home = [line for line in script.splitlines() if '/home/cumulus/' in line]
         # The first one keeps what stood there
-        self.assertRegex(home.pop(0), r'^\[ -e \S+ \] \|\| sudo sh -c .*before-nfa.* sh .*/home/cumulus/\.profile$')
+        self.assertRegex(home.pop(0), r'^\[ -e \S+ \] \|\| sudo -n sh -c .*before-nfa.* sh .*/home/cumulus/\.profile$')
         self.assertEqual(len(home), 3, home)
         for line in home:
-            self.assertRegex(line, r'(^|\| )sudo (install|rm|tee) [^>]*/home/cumulus/\.\w+', line)
+            self.assertRegex(line, r'(^|\| )sudo -n (install|rm|tee) [^>]*/home/cumulus/\.\w+', line)
 
     def test_base_device_identity_failure_never_copies_or_installs(self):
         self.remote_identity_ok = False

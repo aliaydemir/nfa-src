@@ -453,8 +453,8 @@ def is_same_port(planned: Optional[str], heard: Optional[str]) -> bool:
 def can_be_compared(planned: Optional[str], heard: Optional[str]) -> bool:
     """Whether two names that differ are two ports, and no port that is counted in two ways, etp1 and Ethernet0."""
     (kind, number), (other, its) = port_words(planned), port_words(heard)
-    return number.count("/") == its.count("/") and (
-        kind == other or len(kind) == len(other) == 1 or "/" in number and not (kind and other))
+    return ("/" in number) == ("/" in its) and (
+        kind == other or len(kind) == len(other) == 1 or "/" in number and (number != its or not (kind and other)))
 
 
 def disputed_ports(advertised_ports, resolver):
@@ -528,7 +528,9 @@ def is_eth0(port: Optional[str]) -> bool:
 
 
 # What a plan calls the management port of a switch or a server, which says "eth0" itself
-_MANAGEMENT_PORT = re.compile(r"mgmt|bmc\d*$|^(?:management\d*|eth0|ma1|me0|ipmi|idrac|ilo|oob)$", re.IGNORECASE)
+_MANAGEMENT_PORT = re.compile(r"mgmt|bmc\d*$|^(?:management\d*|eth0|ma1|me0|ipmi|idrac|ilo|oob|rj-?45)$", re.IGNORECASE)
+# server01.bmc.example.com
+BMC_NAME = re.compile(r"^[^.]+\.(?:[^.]+\.)*(?:bmc|ipmi|idrac|ilo|oob|mgmt)(?:\.|$)", re.IGNORECASE)
 
 
 def data_neighbors(neighbors, planned, devices, resolver):
@@ -545,7 +547,8 @@ def data_neighbors(neighbors, planned, devices, resolver):
             continue
         if is_eth0(peer.remote_port):
             meant = planned.get(port_key(peer.local_port))
-            if not meant or any(map(_MANAGEMENT_PORT.search, meant)) or peer.local_port in others or resolver.key(peer.device) not in devices:
+            if (not meant or any(map(_MANAGEMENT_PORT.search, meant)) or peer.local_port in others
+                    or BMC_NAME.search(peer.said) or resolver.key(peer.device) not in devices):
                 continue
         yield peer
 
@@ -774,8 +777,8 @@ def _lldp_records(content, resolver, known_device_names, owner=None):
         if local_id:
             word = normalize_port_name(local_id.group(1))
             if word.isdecimal():
-                names = [word] if any(port.isdecimal() for port in planned) else names
-            elif _looks_like_a_port(word):
+                names = [word] if any(port.isdecimal() for port in planned) or word == (description or "").strip() else names
+            elif _looks_like_a_port(word) or word.casefold() in (port.casefold() for port in planned):
                 names.append(word)
             names = [name for name in names if not resolver.is_known(name)]
         # RouterOS puts the bridge in front, "bridge/sfp28-1"

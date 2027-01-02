@@ -32,8 +32,8 @@ top. How to update is described in [README.md](README.md#05-update).
   cable was a mismatch. The ports of panels, cassettes and trays are passed over now. Of a server with both of its
   cables in one row only the first was read, without a word, or one cable was made from `Switch A` to `Switch B`:
   the card of the upload names the columns that are not read. A second table below the first one was lost when its
-  columns stand elsewhere, and a table of something else there, such as the VLAN of each port, made cables that
-  nobody has. Upload such a workbook again.
+  columns stand elsewhere, and a table of ports there that is no cabling, with their VLANs or their addresses, made
+  cables that nobody has. Upload such a workbook again.
 - **VLAN Report** with an Ansible inventory in YAML, whose groups NFA does not read: every VLAN of a group had
   "0 devices" and counted as unused, and Delete said that no device has it while it took it from the group. The
   report and the dialog name the file of the group now. A VLAN with an IPv6 gateway only was "L2 Only", the IPv6

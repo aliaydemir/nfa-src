@@ -357,17 +357,18 @@ _REHEADER_TOKENS = _NAME_TOKENS | {
 _PASSIVE_PORT_RE = re.compile(
     r"\b(?:shuffle|shufflebox|cassette|tray|patch|patchpanel|pp|odf)\b|(?<!front )\bpanel\b")
 _LANE_RE = re.compile(r"^(?:breakout|lane|breakout lane)$")
-# What a column of ports can hold, the likeliest end of the cable first. That of a panel is one
-# only where the other end has no better one either (_map_header_row).
-_PORT_KINDS = ("port", "breakout port", "other port", "panel port")
+# What a column of ports can hold, and how unlikely it is an end of the cable. That of a panel is
+# one only in a row that has no other ports (_map_header_row).
+_PORT_KINDS = {"port": 0, "other port": 1, "breakout port": 2, "service port": 2, "panel port": 3}
 
 
 def _port_kind(norm):
     """The kind of a port column, '' for another column.
 
-    "Console Port", "BMC Port" and "PDU Port" are other ports: an end of the cable only where
-    that end has no "Port", "Switch Port", "NIC" or "Breakout Port" of its own.
+    "GPU Port" is another port, and "Console Port", "BMC Port" and "PDU Port" are for the service:
+    an end of the cable only where that end has no "Port", "Switch Port" or "NIC" of its own.
     """
+    norm = re.sub(r"(?<=[a-z0-9]) (?:interface|intf)$", " port", norm)
     if norm in ("hca", "port", "ports", "hca port", "bf port", "physical port",
                 "switch port", "port a", "port b") or re.match(r"^(?:hca|bf\d?)? ?ports?$", norm):
         return "port"
@@ -378,6 +379,8 @@ def _port_kind(norm):
         return "panel port"
     if re.search(r"\b(?:breakout|lag|bond)$", owner):
         return "breakout port"
+    if re.search(r"\b(?:console|serial|usb|bmc|ipmi|idrac|ilo|oob|mgmt|management|pdu|power)$", owner):
+        return "service port"
     return "port" if owner in _DEVICE_WORDS or re.fullmatch(r"hca|bf\d?|nic|physical|front panel", owner) else "other port"
 
 
@@ -434,15 +437,16 @@ _DEVICE_WORDS = _NAME_TOKENS | {
     "device", "host", "switch", "switch name", "server", "server name", "node", "node name", "system", "leaf", "spine"}
 _INTERFACE_WORDS = {"interface", "interface name", "intf", "port name", "nic", "nic port"}
 _ADDRESS_WORDS = {"ip", "ips", "ipv4", "ipv6", "subnet", "prefix", "cidr", "netmask", "gateway"}
+_OTHER_WORDS = _ADDRESS_WORDS | {"vlan", "vlans", "vni", "vrf", "speed", "mtu", "description"}
 
 
 def _place_ports(col_map, found, heads):
     """Give each end its port column; *found* is [(side prefix or '', kind, column)].
 
-    Both are chosen together: the likeliest kinds, two columns of one heading before two others
-    ("Device | QSFP Port | Device | QSFP Port | Interface"), and the one behind its own device.
+    Both are chosen together: the likeliest kinds, two columns of one heading before a likelier one
+    ("Device | QSFP Port | Device | QSFP Port | Interface"), and the first one behind its own device.
     """
-    source, dest = ([(_PORT_KINDS[0], col_map[side + "port"])] if side + "port" in col_map else
+    source, dest = ([("port", col_map[side + "port"])] if side + "port" in col_map else
                     [(kind, idx) for where, kind, idx in found if where == side]
                     or [(kind, idx) for where, kind, idx in found if not where] for side, _words in _SIDES)
     names = [col_map.get(side + "name", -1) for side, _words in _SIDES]
@@ -451,8 +455,8 @@ def _place_ports(col_map, found, heads):
         """True when the column stands behind the other device."""
         return max((other for other in names if other <= idx), default=name) != name
 
-    pairs = [(_PORT_KINDS.index(one) + _PORT_KINDS.index(two)
-              + 3 * ((heads[a] != heads[b]) + strange(a, names[0]) + strange(b, names[1])), a, b)
+    pairs = [(_PORT_KINDS[one] + _PORT_KINDS[two]
+              + 2 * (one != two and heads[a] != heads[b]) + 9 * (strange(a, names[0]) + strange(b, names[1])), a, b)
              for one, a in source for two, b in dest if a != b]
     if pairs:
         _cost, col_map["source_port"], col_map["dest_port"] = min(pairs)
@@ -466,7 +470,7 @@ def _side_and_text(raw):
         for word in words:
             if text == word or text.startswith(word + " ") or text.endswith(" " + word):
                 side = prefix
-                text = text[len(word):].strip() if text.startswith(word) else text[:-len(word)].strip()
+                text = text[len(word):].strip() if (text + " ").startswith(word + " ") else text[:-len(word)].strip()
                 break
         if side:
             break
@@ -546,7 +550,7 @@ def _map_section(values, start, end, prefix):
         elif _is_transceiver_header(norm):
             put(prefix + "transceiver", idx)
         elif _port_kind(norm):
-            ports.append((_PORT_KINDS.index(_port_kind(norm)), idx))
+            ports.append((_PORT_KINDS[_port_kind(norm)], idx))
         elif "length" in norm and "cable" in norm or norm == "length":
             put("cable_length", idx)
         elif "cable" in norm and "type" in norm:
@@ -643,8 +647,8 @@ def _map_paired_header(values):
             put("name", idx)
         elif _is_transceiver_header(norm):
             put("transceiver", idx)
-        elif _port_kind(norm):
-            ports.append(("", _port_kind(norm), idx))
+        elif _port_kind(norm) or norm in _INTERFACE_WORDS:
+            ports.append(("", _port_kind(norm) or "port", idx))
         elif ("length" in norm and "cable" in norm) or norm == "length":
             col_map.setdefault("cable_length", idx)
         elif "cable" in norm and "type" in norm:
@@ -691,12 +695,13 @@ def _map_header_row(values, prev_values):
     panel for one end: reading it would be a guess.
     """
     values = _without_repeat_numbers(values)
-    for sides_named, col_map in (
-        (True, _map_flat_header(values)),
-        (True, _map_split_header(values, prev_values)),
-        (False, _map_paired_header(values)),
-        (False, _map_worded_header(values)),
-    ):
+    ends = [None if _port_kind(_side_and_text(raw)[1]) == "panel port" else raw for raw in values]
+    for sides_named, col_map in (layout for row in ([ends, values] if ends != values else [values]) for layout in (
+        (True, _map_flat_header(row)),
+        (True, _map_split_header(row, prev_values)),
+        (False, _map_paired_header(row)),
+        (False, _map_worded_header(row)),
+    )):
         if _is_complete(col_map):
             if not sides_named and _has_third_device(values, col_map) or sum(
                     _port_kind(_norm_header(values[col_map[side + "port"]])) == "panel port" for side, _words in _SIDES) == 1:
@@ -712,13 +717,13 @@ def _map_header_row(values, prev_values):
     return {}
 
 
-def _half_a_cabling_header(values):
-    """True for a row that names a device column and a port column, but not both ends."""
+def _half_a_cabling_header(values, addresses=False):
+    """True for a row that names a device column and a port column, but not both ends. An address plan has them too."""
     norms = [_norm_header(raw) for raw in values]
     kinds = [_worded_column(raw)[1] for raw in values]
     names = sum(1 for norm, kind in zip(norms, kinds) if kind == "name" or norm.endswith(" name"))
     ports = sum(1 for norm, kind in zip(norms, kinds) if kind.endswith("port") or _port_kind(norm))
-    return names >= 1 and ports >= 1 and not any(_ADDRESS_WORDS & set(norm.split()) for norm in norms)
+    return names >= 1 and ports >= 1 and (addresses or not any(_ADDRESS_WORDS & set(norm.split()) for norm in norms))
 
 
 def _second_table(values, col_map):
@@ -732,7 +737,7 @@ def _not_read(values, prev_values, col_map):
     start, _dest, end = _section_bounds(prev_values, len(values)) or (0, 0, len(values))
     return ["'%s'" % _clean_value(values[idx]) for idx, raw in enumerate(_without_repeat_numbers(values))
             if start <= idx < end and idx not in col_map.values()
-            and (_worded_column(_without_its_number(raw))[1] in ("name", *_PORT_KINDS[:3])
+            and (_worded_column(_without_its_number(raw))[1] in {"name", *_PORT_KINDS} - {"panel port"}
                  or _LANE_RE.search(_norm_header(raw)))]
 
 
@@ -966,14 +971,18 @@ def _parse_sheet(sheet_name, rows, section):
         headed = [_norm_header(name) in _REHEADER_TOKENS or _worded_column(name)[1] == "name" for name in (src_name, dst_name)]
         # A second table can shift both name columns. Only a complete
         # header elsewhere in the row can replace the current column map.
-        half = _half_a_cabling_header(values)
+        # It stands behind an empty row, or has a port where the devices were;
+        # "TBD | TBD | Server | NIC" is a cable that is not planned yet.
+        half = _half_a_cabling_header(values, addresses=True) and (
+            not any(map(_clean_value, rows[row_idx - 1] or ())) or any(
+                _worded_column(name)[1].endswith("port") for name in (src_name, dst_name)))
         if (not col_map or any(headed) or half
                 or any(_norm_header(value) in _NAME_TOKENS
                        or _squash_header(value).endswith(("name", "nme")) for value in values)):
             new_map = _map_header_row(values, rows[row_idx - 1] if row_idx > 0 else [])
             # A table of something else, such as the VLAN of each port. Switch 1 and Port 5 are no headings
-            if not new_map and half and not all(headed) and not any(
-                    char.isdigit() for value in values for char in _clean_value(value)):
+            if not new_map and half and not re.search(r"(?<!ipv)\d", " ".join(map(_norm_header, values))) and not (
+                    all(headed) and not _OTHER_WORDS & set(_norm_header(record["source_port"] + " " + record["dest_port"]).split())):
                 new_map = None
             if new_map:
                 col_map = new_map

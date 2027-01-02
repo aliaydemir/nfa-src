@@ -147,6 +147,10 @@ test('a switch that NFA reads is no server, whatever it is called for', () => {
     assert.deepEqual(seen(nodes, 'node11').map(link => link[0]), ['Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Leaf', 'Host ↔ Device']);
     // The name alone says nothing better, and nor does a category of the user that makes it a server
     assert.deepEqual(seen(new Map(), 'spine-01').map(link => link[0]), ['GPU ↔ Spine', 'Storage ↔ Spine', 'Host ↔ Spine', 'Host ↔ Spine', 'Host ↔ Spine']);
+    // A server can stand in the list of devices as well
+    const listed = topology({ nodes: ['dgx-01', 'srv01-r01', 'storage-7'].map(name => ({ name, icon: 'server', managed: true, matched: false })) }, scan, Layout, V3);
+    assert.deepEqual(['dgx-01', 'srv01-r01', 'storage-7'].map(name => buildLinks([row('leaf-01', 'swp1', name, 'eth1')], { nodes: listed })[0].title),
+        ['GPU ↔ Leaf', 'Host ↔ Leaf', 'Storage ↔ Leaf']);
     const other = topology({ nodes: [{ name: 'gpu-leaf-01', icon: 'server', managed: true, matched: true }] }, scan, Layout, V3);
     assert.equal(seen(other, 'spine-01')[0][0], 'GPU ↔ Spine');
 });

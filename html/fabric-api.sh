@@ -1589,8 +1589,8 @@ def _other_devices(_inventory_base, _known):
     # .yml: a folder, a file of another kind, or only the variables of groups.
     # The inventory says what a device is, and host_vars/archive/ is none. Ansible
     # reads the other files of its folder too when ansible.cfg names the folder,
-    # so a name that stands in one of them counts as well. Where none of them
-    # lists hosts, as with a script or a plugin, every name in host_vars counts.
+    # so a name that stands in one of them counts as well. Where a script or a
+    # plugin names the hosts, every name in host_vars counts.
     import os as _ros
     import sys as _rsys
     _rsys.path.insert(0, _ros.environ.get("NFA_DIR", ""))
@@ -1614,13 +1614,15 @@ def _other_devices(_inventory_base, _known):
             continue
         try:
             with open(_p, errors="replace") as _rf:
-                _text = "".join(_c if _c.isalnum() or _c in "_.-:[]" else " " for _c in _rf.read(1000000))
+                _text = _rf.read(1000000)
         except OSError:
             _every = True
             continue
-        _text = set(_text.split())
-        _lists = _lists or _file == _main or "hosts:" in _text
-        _every = _every or not _ini and "plugin:" in _text
+        _every = _every or _text.startswith("#!")
+        _lists = _lists or _file == _main or any(_ln.startswith("[") and "]" in _ln for _ln in _text.splitlines())
+        _text = set("".join(_c if _c.isalnum() or _c in "_.-:[]" else " " for _c in _text).split())
+        _lists = _lists or "hosts:" in _text
+        _every = _every or "plugin:" in _text
         for _word in _text:
             _words.update((_word.strip(":"), _word.partition(":")[0]))
     _every = _every or not _lists

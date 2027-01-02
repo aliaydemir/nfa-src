@@ -250,11 +250,15 @@ class VrfReportL3vniTest(_Inventory):
         (self.ansible_dir / "inventory/inventory.ini").unlink()
         for name, text, devices in (("hosts.yml", "all:\n  hosts:\n    leaf1:\n    leaf2:\n", ["leaf1", "leaf2"]), ("hosts.yml", "all:\n  hosts:\n    leaf[1:2]:\n", ["leaf1", "leaf2"]),
                                     ("hosts", "---\nleaf: {hosts: {leaf1: {}, leaf2: {}}}\n", ["leaf1", "leaf2"]), ("netbox.yml", "plugin: netbox.netbox.nb_inventory\n", ["leaf1", "leaf2", "retired"]),
-                                    ("hosts.py", "#!/usr/bin/env python3\n", ["leaf1", "leaf2", "retired"])):
+                                    ("production", "[leaf]\nleaf1\nleaf2 ansible_host=192.0.2.2\n", ["leaf1", "leaf2"]), ("hosts.py", "#!/usr/bin/env python3\n", ["leaf1", "leaf2", "retired"])):
             with self.subTest(text):
                 self.put(name, text)
                 self.assertEqual(self.report()["vrfs"]["red"]["devices"], devices)
-                (self.ansible_dir / "inventory" / name).unlink()
+                # A script beside it can name others
+                self.put("cmdb.py", "#!/usr/bin/env python3\n")
+                self.assertEqual(self.report()["vrfs"]["red"]["devices"], ["leaf1", "leaf2", "retired"])
+                for file in (name, "cmdb.py"):
+                    (self.ansible_dir / "inventory" / file).unlink()
 
     def test_a_vrf_without_an_l3vni(self):
         for nothing in ("0", "''", "false", "", "null"):

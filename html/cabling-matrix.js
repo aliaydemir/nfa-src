@@ -71,17 +71,18 @@
         const short = key(name).split('.')[0];
         const has = re => re.test(short);
         const storage = has(/(?:^|[-_])(?:storage|vast|stor)\d*(?:[-_]|$)/);
-        // A switch that NFA reads is none of these: gpu-leaf-01, storage-leaf-01 and sw-srv-r01 are for them
+        // A switch that NFA reads is none of these: gpu-leaf-01, storage-leaf-01 and sw-srv-r01 are for them. A server can stand in its list as well
+        const ours = n.ours && has(/(?:^|[-_])(?:sw|switch|leaf|spine|tor|rail|agg|access)\d*(?:[-_]|$)/);
         let role = 'Device';
-        if (!n.ours && has(/(?:^|[-_])(?:gpu|dgx|hgx)\d*(?:[-_]|$)/)) role = 'GPU';
-        else if (!n.ours && storage) role = 'Storage';
+        if (!ours && has(/(?:^|[-_])(?:gpu|dgx|hgx)\d*(?:[-_]|$)/)) role = 'GPU';
+        else if (!ours && storage) role = 'Storage';
         else if (has(/(?:^|[-_])(?:border|brdr|gateway)\d*(?:[-_]|$)/)) role = 'Border';
         else if (n.role === 'firewall' || has(/(?:^|[-_])(?:fw|firewall)\d*(?:[-_]|$)/)) role = 'Firewall';
         else if (has(/(?:^|[-_])(?:sspine|super[-_]?spine|core)\d*(?:[-_]|$)/)) role = 'Super spine';
         else if (has(/(?:^|[-_])spine\d*(?:[-_]|$)/)) role = 'Spine';
         else if (has(/(?:^|[-_])(?:leaf|rail)\d*(?:[-_]|$)/) || n.rail) role = 'Leaf';
         else if (has(/(?:^|[-_])tor\d*(?:[-_]|$)/)) role = 'ToR';
-        else if (n.endpoint || !n.ours && has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
+        else if (n.endpoint || !ours && has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
         // su1-r4 is the leaf of rail 4; in r01-srv05 and compute-r03-n07 it is the rack
         else if (has(/(?:^|[-_])r\d*(?:[-_]|$)/)) role = 'Leaf';
         const label = n.block || short;

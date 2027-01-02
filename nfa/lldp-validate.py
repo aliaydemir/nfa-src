@@ -29,6 +29,7 @@ try:
     from topology_edges import (
         DeviceNameResolver,
         collection_resolver,
+        BMC_NAME,
         data_neighbors,
         observation_resolver,
         parse_endpoint_hosts,
@@ -50,6 +51,7 @@ except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
         collection_resolver,
+        BMC_NAME,
         data_neighbors,
         observation_resolver,
         parse_endpoint_hosts,
@@ -367,6 +369,7 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=N
                 'sys_name': neighbor.device or 'Unknown',
                 'port_id': neighbor.remote_port or 'Unknown',
                 **({'mac': neighbor.mac} if neighbor.mac else {}),
+                **({'said': neighbor.said} if BMC_NAME.search(neighbor.said) else {}),
             })
         port_status_matches = re.findall(r'===PORT_STATUS_START===(.*?)===PORT_STATUS_END===', content, re.DOTALL)
         if port_status_matches:
@@ -438,6 +441,7 @@ def _group_neighbors(neighbors, resolver, planned=None, devices=()):
             str(raw.get('sys_name') or 'Unknown').strip()
         ),
         remote_port=str(raw.get('port_id') or 'Unknown').strip(),
+        said=str(raw.get('said') or ''),
     ) for raw in neighbors]
     for neighbor in data_neighbors(heard, planned or {}, devices, resolver):
         if not neighbor.local_port:

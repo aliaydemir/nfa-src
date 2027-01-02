@@ -62,6 +62,11 @@ class OnePortTests(unittest.TestCase):
         self.check(("24", "far", "local 24", "24", ("Pass", "far", "24")), ("24", "far", "local 23", "23", ("Fail", "far", "23")),
                    ("24", "far", "local 23", "to leaf01 AS 65101", ("Fail", "far", "23")), ("vme", "far", "local 35", "vme", ("Pass", "far", "vme")),
                    ("1/49", "far", "local Eth1/50", None, ("Fail", "far", "Eth1/50")), ("A1", "far", "local D2", None, ("Fail", "far", "D2")))
+        # Without a plan as well, for the pages that show who stands behind a port
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "leaf01_lldp_result.ini").write_text(peer("swp1", "aruba2930", "local 24", "24") + peer("swp2", "mx1", "local 541", "LEAF01_swp2"))
+            neighbors, *_ = validate.get_device_neighbors(tmp)
+            self.assertEqual([(row["sys_name"], row["port_id"]) for row in neighbors["leaf01"]], [("aruba2930", "24"), ("mx1", "Unknown")])
 
     def test_a_name_of_several_words(self):
         """No spelling of the plan was right for it: "Wrong Device: Expected Core-Switch-1, Got Unknown"."""
@@ -87,7 +92,9 @@ class OnePortTests(unittest.TestCase):
                    ("Ethernet1/1", "far", "local Ethernet1/1", "LEAF01_swp1", ("Pass", "far", "Ethernet1/1")),
                    ("Eth1/10", "far", "local Eth1/10", "topology/pod-1/paths-101/pathep-[eth1/10]", ("Pass", "far", "Eth1/10")),
                    ("Eth1/1", "far", "local Eth1/1", "to leaf01 AS 65101", ("Pass", "far", "Eth1/1")),
-                   ("xe-0/0/0", "far", "local 541", "xe-0/0/0", ("Pass", "far", "xe-0/0/0")))
+                   ("xe-0/0/0", "far", "local 541", "xe-0/0/0", ("Pass", "far", "xe-0/0/0")),
+                   # A port of SONiC that is split
+                   ("etp1a", "far", "local etp1a", "Ethernet0", ("Pass", "far", "etp1a")))
 
     def test_what_cannot_be_compared_is_no_mismatch(self):
         for planned, port_id, description in (("xe-0/0/0", "local 541", "LEAF01_swp1"), ("xe-0/0/0", "local 541", "eBGP to leaf01 AS 65101"),
@@ -102,6 +109,9 @@ class OnePortTests(unittest.TestCase):
                    ("xe-0/0/0", "far", "local 541", "xe-0/0/1", ("Fail", "far", "xe-0/0/1")),
                    ("Ethernet1/1", "far", "ifname Ethernet1/2", "leaf01", ("Fail", "far", "Ethernet1/2")),
                    ("swp1", "far", "ifname swp5", "swp1", ("Fail", "far", "swp5")),
+                   # Onyx splits Eth1/3 into Eth1/3/1 and so on
+                   ("Eth1/3/1", "far", "local Eth1/1", "", ("Fail", "far", "Eth1/1")), ("Eth1/1", "far", "local Eth1/3/1", "", ("Fail", "far", "Eth1/3/1")),
+                   ("et-0/0/48", "far", "local xe-0/0/1", "", ("Fail", "far", "xe-0/0/1")),
                    ("enp1s0f0np0", "far", "mac 0c:42:a1:00:00:01", "enp1s0f1np1", ("Fail", "far", "enp1s0f1np1")))
 
     def test_the_long_and_the_short_name_of_a_port(self):
@@ -136,10 +146,13 @@ class WrongSocketTests(unittest.TestCase):
         bmc = peer("swp1", "idrac-7XK2QW3", "mac 52:54:00:00:00:03", "eth0")
         self.assertEqual(self.found(peer("swp1", "server01", "mac 52:54:00:00:00:01", "eth1"), bmc), ("Pass", "server01", "eth1"))
         self.assertEqual(self.found(bmc), ("No-Info", "None", "None"))         # the server is off
+        for name in ("server01.bmc.example.com", "server01.lab.ipmi.example.com", "server01.oob"):
+            self.assertEqual(self.found(peer("swp1", name, "mac 52:54:00:00:00:03", "eth0")), ("No-Info", "None", "None"), name)
+        self.assertEqual(self.found(peer("swp1", "server01.example.com", "mac 52:54:00:00:00:01", "eth0")), ("Fail", "server01", "eth0"))
 
     def test_a_plan_calls_the_management_port_as_it_likes(self):
         """Generate topology.dot writes "MGMT" as the workbook has it, and a right out-of-band network cried on every port."""
-        for name in ("MGMT", "mgmt0", "BMC", "bf-3 mgmt", "iDRAC", "ma1", "Management"):
+        for name in ("MGMT", "mgmt0", "BMC", "bf-3 mgmt", "iDRAC", "ma1", "Management", "RJ45"):
             with self.subTest(name):
                 self.assertEqual(judge(["leaf01:swp1 server01:" + name.replace(" ", "-")], {"leaf01": [peer("swp1", "server01", "mac 52:54:00:00:00:01", "eth0")]})["leaf01", "swp1"],
                                  ("No-Info", "None", "None"))

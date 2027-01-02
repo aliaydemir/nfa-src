@@ -14083,12 +14083,23 @@ pending_guard = (
 # One destination does not replace another: a switch that NFA has given another address before would send to both.
 # It leaves that one if it has it as NFA writes it, address and port. Somebody else may have a collector of his own
 chosen = re.search(r'nv set system telemetry export otlp grpc destination (\S+) port \d+', '\n'.join(commands))
+other_collector = ''
 if chosen:
     address, *former = nfa_conf.get('TELEMETRY_COLLECTOR_IP', '').split(',')
     former.append(f"{address}:{nfa_conf.get('TELEMETRY_COLLECTOR_PORT', '4317')}")
     commands[:0] = [f"{{ ! nv config show -o commands | grep -cxF 'nv set system telemetry export otlp grpc destination {before} port {port}'"
                     f" >/dev/null || nv unset system telemetry export otlp grpc destination {before}; }}"
                     for before, port in re.findall(r'^([0-9.]+):([0-9]+)$', '\n'.join(former), re.M) if before != chosen[1]]
+    # VRF, encryption and interval hold for every destination of a switch. One that sends to a collector of the
+    # site, and never to NFA, keeps them
+    ours = [chosen[1], *re.findall(r'^([0-9.]+)(?=:)', '\n'.join(former), re.M)]
+    other_collector = (
+        "sends_to=$(nv config show -o commands | sed -n 's/^nv set system telemetry export otlp grpc destination \\([^ ]*\\).*/\\1/p' | sort -u); "
+        'if [ -n "$sends_to" ] && ! printf "%s\\n" "$sends_to" | grep -qxF ' + ' '.join(f'-e {address}' for address in dict.fromkeys(ours)) + '; then '
+        'echo "This switch sends telemetry to $(echo $sends_to) already. Enable would change the VRF, the encryption and the interval '
+        'of that too, nothing was changed. To send it to NFA as well: nv set system telemetry export otlp grpc destination '
+        f'{chosen[1]}" >&2; exit 6; fi; '
+    )
 
 # Join commands with && to run sequentially on each device
 release_check = ''
@@ -14100,7 +14111,7 @@ if any(AI_STATS_COMMAND.fullmatch(cmd) for cmd in commands):
     if says_so:
         commands.append('{ [ "$ai" = yes ] || echo "' + WITHOUT_AI_STATS + '"; }')
 combined_cmd = (
-    pending_guard + '; ' + release_check + '{ ' + ' && '.join(commands) + '; } || '
+    pending_guard + '; ' + other_collector + release_check + '{ ' + ' && '.join(commands) + '; } || '
     '{ rc=$?; nv config detach >/dev/null 2>&1; exit $rc; }'
 )
 

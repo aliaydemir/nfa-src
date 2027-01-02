@@ -84,7 +84,7 @@ def expected_remote_command(commands):
              for command in commands]
     if commands is ENABLE_COMMANDS:
         steps.append('{ [ "$ai" = yes ] || echo "' + WITHOUT_AI_STATS + '"; }')
-    return GUARD + "; " + RELEASE_CHECK + "{ " + " && ".join(steps) + "; } || " + ON_FAILURE
+    return [GUARD + "; ", RELEASE_CHECK + "{ " + " && ".join(steps) + "; } || " + ON_FAILURE]
 
 
 SOMEONE_ELSES_CHANGE = textwrap.dedent("""\
@@ -211,7 +211,7 @@ class TelemetryPendingChangesTests(unittest.TestCase):
 
     def nv_log(self, name):
         log = self.device_dir(name) / "nv.log"
-        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return [line for line in log.read_text(encoding="utf-8").splitlines() if not line.startswith("config show")] if log.exists() else []
 
     def run_action(self, devices, commands):
         result = subprocess.run(
@@ -238,7 +238,12 @@ class TelemetryPendingChangesTests(unittest.TestCase):
                 remote = (self.device_dir("leaf-01") / "remote-command").read_text(
                     encoding="utf-8"
                 )
-                self.assertEqual(remote, expected_remote_command(commands))
+                # In front of Enable stands the question for another collector
+                before, asks, after = remote.partition("sends_to=$(")
+                asks += after.partition("exit 6; fi; ")[0] + "exit 6; fi; " if asks else ""
+                self.assertEqual([before, after.partition("exit 6; fi; ")[2]] if asks else [remote[:len(GUARD) + 2], remote[len(GUARD) + 2:]],
+                                 expected_remote_command(commands))
+                self.assertEqual(bool(asks), commands is ENABLE_COMMANDS)
 
     def test_clean_device_runs_the_commands_in_order(self):
         per_device, summary, _lines = self.run_action(["leaf-01"], ENABLE_COMMANDS)
@@ -325,6 +330,21 @@ read_nfa_config, update_nfa_config = functools.partial(real.read_nfa_config, **h
         # The page is told the address alone
         self.assertEqual(self.conf.read_text().count("TELEMETRY_COLLECTOR_IP="), 1)
         self.assertRegex(self.conf.read_text(), r"TELEMETRY_COLLECTOR_IP=192\.0\.2\.9(,192\.0\.2\.[56]0:1?4317)+\n")
+
+    def test_a_switch_with_a_collector_of_the_site_keeps_its_settings(self):
+        """VRF, encryption and interval are one for all destinations: default became mgmt there, 5 s became 30, and TLS went."""
+        destination = "nv set system telemetry export otlp grpc destination "
+        for sends, goes_on, named in ((["198.51.100.7 port 5317"], False, "198.51.100.7"), (["198.51.100.7 port 5317", "198.51.100.8 port 4317"], False, "198.51.100.7 198.51.100.8"),
+                                      (["198.51.100.7 certificate site-ca", "198.51.100.7 port 4317"], False, "198.51.100.7"), ([], True, ""),
+                                      (["192.0.2.50 port 4317", "198.51.100.7 port 4317"], True, ""), (["192.0.2.5 port 4317"], False, "192.0.2.5")):
+            with self.subTest(sends=sends):
+                (self.device_dir("leaf-01") / "nv.log").unlink(missing_ok=True)
+                (self.device_dir("leaf-01") / "applied").write_text("".join(destination + line + "\n" for line in sends))
+                per_device, _summary, _lines = self.run_action(["leaf-01"], ENABLE_COMMANDS)
+                self.assertEqual((per_device["leaf-01"]["success"], self.nv_log("leaf-01")[1:] == []), (goes_on, not goes_on), per_device)
+                if not goes_on:
+                    self.assertIn(f"This switch sends telemetry to {named} already. Enable would change the VRF, the encryption and the interval of that too, nothing was changed. "
+                                  f"To send it to NFA as well: {destination}192.0.2.50", per_device["leaf-01"]["error"])
 
     def test_device_with_pending_changes_is_left_untouched(self):
         pending = self.device_dir("leaf-01") / "pending"

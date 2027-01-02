@@ -4374,6 +4374,12 @@ Prometheus shows them under **Alerts**. Nothing is sent anywhere until you
 enter a receiver in `config/alertmanager.yaml`. BGP, fans, temperatures and
 links that are down are watched by the collection of NFA, not by telemetry.
 
+### a switch with a collector of its own
+
+VRF, encryption and interval are settings for all destinations of a switch. **Enable** leaves a switch
+alone that sends its telemetry somewhere else and not to NFA, and names that address. To send it to NFA
+too, add it there: `nv set system telemetry export otlp grpc destination ADDRESS`, and apply.
+
 ### safe disable behavior
 
 when disabling via web UI:

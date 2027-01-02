@@ -198,10 +198,11 @@ switch whose model the target release does not know), **Cabling workbooks** (upl
   `/etc/network/interfaces` and FRR, neither `nv config apply` nor `passwd` alone: both make NVUE write over them. What to do
   there stands in [README.md](README.md#assets). The switch reads its `/etc/shadow` for this in each scan; no password and no
   hash leaves it, and no message goes out.
-- **Provision → Upgrade** does not take both switches of an MLAG pair at once, where `clagd` of both answers. With two or more
-  at a time, and with the second right behind the first, the servers of the pair had no network for some minutes. Precheck names
-  the pairs, and says where `clagd` gives no answer: take such a switch and its peer one after the other, as with EVPN
-  multihoming. The second waits until it sees the first again and no server hangs on it alone. Not tried with real switches.
+- **Provision → Upgrade** does not take both switches of an MLAG pair at once, nor two leaves that have an Ethernet Segment in
+  common (EVPN multihoming). With two or more at a time, and with the second right behind the first, the servers of the pair had
+  no network for some minutes. Precheck names the pairs, and says where `clagd` or FRR gives no answer: take such a switch and its
+  peer one after the other. Of an MLAG pair the secondary switch goes first. The second waits until it sees the first again and no
+  server hangs on it alone. Not tried with an upgrade of real switches.
 - **Provision → DHCP Server** shows how many addresses of a pool are free, `12 of 40 addresses free`. With more new switches than
   addresses the last ones got none, and only the log of the DHCP server said so.
 - **ZTP** takes no switch down to a release that does not know its model. The target release is one for all: an SN5610 that

@@ -5038,17 +5038,20 @@ or Base Config selection. When deploying Base Config after the upgrade,
 all standard files must be present and nonempty. A change to the files
 after queuing stops deployment. Check the switch before retrying.
 
-The two switches of an MLAG pair do not go at the same time, whatever the batch size: the
-servers behind them would have no network. Precheck names the pairs among the chosen
-switches, by what `clagd` of both says. Where `clagd` of a switch gives no answer, Precheck says so: choose it and its
-peer one after the other. The second one waits until the first has its new release, and until it
-sees the first again and has no bond up alone that both had before: after a start `clagd` holds the bonds
-down for three minutes, and one can have no link any more with the new release. A server that is
-off has no link on either and holds up nothing. The queue goes on with other switches meanwhile. When
-the first is not back in the pair 15 minutes after its own upgrade, the second is not touched and the
-row says why. Precheck also names what is up on one switch of a pair alone, and a pair without its
-peerlink: there an upgrade takes the network away. This was not tried with real
-switches. Two switches with EVPN multihoming are not recognized: choose them one after the other.
+Two switches that stand for each other do not go at the same time, whatever the batch size: the
+servers behind them would have no network. They are the two of an MLAG pair, by what `clagd` of both
+says, and those that have an Ethernet Segment in common (EVPN multihoming), by what FRR of each says;
+a segment can have more than two. Precheck names them among the chosen switches. Where `clagd` or FRR
+of a switch gives no answer, Precheck says so: choose it and its peer one after the other.
+
+Of an MLAG pair the secondary switch goes first, as in NVIDIA's guide: the roles change once then. The
+second one waits until the first has its new release, and until it sees the first again and has no bond
+up alone that both had before: after a start `clagd` and FRR hold the bonds down for three minutes, and one
+can have no link any more with the new release. A server that is off has no link on either and holds up
+nothing. The queue goes on with other switches meanwhile. When the first is not back 15 minutes after its
+own upgrade, the second is not touched and the row says why. Precheck also names what is up on one switch
+of a pair alone, and a pair without its peerlink: there an upgrade takes the network away. No upgrade of real
+switches was tried with this.
 
 The worker skips installation when the switch has already reached its
 target version. After reboot it checks the responding switch against the

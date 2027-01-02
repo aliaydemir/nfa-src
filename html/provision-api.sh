@@ -7291,10 +7291,21 @@ MLAG_PROBE = (
     "if grep -qsE '^[[:space:]]*clagd-peer-ip' /etc/network/interfaces /etc/network/interfaces.d/*; then timeout 5 clagctl -j 2>/dev/null | python3 -c '"
     'import json, sys; said = json.load(sys.stdin); state = said["status"]; '
     'bonds = {name: bond for name, bond in said.get("clagIntfs", {}).items() if bond.get("clagId")}; '
-    'print("MLAG=" + json.dumps({"id": state["ourId"], "peer": state["peerId"], "alive": state["peerAlive"] is True, "pair": state.get("sysMac"), '
+    'print("MLAG=" + json.dumps({"id": state["ourId"], "peer": state["peerId"], "alive": state["peerAlive"] is True, "pair": state.get("sysMac"), "role": state.get("ourRole"), '
     '"both": sorted(name for name in bonds if bonds[name].get("status") == "dual"), '
     '"alone": sorted(name for name in bonds if bonds[name].get("status") == "single" and bonds[name].get("operstate") == "up")}))'
     "' 2>/dev/null || echo MLAG=null; fi"
+)
+
+# The same for EVPN multihoming: the Ethernet Segments of the switch with their bonds, and the VTEPs of the other switches that
+# have them up. FRR holds these bonds down for three minutes after its start. "SEGMENTS=null" is an FRR that gave no answer.
+SEGMENTS_PROBE = (
+    "if sudo -n grep -qsE '^[[:space:]]*evpn mh es-(id|sys-mac)' /etc/frr/frr.conf; then sudo -n timeout 5 vtysh -c 'show evpn es json' 2>/dev/null | python3 -c '"
+    'import json, os, sys; state = lambda port: "/sys/class/net/%s/operstate" % port; '
+    'print("SEGMENTS=" + json.dumps({one["esi"]: {"port": one["accessPort"], "vteps": [other["vtep"] for other in one.get("vteps", [])], '
+    '"up": os.path.exists(state(one["accessPort"])) and open(state(one["accessPort"])).read().strip() == "up"} '
+    'for one in json.load(sys.stdin) if one.get("accessPort") and "local" in one.get("flags", one.get("type", []))}))'
+    "' 2>/dev/null || echo SEGMENTS=null; fi"
 )
 
 
@@ -7312,6 +7323,31 @@ def mlag_pairs(infos):
         if peer and peer != ip:
             pairs[ip], pairs[peer] = peer, ip
     return pairs
+
+
+def goes_first(one, other):
+    """Of an MLAG pair the secondary switch: the roles change once then, and not twice."""
+    return (one.get('role'), other.get('role')) == ('secondary', 'primary')
+
+
+def and_more(names):
+    names = list(names)
+    return ', '.join(names[:3]) + ' and more' * (len(names) > 3)
+
+
+def segment_peers(infos):
+    """{ip: {ip of another switch: {ESI: the VTEP of that one}}} for those among these that have an Ethernet Segment in common.
+
+    A switch names the VTEPs of all others, and not its own: what it names and the other one does not is the other one.
+    """
+    said = {info['ip']: info['segments'] for info in infos if info.get('segments')}
+    peers = {}
+    for ip, mine in said.items():
+        for other, theirs in said.items():
+            shared = sorted(set(mine) & set(theirs)) if other != ip else ()
+            if shared:
+                peers.setdefault(ip, {})[other] = {esi: sorted(set(mine[esi]['vteps']) - set(theirs[esi]['vteps'])) for esi in shared}
+    return peers
 
 
 def get_device_version(device):
@@ -7347,7 +7383,7 @@ def get_device_version(device):
             "test -s /tmp/nfa-upgrade.operation && printf 'UPGRADE_OPERATION=%s\\n' \"$(cat /tmp/nfa-upgrade.operation)\" || true; "
             "test -s /tmp/nfa-upgrade.exit && printf 'UPGRADE_EXIT=%s\\n' \"$(cat /tmp/nfa-upgrade.exit)\" || true; "
             "test -s /tmp/nfa-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/nfa-upgrade.log | tr '\\r\\n' '  ')\" || true; "
-            + MLAG_PROBE
+            + MLAG_PROBE + '; ' + SEGMENTS_PROBE
         )
         # A reboot may return a different machine on the same address.
         # Run the identity check and OS probe in one SSH session.
@@ -7385,6 +7421,9 @@ def get_device_version(device):
                 continue
             if line.startswith('MLAG='):
                 result['mlag'] = json.loads(line.split('=', 1)[1])
+                continue
+            if line.startswith('SEGMENTS='):
+                result['segments'] = json.loads(line.split('=', 1)[1])
                 continue
             version = re.fullmatch(r'NFA_VERSION=([0-9][A-Za-z0-9._-]{0,99})', line)
             if version:
@@ -7693,19 +7732,29 @@ def action_upgrade_precheck():
             )
             results.append(entry)
     results.sort(key=lambda x: x.get('hostname', ''))
-    pairs, names = mlag_pairs(results), {entry['ip']: entry['hostname'] for entry in results}
+    pairs, sharing, by_ip = mlag_pairs(results), segment_peers(results), {entry['ip']: entry for entry in results}
     for entry in results:
         if entry['ip'] in pairs:
-            entry['checks'].append(f"{entry['hostname']} and {names[pairs[entry['ip']]]} are an MLAG pair: one after the other, "
-                                   'the second when the first is back in it')
+            peer = by_ip[pairs[entry['ip']]]
+            first = next((one['hostname'] for one, other in ((entry, peer), (peer, entry)) if goes_first(one['mlag'], other['mlag'])), '')
+            entry['checks'].append(f"{entry['hostname']} and {peer['hostname']} are an MLAG pair: one after the other, "
+                                   + f'{first} first, the secondary one, and ' * bool(first) + 'the second when the first is back in it')
+        for other, shared in sharing.get(entry['ip'], {}).items():
+            entry['checks'].append(f"{entry['hostname']} and {by_ip[other]['hostname']} have the Ethernet Segment{'s' * (len(shared) > 1)} of "
+                                   f"{and_more(entry['segments'][esi]['port'] for esi in shared)}: one after the other, the second when the first is back in {'them' if len(shared) > 1 else 'it'}")
         if entry['precheck_ok'] and entry.get('mlag', {}) is None:
             entry['checks'].append('clagd gives no answer: whether its MLAG peer is among these switches is not known, and both can be upgraded at the same time')
         mlag = entry.get('mlag') or {'alive': True, 'alone': []}
         if entry['precheck_ok'] and not mlag['alive']:
             entry['checks'].append('clagd does not see its MLAG peer: no server of the pair has network while this switch is upgraded')
         elif entry['precheck_ok'] and mlag['alone']:
-            entry['checks'].append(f"Up on this switch alone, and not on its MLAG peer: {', '.join(mlag['alone'][:3])}{' and more' * (len(mlag['alone']) > 3)}. "
+            entry['checks'].append(f"Up on this switch alone, and not on its MLAG peer: {and_more(mlag['alone'])}. "
                                    'No network there while it is upgraded')
+        if entry['precheck_ok'] and entry.get('segments', {}) is None:
+            entry['checks'].append('FRR gives no answer: whether another one of these switches has its Ethernet Segments is not known, and both can be upgraded at the same time')
+        alone = sorted(one['port'] for one in (entry.get('segments') or {}).values() if one['up'] and not one['vteps'])
+        if entry['precheck_ok'] and alone:
+            entry['checks'].append(f'Ethernet Segments that no other switch has up: {and_more(alone)}. No network there while it is upgraded')
     result_json({'success': True, 'results': results})
 
 def ensure_upgrade_jobs_dir():
@@ -8801,50 +8850,69 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
         save_upgrade_job(current)
         return dict(current_dev)
 
-MLAG_PATIENCE_SECONDS = 15 * 60
+PAIR_PATIENCE_SECONDS = 15 * 60
 
 
-def learn_mlag_pairs(job):
-    """Which switches of a job are an MLAG pair, asked before the first one goes, and the bonds that both of them have up.
+def learn_pairs(job):
+    """Which switches of a job stand for each other, asked before the first one goes, and the bonds that both of them have up.
 
     None when one of them gave no answer: all are asked again, three times at most.
     """
     devices = job['devices']
     with ThreadPoolExecutor(max_workers=10) as executor:
         infos = [dict(info, ip=dev['ip']) for dev, info in zip(devices, executor.map(observe_upgrade_target, devices))]
-    if job.get('mlag_asked', 0) < 3 and any(not info.get('reachable') or 'mlag' in info and not info['mlag'] for info in infos):
-        job['mlag_asked'] = job.get('mlag_asked', 0) + 1
+    if job.get('pairs_asked', 0) < 3 and any(not info.get('reachable') or None in (info.get('mlag', ''), info.get('segments', '')) for info in infos):
+        job['pairs_asked'] = job.get('pairs_asked', 0) + 1
         return None
-    pairs = mlag_pairs(infos)
-    return {info['ip']: {'peer': pairs[info['ip']], 'both': info['mlag']['both']} for info in infos if info['ip'] in pairs}
+    pairs, sharing, by_ip = mlag_pairs(infos), segment_peers(infos), {info['ip']: info for info in infos}
+    known = {ip: {'segments': others} for ip, others in sharing.items()}
+    for ip, peer in pairs.items():
+        known.setdefault(ip, {})['mlag'] = {'peer': peer, 'both': by_ip[ip]['mlag']['both'], 'second': goes_first(by_ip[peer]['mlag'], by_ip[ip]['mlag'])}
+    return known
 
 
-def may_leave_its_mlag_peer(job, dev, now):
-    """Whether a queued switch may go. The servers of an MLAG pair have no network when both are away.
+def may_leave_its_peers(job, dev, now):
+    """Whether a queued switch may go. The servers of an MLAG pair, or of an Ethernet Segment, have no network when all its switches are away.
 
-    The second one waits until the first is through, and until clagd of the second sees its peer again and has none of
-    the bonds for itself that both had before: a server that is off has no link on either. After 15 minutes without
-    that something is wrong with the first, and the second is not touched.
+    The second one waits until the first is through, and until it sees the first again and has none of the bonds for itself
+    that both had before: a server that is off has no link on either. After 15 minutes without that something is wrong with
+    the first, and the second is not touched. Of an MLAG pair the secondary switch goes first, as NVIDIA's guide has it.
     """
-    pair = job.get('mlag', {}).get(dev['ip'])
-    peer = next((item for item in job['devices'] if pair and item['ip'] == pair['peer']), None)
-    if peer is None or peer['status'] not in ('starting', 'upgrading', 'waiting_reboot') and not peer.get('launch_attempted_at'):
-        return True         # no pair, or nothing has happened to the other one
-    if peer['status'] in ('starting', 'upgrading', 'waiting_reboot'):
-        dev['message'] = f"Waits for {peer['hostname']}, its MLAG peer"
+    known, devices = job.get('pairs', {}).get(dev['ip'], {}), {item['ip']: item for item in job['devices']}
+    mlag, segments = known.get('mlag') or {}, known.get('segments') or {}
+    gone = []
+    for ip in (mlag.get('peer'), *segments):
+        peer = devices.get(ip)
+        if peer is None:
+            continue
+        if peer['status'] in ('starting', 'upgrading', 'waiting_reboot'):
+            dev['message'] = f"Waits for {peer['hostname']}, " + ('its MLAG peer' if ip == mlag.get('peer') else 'which has the same Ethernet Segments')
+            return False
+        if peer.get('launch_attempted_at'):
+            gone.append(peer)
+        elif peer['status'] == 'queued' and ip == mlag.get('peer') and mlag.get('second'):
+            dev['message'] = f"Waits for {peer['hostname']}, its MLAG peer: the secondary switch goes first"
+            return False
+    said = observe_upgrade_target(dev) if gone else {}
+    for peer in gone:
+        if peer['ip'] == mlag.get('peer'):
+            place, seen = 'its MLAG pair', said.get('mlag')
+            alone = sorted(set(mlag['both']) & set(seen['alone'])) if seen else []
+            why = 'clagd gives no answer' if not seen else 'clagd sees no peer' if not seen['alive'] else alone and f'{and_more(alone)} up on this switch alone'
+        else:
+            place, seen = 'the Ethernet Segments that both have', said.get('segments')
+            alone = sorted(seen[esi]['port'] for esi, vteps in segments[peer['ip']].items() if esi in seen and seen[esi]['up'] and not set(vteps) <= set(seen[esi]['vteps'])) if seen else []
+            why = 'FRR gives no answer' if seen is None else alone and f'{and_more(alone)} up on this switch alone'
+        if not why:
+            continue
+        dev['message'] = f"Waits until {peer['hostname']} is back in {place}"
+        if now - dev.setdefault('pair_wait_since', int(now)) >= PAIR_PATIENCE_SECONDS:
+            dev.pop('message')
+            dev.update(status='failed', error=f"Not upgraded: {peer['hostname']} is not back in {place} 15 minutes after its own upgrade ({why})")
         return False
-    said = observe_upgrade_target(dev).get('mlag')
-    alone = sorted(set(pair['both']) & set(said['alone'])) if said else []
-    if said and said['alive'] and not alone:
-        dev.pop('message', None)
-        dev.pop('mlag_wait_since', None)
-        return True
-    dev['message'] = f"Waits until {peer['hostname']} is back in its MLAG pair"
-    if now - dev.setdefault('mlag_wait_since', int(now)) >= MLAG_PATIENCE_SECONDS:
-        dev.pop('message')
-        dev.update(status='failed', error=f"Not upgraded: {peer['hostname']} is not back in its MLAG pair 15 minutes after its own upgrade "
-                                          f"({'clagd gives no answer' if not said else 'clagd sees no peer' if not said['alive'] else ', '.join(alone[:3]) + ' up on this switch alone'})")
-    return False
+    dev.pop('message', None)
+    dev.pop('pair_wait_since', None)
+    return True
 
 
 def update_upgrade_job(job):
@@ -8987,14 +9055,14 @@ def update_upgrade_job(job):
         return job
     slots = max(0, int(job.get('batch_size', 1)) - len(active))
     queued = [d for d in job['devices'] if d['status'] == 'queued']
-    if 'mlag' not in job and len(queued) > 1:
-        pairs = learn_mlag_pairs(job)
+    if 'pairs' not in job and len(queued) > 1:
+        pairs = learn_pairs(job)
         if pairs is None:
             return job
-        job['mlag'] = pairs
+        job['pairs'] = pairs
     for dev in queued:
         # Also without a free place: the 15 minutes begin when the first of a pair is through
-        if not may_leave_its_mlag_peer(job, dev, now) or not slots:
+        if not may_leave_its_peers(job, dev, now) or not slots:
             continue
         slots -= 1
         dev['status'] = 'starting'

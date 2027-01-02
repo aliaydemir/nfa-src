@@ -753,10 +753,12 @@ class SummarySaysWhatIsNewTests(Site):
         ((_minute, _severity, lines),) = self.scan(120, {**self.LINK, **self.LOST}, stats=self.OLD, unreachable=["leaf-07"])
         self.assertEqual(lines[0], "[CRITICAL] Assets: 1 devices unreachable (leaf-07)")
 
-    def test_fifteen_lines(self):
+    def test_no_more_lines_than_a_message_has_room_for(self):
         everything = {name: {"critical": 1, "warnings": 1, "unknown": 1, "errors": 1, "down": 1, "stale": 1, "coverage_partial": 1}
                       for name in ("hardware", "log", "bgp", "ber", "link-flap", "optical")}
-        ((_minute, _severity, lines),) = self.scan(0, {**self.LINK, **self.LOST}, stats=everything)
+        self.assertEqual(check_alerts.NFAAlerts.SUMMARY_ISSUES, 25)
+        with mock.patch.object(check_alerts.NFAAlerts, "SUMMARY_ISSUES", 15):
+            ((_minute, _severity, lines),) = self.scan(0, {**self.LINK, **self.LOST}, stats=everything)
         self.assertEqual(len(lines), 16)
         self.assertRegex(lines[-1], r"^\.\.\. and \d+ more issues$")
 

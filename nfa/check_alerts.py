@@ -3464,7 +3464,8 @@ class NFAAlerts:
             if not checker():
                 self.had_error = True
 
-    SUMMARY_ISSUES = 15
+    # In a bad night fourteen kinds are critical at once. With 15 lines no warning had a place beside them, in none of the summaries
+    SUMMARY_ISSUES = 25
 
     def _stopped_services(self, devices):
         """{("CRITICAL", "frr is not running"): [switches]}, and the same for the clocks.

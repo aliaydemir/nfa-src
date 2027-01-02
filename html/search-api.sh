@@ -3249,9 +3249,13 @@ try:
             several = owner or len({row.get('vlan') for row in mac_rows[device, mac]} - {None, ''}) > 1
             steps = [(step, then) for step, then in steps if step != 0 or there.intersection(loopback_owners(then[2]))
                      or there and not several and not loopback_owners(then[2])] or steps
-            return steps or [('unknown', f'{device} has {address} behind {nobody}, and no scanned switch is its far end') if nobody
-                             else (missed(device, address, None), f'{device} has no entry for the MAC address of {address}'
-                                   + (f' in VLAN {vlan}' if vlan else ''))]
+            if steps or nobody:
+                return steps or [('unknown', f'{device} has {address} behind {nobody}, and no scanned switch is its far end')]
+            sure = missed(device, address, None)
+            # Without EVPN a switch floods what it does not know, and a neighbor that knows it takes it on
+            return [(1, ('bridge', peer, *rest)) for peer in sorted({fabric_names.get(name) for name in lldp_neighbors.get(base(device), ())} - {None})
+                    if sure == 'unknown' and not no_tables(peer) and learned(peer, mac, vlan)] or [
+                (sure, f'{device} has no entry for the MAC address of {address}' + (f' in VLAN {vlan}' if vlan else ''))]
 
         if kind == 'tunnel':
             address, then = rest

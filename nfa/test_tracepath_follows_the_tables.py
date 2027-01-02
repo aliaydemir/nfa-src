@@ -305,6 +305,10 @@ class GatewaysElsewhereTests(unittest.TestCase):
             with self.subTest(target=target):
                 result = net.trace(WEB1, target, "red")
                 self.assertEqual((way(result), warning_codes(result)), (right, []))
+        # In one VLAN its leaves only bridge. They are no spines
+        attach(net, WEB2, 10, dict.fromkeys(LEAVES[2:], "bond1"))
+        result = net.trace(WEB1, WEB2, "red")
+        self.assertEqual([(hop["device"], hop.get("label")) for hop in result["path"][2:4]], [("Transit (2 devices)", "Transit"), ("Spine (2 devices)", "Spine")])
 
     def test_access_switches_below_a_distribution_pair(self):
         """It was "dist-01, dist-02, local switching": the switch of the server was never named."""
@@ -410,6 +414,26 @@ class RoutesOfTheirOwnTests(unittest.TestCase):
         leaf = net.tables["leaf-01"]["routes"]
         leaf["default"] = [row for row in leaf["default"] if row["protocol"] == "kernel" or row["prefix"] == "0.0.0.0/0"]
         self.assertEqual(way(net.trace(CLIENT, "10.1.30.11", "default")), f"leaf-01 > {MIDDLE} > leaf-02")
+
+    def test_the_names_of_the_layers_in_vrf_default(self):
+        """Every switch routes there. Two pods with a border between them, and spines that have a provider at a port."""
+        cables = ["leaf-a:swp1 x:eth0", "leaf-b:swp1 y:eth0"]
+        for pod in "ab":
+            for number in (1, 2):
+                cables += [f"{leaf}-{pod}:swp5{number} spine-{pod}{number}:swp{port}" for leaf, port in (("leaf", 1), ("more", 4), ("next", 5))]
+                cables += [f"border-{border}:swp{number + 50 if pod == 'a' else number + 52} spine-{pod}{number}:swp{border + 1}" for border in (1, 2)]
+        cables += ["border-1:swp3 fw:eth1", "border-2:swp3 fw:eth2"]
+        names = ["leaf-a", "leaf-b", "more-a", "more-b", "next-a", "next-b", "border-1", "border-2", "spine-a1", "spine-a2", "spine-b1", "spine-b2"]
+        net = Net(cables, {name: f"10.0.0.{number}" for number, name in enumerate(names, 1)})
+        for pod, number in (("a", 1), ("b", 2)):
+            net.gateway(f"leaf-{pod}", 10, f"10.{number}.10.1", "default")
+            net.spread(f"10.{number}.10.0/24", [f"leaf-{pod}"])
+            net.host(f"10.{number}.10.10", 10, {f"leaf-{pod}": "swp1"}, vrf="default")
+        result = net.alone("10.1.10.10", "10.2.10.10", "default")
+        self.assertEqual(way(result), "leaf-a > spine-a1+spine-a2 > border-1+border-2 > spine-b1+spine-b2 > leaf-b")
+        self.assertEqual([hop.get("label") for hop in result["path"][1:-1]], [None, "Spine", "Border Leaf", "Spine", None])
+        net = routed(["spine-01:swp9 provider:ge1", "spine-02:swp9 provider:ge2"])
+        self.assertEqual([hop.get("label") for hop in net.alone(CLIENT, "10.1.30.11", "default")["path"][1:-1]], [None, "Spine", None])
 
     def test_a_network_that_a_second_switch_has_too(self):
         """Half of the flows end there, and the path looked whole."""

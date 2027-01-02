@@ -96,12 +96,13 @@ def port_namer(connections, live, resolved):
     """name(device, design port): the port in topology.dot and in Validate, as its switch calls it.
 
     49/1 is swp49 where the switch has that port unsplit and the design no other lane of it, as
-    49/1/1 is (ai_p2p.resolve_port_map). No port has more than eight lanes: 1/49 is port 49 of
+    49/1/1 is (ai_p2p.resolve_port_map). Beside a whole port above it, such as 50, it is a lane:
+    somebody who writes both means both. No port has more than eight lanes: 1/49 is port 49 of
     slot 1, as other makes count. The ports of such a slot stay as they are written, and
-    unread_ports() names them.
+    unread_ports() names them. Of a chassis or a stack, 1/33 and 2/3, every port does.
     """
     reported = ai_p2p._live_port_index(live, resolved.device_key)
-    lanes = {}
+    lanes, whole = {}, {}
 
     def plain(dev, port):
         return ai_p2p.resolved_os_port(resolved, dev, port) or _os_port(port)
@@ -114,8 +115,14 @@ def port_namer(connections, live, resolved):
             except ValueError:      # said where the row is read
                 continue
             if cage:
-                lanes.setdefault((resolved.device_key(dev), int(cage.group(1))), set()).add(
-                    int((cage.group(2) or "s0")[1:]))
+                key, number = resolved.device_key(dev), int(cage.group(1))
+                lanes.setdefault((key, number), set()).add(int((cage.group(2) or "s0")[1:]))
+                if "/" not in ai_p2p._port_text(record.get(side + "_port")):
+                    whole[key] = max(whole.get(key, 0), 0 if cage.group(2) else number)
+    # A switch that reports swp ports, or has one in the design, is no chassis: 1/9 is a slip there.
+    # Nor is one with a port 20: that many slots has none
+    slotted = {key for (key, _number), used in lanes.items() if max(used) >= ai_p2p._BREAKOUT_STEPS[-1]}
+    slotted -= {key for key, number in lanes if number >= 20 or key in whole or reported.get(key)}
 
     def name(dev, port):
         if ai_p2p.is_stack_port(resolved, dev, port):
@@ -126,9 +133,10 @@ def port_namer(connections, live, resolved):
             return os_port
         key, number = resolved.device_key(dev), int(cage.group(1))
         used = lanes.get((key, number), {0})
-        if max(used) >= ai_p2p._BREAKOUT_STEPS[-1]:
+        if key in slotted or max(used) >= ai_p2p._BREAKOUT_STEPS[-1]:
             return _clean(port)
-        return "swp%d" % number if used == {0} and reported.get(key, {}).get(number) == -1 else os_port
+        return ("swp%d" % number if used == {0} and number > whole.get(key, 0)
+                and reported.get(key, {}).get(number) == -1 else os_port)
     return name
 
 

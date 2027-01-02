@@ -50,6 +50,30 @@ class HeadingTests(unittest.TestCase):
                                 above=(["Source", None, None, None, "Destination"],))
         self.assertEqual((cables, warnings), ([self.CABLE], []))
 
+    def test_a_sheet_with_one_kind_of_ports_is_read(self):
+        for headings in ("Source Switch|Source Breakout Port|Dest Switch|Dest Breakout Port", "Source Switch|Source Panel Port|Dest Switch|Dest Panel Port",
+                         "Switch|Breakout Port|Server|NIC", "Name|LAG Port|Name|LAG Port"):
+            with self.subTest(headings):
+                self.assertEqual(read(headings, "leaf01|swp49|spine01|swp1"), ([self.CABLE], []))
+        for headings in ("Device|QSFP Port|Device|QSFP Port|Interface", "Node|Uplink Port|Node2|Uplink Port2|Physical Port", "Name|Interface|Name|Interface|Port"):
+            self.assertEqual(read(headings, "leaf01|swp49|spine01|swp1|x")[0], [self.CABLE], headings)
+        cables, warnings = read("Switch|Breakout Port|Server|NIC|BMC Port", "leaf01|swp1s0|srv01|ens1f0|bmc")
+        self.assertEqual((cables, len(warnings)), ([("leaf01", "swp1s0", "srv01", "ens1f0")], 1))
+        self.assertIn("'BMC Port' is not read", warnings[0])
+        self.assertEqual(read("Host|Breakout Port|Physical Port|Peer Host|Peer Breakout Port", "leaf01|swp49|x|spine01|swp1")[0], [self.CABLE])
+        # The port of a panel is not that of the far switch, which this sheet does not have
+        cables, warnings = read("Source Device|Source Port|Dest Device|Dest Panel Port", "leaf01|swp49|spine01|12")
+        self.assertEqual((cables, "the two ends of a cable were not recognised" in " ".join(warnings)), ([], True))
+
+    def test_the_two_ends_as_netbox_calls_them(self):
+        """A column with the name of the cable, the rack or the system stands beside them."""
+        for headings in ("A Device|A Port|B Device|B Port", "Device A|Port A|Device B|Port B", "A Device|A Port|A Type|B Device|B Port|B Type"):
+            row = "leaf01|swp49|interface|spine01|swp1|interface" if "Type" in headings else "leaf01|swp49|spine01|swp1"
+            for more in ("Name", "System", "Host", "Node"):
+                with self.subTest(headings, more=more):
+                    self.assertEqual(read(more + "|" + headings, "C-0001|" + row)[0], [self.CABLE])
+                    self.assertEqual(read(headings + "|" + more, row + "|C-0001")[0], [self.CABLE])
+
     def test_another_port_of_the_device_is_no_end_and_is_named(self):
         for headings, row, left in (
                 ("Switch|Console Port|Switch Port|Server|NIC", "leaf01|ttyS1|swp1|srv01|eth1", "'Console Port' is"),
@@ -98,6 +122,18 @@ class HeadingTests(unittest.TestCase):
         self.assertEqual(cables, [self.CABLE, ("leaf02", "swp49", "spine01", "swp2")])
         self.assertEqual(len(warnings), 1)
         self.assertIn("sheet 'Cables', row 3: has device and port columns (Server, Switch A, Port A, Switch B, Port B)", warnings[0])
+        # Nor where the columns of the one below stand elsewhere: NFA asks for a second table to be put there
+        above = "Source Rack|Source Device|Source Port|Dest Device|Dest Port", "R1|leaf01|swp49|spine01|swp1", ""
+        for headings in ("Switch|Switch Port|Server|NIC", "Source Device|Source Port|Dest Device|Dest Port", "Device|Port|Device|Port", "|Switch|Switch Port|Host|NIC"):
+            row = "leaf02|swp1|srv01|eth1"
+            self.assertEqual(read(*above, headings, "|" * headings.startswith("|") + row), ([self.CABLE, tuple(row.split("|"))], []), headings)
+        for headings in ("Server|NIC|Switch A|Port|Switch B|Port", "Switch|Switch Port|VLAN|Description", "|Switch|Switch Port|VLAN|Description"):
+            cables, warnings = read(*above, headings, "|" * headings.startswith("|") + "srv01|eth0|100|web|leaf02|swp1")
+            self.assertEqual((cables, len(warnings)), ([self.CABLE], 1), headings)
+            self.assertIn("sheet 'Cables', row 4: has device and port columns (%s)" % headings.strip("|").replace("|", ", "), warnings[0])
+        # Devices that are called so
+        rows = "R3|Switch 1|Port 5|Server 1|Port 2", "R3|leaf01|swp3|Server 3|Port 1", "R3|Switch 3|Port 7|leaf02|swp9"
+        self.assertEqual(read(*above, *rows), ([self.CABLE, *(tuple(row.split("|")[1:]) for row in rows)], []))
         # Nor in silence when it is the first one of the sheet
         cables, warnings = read("Server|Switch A|Port A|Switch B|Port B", "srv01|leaf01|swp1|leaf02|swp1", "Source Device|Source Port|Dest Device|Dest Port",
                                 "leaf01|swp49|spine01|swp1")
@@ -123,6 +159,11 @@ class PortTests(unittest.TestCase):
                     ports = None if live is None else {"leaf01": live, "spine01": ["swp1"]}
                     self.assertEqual(self.dot(plan, ports), ['"leaf01":"%s" -- "spine01":"swp1"' % name])
                     self.assertEqual(ai_generate.validate_p2p(plan, live_ports=ports)["issues"], [])
+        # The plan that writes the whole port beside it as 50 means a lane, and says so. 1 to 48 have no lanes on a switch with 48 of them for SFP
+        for others, name in ((("50",), "swp49s0"), (("swp50", "1"), "swp49s0"), (("1", "48"), "swp49"), (("swp50s0",), "swp49"), (("50/1",), "swp49")):
+            with self.subTest(others):
+                plan = self.plan(("leaf01", "49/1", "spine01", "1"), *(("leaf01", port, "spine02", str(row)) for row, port in enumerate(others, 1)))
+                self.assertIn('"leaf01":"%s" -- "spine01":"swp1"' % name, self.dot(plan, {"leaf01": ["swp%d" % port for port in range(1, 51)]}))
         # Two lanes in the plan are a port that is to be split, and swp49s0 is a name that somebody wrote
         both = self.plan(("leaf01", "49/1", "spine01", "1"), ("leaf01", "49/2", "spine02", "1"))
         self.assertEqual(self.dot(both, {"leaf01": ["swp49"]}), ['"leaf01":"swp49s0" -- "spine01":"swp1"', '"leaf01":"swp49s1" -- "spine02":"swp1"'])
@@ -148,6 +189,17 @@ class PortTests(unittest.TestCase):
         plan, unread = self.plan(("leaf01", "48", "oob01", "1/0/24"), ("leaf02", "48", "oob01.lab", "2/0/1"), ("leaf03", "48", "oob02", "1/1/48")), []
         self.assertEqual(self.dot(plan, unread=unread), ['"leaf01":"swp48" -- "oob01":"1/0/24"', '"leaf02":"swp48" -- "oob01.lab":"2/0/1"', '"leaf03":"swp48" -- "oob02":"1/1/48"'])
         self.assertEqual((ai_generate.validate_p2p(plan)["issues"], unread), ([], []))
+        # A chassis, and a stack of another maker: of the second slot and the second unit are only low ports in the plan
+        for first, second in (("1/33", "2/3"), ("1/1/25", "2/1/5")):
+            plan, unread = self.plan(("leaf01", "31", "core01", first), ("leaf01", "32", "core01", second), ("leaf01", "33/1", "spine01", "9/1")), []
+            self.assertEqual(self.dot(plan, unread=unread)[:2], ['"leaf01":"swp31" -- "core01":"%s"' % first, '"leaf01":"swp32" -- "core01":"%s"' % second])
+            self.assertEqual((ai_generate.validate_p2p(plan)["issues"], unread), ([], []))
+            # A slip in the plan of a Cumulus switch takes no name from its other ports
+            for more, live in (((), {"core01": ["swp1", "swp2s0"]}), ((("leaf02", "31", "core01", "20/1"),), None), ((("leaf02", "31", "core01", "3"),), None)):
+                plan = self.plan(("leaf01", "31", "core01", first), ("leaf01", "32", "core01", second), *more)
+                self.assertIn('"leaf01":"swp32" -- "core01":"swp2s%d"' % (int(second[-1]) - 1), self.dot(plan, live))
+                self.assertEqual([issue["kind"] for issue in ai_generate.validate_p2p(plan, live_ports=live)["issues"] if issue["kind"] == "port-not-read"],
+                                 ["port-not-read"])
         for port in ("1/0", "1/1/0", "1/0/1"):       # a lane that somebody counts from 0
             with self.assertRaisesRegex(ValueError, "numbers start at 1"):
                 self.dot(self.plan(("leaf01", port, "spine01", "1"), ("leaf02", "48", "oob01", "1/0/24")))
@@ -178,7 +230,7 @@ class PreviewTests(unittest.TestCase):
         self.seed_version("p2p", "1700000001-aaaaaaaa.json", {"connections": [
             dict(source_name="leaf01", source_port=port, dest_name=far, dest_port=far_port, sheet_name="Leafs", row_number=row,
                  network_type="eth", connection_type="general")
-            for row, port, far, far_port in ((2, "49/1", "spine01", "1/1"), (3, "50", "n9k-1", "1/49"))]})
+            for row, port, far, far_port in ((2, "49/1", "spine01", "1/1"), (3, "50/1", "n9k-1", "1/49"))]})
         self.set_active("p2p", "1700000001-aaaaaaaa.json")
         preview = self.run_api("generate-topology", QS_SCOPE="sw-to-sw", QS_MODE="preview")
         self.assertIn('"leaf01":"swp49" -- "spine01":"swp1"', preview["preview"])

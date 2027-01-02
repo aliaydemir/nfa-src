@@ -2368,9 +2368,11 @@ Fabric Migration enrichment.
 **Port spellings.** A workbook port may be the name the switch gives it
 (`swp64s1`), `port/sub` counted from 1 (`64/2` is `swp64s1`, `64/1` also
 answers for an unsplit `swp64`, and is that port in a generated `topology.dot`
-where the last LLDP run lists it unsplit) or the port number alone (`64` is `swp64`).
+where the last LLDP run lists it unsplit, unless the workbook writes a whole port
+above it on that switch without a slash, such as `65`) or the port number alone (`64` is `swp64`).
 No port has more than eight lanes or a lane 0: `1/49`, `1/0/24` and `1/1/48` are unit,
-slot and port of another make and stay as they are. LLDP compares them with the number in
+slot and port of another make and stay as they are, with the other ports of that chassis
+or stack (`2/3` beside `1/33`). LLDP compares them with the number in
 `Ethernet1/49` and `Gi1/0/24`.
 A hyphen between the numbers reads as the slash: `64-2` is `64/2` and
 `31-2-1` is `31/2/1`. The design keeps the port as the workbook wrote it. A

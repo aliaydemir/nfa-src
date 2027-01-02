@@ -27,11 +27,13 @@ top. How to update is described in [README.md](README.md#05-update).
   that sends no name, ESXi, or a switch that did not answer. It says `Not Verified` and why.
 - **Matrix**: servers with the rack in their name (`r01-srv05`, `compute-r03-n07`) were leaves, in "Leaf pairs".
   The columns of a GPU fabric with several units, where each has a leaf for rail 1, are called `R1 su1` and `R1 su2`
-  and no longer `R1` twice.
+  and no longer `R1` twice. And a switch that NFA reads is no `GPU` and no `Storage` for its name, `gpu-leaf-01`.
 - **Cabling workbooks** with patch panels: the port of the panel was taken for the one of the far switch, and every
   cable was a mismatch. The ports of panels, cassettes and trays are passed over now. Of a server with both of its
   cables in one row only the first was read, without a word, or one cable was made from `Switch A` to `Switch B`:
-  the card of the upload names the columns that are not read. Upload such a workbook again.
+  the card of the upload names the columns that are not read. A second table below the first one was lost when its
+  columns stand elsewhere, and a table of something else there, such as the VLAN of each port, made cables that
+  nobody has. Upload such a workbook again.
 - **VLAN Report** with an Ansible inventory in YAML, whose groups NFA does not read: every VLAN of a group had
   "0 devices" and counted as unused, and Delete said that no device has it while it took it from the group. The
   report and the dialog name the file of the group now. A VLAN with an IPv6 gateway only was "L2 Only", the IPv6

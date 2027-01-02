@@ -74,6 +74,12 @@ class FirstPoolTests(unittest.TestCase):
                     self.assertFalse(first <= server <= last or first <= router <= last, (server, router, first, last))
                     self.assertLess(int(last) - int(first), 40)
 
+    def test_another_address_of_the_server_is_not_given_away(self):
+        """The page refused to save the pool that the installation had written."""
+        for more, pool in ((("eth0", "10.0.0.240/24"), ("10.0.0.210", "10.0.0.239")), (("eth0", "10.0.0.215/32"), ("10.0.0.216", "10.0.0.249")),
+                           (("eth1", "10.9.9.240/24"), ("10.0.0.210", "10.0.0.249"))):
+            self.assertEqual(self.pool("10.0.0.80/24", [way("10.0.0.1")], more)[1:3], pool, more)
+
     def test_the_router_of_this_interface(self):
         """A server has its way out over another network, or none at all."""
         for routes in ([], [way("203.0.113.1", "eth1")], [way("198.51.100.1")]):
@@ -134,6 +140,11 @@ class TemplateTests(multi.ApiFixture):
         self.assertEqual((error, {field: again[field] for field in pool}), ("", pool))
         text = self.api["render_dhcp_conf"]([self.api["normalize_dhcp_pool"]({**pool, "gateway": "10.0.0.65", "dns": "9.9.9.9", "domain": "lab.example"}, 0)], "/x")
         self.assertEqual(re.findall(r"^  option (.*);", text[text.index("\nsubnet "):], re.M), ["routers 10.0.0.65", 'domain-name "lab.example"', "domain-name-servers 9.9.9.9"])
+        # A switch in another network than NFA does not reach it without one
+        self.api["normalize_dhcp_pool"]({**pool, "provision_url": "http://10.0.0.80/cumulus-ztp.sh"}, 0)
+        self.api["normalize_dhcp_pool"]({**pool, "provision_url": "http://10.9.0.80/cumulus-ztp.sh", "gateway": "10.0.0.65"}, 1)
+        with self.assertRaisesRegex(ValueError, r"needs a gateway: NFA \(10\.9\.0\.80\) is outside 10\.0\.0\.64/26"):
+            self.api["normalize_dhcp_pool"]({**pool, "provision_url": "http://10.9.0.80/cumulus-ztp.sh"}, 1)
         for wrong in ({"gateway": "10.0.0.1"}, {"gateway": "router"}, {"dns": "dns"}, {"domain": 'x"; }'}):
             with self.assertRaises(ValueError):
                 self.api["normalize_dhcp_pool"]({**pool, **wrong}, 0)

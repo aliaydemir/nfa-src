@@ -41,7 +41,8 @@ def first_pool(server, addresses, routes):
     router = next((router for router in routers if router in network), None)
     # In a large network the pool stays in the neighborhood of the server
     near = ipaddress.ip_interface(f"{server}/{max(prefix, 24)}").network
-    found = dynamic_range(near, [server, *([router] if router else [])])
+    own = [ipaddress.IPv4Address(own["local"]) for link in addresses for own in link.get("addr_info", ()) if own.get("local")]
+    found = dynamic_range(near, [server, *own, *([router] if router else [])])
     lines = [f"subnet {network.network_address} netmask {network.netmask} {{",
              f"  range {found[0]} {found[1]};" if found else "  # range not configured"]
     return lines + ([f"  option routers {router};"] if router else [])

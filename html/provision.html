@@ -5305,7 +5305,9 @@ function deleteGeneratedConfig(filename) {
 // What NVUE does with the login of NFA when it applies these configs
 function configLoginNotes({account = [], other = [], hidden = [], key = [], password = []} = {}, user = 'cumulus') {
     const some = names => `<strong>${names.slice(0, 5).map(escHtml).join(', ')}</strong>` + (names.length > 5 ? ` and ${names.length - 5} more` : '');
-    const old = document.getElementById('ztpEditor').ztpSaved?.includes('keep_the_login') === false ? ' once it was applied and saved again' : '';
+    const saved = document.getElementById('ztpEditor').ztpSaved;
+    const old = saved?.includes('keep_the_login') !== false ? '' : ztpPlaceholder(saved) || withLoginKept(saved) !== saved || ztpTemplateNeedsUpgrade(saved) ?
+        ' once it was applied and saved again' : ' only when it is made anew, for it has been edited';
     return [
         account.length && `${some(account)}: no account under <code>system aaa user</code>. NVUE (Cumulus Linux 5.9 and later) deletes ${escHtml(user)} when it applies ` +
             `such a config, and nobody can log in any more. The ZTP script keeps the account${old}. Re-deploy refuses the config on a switch that would lose it.`,
@@ -5347,7 +5349,7 @@ function renderOSImages(images, activeTarget, activeImage) {
     const container = document.getElementById('imageList');
     document.getElementById('activeZtpTarget').innerHTML = activeTarget
         ? `Active ZTP Target: <span style="color:#76b900;font-family:monospace;">${escHtml(activeTarget)}</span>` +
-            (activeImage || (images || []).some(img => (img.version || imageVersionFromName(img.name)) === activeTarget) ? '' :
+            ((images || []).some(img => img.name === activeImage || (img.version || imageVersionFromName(img.name)) === activeTarget) ? '' :
             ' <span style="color:#ff9800;">There is no image of it: a switch that comes with another release stops there. Releases have three numbers, 5.14.0.</span>')
         : 'Active ZTP Target: <span style="color:#ff9800;">not set</span>';
 
@@ -5754,7 +5756,8 @@ function renderZtpPasswordState(content) {
         input.placeholder = 'Password is set - leave blank to keep it';
         status.innerHTML = '<span style="color:#76b900;">Password is set</span> (stored as a hash, it cannot be shown). Leave blank to keep it.' +
             (content.includes('reconcile_password_with_nvue') || /nv set system aaa user/.test(content) ? '' :
-            '<br><span style="color:#ff9800;">On Cumulus Linux 5.9 and later the next "nv config apply" puts the factory password back. Apply to Script, then Save.</span>');
+            '<br><span style="color:#ff9800;">On Cumulus Linux 5.9 and later the next "nv config apply" puts the factory password back. ' + (withLoginKept(content) !== content ? 'Apply to Script, then Save.' :
+            'This script has been edited there and NFA cannot repair it: clear the editor, press Apply to Script, bring your own lines in again and Save.') + '</span>');
     } else {
         input.placeholder = 'Password is set - leave blank to keep it';
         status.innerHTML = '<span style="color:#ff9800;">Password is set in clear text.</span> Save the script to store it as a hash; leave blank to keep it.';

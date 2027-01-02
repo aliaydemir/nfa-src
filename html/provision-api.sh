@@ -5592,6 +5592,11 @@ def normalize_dhcp_pool(payload, index, runtime_server_ip=None):
                 )
             server_ip = runtime_server_ip
         server_base_url = f'{parsed_url.scheme}://{parsed_url.netloc}/'
+        if gateway is None and server_ip not in network:
+            raise ValueError(
+                f'{label} ("{name}") needs a gateway: NFA ({server_ip}) is outside '
+                f'{network}, and a switch without one cannot reach it'
+            )
 
     return {
         'name': name, 'label': label, 'network': network, 'gateway': gateway,
@@ -9162,11 +9167,13 @@ def upgrade_literal_assignment(content, name):
 
 
 def render_upgrade_preserve_hook(public_key, password, target_release, server_ip,
-                                 hashed=False):
+                                 hashed=False, tells_nvue=True):
     """Build the entire supported post-install program; site script code is never copied.
 
-    hashed=True renders hook version 2: the Quick Settings line carried a crypt
-    hash, applied with "chpasswd -e". Version 1 handles clear-text input.
+    hashed=True renders hook version 3: the Quick Settings line carried a crypt
+    hash, applied with "chpasswd -e". NVUE does not see that, and its restored
+    configuration can have the password of the factory: then it is told. Version 2
+    did not do that; version 1 handles clear-text input.
     Keep each NFA hook format byte-stable for jobs that pin the rendered file.
     """
     from addressing import normalize_server_ref
@@ -9186,8 +9193,17 @@ def render_upgrade_preserve_hook(public_key, password, target_release, server_ip
         ('KEY', public_key),
         ('CUMULUS_PASSWORD_HASH' if hashed else 'CUMULUS_PASSWORD', password),
     ))
+    told = ''
     if hashed:
         version, set_password = '2', '"cumulus:$CUMULUS_PASSWORD_HASH" | chpasswd -e'
+        if tells_nvue:
+            version, told = '3', '''    # The next "nv config apply" would bring back the password of the factory
+    if grep -qsF -- ''' + shlex.quote(FACTORY_PASSWORD_HASH) + ''' /etc/nvue.d/startup.yaml &&
+        [ -x /usr/lib/cumulus/reconcile_password_with_nvue.sh ]; then
+        PAM_USER=cumulus /usr/lib/cumulus/reconcile_password_with_nvue.sh ||
+            echo 'NVUE was not told the password of cumulus' >&2
+    fi
+'''
     else:
         version, set_password = '1', '"cumulus:$CUMULUS_PASSWORD" | chpasswd'
     return '''#!/bin/bash
@@ -9250,7 +9266,7 @@ function main(){
         echo 'Failed to restore the cumulus password' >&2
         return 1
     fi
-    echo 'Upgrade access setup complete; saved NVUE configuration preserved.'
+''' + told + r'''    echo 'Upgrade access setup complete; saved NVUE configuration preserved.'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -9261,9 +9277,11 @@ fi
 
 def validate_upgrade_preserve_hook_content(content):
     """Reject old provisioning hooks and modified/custom programs before dispatch."""
-    # Version 2 carries a crypt hash for "chpasswd -e"; version 1 is the
-    # clear-text form pinned by jobs that started from an older saved script.
-    hashed = isinstance(content, str) and '\n# NFA_UPGRADE_HOOK_VERSION=2\n' in content
+    # Versions 3 and 2 carry a crypt hash for "chpasswd -e"; version 2 is that of
+    # jobs from before NFA 0.1.89. Version 1 is the clear-text form pinned by jobs
+    # that started from an older saved script.
+    tells_nvue = isinstance(content, str) and '\n# NFA_UPGRADE_HOOK_VERSION=3\n' in content
+    hashed = tells_nvue or isinstance(content, str) and '\n# NFA_UPGRADE_HOOK_VERSION=2\n' in content
     if not isinstance(content, str) or not (
             hashed or '\n# NFA_UPGRADE_HOOK_VERSION=1\n' in content):
         raise ValueError('Pinned upgrade hook predates config preservation; start a new upgrade job')
@@ -9273,7 +9291,7 @@ def validate_upgrade_preserve_hook_content(content):
     )}
     expected = render_upgrade_preserve_hook(
         actual['KEY'], actual[secret], actual['CUMULUS_TARGET_RELEASE'],
-        actual['IMAGE_SERVER_HOSTNAME'], hashed=hashed,
+        actual['IMAGE_SERVER_HOSTNAME'], hashed=hashed, tells_nvue=tells_nvue,
     )
     if content != expected:
         raise ValueError('Pinned upgrade hook is not the managed config-preserving program')
@@ -10776,11 +10794,6 @@ def validate_generated_config(raw):
     ):
         raise ValueError('Expected an NVUE configuration with a set section')
     return doc
-
-
-# That of cumulus in the configuration which NVUE starts with, 5.9 to 5.19. A switch saves it with
-# its own one until somebody tells NVUE another password
-FACTORY_PASSWORD_HASH = '$y$j9T$isY/MpDAcSdgMppnXeMtf0$Pml/AJYHmBADK0pgpYmi6pbv46jnndLBCym7QDoDYU1'
 
 
 # That of cumulus in the configuration which NVUE starts with, 5.9 to 5.19. A switch saves it with

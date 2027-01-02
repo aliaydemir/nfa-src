@@ -66,8 +66,9 @@ _COMPILED = [
     compile(ast.Module(body=[node], type_ignores=[]), "provision-api.sh", "exec")
     for node in ast.parse(SOURCE).body
     if isinstance(node, ast.FunctionDef) and node.name in NAMES
+    or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "FACTORY_PASSWORD_HASH"
 ]
-assert len(_COMPILED) == len(NAMES), "a function under test is missing"
+assert len(_COMPILED) == len(NAMES) + 1, "a function under test is missing"
 
 KEY = "ssh-ed25519 AAAA collector"
 HASH_LINE = re.compile(
@@ -518,6 +519,27 @@ class OnSwitchExecutionTests(StandInTools):
                          f"cumulus:{hashed}\n")
         self.assertNotIn(hashed, result.stdout + result.stderr)
 
+    def test_nvue_is_told_where_it_restored_the_password_of_the_factory(self):
+        """Its saved configuration had cumulus/cumulus, since no NFA had told it another one: back with the next apply."""
+        hook = self.api["prepare_upgrade_post_install_script"](saved_script(hashed_line(canned_hash("H"))), "192.0.2.250")
+        tell = hook[hook.index("    # The next"):hook.index("    echo 'Upgrade access setup complete")]
+        startup, tool = self.root / "startup.yaml", self.root / "reconcile"
+        tell = tell.replace("/etc/nvue.d/startup.yaml", str(startup)).replace("/usr/lib/cumulus/reconcile_password_with_nvue.sh", str(tool))
+        factory = "            hashed-password: " + self.api["FACTORY_PASSWORD_HASH"] + "\n"
+        for saved, tool_ends, calls, said in ((factory, 0, "cumulus\n", ""), (factory.replace("Pml/", "Own/"), 0, "", ""), (None, 0, "", ""),
+                                              (factory, 1, "cumulus\n", "NVUE was not told the password of cumulus\n"), (factory, None, "", "")):
+            with self.subTest(saved=saved, tool_ends=tool_ends):
+                for path in (startup, tool, self.root / "told"):
+                    path.unlink(missing_ok=True)
+                if saved:
+                    startup.write_text(saved)
+                if tool_ends is not None:
+                    tool.write_text(f'#!/bin/bash\necho "$PAM_USER" >> "{self.root}/told"\nexit {tool_ends}\n')
+                    tool.chmod(0o755)
+                result = self.run_bash(tell + "echo goes on")
+                told = (self.root / "told").read_text() if (self.root / "told").exists() else ""
+                self.assertEqual((result.returncode, told, result.stdout, result.stderr), (0, calls, "goes on\n", said))
+
 
 class UpgradeHookBothFormsTests(unittest.TestCase):
     SERVER = "[2001:db8::250]:8080"
@@ -545,10 +567,22 @@ class UpgradeHookBothFormsTests(unittest.TestCase):
             hashlib.sha256(hook.encode("utf-8")).hexdigest(),
             "4fbaa5cc5184a9c50c2b5b0c32720db6eee671a76d718f9ea81dc9131e761f4b")
 
-    def test_a_hashed_script_yields_the_version_2_hook(self):
+    def test_a_job_from_before_keeps_its_version_2_hook(self):
+        hook = self.prepare(saved_script(hashed_line(canned_hash("V"))))
+        read = self.api["upgrade_literal_assignment"]
+        before = self.api["render_upgrade_preserve_hook"](
+            *(read(hook, name) for name in ("KEY", "CUMULUS_PASSWORD_HASH", "CUMULUS_TARGET_RELEASE", "IMAGE_SERVER_HOSTNAME")),
+            hashed=True, tells_nvue=False)
+        self.assertEqual(hashlib.sha256(before.encode("utf-8")).hexdigest(),
+                         "36a30aee896bbda4d12528f3ae2bd4c8b9e32a7d754d1b3d8b6f1a384e876063")
+        self.assertEqual(self.api["validate_upgrade_preserve_hook_content"](before), before)
+        with self.assertRaises(ValueError):
+            self.api["validate_upgrade_preserve_hook_content"](before.replace("HOOK_VERSION=2", "HOOK_VERSION=3"))
+
+    def test_a_hashed_script_yields_the_version_3_hook(self):
         hashed = canned_hash("V")
         hook = self.prepare(saved_script(hashed_line(hashed)))
-        self.assertIn("\n# NFA_UPGRADE_HOOK_VERSION=2\n", hook)
+        self.assertIn("\n# NFA_UPGRADE_HOOK_VERSION=3\n", hook)
         self.assertNotIn(PREVIOUS_HOOK_MARKER, hook)
         self.assertEqual(
             self.api["upgrade_literal_assignment"](hook, "CUMULUS_PASSWORD_HASH"),
@@ -566,7 +600,7 @@ class UpgradeHookBothFormsTests(unittest.TestCase):
         for version in (2, 3, 4):
             for line, marker in (
                     (legacy_line("Simple1"), "VERSION=1"),
-                    (hashed_line(canned_hash()), "VERSION=2")):
+                    (hashed_line(canned_hash()), "VERSION=3")):
                 with self.subTest(version=version, marker=marker):
                     hook = self.prepare(saved_script(line, version=version))
                     self.assertIn("NFA_UPGRADE_HOOK_" + marker + "\n", hook)
@@ -603,9 +637,11 @@ class UpgradeHookBothFormsTests(unittest.TestCase):
             hook.replace("chpasswd -e", "chpasswd"),
             hook.replace("umask 077", "umask 077; nv config replace evil.yaml"),
             hook + "\ncurl http://unavailable/config.yaml\n",
-            # A clear-text hook relabelled as version 2, and the reverse.
+            # A clear-text hook relabelled as one with a hash, and the reverse.
             legacy.replace("HOOK_VERSION=1", "HOOK_VERSION=2"),
-            hook.replace("HOOK_VERSION=2", "HOOK_VERSION=1"),
+            legacy.replace("HOOK_VERSION=1", "HOOK_VERSION=3"),
+            hook.replace("HOOK_VERSION=3", "HOOK_VERSION=1"),
+            hook.replace("HOOK_VERSION=3", "HOOK_VERSION=2"),
             hook.replace(hashed, "PlainPassword1"),
         ):
             with self.subTest(changed=changed[-80:]):
@@ -617,7 +653,7 @@ class UpgradeHookBothFormsTests(unittest.TestCase):
             "__IMAGE_SERVER_IP__", "192.0.2.250").replace(
                 'KEY=""', "KEY=" + shlex.quote(KEY))
         hook = self.prepare(filled)
-        self.assertRegex(hook, r"\n# NFA_UPGRADE_HOOK_VERSION=[12]\n")
+        self.assertRegex(hook, r"\n# NFA_UPGRADE_HOOK_VERSION=[13]\n")
         self.assertEqual(self.api["validate_upgrade_preserve_hook_content"](hook),
                          hook)
 

@@ -219,7 +219,11 @@ test('a script saved by an earlier version keeps the login of NFA once it is app
     const custom = old.replace('! nv config replace "$staged" ||', '! my_own_replace "$staged" ||').replace(ping, '');
     assert.equal(h.context.repairedZtpScript(custom), custom);
     assert.equal(h.context.ztpScriptFaults(custom) + h.context.ztpScriptFaults(current), '');
-    assert.match(harness(custom).element('ztpPasswordStatus').innerHTML, /factory password/);
+    assert.match(harness(custom).element('ztpPasswordStatus').innerHTML, /factory password back\. This script has been edited there and NFA cannot repair it: clear the editor, press Apply to Script/);
+    h.element('ztpEditor').ztpSaved = custom;
+    assert.match(h.context.configLoginNotes({account: ['a.yaml']}), /The ZTP script keeps the account only when it is made anew, for it has been edited\./);
+    h.element('ztpEditor').ztpSaved = old;
+    assert.match(h.context.configLoginNotes({account: ['a.yaml']}), /The ZTP script keeps the account once it was applied and saved again\./);
 });
 
 test('a config that takes the login of NFA away is named after the upload, the synchronization and before a deployment', async () => {
@@ -573,8 +577,13 @@ test('Use for ZTP selects the exact image even when both candidates have the sam
     const first = 'cumulus-linux-5.16.0-site-a.bin';
     const second = 'cumulus-linux-5.16.0-site-b.bin';
     const images = [first, second].map(name => ({name, version: '5.16.0', served: true}));
-    h.context.renderOSImages(images, '5.16', '');
-    assert.match(h.element('activeZtpTarget').innerHTML, /There is no image of it: a switch that comes with another release stops there/);
+    // The server names the file that a release would have, whether it is there or not
+    for (const wanted of ['', 'cumulus-linux-5.16-mlx-amd64.bin']) {
+        h.context.renderOSImages(images, '5.16', wanted);
+        assert.match(h.element('activeZtpTarget').innerHTML, /There is no image of it: a switch that comes with another release stops there/);
+    }
+    h.context.renderOSImages([{name: 'own-build.bin', version: ''}], '5.16.0', 'own-build.bin');
+    assert.doesNotMatch(h.element('activeZtpTarget').innerHTML, /no image/);
     h.context.renderOSImages(images, '5.16.0', '');
     assert.doesNotMatch(h.element('activeZtpTarget').innerHTML, /no image/);
     h.context.renderOSImages(images, '5.16.0', first);

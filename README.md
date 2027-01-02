@@ -3050,7 +3050,8 @@ the switch. Temporary Linux addresses and configurations maintained outside
 NVUE are not covered by this preservation path.
 
 The image and hook are staged before reboot. The upgrade hook needs no network
-downloads after boot and does not replace the restored NVUE configuration.
+downloads after boot and does not replace the restored NVUE configuration. Where
+that still has the password of the factory, NVUE is told the one of Quick Settings.
 Automated tests use simulated device responses; recovery through a real OS
 reinstall still needs validation on the target switch/OS combination.
 
@@ -4223,6 +4224,11 @@ than a new switch, is left alone as well: `This switch is configured by files: .
 write over them. The same holds for a file of NVUE that somebody has changed since. Set telemetry
 there with the tool that writes those files. What NVUE is told to leave alone does not count
 (`nv set system config apply ignore`, `overwrite controlled`).
+
+Such a file is `authorized_keys` of the account too, where NVUE has keys for it and somebody has
+added one to the file, as `ssh-copy-id` does with that of NFA: NVUE would write its own again, and
+NFA could not log in any more. Give the key to NVUE: `nv set system aaa user cumulus ssh
+authorized-key nfa key KEY`, and `type`.
 
 `ai-ethernet-stats` came with Cumulus Linux 5.14. On an older switch NFA leaves
 these two commands out and says so; the chart of adaptive routing is empty for

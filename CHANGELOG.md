@@ -31,8 +31,8 @@ top. How to update is described in [README.md](README.md#05-update).
 - **Provision → DHCP**: the first pool of a new installation has the mask and the router of its server. It was a /24
   with .1 as the router on every network: a server with a /26 offered addresses of other networks once somebody
   pressed **Start**, and scanned them. Gateway, DNS server and domain may stay empty now and are not sent then; the
-  gateway and `example.com` had gone out instead. An update changes no existing pool: compare its mask with that of
-  the server.
+  gateway and `example.com` had gone out instead; a pool in another network than NFA needs one. An update changes no
+  existing pool: compare its mask with that of the server.
 - **Provision → Inventory**: **Bulk Import** takes MAC addresses as `48B02D000001`, `48-B0-2D-00-00-01` and
   `48b0.2d00.0001`, and a list without roles takes the roles that `devices.yaml` has from the address plan; every
   switch had been refused. **Export** on a fabric that NFA does not know yet gives the lines for Bulk Import.
@@ -44,7 +44,11 @@ top. How to update is described in [README.md](README.md#05-update).
   every switch from Cumulus Linux 5.9 on has a `startup.yaml`, and the installer takes only that along: **the switch
   came back without its interfaces and its routing**, with `eth0` by DHCP.
 - **Telemetry → Enable** and **Disable** leave such a switch alone. The apply would have replaced its interfaces and
-  FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well.
+  FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well, also
+  `authorized_keys`: where NVUE has keys for the account, its next apply takes one away that `ssh-copy-id` put there, as
+  that of NFA.
+- **Provision → Upgrade** tells NVUE the password of Quick Settings where the configuration that it restores still has
+  that of the factory, which the next `nv config apply` brought back.
 - **A scan asks sudo for no password.** Where the key of NFA works and sudo wants a password, as after
   `send-key.sh --no-sudo` or an installation that brought the key back alone, each scan was fifty failed logins, and from
   Cumulus Linux 5.15 on the fifth one locks the account of the switch for everybody, for 15 seconds or as long as the site says.

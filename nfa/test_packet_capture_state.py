@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -73,6 +74,33 @@ class PacketCaptureStateTest(unittest.TestCase):
         answer = self.ask()
         self.assertEqual((answer["finished"], answer["size"]), (True, 0))
         self.assertEqual(answer["error_output"], "tcpdump: can't parse filter expression: syntax error")
+
+
+class ClearedFilesTest(unittest.TestCase):
+    """The start of a live view, a log tail or a capture clears what closed pages have left on the switch.
+
+    As root it took every capture_*.pcap in /tmp, also the one that somebody made before a change.
+    """
+
+    def test_only_files_with_a_name_that_nfa_gives(self):
+        commands = [re.sub(r"^sudo -n ", "", eval(block)) for block in re.findall(r"^sweep_cmd = (\(.*?^\))", SOURCE, re.M | re.S)]
+        self.assertEqual(len(commands), 3)
+        names = [eval(f"f{line!r}", {"safe_device": "leaf-01.dc1", "capture_device": "leaf-01", "timestamp": "20270101-101010", "secrets": secrets})
+                 for line in re.findall(r"^(?:output|pcap)_file = f'/tmp/(.*)'$", SOURCE, re.M)]
+        self.assertEqual(sorted(name.partition("_")[0] for name in names), ["capture", "live", "tail"])
+        names += [name + ".err" for name in names if name.endswith(".pcap")]
+        others = ["capture_before_change.pcap", "capture_swp1_case4711.pcap", "live_bgp_before.txt", "tail_syslog_case4711.txt", "mytrace.pcap",
+                  "capture_leaf-01_20270101-101010.pcap"]
+        with tempfile.TemporaryDirectory() as folder:
+            for command in commands:
+                for name in names + others + ["capture_leaf-01_20270101-111111_0123456789ab.pcap"]:
+                    path = Path(folder) / name
+                    path.touch()
+                    if "111111" not in name:
+                        os.utime(path, (time.time() - 7200,) * 2)
+                subprocess.run(["bash", "-c", command.replace("/tmp", folder)], check=True, timeout=20)
+                # One that is an hour old at most can be in use
+                self.assertEqual(sorted(os.listdir(folder)), sorted([*others, "capture_leaf-01_20270101-111111_0123456789ab.pcap"]))
 
 
 if __name__ == "__main__":

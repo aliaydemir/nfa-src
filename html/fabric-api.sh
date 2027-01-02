@@ -15048,8 +15048,9 @@ remote_capture = (
 # Sweep leftover live/tail/pcap temp files older than 60 min before launching.
 # A closed browser tab otherwise leaks these on the switch tmpfs (RAM) forever.
 sweep_cmd = (
-    "sudo find /tmp -maxdepth 1 \\( -name 'live_*.txt' -o "
-    "-name 'tail_*.txt' -o -name 'capture_*.pcap' -o -name 'capture_*.pcap.err' \\) "
+    "sudo -n find /tmp -maxdepth 1 -regextype posix-extended -regex "
+    # With the time and the random end of a name that NFA gives: somebody else has a capture_before.pcap
+    "'/tmp/(live|tail|capture)_.*_[0-9]{8}-[0-9]{6}_[0-9a-f]{12}[.](txt|pcap|pcap[.]err)' "
     "-mmin +60 -delete >/dev/null 2>&1; "
 )
 remote_cmd = (
@@ -15260,8 +15261,9 @@ remote_tail = (
 # Sweep leftover live/tail/pcap temp files older than 60 min before launching.
 # A closed browser tab otherwise leaks these on the switch tmpfs (RAM) forever.
 sweep_cmd = (
-    "sudo find /tmp -maxdepth 1 \\( -name 'live_*.txt' -o "
-    "-name 'tail_*.txt' -o -name 'capture_*.pcap' -o -name 'capture_*.pcap.err' \\) "
+    "sudo -n find /tmp -maxdepth 1 -regextype posix-extended -regex "
+    # With the time and the random end of a name that NFA gives: somebody else has a capture_before.pcap
+    "'/tmp/(live|tail|capture)_.*_[0-9]{8}-[0-9]{6}_[0-9a-f]{12}[.](txt|pcap|pcap[.]err)' "
     "-mmin +60 -delete >/dev/null 2>&1; "
 )
 remote_cmd = (
@@ -15487,8 +15489,9 @@ remote_capture = (
 )
 # Sweep leftover live/tail/pcap temp files older than 60 min before launching.
 sweep_cmd = (
-    "sudo find /tmp -maxdepth 1 \\( -name 'live_*.txt' -o "
-    "-name 'tail_*.txt' -o -name 'capture_*.pcap' -o -name 'capture_*.pcap.err' \\) "
+    "sudo -n find /tmp -maxdepth 1 -regextype posix-extended -regex "
+    # With the time and the random end of a name that NFA gives: somebody else has a capture_before.pcap
+    "'/tmp/(live|tail|capture)_.*_[0-9]{8}-[0-9]{6}_[0-9a-f]{12}[.](txt|pcap|pcap[.]err)' "
     "-mmin +60 -delete >/dev/null 2>&1; "
 )
 remote_cmd = (

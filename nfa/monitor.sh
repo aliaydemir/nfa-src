@@ -4160,6 +4160,14 @@ EOF
                     fi
                     IFS= read -r state < "$_nfa_net_class_root/$interface/operstate" 2>/dev/null || state="unknown"
                     echo "Interface state: ${state:-unknown}"
+                    # A port that somebody has shut is no fault, and neither is one that has had no link
+                    # since the switch started: nobody is at the other end yet
+                    if [ "$state" != up ]; then
+                        IFS= read -r _optical_flags 2>/dev/null < "$_nfa_net_class_root/$interface/flags" || _optical_flags=1
+                        [ $((_optical_flags & 1)) != 0 ] || echo "Interface admin: down"
+                        IFS= read -r _optical_ups 2>/dev/null < "$_nfa_net_class_root/$interface/carrier_up_count" || _optical_ups=""
+                        [ "$_optical_ups" != 0 ] || echo "Link since boot: never"
+                    fi
                     # The cage is the unit of a DOM read: every swp<N>s<M> of
                     # one cage answers from the same module EEPROM. The first
                     # sibling to be read files the outcome under the cage and

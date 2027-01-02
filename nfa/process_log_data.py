@@ -24,6 +24,7 @@ from collection_freshness import (
     read_collection_outcomes,
 )
 import export_artifacts
+from log_lines import LOST_BY_A_BOND, at_once
 from report_time import local_time
 
 try:
@@ -308,6 +309,14 @@ class LogAnalyzer:
         for pattern in self.excluded_from_critical:
             if re.search(pattern, line_lower):
                 return 'info'     # These are just noise, not real warnings
+
+        # A bond that loses a member, or the last of them: a server that restarts writes both, and the kernel calls them
+        # information. A link of the plan that is down is a failed row of LLDP. Where a whole rack goes dark they are
+        # critical: _raise_lost_rack()
+        if LOST_BY_A_BOND.search(line):
+            if re.search(r'\bpeerlink: ', line):
+                return 'critical'       # no server writes it, and one that is back before the scan stands on no page
+            return self._apply_section_floor('warning', section)
 
         # What somebody runs with sudo is no event by the words in it: "sudo
         # systemctl reset-failed" was an error. A refusal stands before it.
@@ -782,11 +791,43 @@ class LogAnalyzer:
                     # Every retained occurrence already contributes one.
                     events[message][-1]['repeats'] = max(0, max(total, priorities[kind]) - visible[kind])
 
+            self._raise_lost_rack(device_name)
             return True
         
         except Exception as e:
             print(f"❌ Error processing logs for {device_name}: {e}")
             return False
+
+    def _bonds_to_switches(self, device_name, lines):
+        """The bonds of these *lines* with a cable to a switch of the inventory, by the last LLDP check."""
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.data_dir)), 'lldp-results', 'lldp_neighbors.json'), encoding='utf-8') as handle:
+                ends = json.load(handle)['neighbors'].get(device_name) or {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return set()
+        switches = {str(name).casefold().partition('.')[0] for name in self.expected_devices or self.current_devices}
+        members = filter(None, (re.match(r'kernel: ([^\s:]+): \(slave (\S+)\)', text) for _at, text in lines))
+        return {match[1] for match in members if str((ends.get(match[2]) or {}).get('device')).casefold().partition('.')[0] in switches}
+
+    def _raise_lost_rack(self, device_name):
+        """The bonds of three servers and more that went within ten minutes: no server that restarts, and no other page
+        knows of servers that the plan does not have. And a bond to other switches that lost its last cable: when it is
+        back before the scan, it stands on no page either."""
+        rows, clock = {}, self.device_clocks.get(device_name)
+        for row in self.log_analysis[device_name]['warning'] + self.log_analysis[device_name]['error']:     # by the section of the line
+            lost, at = LOST_BY_A_BOND.search(row['message']), self.parse_timestamp_to_datetime(row['message'], clock)
+            line = re.search(r'\bkernel: (?:\[[^\]]*\] )?(.*)', row['message'])
+            if lost and line and at:
+                rows.setdefault((at.timestamp(), 'kernel: ' + line[1]), []).append(row)
+        gone = {line[1].split(': ')[1] for line in rows if 'without any active interface' in line[1]} & self._bonds_to_switches(device_name, rows)
+        for lines in at_once(list(rows), lines_at_least=3, seconds=600)[0] + [     # one cable to this switch is one line or two
+                [line for line in rows if line[1].split(': ')[1] == bond] for bond in sorted(gone)]:
+            for row in (row for line in lines for row in rows[line] if row['severity'] != 'critical'):
+                for severity, change in ((row['severity'], -1), ('critical', 1)):
+                    self.log_counts[device_name][severity] += change
+                self.log_analysis[device_name][row['severity']].remove(row)
+                self.log_analysis[device_name]['critical'].append(row)
+                row['severity'] = 'critical'
 
     def coverage_summary(self):
         """Return machine-readable log collection coverage metadata."""
@@ -2035,6 +2076,10 @@ class LogAnalyzer:
         
         totals = {severity: sum(device[severity] for device in self.log_counts.values())
                   for severity in ("critical", "warning", "error", "info")}
+        # The bonds that lost a link and that _raise_lost_rack() left where they were: every server that restarts writes
+        # these lines. They stand on the page, and no message goes out for them alone
+        everyday = {device: {severity: sum(bool(LOST_BY_A_BOND.search(row['message'])) for row in categories.get(severity, []) if isinstance(row, dict))
+                             for severity in ("warning", "error")} for device, categories in self.log_analysis.items()}
         shared = self.shared_lines()
         generated_at = datetime.now(timezone.utc)
         summary_data = {
@@ -2064,6 +2109,7 @@ class LogAnalyzer:
                                              devices.get(device, 0) for level, _text, devices in shared if level == severity)][:500]
                               for severity in ("critical", "error", "warning")},
             "device_counts": dict(self.log_counts),
+            "everyday": {device: counts for device, counts in everyday.items() if any(counts.values())},
             "clock_off": clock_off,
             "recent_messages": recent_messages,
             "recent_at": recent_at      # when each of them was written, by the clock of this server

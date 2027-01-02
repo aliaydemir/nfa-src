@@ -53,14 +53,14 @@ notifications:
 thresholds:
   # Hardware monitoring
   hardware:
-    cpu_temp_critical: 85      # °C - Critical CPU temperature
-    cpu_temp_warning: 75       # °C - Warning CPU temperature
+    cpu_temp_critical: 95      # °C - Critical CPU temperature (the switches hold it below 100°C)
+    cpu_temp_warning: 90       # °C - Warning CPU temperature (70-85°C is normal under load)
     asic_temp_critical: 105    # °C - Critical ASIC temperature (Spectrum firmware warning level; shutdown at 120°C)
     asic_temp_warning: 95      # °C - Warning ASIC temperature (83-86°C is normal under load)
     fan_rpm_critical: 3000     # Minimum RPM where NVUE has no limit for a fan; where NVUE does not answer only when changed (critical)
     fan_rpm_warning: 4000      # The same (warning)
-    memory_usage_critical: 90  # % - Critical memory usage
-    memory_usage_warning: 80   # % - Warning memory usage
+    memory_usage_critical: 95  # % - Critical memory usage
+    memory_usage_warning: 90   # % - Warning memory usage
     load_per_core_warning: 1.0 # 5-min load / logical CPU cores (warning)
     load_per_core_critical: 1.5 # 5-min load / logical CPU cores (critical)
     psu_efficiency_warning: 80 # % - Minimum PSU efficiency
@@ -106,7 +106,7 @@ alert_strategy:
   # 🚨 CRITICAL BYPASS (always immediate regardless of mode):
   # Listed critical conditions send individual immediate alerts even in summary/change_only modes
   always_immediate:
-    - "cpu_temp_critical"            # CPU over 85°C (hardware failure risk)
+    - "cpu_temp_critical"            # CPU over 95°C (hardware failure risk)
     - "asic_temp_critical"           # ASIC over 105°C (switch could fail)
     - "bgp_neighbors_down"           # BGP down (network connectivity lost)
     - "bgp_session_flaps"            # BGP sessions dropping and re-establishing between samples

@@ -159,10 +159,16 @@ beside_another_website() {
 }
 
 marks() {   # what an update must not touch
-    sudo sha256sum ~/nfa/devices.yaml ~/nfa/notifications.yaml ~/nfa/commands ~/nfa/monitor-results/marked \
+    sudo sha256sum ~/nfa/devices.yaml ~/nfa/commands ~/nfa/monitor-results/marked \
         ~/nfa/notes/mine.txt ~/nfa/telemetry/docker-compose.override.yaml /var/www/html/cumulus-ztp.sh /etc/nfa-users.conf
+    # These limits follow the ones that NFA comes with, until somebody has chosen others. What the rest says stays
+    sudo cat ~/nfa/notifications.yaml | python3 -c 'import sys, yaml
+text = sys.stdin.read(); said = yaml.safe_load(text)
+for name in ("cpu_temp", "memory_usage"): said["thresholds"]["hardware"].pop(name + "_warning"), said["thresholds"]["hardware"].pop(name + "_critical")
+print(said, "# marked" in text)' | sha256sum
     stat -c %Y ~/nfa/devices.yaml   # a newer one makes the collected assets old
 }
+limits='^ +(cpu_temp|memory_usage)_(critical|warning): '
 the_last_release() {
     git -C "$src" -c advice.detachedHead=false checkout -q "$last"
     install ~/install.log || echo "the installer of $last ended with an error"
@@ -201,6 +207,8 @@ update_it() {
 
     install ~/update.log && ok "updated from $last" || wrong "the update from $last ended with an error" ~/update.log
     [ "$(marks)" = "$before" ] && ok "the user's files are as they were" || wrong "the update from $last changed a file of the user" ~/update.log
+    [ "$(sudo cat ~/nfa/notifications.yaml | grep -E "$limits" | cut -d'#' -f1 | tr -d ' ')" = "$(grep -E "$limits" "$src/nfa/notifications.yaml" | cut -d'#' -f1 | tr -d ' ')" ] ||
+        wrong "the update from $last left the limits of an earlier version"
     grep -q '^CABLE_CHECK="\?false' /etc/nfa.conf || wrong "the update from $last changed a setting"
     login changed-here || wrong "the update from $last changed the password"
     cmp -s "$src/nfa/monitor.sh" ~/nfa/monitor.sh && cmp -s "$src/html/start.html" /var/www/html/start.html || wrong "the new files are not in place"

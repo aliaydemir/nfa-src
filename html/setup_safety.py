@@ -728,19 +728,8 @@ def render_notifications(existing_text: Optional[str], payload: dict) -> str:
     hardware["asic_temp_critical"] = _notification_number(
         supplied.get("asic"), "thresholds.asic", 0, 250
     )
-    # The warning levels are not on this page. A critical level at or below
-    # one makes the Hardware page fall back to its defaults while the alerts
-    # use the stored value, so the two would disagree about the same reading.
-    for label, critical_key, warning_key in (
-        ("thresholds.cpu", "cpu_temp_critical", "cpu_temp_warning"),
-        ("thresholds.asic", "asic_temp_critical", "asic_temp_warning"),
-    ):
-        warning_level = hardware.get(warning_key)
-        if (isinstance(warning_level, (int, float)) and not isinstance(warning_level, bool)
-                and hardware[critical_key] <= warning_level):
-            raise SetupSafetyError(
-                f"{label} must be above the warning level ({warning_level:g})"
-            )
+    # The warning levels are not on this page: one that is not below the critical
+    # level goes below it for the page and the messages (metric_thresholds)
     system["disk_usage_critical"] = _notification_number(
         supplied.get("disk"), "thresholds.disk", 0, 100
     )

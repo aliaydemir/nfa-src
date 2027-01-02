@@ -62,11 +62,20 @@ class FanStateTests(unittest.TestCase):
 
     def test_healthy_then_stopped_slow_or_out_of_platform_limits(self):
         self.assertEqual(evaluate_fan_health(fan_section(HEALTHY_FANS))['grade'], 'EXCELLENT')
-        for rpm in ('0', '2000', '3000', '30000'):
+        for rpm, grade in (('0', 'CRITICAL'), ('2000', 'CRITICAL'), ('3000', 'CRITICAL'), ('30000', 'WARNING')):
             with self.subTest(rpm=rpm):
                 result = evaluate_fan_health(fan_section(HEALTHY_FANS.replace('10320', rpm)))
-                self.assertEqual(result['grade'], 'CRITICAL')
+                self.assertEqual(result['grade'], grade)
                 self.assertIn('FAN3/1:', result['summary'])
+
+    def test_a_fan_outside_its_limits_is_a_warning_and_one_that_hardly_turns_is_critical(self):
+        # NVIDIA calls "speed out of range" a warning. It was "Fan stopped", and a message at once
+        for fans, grade in (('low 1500', 'WARNING'), ('ok 1500', 'WARNING'), ('ok 1600', 'EXCELLENT'), ('high 30000', 'WARNING'), ('ok 30000', 'WARNING'),
+                            ('low 1000', 'CRITICAL'), ('ok 1000', 'CRITICAL'), ('low 0', 'CRITICAL'), ('ok 0', 'CRITICAL'), ('bad 9000', 'CRITICAL'),
+                            ('low N/A', 'CRITICAL'), ('high N/A', 'WARNING')):
+            # All of them alike: the speed of the others says nothing
+            result = evaluate_fan_health(fan_section(''.join(f'FAN{number}/1 {fans} 22000 2200 F2B\n' for number in range(1, 5))))
+            self.assertEqual(result['grade'], grade, fans)
 
     def test_a_fan_that_the_switch_calls_ok_a_little_outside_its_limits_is_fine(self):
         # Readings of an SN2700: a supply fan under its minimum, a chassis fan
@@ -82,7 +91,7 @@ PSU2/FAN ok 1800  20000 2000 F2B''')
         for state in ('low', 'high'):
             result = evaluate_fan_health(raw.replace('PSU2/FAN ok 1800 ', f'PSU2/FAN {state} 1800 '))
             self.assertEqual((result['grade'], result['complete'], result['summary']),
-                             ('CRITICAL', True, f'PSU2/FAN: 1800 RPM (state: {state})'))
+                             ('WARNING', True, f'PSU2/FAN: 1800 RPM (state: {state})'))
 
     def test_the_fan_table_of_the_first_releases(self):
         # "Fan Name" until 5.3, beside a table that has names only until 5.5: no fan could be read.

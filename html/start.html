@@ -1936,10 +1936,11 @@
                 summaryData.unplugged = number(payload.unplugged);
                 summaryData.unknown = number(payload.unknown);
                 summaryData.coverageCollected = number(payload.coverage_collected);
+                summaryData.unused = number(payload.unused) || 0;       // shut, or never connected
                 const categories = [
                     summaryData.excellent, summaryData.good, summaryData.warning,
                     summaryData.critical, summaryData.down, summaryData.unplugged,
-                    summaryData.unknown
+                    summaryData.unused, summaryData.unknown
                 ];
                 if (summaryData.totalPorts === null ||
                     categories.some(value => value === null) ||
@@ -2215,10 +2216,11 @@
                     summaryData.unknown = metadataCount('opticalUnknown') ??
                         rowCount('unknown');
                     summaryData.coverageCollected = metadataCount('coverageCollected');
+                    summaryData.unused = metadataCount('opticalUnused') ?? rowCount('unused');
                     const categories = [
                         summaryData.excellent, summaryData.good, summaryData.warning,
                         summaryData.critical, summaryData.down, summaryData.unplugged,
-                        summaryData.unknown
+                        summaryData.unused, summaryData.unknown
                     ];
                     if (summaryData.totalPorts === null ||
                         categories.some(value => value === null) ||
@@ -3237,6 +3239,7 @@
             );
             const opticalComparablePorts = Number(opticalData.totalPorts) -
                 Number(opticalData.unplugged || 0) -
+                Number(opticalData.unused || 0) -
                 Number(opticalData.unknown || 0);
             const opticalHostCoverageComplete =
                 Number.isFinite(Number(opticalData.coverageExpected)) &&

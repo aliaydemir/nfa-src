@@ -298,8 +298,9 @@ class SecondCriticalTests(Site):
 
     def test_what_only_has_the_words_of_an_everyday_line(self):
         """The disk of a leaf fell off its bus, and no message of thirty hours said so: "a link went down" had been told an hour before."""
-        everyday = ["kernel: bond9: (slave swp9): link status definitely down, disabling slave", "bgpd[7]: %ADJCHANGE: neighbor swp3(server-3) in vrf default Down Interface down"]
+        everyday = ["kernel: bond9: (slave swp9): link status definitely down, disabling slave", "kernel: bond9: now running without any active interface!", "bgpd[7]: %ADJCHANGE: neighbor swp3(server-3) in vrf default Down Interface down"]
         for line in ("kernel: ata1: SATA link down (SStatus 1 SControl 300)", "kernel: peerlink: (slave swp49): link status definitely down, disabling slave",
+                     "kernel: peerlink: now running without any active interface!",
                      "clagd[1690]: Peer link is down; checking if the peer switch is alive.", "bgpd[7]: %ADJCHANGE: neighbor 192.0.2.5(isp-link-2) in vrf default Down BGP Notification send",
                      "bgpd[7]: %ADJCHANGE: neighbor swp1(leaf-02.example.com) in vrf default Down Interface down"):
             with self.subTest(line):

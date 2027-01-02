@@ -281,7 +281,8 @@ def _norm_grade(value: Any) -> str:
         prefix, rest = text.split(".", 1)
         if prefix in ("opticalhealth", "bergrade", "bgpstate", "flapstatus"):
             return rest
-    return text
+    # An optical port that is shut or was never connected has no link: for a trend that is "down"
+    return "down" if text == "unused" else text
 
 
 def _infer_role(device: str) -> str:

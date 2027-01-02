@@ -36,7 +36,6 @@ class SyslogPriorityFieldTests(unittest.TestCase):
         for line, severity in (
                 ("kernel: bond1: (slave swp1): Enslaving as a backup interface with a down link", "info"),
                 ("kernel: bond1: (slave swp1): Enslaving as an active interface with an up link", "info"),
-                ("kernel: bond1: (slave swp1): link status definitely down, disabling slave", "critical"),
                 ("kernel: sxd_kernel: [0000:01:00.0] reset-flow: set bridge link DOWN", "info"),
                 # A port without a disk says so at a start, and the disk of a running switch that is gone as well. That one has a second line
                 ("kernel: ata3: SATA link down (SStatus 0 SControl 300)", "info"),
@@ -284,6 +283,17 @@ class SyslogPriorityFieldTests(unittest.TestCase):
         line = "Jan 01 11:09:34 leaf01 pidof[2816415]: can't read from 2816419/stat"
         self.assertEqual(self.analyzer.categorize_log_line(line, "JOURNALCTL_PRIORITY_LOGS"), "info")
 
+    def test_a_bond_that_loses_a_link_is_a_warning(self):
+        """A server that restarts: critical for three hours, with a message at once. The line of its last link was information."""
+        for line in ("kernel: [93.1] bond7: (slave swp7): link status definitely down, disabling slave",
+                     "kernel: [93.2] bond7: now running without any active interface!",
+                     "kernel: [93.1] bond7: link status definitely down for interface swp7, disabling it"):
+            self.assertEqual(self.analyzer.categorize_log_line("2027-01-02T03:04:05.678+00:00 leaf01 " + line), "warning", line)
+        self.assertEqual(self.analyzer.categorize_log_line("2027-01-02T03:04:05.678+00:00 leaf01 kernel: interface swp7 is down"), "critical")
+        # No server writes those of a peerlink, and one that is back before the next scan has no other witness
+        for text in ("peerlink: (slave swp49): link status definitely down, disabling slave", "peerlink: now running without any active interface!"):
+            self.assertEqual(self.analyzer.categorize_log_line("2027-01-02T03:04:05.678+00:00 leaf01 kernel: [93.1] " + text), "critical", text)
+
     def test_the_first_reading_of_a_healthy_sensor_is_no_warning(self):
         # smond files every change as a warning, and after a start each sensor "changes"
         for text, severity in (("Fan1(Fan Tray 1, Fan 1): state changed from UNKNOWN to OK", "info"),
@@ -389,6 +399,33 @@ class AgeBucketTests(unittest.TestCase):
             hasattr(self.analyzer, "adjust_severity_by_age"),
             "age must not be folded back into severity",
         )
+
+
+class ARackThatGoesDarkTests(unittest.TestCase):
+    def counts(self, *lines):
+        """*lines*: (minute, bond, port)."""
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "leaf01_logs.txt"
+            log.write_text("DMESG_HARDWARE_LOGS:\n" + "".join(
+                f"2027-01-02T{3 + minute // 60:02}:{minute % 60:02}:07.{port:03}+00:00 leaf01 kernel: [ 93.1] bond{bond}: (slave swp{port}): link status definitely down, disabling slave\n"
+                for minute, bond, port in lines))
+            report = analyzer(folder)
+            self.assertTrue(report.process_device_logs("leaf01", str(log)))
+            return report.log_counts["leaf01"]["critical"], report.log_counts["leaf01"]["warning"]
+
+    def test_it_is_critical_and_a_server_that_restarts_is_not(self):
+        """Servers that the plan does not have are on no other page."""
+        self.assertEqual(self.counts(*((number // 4, number, number) for number in range(1, 13))), (12, 0))
+        # Three servers with one cable each to this switch, and with two
+        self.assertEqual(self.counts(*((number // 2, number, number) for number in range(1, 4))), (3, 0))
+        self.assertEqual(self.counts(*((0, 1 + number // 2, number) for number in range(6))), (6, 0))
+        # Servers that are updated one after the other
+        self.assertEqual(self.counts(*((6 * number, number, number) for number in range(1, 8))), (0, 7))
+        # Two servers with four cables each, and nine servers over a night
+        self.assertEqual(self.counts(*((0, 1 + number // 4, number) for number in range(8))), (0, 8))
+        self.assertEqual(self.counts(*((31 * number, number, number) for number in range(1, 10))), (0, 9))
+        # One restarted an hour before: that stays what it is
+        self.assertEqual(self.counts((0, 20, 20), *((70, number, number) for number in range(1, 10))), (9, 1))
 
 
 class AgeDoesNotChangeCountsTests(unittest.TestCase):

@@ -249,8 +249,10 @@ is now in the group `www-data`, and a shell that was open before is not.
   warning/critical thresholds.
 - **hardware health**: cpu/asic temperatures, memory usage, fan speeds, psu
   efficiency, plus explicit Unknown coverage for unreachable/uncollected devices.
-  A fan that the switch itself calls `ok` is critical only when it runs more
-  than 30 % outside its limits, the most a switch tolerates. The efficiency is
+  A fan outside its limits is a warning: one that the switch itself calls `low` or
+  `high`, and one that it calls `ok` and that runs more than 30 % outside of them, the
+  most a switch tolerates. One that stands still, is bad or missing, or turns at less
+  than half of its lowest speed or of the speed of the others, is critical. The efficiency is
   judged where a supply reports it and delivers at least a fifth of its rating;
   below that it stands on the page only, and is empty in the export.
   Temperature sensors that the switch calls `high` are a warning, `critical`
@@ -274,7 +276,9 @@ is now in the group `www-data`, and a shell that was open before is not.
   nothing of a voltage: NVUE calls rails of healthy switches failed on several models.
   Of a virtual switch nothing is taken, as half of these services do not run there
 - **system logs**: critical/error/warning/info counts with current-device
-  coverage and per-device findings. Every section of the sample holds the
+  coverage and per-device findings. A bond that loses a link is a warning, as every
+  server that restarts writes that; the bonds of three servers or more within half an
+  hour, as of a rack without power, are critical. Every section of the sample holds the
   newest lines a switch wrote; the trail the collection itself leaves in the
   journal (its `sudo` calls, a login that found the login record locked by
   another one) is not counted among them. The two lines its SDK writes each time
@@ -3897,7 +3901,15 @@ States beyond the health grades:
   in, or the link comes back without the lane that failed, and for 24 hours at
   most.
 - **Unplugged**: a port that delivered diagnostics before now reads empty
-  with its link down.
+  with its link down. That is told for a week, and not at all once the module,
+  by its serial number, is in another port of the fabric.
+- **Not in use** (`unused` in the files): the port has a module and no link, and
+  that is no fault. Somebody has shut it on the switch, or it has never had a link:
+  not since the switch started, and not in any scan before. The column with the
+  action says which of the two. It counts neither as an issue nor in the health
+  figure. Once it has had a link, or gets enough light for one (the other end is there,
+  and FEC or speed do not agree), a port without one is **Down**; where the other
+  end is gone for good, shut the port.
 
 A power side the module does not monitor is not graded: when TX (or RX) power
 reads no light (0 mW) on every channel of the module while the link is up,

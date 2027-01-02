@@ -36,7 +36,7 @@ def sample(cpu=50, asic=60, memory=40, load=0.2, disk=30):
 
 
 # The value, its warning and its critical limit
-VALUES = {"cpu": (75, 85), "asic": (95, 105), "memory": (80, 90), "disk": (90, 95), "load": (1.0, 1.5)}
+VALUES = {"cpu": (90, 95), "asic": (95, 105), "memory": (90, 95), "disk": (90, 95), "load": (1.0, 1.5)}
 
 
 def margin(name, limit):
@@ -140,45 +140,53 @@ class PageTests(unittest.TestCase):
                 self.assertNotIn("grades", self.last())
 
     def test_a_critical_value_that_falls_near_the_warning_limit(self):
-        """86, 74 and 75 degrees were Critical, Good and Warning: one message more for the same way down."""
-        self.assertEqual([self.scan(sample(cpu=value))[0] for value in (86, 74, 75, 73, 71)],
+        """96, 89 and 90 degrees were Critical, Good and Warning: one message more for the same way down."""
+        self.assertEqual([self.scan(sample(cpu=value))[0] for value in (96, 89, 90, 88, 86)],
                          ["critical", "warning", "warning", "warning", "good"])
 
     def test_the_page_says_why_a_value_inside_its_limit_has_a_dot(self):
         self.scan(sample())
-        self.assertEqual(self.scan(sample(cpu=75))[1], ["Warning"])
-        self.assertEqual(self.scan(sample(cpu=74))[1], ["Warning, still near its limit"])
-        self.assertEqual(self.scan(sample(cpu=74, disk=90))[1], ["Warning, still near its limit", "Warning"])
+        self.assertEqual(self.scan(sample(cpu=90))[1], ["Warning"])
+        self.assertEqual(self.scan(sample(cpu=89))[1], ["Warning, still near its limit"])
+        self.assertEqual(self.scan(sample(cpu=89, disk=90))[1], ["Warning, still near its limit", "Warning"])
         self.assertEqual(self.scan(sample(cpu=60, disk=88))[1], ["Warning, still near its limit"])
         self.scan(sample(load=1.0))
         self.assertRegex(self.scan(sample(load=0.92))[1][0], r"0\.92/core, still near its limit$")
         self.assertEqual(self.scan(sample())[1], [])
 
+    def test_the_critical_limit_that_setup_asks_for_counts(self):
+        """It asks for this one alone: 85 was refused beside the warning of 90 that NFA comes with, and in the file both were dropped."""
+        from hardware_environment import metric_thresholds
+        for chosen, limits in (({}, (60, 90, 95)), ({"cpu_temp_critical": 85, "cpu_temp_warning": 90}, (60, 80, 85)),
+                               ({"cpu_temp_critical": 85, "cpu_temp_warning": 75}, (60, 75, 85)), ({"cpu_temp_critical": 100}, (60, 90, 100)),
+                               ({"cpu_temp_critical": 62, "cpu_temp_warning": 90}, (56, 57, 62)), ({"cpu_temp_critical": 3, "cpu_temp_warning": 90}, (60, 90, 95))):
+            self.assertEqual(metric_thresholds(chosen, "cpu_temp"), limits, chosen)
+
     def test_one_value_does_not_hold_the_grade_that_another_gave(self):
-        self.scan(sample(asic=106, cpu=83))
+        self.scan(sample(asic=106, cpu=93))
         self.assertEqual(self.last()["grades"], {"asic_temp_c": "CRITICAL", "cpu_temp_c": "WARNING"})
-        self.assertEqual(self.scan(sample(asic=60, cpu=83))[0], "warning")
+        self.assertEqual(self.scan(sample(asic=60, cpu=93))[0], "warning")
 
     def test_a_second_analysis_of_the_same_collection(self):
-        self.scan(sample(memory=80))
-        self.assertEqual(self.scan(sample(memory=79))[0], "warning")
-        self.assertEqual(self.scan(sample(memory=79), again=True)[0], "warning")
+        self.scan(sample(memory=90))
+        self.assertEqual(self.scan(sample(memory=89))[0], "warning")
+        self.assertEqual(self.scan(sample(memory=89), again=True)[0], "warning")
         self.assertIn(self.scan(sample(memory=70))[0], ("excellent", "good"))
-        self.assertIn(self.scan(sample(memory=79), again=True)[0], ("excellent", "good"))
+        self.assertIn(self.scan(sample(memory=89), again=True)[0], ("excellent", "good"))
 
     def test_a_limit_that_the_administrator_raised_ends_the_grade_of_the_old_one(self):
-        """78 degrees and a limit of 80 instead of 75: near the new limit, and a warning for ever."""
-        for told, now in (((78, "warning"), (78, "good")), ((86, "critical"), (86, "warning"))):
+        """92 degrees and a limit of 94 instead of 90: near the new limit, and a warning for ever."""
+        for told, now in (((92, "warning"), (92, "good")), ((96, "critical"), (96, "warning"))):
             self.scan(sample())
             self.assertEqual(self.scan(sample(cpu=told[0]))[0], told[1])
-            with mock.patch.dict(hardware.HARDWARE_THRESHOLDS, cpu_temp_c=(65, 80, 88)):
+            with mock.patch.dict(hardware.HARDWARE_THRESHOLDS, cpu_temp_c=(65, 94, 98)):
                 # Of the other values nothing is forgotten
-                self.assertEqual(self.scan(sample(cpu=now[0], memory=81))[0], "warning")
+                self.assertEqual(self.scan(sample(cpu=now[0], memory=91))[0], "warning")
                 self.assertEqual(self.last()["grades"].get("cpu_temp_c", "good").lower(), now[1])
-                self.assertEqual(self.scan(sample(cpu=now[0], memory=79))[1][-1], "Warning, still near its limit")
+                self.assertEqual(self.scan(sample(cpu=now[0], memory=89))[1][-1], "Warning, still near its limit")
                 # and the new limit holds its own
-                self.assertEqual(self.scan(sample(cpu=81))[0], "warning")
-                self.assertEqual(self.scan(sample(cpu=78))[1], ["Warning, still near its limit"])
+                self.assertEqual(self.scan(sample(cpu=95))[0], "warning")
+                self.assertEqual(self.scan(sample(cpu=92))[1], ["Warning, still near its limit"])
 
     def test_a_damaged_history(self):
         for damaged in ({}, [], [3], [{"grades": 3}], [{"grades": {"cpu_temp_c": 7, "disk /var": ["x"]}}], None):
@@ -291,7 +299,7 @@ class AlertTests(AlertSite):
         self.assertEqual(messages, ["disk /var is 88% full; no time service sets the clock"])
 
     def test_a_message_says_why_it_names_a_value_inside_its_limit(self):
-        """The message waits for half an hour. 73 degrees were "High" then, with a threshold of 75."""
+        """The message waits for half an hour. 88 degrees were "High" then, with a threshold of 90."""
         messages, alerts = [], self.alerts
 
         def recording():
@@ -301,7 +309,7 @@ class AlertTests(AlertSite):
             return checker
         self.alerts = recording
         for name, over, at, inside, limit in (
-                ("cpu", 86, 76, 73, r"73\.0°C \({}threshold: 75°C\)$"), ("memory", 91, 82, 78, r"78\.0% \({}threshold: 80%\)$"),
+                ("cpu", 96, 91, 88, r"88\.0°C \({}threshold: 90°C\)$"), ("memory", 96, 91, 87, r"87\.0% \({}threshold: 90%\)$"),
                 ("load", 1.6, 1.2, 0.92, r"; {}warning threshold: 1/core$")):
             for value, near in ((inside, "still near the "), (at, "")):
                 with self.subTest(name, value=value):
@@ -309,10 +317,10 @@ class AlertTests(AlertSite):
                     self.assertEqual(self.scan({name: over}), ["CRITICAL"])
                     messages.clear()
                     self.assertEqual(self.scan({name: at}, *[{name: value}] * 4), ["WARNING"])
-                    self.assertRegex(messages[0], limit.format(near).replace("73", f"{value:g}").replace("78", f"{value:g}"))
+                    self.assertRegex(messages[0], limit.format(near).replace("88", f"{value:g}").replace("87", f"{value:g}"))
 
     def test_without_a_page_every_value_counts_by_its_limits(self):
-        self.scan({}, {"cpu": 75})
+        self.scan({}, {"cpu": 90})
         for damaged in (None, "", "[]", '{"hardware_history": 3}'):
             history = self.root / "monitor-results" / "hardware_history.json"
             history.unlink(missing_ok=True) if damaged is None else history.write_text(damaged)

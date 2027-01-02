@@ -121,6 +121,19 @@ top. How to update is described in [README.md](README.md#05-update).
 - **MLAG**: a bond that is down on both switches of a pair, prepared for a server that is not there yet, is no warning any
   more: it stands in the row of the pair as `DOWN ON BOTH`. Down on one of the two stays a warning, and so does one
   that had a link since the switches started: its server is gone, or came back without LACP.
+- **Limits that healthy hardware passes** are higher now, or a warning in the place of critical:
+  - the CPU is a warning from 90 °C and critical from 95 °C (75 and 85). A switch steers its fans to hold it between 70
+    and 100 °C. Memory is a warning from 90 % and critical from 95 % (80 and 90), as the switch's own watchdog has it. A
+    limit that you have chosen in Setup or in `notifications.yaml` stays yours.
+  - a fan outside its limits is a warning. One that stands still, is bad or missing, or hardly turns stays critical.
+  - an optical port with a module and no link is **Not in Use** where somebody has shut it or nothing was ever
+    connected to it, and no longer `Down`, a warning for good. Once it has had a link it is `Down` as before, and so is
+    one that gets enough light for a link: the other end is there, and FEC or speed do not agree.
+  - a module that was unplugged is told for a week, and not once it is in another port.
+  - the log line of a bond that loses a link (`link status definitely down`) is a warning and no message goes out at once:
+    every server that restarts writes it. The line of the last link (`running without any active interface`) is one, too.
+    Where the bonds of three servers or more go within ten minutes, as with a rack without power, they stay critical,
+    and so does the peerlink of an MLAG pair.
 
 ## NFA 0.1.89 upgrade notes
 

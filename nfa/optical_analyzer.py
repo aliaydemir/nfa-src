@@ -72,6 +72,7 @@ SIDECAR_ONLY_STAT_KEYS = frozenset({
     "note",
     "lane_evidence",
     "module",
+    "module_at",
 })
 
 # notifications.yaml files whose unusable optical margin was already
@@ -96,6 +97,7 @@ class OpticalHealth(Enum):
     CRITICAL = "critical"
     DOWN = "down"
     UNPLUGGED = "unplugged"
+    UNUSED = "unused"           # shut on the switch, or never connected so far: no fault
     UNKNOWN = "unknown"
 
 
@@ -540,8 +542,8 @@ class OpticalAnalyzer:
     def write_history_shard(self, host: str,
                             source_mtime: Optional[float] = None, missing_faults=(),
                             optics_retired=False, pending_conditions=(), optics_retired_at=None,
-                            source_id=None, last_healthy_ports=(), pending_seen=None
-                            ) -> Optional[str]:
+                            source_id=None, last_healthy_ports=(), pending_seen=None,
+                            port_memory=None) -> Optional[str]:
         """Persist one device's shard from the in-memory state.
 
         ``source_id`` records which collection file produced this write;
@@ -570,6 +572,8 @@ class OpticalAnalyzer:
             payload["last_healthy_ports"] = sorted(last_healthy_ports)
         if pending_seen:
             payload["pending_seen"] = pending_seen
+        if port_memory:
+            payload["port_memory"] = port_memory
         return self._write_history_shard(host, payload)
 
     def save_optical_history(self):
@@ -2353,6 +2357,7 @@ class OpticalAnalyzer:
             "critical_ports": [],
             "down_ports": [],
             "unplugged_ports": [],
+            "unused_ports": [],
             "unknown_ports": []
         }
 
@@ -2389,6 +2394,8 @@ class OpticalAnalyzer:
                 # failed optical measurement.  Keep it visible in the table
                 # without inflating either Critical or Down.
                 summary["unplugged_ports"].append(port_info)
+            elif health_enum == OpticalHealth.UNUSED:
+                summary["unused_ports"].append({**port_info, "note": stats.get("note")})
             else:
                 summary["unknown_ports"].append(port_info)
 
@@ -2400,6 +2407,7 @@ class OpticalAnalyzer:
                                  len(summary["critical_ports"]) +
                                  len(summary["down_ports"]) +
                                  len(summary["unplugged_ports"]) +
+                                 len(summary["unused_ports"]) +
                                  len(summary["unknown_ports"]))
 
         return summary
@@ -2725,6 +2733,16 @@ class OpticalAnalyzer:
                 "message": "Optical module is unplugged",
                 "action": "Install or reseat the expected optical module",
                 "scope": "module"
+            })
+            return anomalies
+
+        if health == OpticalHealth.UNUSED:
+            anomalies.append({
+                "port": port_name,
+                "type": "OPTICAL_PORT_UNUSED",
+                "severity": "info",
+                "message": stats.get('note') or 'Port is not in use',
+                "action": "Nothing to do",
             })
             return anomalies
 
@@ -3074,6 +3092,9 @@ class OpticalAnalyzer:
         if health == OpticalHealth.GOOD.value:
             return "Continue regular monitoring"
 
+        if health == OpticalHealth.UNUSED.value:
+            return port_info.get('note') or 'Port is not in use'
+
         return "Check optical diagnostics availability"
 
     def _ordered_ports(self, summary: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -3081,7 +3102,7 @@ class OpticalAnalyzer:
         return (summary['critical_ports'] + summary['down_ports'] +
                 summary['warning_ports'] + summary['unplugged_ports'] +
                 summary['unknown_ports'] + summary['good_ports'] +
-                summary['excellent_ports'])
+                summary['excellent_ports'] + summary['unused_ports'])
 
     def build_export_rows(self, summary: Dict[str, Any],
                           anomalies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -3243,6 +3264,7 @@ class OpticalAnalyzer:
         coverage_attrs += (
             f' data-optical-total="{summary["total_ports"]}"'
             f' data-optical-unplugged="{len(summary["unplugged_ports"])}"'
+            f' data-optical-unused="{len(summary["unused_ports"])}"'
             f' data-optical-unknown="{len(summary["unknown_ports"])}"'
         )
         # The same problems with one module of a breakout cage counted once
@@ -3304,6 +3326,7 @@ class OpticalAnalyzer:
         .card-critical {{ border-left-color: #f44336; }}
         .card-down {{ border-left-color: #ba68c8; }}
         .card-unplugged {{ border-left-color: #78909c; }}
+        .card-unused {{ border-left-color: #616161; }}
         .card-unknown {{ border-left-color: #9e9e9e; }}
         .card-info {{ border-left-color: #4fc3f7; }}
         .metric {{ font-size: 22px; font-weight: bold; color: #d4d4d4; }}
@@ -3443,6 +3466,10 @@ class OpticalAnalyzer:
                 <div class="summary-card card-unplugged" id="unplugged-card">
                     <div class="metric optical-unplugged" id="unplugged-ports">{len(summary['unplugged_ports'])}</div>
                     <div class="metric-label">Unplugged</div>
+                </div>
+                <div class="summary-card card-unused" id="unused-card" title="Shut on the switch, or never connected so far">
+                    <div class="metric optical-unknown" id="unused-ports">{len(summary['unused_ports'])}</div>
+                    <div class="metric-label">Not in Use</div>
                 </div>
                 <div class="summary-card card-unknown" id="unknown-card">
                     <div class="metric optical-unknown" id="unknown-ports">{len(summary['unknown_ports'])}</div>
@@ -3587,7 +3614,7 @@ class OpticalAnalyzer:
                 <tr class="detail-parent" data-device-key="{device_key}" data-health="{port['health']}" data-port="{port_key}" onclick="toggleDetails(this)">
                     <td>{canonical(device_name)}</td>
                     <td>{html.escape(interface_name)}</td>
-                    <td><span class="{badge_class}">{port['health'].upper()}</span></td>
+                    <td><span class="{badge_class}">{'NOT IN USE' if port['health'] == 'unused' else port['health'].upper()}</span></td>
                     <td>{rx_power}</td>
                     <td>{tx_power}</td>
                     <td>{temperature}</td>
@@ -3596,7 +3623,7 @@ class OpticalAnalyzer:
                     <td>{bias_current}</td>
                     <td>{recommended_action}</td>
                 </tr>"""
-            quiet = port['health'] in ('excellent', 'good', 'unplugged', 'unknown')
+            quiet = port['health'] in ('excellent', 'good', 'unplugged', 'unused', 'unknown')
             (deferred_rows if quiet else inline_rows).append(row_html)
 
         # A pathological fabric can put >cap rows in the attention set; keep
@@ -3652,6 +3679,7 @@ class OpticalAnalyzer:
                     <tr><td>Link Margin</td><td>{self.thresholds['link_margin_min_db']} dB</td><td>-</td><td>Minimum margin from notifications.yaml; a lane below it is Warning. Counted from the module's RX power low alarm when the module prints a valid RX power table, otherwise from the generic {self.thresholds['rx_power_min_dbm']} dBm RX sensitivity</td></tr>
                     <tr><td>Bias Current</td><td>Module low limits</td><td>Module high limits</td><td>Module-reported warning/alarm limits and flags, in mA. Expand a port to see its limits and assessment. Without sufficient module evidence, bias assessment is unavailable; other optical parameters are still graded.</td></tr>
                     <tr><td>Down</td><td>-</td><td>{self.DARK_POWER_DBM} dBm RX</td><td>The port's link is down while its module still answers, whatever the module reads: expand the port to see whether light is present on all lanes, which lane is too low, or that no receive light arrives, and any module alarm behind the outage. Without a collected link state, a port with no receive light (at or below {self.DARK_POWER_DBM} dBm) on every in-service lane. A port whose link is up is never Down. Reported separately from Critical threshold violations</td></tr>
+                    <tr><td>Not in use</td><td>-</td><td>-</td><td>The port has a module and no link, and that is no fault: it is shut on the switch, or it has never had a link so far, as one that waits for the other end</td></tr>
                 </tbody>
             </table>
         </div>
@@ -4022,6 +4050,12 @@ class OpticalAnalyzer:
                 }
             });
 
+            document.getElementById('unused-card').addEventListener('click', function() {
+                if (parseInt(document.getElementById('unused-ports').textContent) > 0) {
+                    filterPorts('UNUSED');
+                }
+            });
+
             document.getElementById('unknown-card').addEventListener('click', function() {
                 if (parseInt(document.getElementById('unknown-ports').textContent) > 0) {
                     filterPorts('UNKNOWN');
@@ -4075,6 +4109,10 @@ class OpticalAnalyzer:
                 filteredRows = scoped.filter(row => row.dataset.health === 'unplugged');
                 filterText = `Showing ${visibleRows(filteredRows).length} Unplugged Ports`;
                 document.getElementById('unplugged-card').classList.add('active');
+            } else if (filterType === 'UNUSED') {
+                filteredRows = scoped.filter(row => row.dataset.health === 'unused');
+                filterText = `Showing ${visibleRows(filteredRows).length} Ports Not in Use`;
+                document.getElementById('unused-card').classList.add('active');
             } else if (filterType === 'UNKNOWN') {
                 filteredRows = scoped.filter(row => row.dataset.health === 'unknown');
                 filterText = `Showing ${visibleRows(filteredRows).length} Unknown Ports`;
@@ -4458,6 +4496,7 @@ class OpticalAnalyzer:
                 csvContent += `# Critical: ${document.getElementById('critical-ports').textContent}\\n`;
                 csvContent += `# Down: ${document.getElementById('down-ports').textContent}\\n`;
                 csvContent += `# Unplugged: ${document.getElementById('unplugged-ports').textContent}\\n`;
+                csvContent += `# Not in Use: ${document.getElementById('unused-ports').textContent}\\n`;
                 csvContent += `# Unknown: ${document.getElementById('unknown-ports').textContent}\\n`;
 
                 // Note when the export reflects an active filter so the totals

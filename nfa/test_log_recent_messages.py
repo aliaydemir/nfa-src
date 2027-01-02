@@ -32,13 +32,20 @@ def clocks(lines):
 
 
 class RecentMessagesTests(unittest.TestCase):
-    def summary(self, content, device="leaf01"):
+    def summary(self, content, device="leaf01", cables=None, inventory=()):
+        """*cables*: {port: who is at its other end}, as the last LLDP check has them."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        log_file = os.path.join(tmp.name, device + "_logs.txt")
+        for folder in ("monitor-results", "lldp-results"):
+            os.mkdir(os.path.join(tmp.name, folder))
+        with open(os.path.join(tmp.name, "lldp-results", "lldp_neighbors.json"), "w", encoding="utf-8") as handle:
+            json.dump({"neighbors": {device: {port: {"device": name, "port": "swp1"} for port, name in (cables or {}).items()}}}, handle)
+        results = os.path.join(tmp.name, "monitor-results")
+        log_file = os.path.join(results, device + "_logs.txt")
         with open(log_file, "w", encoding="utf-8") as handle:
             handle.write(content)
-        analyzer = process_log_data.LogAnalyzer(tmp.name)
+        analyzer = process_log_data.LogAnalyzer(results)
+        analyzer.expected_devices = {device, *inventory}
         self.assertTrue(analyzer.process_device_logs(device, log_file))
         with open(os.devnull, "w") as quiet:
             stdout, sys.stdout = sys.stdout, quiet
@@ -46,7 +53,7 @@ class RecentMessagesTests(unittest.TestCase):
                 analyzer.save_summary_data()
             finally:
                 sys.stdout = stdout
-        with open(os.path.join(tmp.name, "log_summary.json"), encoding="utf-8") as handle:
+        with open(os.path.join(results, "log_summary.json"), encoding="utf-8") as handle:
             return json.load(handle)
 
     def collection(self):
@@ -93,6 +100,21 @@ class RecentMessagesTests(unittest.TestCase):
         # Three hours later the cause is no longer in the log: no old line may take its place, it would be told as a new one
         without = self.summary(content.replace(cause + "\n", ""))["recent_messages"]["leaf01"]
         self.assertEqual(without, with_it[1:])
+
+    def test_the_bond_to_other_switches_that_was_gone_for_a_moment(self):
+        """Back before the scan, no page tells of it. The same lines of a bond to a server are an everyday thing."""
+        lost = ["bond9: (slave swp51): link status definitely down, disabling slave", "bond9: (slave swp52): link status definitely down, disabling slave",
+                "bond9: now running without any active interface!"]
+        counts = lambda texts, **more: self.summary("__NFA_LOG_CLOCK__:2026-12-04T20:40:09+0000\nSYSTEM_CRITICAL_LOGS:\n" + "\n".join(
+            f"Dec 04 20:30:0{second} leaf01 kernel: [93.{second}] {text}" for second, text in enumerate(texts)) + "\n", **more)
+        uplink = {"swp51": "Spine-01.dc1", "swp52": "spine-02"}
+        for texts, cables, inventory, critical in ((lost, uplink, ("spine-01", "spine-02"), 3), (lost[:1], uplink, ("spine-01", "spine-02"), 0),       # one of its cables: an upgrade of the spine
+                                                   (lost, {"swp51": "server-7", "swp52": "server-7"}, ("spine-01",), 0), (lost, None, ("spine-01",), 0)):
+            summary = counts(texts, cables=cables, inventory=inventory)
+            found = summary["totals"]
+            self.assertEqual((found["critical"], found["warning"] + found["error"]), (critical, len(texts) - critical), (texts, cables))
+            # For those no message goes out
+            self.assertEqual(sum(summary["everyday"].get("leaf01", {}).values()), len(texts) - critical, (texts, cables))
 
     def test_the_newest_warnings_follow_the_errors(self):
         # A fabric whose only finding is a warning reached Ask-AI as a count

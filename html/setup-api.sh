@@ -3309,7 +3309,7 @@ if action == 'get-notifications':
             'flap_warn': net.get('link_flaps_per_hour', 10),
             'flap_crit': net.get('link_flaps_critical', 20),
             'optical': net.get('optical_power_margin', 3),
-            'cpu': hw.get('cpu_temp_critical', 85),
+            'cpu': hw.get('cpu_temp_critical', 95),
             'asic': hw.get('asic_temp_critical', 105),
             'disk': sysd.get('disk_usage_critical', 95),
         },

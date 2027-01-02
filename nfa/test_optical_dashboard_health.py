@@ -43,7 +43,7 @@ class OpticalDashboardHealthTests(unittest.TestCase):
             "opticalData.coverageCollected", SOURCE
         )
         self.assertIn(
-            "opticalData, opticalHostCoverageComplete", SOURCE
+            "opticalHostCoverageComplete || answered('optical', opticalData) < 1);", SOURCE
         )
 
 

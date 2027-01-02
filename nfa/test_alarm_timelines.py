@@ -641,7 +641,7 @@ class HardwareTimelineTests(AlertSiteTestCase):
 
     def test_a_sensor_that_comes_back_was_not_gone(self):
         self.poll(self.CORES + self.HOT_CORE)
-        for text in (self.CORES, self.CORES, self.CORES + "Core 9: +90°C\n",
+        for text in (self.CORES, self.CORES, self.CORES + self.HOT_CORE,
                      self.CORES, self.CORES):
             self.assertEqual(titles(self.poll(text)), [])
 

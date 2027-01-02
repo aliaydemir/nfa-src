@@ -49,7 +49,7 @@ class HydrationSourceContractTests(unittest.TestCase):
         self.assertIn("function hydrateOpticalDeferredRows()", self.optical)
         self.assertIn(
             "quiet = port['health'] in ('excellent', 'good', 'unplugged', "
-            "'unknown')", self.optical)
+            "'unused', 'unknown')", self.optical)
         # The raw-diagnostics blob is gone; details come from the sidecars.
         self.assertNotIn('id="optical-details-data"', self.optical)
         self.assertIn("window.__opticalDeviceList", self.optical)

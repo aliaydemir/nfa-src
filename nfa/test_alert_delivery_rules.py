@@ -106,7 +106,7 @@ class HardwareDeliveryTests(AlertSite):
 
     def check_sensor_transition(self, bypass):
         normal = "CPU ACPI temp: +60.0°C\nAmbient ASIC Temp: +70.0°C\n"
-        self.sample(normal + "CPU-Package-Sensor 92.0 OK\nAsic-Temp-Sensor 109.0 OK\n", bypass)
+        self.sample(normal + "CPU-Package-Sensor 97.0 OK\nAsic-Temp-Sensor 109.0 OK\n", bypass)
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
         for key in ("cpu_temp", "asic_temp"):
             self.age_delivery(HOST, key, 3600)
@@ -158,7 +158,7 @@ class HardwareDeliveryTests(AlertSite):
 
     def test_hot_package_must_be_observed_again(self):
         cold = "Core 0: +50°C\nPackage id 1: +50°C\n"
-        self.sample(cold + "Package id 0: +90°C\n")
+        self.sample(cold + "Package id 0: +97°C\n")
         self.age_delivery(HOST, "cpu_temp", 3600)
         for missing in ("", "Package id 0: +0°C\n"):
             checker = self.sample(cold + missing)
@@ -167,8 +167,8 @@ class HardwareDeliveryTests(AlertSite):
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "RECOVERED"])
 
     def test_bypass_waits_for_normal_and_rearms_after_a_downgrade(self):
-        critical = "CPU ACPI temp: +90°C\nAmbient ASIC Temp: +110°C\n"
-        warning = "CPU ACPI temp: +80°C\nAmbient ASIC Temp: +100°C\n"
+        critical = "CPU ACPI temp: +97°C\nAmbient ASIC Temp: +110°C\n"
+        warning = "CPU ACPI temp: +92°C\nAmbient ASIC Temp: +100°C\n"
         normal = "CPU ACPI temp: +60°C\nAmbient ASIC Temp: +70°C\n"
         for _ in range(2):
             self.sample(critical, True)
@@ -194,7 +194,7 @@ class HardwareDeliveryTests(AlertSite):
         return checker
 
     def test_unmuting_sends_an_ongoing_incident_once(self):
-        critical = "CPU ACPI temp: +90°C\nAmbient ASIC Temp: +110°C\n"
+        critical = "CPU ACPI temp: +97°C\nAmbient ASIC Temp: +110°C\n"
         normal = "CPU ACPI temp: +60°C\nAmbient ASIC Temp: +70°C\n"
         for _ in range(2):
             checker = self.slack_sample(critical, False)
@@ -210,7 +210,7 @@ class HardwareDeliveryTests(AlertSite):
         self.assertEqual(self.sent[2:], ["CPU Temperature Recovered", "ASIC Temperature Recovered"])
 
     def test_incident_seen_only_while_muted_has_no_recovery(self):
-        self.slack_sample("CPU ACPI temp: +90°C", False)
+        self.slack_sample("CPU ACPI temp: +97°C", False)
         self.age_delivery(HOST, "cpu_temp", 3600)
         self.slack_sample("CPU ACPI temp: +60°C", True)
         self.assertFalse(self.sent)
@@ -277,22 +277,22 @@ class HardwareDeliveryTests(AlertSite):
         checker = self.sample("MEM_KB: 100 50")
         self.assertEqual(checker.get_alert_state(HOST, "memory_usage"), "OK")
         # The same fault within an hour, and a new one after that
-        self.sample("MEM_KB: 100 10")
+        self.sample("MEM_KB: 100 3")
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])
         self.sample("MEM_KB: 100 50")
         self.age_known(HOST, "memory_usage", 71)
-        self.sample("MEM_KB: 100 10")
+        self.sample("MEM_KB: 100 3")
         self.assertEqual([s for s, *_ in self.sent], ["CRITICAL", "CRITICAL"])
 
     def test_deferred_recovery_rearms_an_independent_incident(self):
         for bypass in (False, True):
             with self.subTest(bypass=bypass):
                 self.sent.clear()
-                for temperature in (90, 60, 60, 90, 60):
+                for temperature in (97, 60, 60, 97, 60):
                     self.sample(f"Core 0: +{temperature}°C", bypass)
                 self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"])      # within an hour it is one
                 self.age_known(HOST, "cpu_temp", 71)
-                for temperature in (90, 90):
+                for temperature in (97, 97):
                     self.sample(f"Core 0: +{temperature}°C", bypass)
                 self.assertEqual([s for s, *_ in self.sent], ["CRITICAL"] * 2)
                 self.pass_time(HOST, "cpu_temp", 24 * 60)
@@ -508,7 +508,7 @@ class SummaryThrottleTests(AlertSite):
                          "asset_stats['successful']", "lldp_stats['successful']"):
             with self.subTest(volatile=volatile):
                 self.assertNotIn(volatile, signature)
-        self.assertIn("int(log_stats['errors'] > 0)", signature)
+        self.assertIn("int(log_stats['errors'] > log_stats.get('everyday_errors', 0))", signature)
 
 
 class WindowedCountTests(unittest.TestCase):
@@ -622,6 +622,13 @@ class BgpNeighborStateTests(AlertSite):
 
 
 class NeighborsNobodyConfiguredTests(AlertSite):
+    def test_both_lines_of_a_server_that_restarts_are_everyday_lines(self):
+        """An evening of rolling restarts: the second one was a line of its own for each bond, and a red summary went out every half hour."""
+        said = lambda text: self.alerts()._everyday("kernel: [93.1] " + text, {HOST})
+        self.assertEqual([said(text) for text in ("bond7: (slave swp7): link status definitely down, disabling slave", "bond7: now running without any active interface!",
+                                                  "peerlink: (slave swp49): link status definitely down, disabling slave", "peerlink: now running without any active interface!")],
+                         ["links", "links", None, None])
+
     def test_the_host_of_a_listen_range_is_an_everyday_line(self):
         """FRR writes its session like that of a provider, and has it in no list once the host is gone: 33 red summaries a day for 44 nodes that reboot."""
         down = "bgpd[7]: %ADJCHANGE: neighbor {} in vrf default Down BFD down initiated"
@@ -896,9 +903,9 @@ class LogLineTests(AlertSite):
     OOM = "[CRITICAL] Dec 31 03:41:41 leaf-01 kernel: Out of memory: Killed process {} (switchd)"
     DISK = "[CRITICAL] 2026-12-31T03:50:00.1+00:00 leaf-01 smartd[812]: Device: /dev/sda, FAILED SMART self-check on {}"
 
-    def scan(self, *lines, warnings=0, errors=0, written=(), others=(), slack=True, critical=0):
+    def scan(self, *lines, warnings=0, errors=0, written=(), others=(), slack=True, critical=0, everyday=0):
         (self.root / "monitor-results/log_summary.json").write_text(json.dumps({
-            "recent_at": {HOST: list(written)},
+            "recent_at": {HOST: list(written)}, **({"everyday": {HOST: {"warning": everyday, "error": 0}}} if everyday else {}),
             "collection_status": "current", "device_counts": {HOST: {"critical": critical or len(lines), "warning": warnings + len(others), "error": errors, "info": 3}},
             "recent_messages": {HOST: [*lines, *others, *["[ERROR] Dec 31 03:00:00 leaf-01 zebra[7]: not installed"] * errors, *["[WARNING] Dec 31 03:00:00 leaf-01 snmpd[1]: x"] * warnings]}}))
         texts, checker = [], self.alerts()
@@ -917,6 +924,18 @@ class LogLineTests(AlertSite):
         same = self.OOM.format(77), self.OOM.format(4242)
         self.assertEqual([self.scan(*same, warnings=2), self.scan(self.DISK.format("swp"), *same), self.scan(self.DISK.format("swp"), *same)], [[], [], [
             "Critical System Logs: Found 3 critical log entries: smartd[812]: Device: /dev/sda, FAILED SMART self-check on swp, kernel: Out of memory: Killed process 4242 (switchd)"]])
+
+    def test_a_server_that_restarts_is_no_message(self):
+        """Two lines for each of its bonds, a warning since they are not critical any more: two messages for each switch, as before."""
+        bond = ["[WARNING] Dec 31 03:00:00 leaf-01 kernel: bond7: (slave swp7): link status definitely down, disabling slave",
+                "[WARNING] Dec 31 03:00:00 leaf-01 kernel: bond7: now running without any active interface!"]
+        self.scan()
+        self.assertEqual([self.scan(others=bond, everyday=2) for _ in range(3)], [[]] * 3)
+        # Beside another warning they are only counted, and what is left when that is over is said
+        self.assertEqual(self.scan(others=bond, warnings=1, everyday=2), ["System Log Warning: Found 0 error and 3 warning log entries: snmpd[1]: x"])
+        self.assertEqual([text for _ in range(8) for text in self.scan(others=bond, everyday=2)], [
+            "System Logs Clear: No critical, error, or warning log entries detected, but 2 of bonds that lost a link, as with a server that restarts"])
+        self.assertEqual(self.scan(), [])
 
     def test_a_line_says_when_it_was_written(self):
         """It stays for three hours, and a message can wait for Slack: "Down" was read as one of now."""

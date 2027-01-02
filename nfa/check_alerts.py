@@ -31,6 +31,7 @@ try:
     )
     from .hardware_fans import evaluate_fan_health
     from .lldp_report import LLDPReportError, parse_lldp_report, still_heard
+    from .log_lines import LOST_BY_A_BOND, at_once
     from .collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
@@ -44,6 +45,7 @@ except ImportError:  # Direct script execution has no package context.
     )
     from hardware_fans import evaluate_fan_health
     from lldp_report import LLDPReportError, parse_lldp_report, still_heard
+    from log_lines import LOST_BY_A_BOND, at_once
     from collection_freshness import (
         asset_timestamp_tolerance_seconds,
         parse_created_timestamp,
@@ -1986,6 +1988,10 @@ class NFAAlerts:
                     f"{'port is' if idle_ports == 1 else 'ports are'} "
                     "not graded"
                 )
+            unused = self.__dict__.get("_optical_unused", {}).get(device) if alert_type == "optical_health" else None
+            if unused:
+                # One that has died before NFA kept a memory of it, and whose switch has started again since, is here as well
+                notes.append(f"a module and no link, not in use: {', '.join(unused[:5])}" + (f" and {len(unused) - 5} more" if len(unused) > 5 else ""))
             if notes:
                 message = (
                     f"Processed {label} analysis reports no {'other ' if symbol_ports else ''}warning or "
@@ -2002,6 +2008,15 @@ class NFAAlerts:
         recovery = state == "OK"
         name = state
         previous_name, _, previous_ports = previous_state.partition(":")
+        missing = getattr(self, "_optical_missing", {}).get(device) if alert_type == "optical_health" else None
+        if recovery and missing and previous_name == "UNPLUGGED":
+            try:
+                told_of = {name for name in json.loads(self._alert_marker_file(device, alert_type, "known").read_text())[1] if name.startswith("unplugged ")}
+            except (OSError, ValueError, IndexError, TypeError):
+                told_of = set()
+            # Not beside one that somebody took out for good long ago: the module that was pulled today is back. An older version kept no names
+            if not told_of or told_of & {"unplugged " + port.partition(":")[2] for port in missing}:
+                return self.record_state_without_delivery(device, alert_type, state)
         previous_degradation, _, previous_beside = previous_name.partition("+")
         # A degraded state records its ports as [degraded, otherwise
         # impaired]. A count cannot tell a degradation that cleared from a
@@ -2503,6 +2518,8 @@ class NFAAlerts:
                     # Without its time and the name of the switch, and without the clock of the kernel, whose own log has no name
                     line = re.sub(r"^(?:[A-Z][a-z]{2} +\d+ [\d:.]+|\d{4}-\S+) (?:\S+ )?", "", str(text)[len(grade) + 3:])
                     line = re.sub(r"^(?:kernel: )?\[ *\d+\.\d+\] ", "kernel: ", line)
+                    if grade != "CRITICAL" and LOST_BY_A_BOND.search(line):
+                        continue        # of a server that restarts: counted, and never named
                     kind = kind_of_line(line)
                     lines[kind] = line
                     if began is not None:
@@ -2533,30 +2550,11 @@ class NFAAlerts:
                 for part in str(name).split("(")}
 
     @staticmethod
-    def _at_once(down):
-        """*down*, [(when, line)] of one switch, in two parts: the times when servers went together, each a list of its own,
-        and the other lines. Eight lines within half an hour, and of three servers: one that reboots writes a line for each
-        of its cables and tenants, and the report has room for twenty."""
-        def server(line):
-            peer = re.search(r"neighbor ([^\s(]+)(?:\((?!Unknown\))([^)]+)\))?", line)
-            if peer:        # its name: it can have an address for each tenant, or a session on each cable. Else its port
-                return peer[2] or (peer[1] if re.match(r"[\d.]+$|.*:", peer[1]) else peer[1].partition(".")[0])
-            bond = re.match(r"kernel: (?!swp\d)([^\s:]+): ", line)
-            return bond[1] if bond else re.search(r"\bswp\w+", line)[0]
-        times = []
-        for at, line in sorted(down, key=lambda row: row[0]):
-            if not times or at - times[-1][0][0] > 1800:
-                times.append([])
-            times[-1].append((at, line))
-        together = [lines for lines in times if len(lines) >= 8 and len({server(line) for _at, line in lines}) >= 3]
-        return together, [row for lines in times if lines not in together for row in lines]
-
-    @staticmethod
     def _everyday(line, switches, configured=lambda: None):
         """What a server that reboots makes a switch write: "links" of its ports, "sessions with hosts" that are none of
         *switches*, or None. A provider, a firewall or a host that peers with an address is told by its name, unless the
         address is not among the *configured* neighbors."""
-        if re.match(r"kernel: (?!peer[-_]?link\b).*\bswp\d.*\blink\b.*\bdown\b", line, re.I):
+        if re.match(r"kernel: (?!(?:\[[^\]]*\] )?peer[-_]?link\b).*(?:\bswp\d.*\blink\b.*\bdown\b|\brunning without any active interface\b)", line, re.I):
             return "links"
         peer = re.search(r"%ADJCHANGE: neighbor ([^\s(]+)(?:\(([^)]*)\))? .*\bDown\b", line)
         host = (peer[2] or "").partition(".")[0].lower() if peer else ""
@@ -2583,7 +2581,7 @@ class NFAAlerts:
 
         if counts["critical"] > 0:
             current_state = "CRITICAL"
-        elif counts["errors"] > 0 or counts["warnings"] > 0:
+        elif counts["errors"] + counts["warnings"] > counts["everyday"]:     # more than the links of a server that restarts
             current_state = "WARNING"
         else:
             current_state = "OK"
@@ -2632,7 +2630,8 @@ class NFAAlerts:
             else:
                 self.send_stateful_notification(
                     "System Logs Clear",
-                    "No critical, error, or warning log entries detected",
+                    "No critical, error, or warning log entries detected" + (
+                        f", but {counts['everyday']} of bonds that lost a link, as with a server that restarts" if counts["everyday"] else ""),
                     "RECOVERED", device, "system_logs", current_state,
                 )
 
@@ -3614,7 +3613,7 @@ class NFAAlerts:
                         written[self.PASSING["critical log entries"] + f"{device}: {kind}"] = began[device, kind][1]
                         when[f"{device}: {line}"] = began[device, kind][1]
                 for what, down in own.items():
-                    together, down = self._at_once(down)
+                    together, down = at_once(down)
                     for rack in together:
                         # One name for a switch, also when more of them follow in the three hours of the report: servers that
                         # reboot again and again, or one after the other, were a message every forty minutes. "+": the collector
@@ -3634,9 +3633,10 @@ class NFAAlerts:
             # The cause is on one switch, and what followed from it on its neighbors: the oldest first
             critical_issues.append(f"Logs: {log_stats['critical']} critical log entries" + named({
                 self.PASSING["critical log entries"] + name: text for name, (_at, text) in sorted(lines.items(), key=lambda row: row[1][0])}, often, when))
-        if log_stats.get('warnings', 0) > 0:
+        # Not those of bonds that lost a link alone: every server that restarts writes them
+        if log_stats.get('warnings', 0) > log_stats.get('everyday_warnings', 0):
             warning_issues.append(f"Logs: {log_stats['warnings']} warning entries")
-        if log_stats.get('errors', 0) > 0:
+        if log_stats.get('errors', 0) > log_stats.get('everyday_errors', 0):
             warning_issues.append(f"Logs: {log_stats['errors']} error entries")
         
         lost = []
@@ -3877,8 +3877,8 @@ class NFAAlerts:
             # entry totals, the sessions and ports that flapped this hour,
             # and the counts of healthy things. Those enter as "present or
             # not"; with the raw numbers the summary went out every cycle.
-            int(log_stats['critical'] > 0), int(log_stats['warnings'] > 0),
-            int(log_stats['errors'] > 0),
+            int(log_stats['critical'] > 0), int(log_stats['warnings'] > log_stats.get('everyday_warnings', 0)),
+            int(log_stats['errors'] > log_stats.get('everyday_errors', 0)),
             int(bool(log_stats.get('coverage_partial'))),
             bgp_stats['down'],
             int(bgp_stats.get('warnings', 0) > 0), int(bgp_stats.get('critical', 0) > 0),
@@ -5188,6 +5188,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             "warnings": device_counts.get("warning", 0),
             "errors": device_counts.get("error", 0),
             "info": device_counts.get("info", 0),
+            "everyday": sum(((summary_data.get("everyday") or {}).get(device) or {}).values()),
         }
 
     def _load_bgp_current_stats(self):
@@ -5889,18 +5890,25 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
             if not isinstance(current_stats, dict):
                 raise ValueError("current_optical_stats must be an object")
             port_health = {}
+            unused = self.__dict__.setdefault("_optical_unused", {})[device] = []
             for port_name, stats in current_stats.items():
                 if (not isinstance(port_name, str) or
                         port_name.split(":", 1)[0] != device or
                         not isinstance(stats, dict)):
                     continue
-                port_health[port_name.partition(":")[2]] = (
-                    str(stats.get("health_status", "unknown")).lower()
-                )
+                health = str(stats.get("health_status", "unknown")).lower()
+                # Shut on the switch, or never connected: there is nothing to tell of it
+                port_health[port_name.partition(":")[2]] = "good" if health == "unused" else health
+                if health == "unused":
+                    unused.append(port_name.partition(":")[2])
             retired = optical_data.get("optics_retired_at")
             self.__dict__.setdefault("_optical_retirements", {})[device] = (
                 retired if isinstance(retired, (float, int)) and math.isfinite(retired) else None
             )
+            # A cage that has been empty for more than a week is told no longer, and nothing has recovered
+            self.__dict__.setdefault("_optical_missing", {})[device] = {
+                port for port, entry in (optical_data.get("port_memory") or {}).items()
+                if isinstance(entry, dict) and entry.get("pulled") and not entry.get("moved") and port not in current_stats}
             pending = set(optical_data.get("pending_metrics", {}))
             conditions = optical_data.get("pending_conditions")
             if isinstance(conditions, list):
@@ -6049,8 +6057,8 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                         r'<tr\b[^>]*\bdata-health=["\']unknown["\']',
                         content, re.IGNORECASE,
                     ))
-                known = [excellent, good, warnings, critical, down,
-                         unplugged, unknown]
+                known = [excellent, good, warnings, critical, down, unplugged, unknown,
+                         self.extract_attribute_int(content, 'data-optical-unused') or 0]
                 if (total is not None and all(value is not None for value in known)
                         and sum(known) != total):
                     unknown = None
@@ -6323,6 +6331,7 @@ Excellent: {ber_stats['excellent']}     Good: {ber_stats['good']}     Warnings: 
                 "warnings": totals["warning"],
                 "errors": totals["error"],
                 "info": totals["info"],
+                **{f"everyday_{severity}s": sum(counts.get(severity, 0) for counts in (log_data.get("everyday") or {}).values()) for severity in ("warning", "error")},
                 "collection_status": "current",
                 "coverage_partial": bool(coverage.get("partial", False)),
                 "coverage_expected": len(expected_devices),

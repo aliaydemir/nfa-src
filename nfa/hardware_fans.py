@@ -273,8 +273,10 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         state = row['state']
         if row['optional']:
             grade = None
-        elif state in OUT_OF_LIMITS | BAD_STATES | ABSENT_STATES:
-            grade = 'CRITICAL'
+        elif state in BAD_STATES | ABSENT_STATES or state == 'low' and row.get('rpm') is None:
+            grade = 'CRITICAL'      # "low" without a speed can be a fan that stands still
+        elif state in OUT_OF_LIMITS and grade != 'CRITICAL':
+            grade = 'WARNING'
         elif state in ('warn', 'warning') and grade != 'CRITICAL':
             grade = 'WARNING'
         elif state not in ('ok', 'not reported') and grade not in ('WARNING', 'CRITICAL'):
@@ -285,8 +287,11 @@ cached lm-sensors RPM. Legacy files can still use current sensor readings.
         if rpm is not None and not row['optional']:
             minimum, maximum = row.get('min_rpm'), row.get('max_rpm')
             if ((minimum is not None and rpm < minimum * (1 - FAN_LIMIT_TOLERANCE))
-                    or (maximum is not None and rpm > maximum * (1 + FAN_LIMIT_TOLERANCE))):
-                grade = 'CRITICAL'
+                    or (maximum is not None and rpm > maximum * (1 + FAN_LIMIT_TOLERANCE))) and grade != 'CRITICAL':
+                # It turns, and NVIDIA calls that a warning. At less than half of the limit, or of the speed of the
+                # others (grade_fans_relative), it cools as little as one that stands still
+                slow = minimum is not None and rpm < minimum * FAN_COHORT_RATIO_THRESHOLDS[0]
+                grade = 'CRITICAL' if slow else 'WARNING'
             if thresholds is not None and minimum is None and (not no_answer or (
                     thresholds.get('fan_rpm_critical', 3000), thresholds.get('fan_rpm_warning', 4000)) != (3000, 4000)):
                 # Configured RPM bands are the fallback for sensors without

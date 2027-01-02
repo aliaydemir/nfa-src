@@ -50,11 +50,11 @@ DOM_UNREADABLE_NOTE = ('Module diagnostics could not be read although the link '
 
 
 def record_optical_state(analyzer, port_name, hostname, health_status,
-                         raw_data='', note=None):
+                         raw_data='', note=None, module=None):
     """Keep an explicit row when diagnostics are unavailable or unplugged.
 
     ``note`` says why a row has no readings; the report lists it with the
-    row's findings.
+    row's findings. ``module``: see module_of().
     """
     analyzer.current_optical_stats[port_name] = {
         'port': port_name,
@@ -71,6 +71,8 @@ def record_optical_state(analyzer, port_name, hostname, health_status,
     }
     if note:
         analyzer.current_optical_stats[port_name]['note'] = note
+    if module:
+        analyzer.current_optical_stats[port_name].update(module={'sn': module[0]}, module_at=module[1])
 
 
 def _has_optical_history(analyzer, port_name):
@@ -185,6 +187,48 @@ INTERFACE_STATE_RE = re.compile(
 )
 
 
+# What the collector says beside the state of a port without a link
+PORT_SHUT_RE = re.compile(r'^[^\S\n]*Interface\s+admin\s*:\s*down\b', re.IGNORECASE | re.MULTILINE)
+NEVER_LINKED_RE = re.compile(r'^[^\S\n]*Link\s+since\s+boot\s*:\s*never\b', re.IGNORECASE | re.MULTILINE)
+SHUT_NOTE = 'Shut on the switch (administratively down)'
+NEVER_LINKED_NOTE = 'Never connected so far: the port has had no link yet'
+# An empty cage that had a module is told for this long. One that has come to another port is none.
+UNPLUGGED_TOLD_SECONDS = 7 * 86400
+
+
+def port_memory(shard, history):
+    """{port: what outlives the 100 readings of its history}.
+
+    ``linked``: it had a link once, so that one which is down is a fault. ``serial``: of the module that it has or
+    had. ``since``, ``seen``: the collections that saw it there first (0: before this was noted) and last. ``pulled``:
+    since when the cage is empty. ``moved``: that module is in another port now.
+    """
+    saved = (shard or {}).get('port_memory')
+    memory = {port: dict(entry) for port, entry in saved.items()
+              if isinstance(entry, dict)} if isinstance(saved, dict) else {}
+    for port, entries in history.items():
+        if any(isinstance(entry, dict) and entry.get('health') in ('excellent', 'good', 'warning', 'critical')
+               for entry in entries or ()):
+            memory.setdefault(port, {})['linked'] = True
+    return memory
+
+
+def module_cage(port_name):
+    """leaf1:swp3 of leaf1:swp3s2: the sub-ports of a cage share one module."""
+    return re.sub(r'(:swp\d+)s\d+$', r'\1', port_name)
+
+
+def moved_modules(present, pulled):
+    """The ports of *pulled*, {port: (serial, the last collection with it)}, whose module is in another cage of the fabric now.
+
+    ``present``: {serial: {cage: the first collection with it}}. Both ends of an active optical cable print one number: the
+    end that stays where it was is no proof. Nor is a number that many cages print.
+    """
+    return {port for port, (serial, last) in pulled.items()
+            if last and module_cage(port) not in present.get(serial, {}) and len(present.get(serial, {})) <= 2
+            and any(first > last for first in present.get(serial, {}).values())}
+
+
 def _plan_breakout_cages(analyzer, port_data, failed_interfaces, hostname):
     """Plan channel ownership for every breakout cage in one device's file.
 
@@ -259,8 +303,10 @@ def _init_optical_parse_worker(result_dir):
     _parse_worker_analyzer = OpticalAnalyzer(result_dir, load_history=False)
 
 
-def _classify_optical_file(filepath, hostname):
+def _classify_optical_file(filepath, hostname, collected=None):
     """Parse one device's optical file and return merge operations.
+
+    ``collected``: the time that all files of this collection share.
 
     Runs in a worker process.  The worker owns the device's history shard
     for the whole file: it loads optical-history/<hostname>.json, applies
@@ -316,12 +362,12 @@ def _classify_optical_file(filepath, hostname):
     already_merged = (shard or {}).get("source_id") == source_id
     ops = []
 
-    def state_op(port_name, health, snippet, note=None):
+    def state_op(port_name, health, snippet, note=None, module=None):
         # Mirror the parent's merge locally so the shard's persisted current
         # matches the fabric snapshot for this device.
         record_optical_state(analyzer, port_name, hostname, health, snippet,
-                             note)
-        ops.append(('state', port_name, health, snippet, note))
+                             note, module)
+        ops.append(('state', port_name, health, snippet, note, module)[:6 if module else 5])
 
     def updated_entries(port_name):
         stats_entry = analyzer.current_optical_stats.get(port_name)
@@ -334,6 +380,47 @@ def _classify_optical_file(filepath, hostname):
         analyzer, port_data, failed_interfaces, hostname
     )
     copper_ports = set()
+    memory = port_memory(shard, analyzer.optical_history)
+    told_enough = set()
+
+    def idle(port_name, block):
+        """Why a port without a link is no fault, or None."""
+        if PORT_SHUT_RE.search(block):
+            return SHUT_NOTE
+        if NEVER_LINKED_RE.search(block) and not memory.get(port_name, {}).get('linked'):
+            return NEVER_LINKED_NOTE
+        return None
+
+    def holds(port_name, serial):
+        """Remember the module that is in the port. One that prints no number is one all the same: the cage is not empty."""
+        entry = memory.setdefault(port_name, {})
+        if not serial:
+            for key in ('serial', 'since', 'seen', 'pulled', 'moved'):
+                entry.pop(key, None)
+            return
+        if entry.get('serial') != serial or 'pulled' in entry:
+            entry['since'] = (collected or 0) if 'serial' in entry or not entry.get('linked') else 0
+        entry.pop('pulled', None), entry.pop('moved', None)
+        entry.update(serial=serial, seen=collected or 0)
+
+    def module_of(port_name, when):
+        """(its number, the first or the last collection that saw it there), or None."""
+        entry = memory.get(port_name, {})
+        return (entry['serial'], entry.get(when, 0)) if entry.get('serial') else None
+
+    def row_op(port_name):
+        if module_of(port_name, 'since'):
+            analyzer.current_optical_stats[port_name]['module_at'] = module_of(port_name, 'since')[1]
+        ops.append(('update', port_name, *updated_entries(port_name)))
+
+    def unplugged(port_name, block):
+        entry = memory.setdefault(port_name, {})
+        entry.setdefault('pulled', time.time())
+        if entry.get('moved') or time.time() - entry['pulled'] > UNPLUGGED_TOLD_SECONDS:
+            told_enough.add(port_name)
+            return
+        state_op(port_name, 'unplugged', block[:500], module=module_of(port_name, 'seen'))
+
     # Ports that were read without an error and hold nothing optical.
     never_optical = set()
     empty_cage_seen = False
@@ -357,6 +444,10 @@ def _classify_optical_file(filepath, hostname):
         if not optical_data or len(optical_data.strip()) < 10:
             continue
 
+        serial = analyzer._module_identity(optical_data).get('sn')
+        if serial and _has_optical_history(analyzer, port_name):
+            holds(port_name, serial)
+
         # The collector emits these markers for ordinary empty cages,
         # down ports and interfaces without readable module EEPROM.
         # Device-level collection coverage is tracked separately; an
@@ -377,7 +468,7 @@ def _classify_optical_file(filepath, hostname):
                 if re.fullmatch(r'swp\d+(?:s\d+)?', interface):
                     empty_cage_seen = True
                 if _has_optical_history(analyzer, port_name):
-                    state_op(port_name, 'unplugged', optical_data[:500])
+                    unplugged(port_name, optical_data)
             elif _has_optical_history(analyzer, port_name):
                 state_match = INTERFACE_STATE_RE.search(optical_data)
                 if state_match and state_match.group(1).lower() == "up":
@@ -415,7 +506,7 @@ def _classify_optical_file(filepath, hostname):
         # Check for unplugged ports - add as "unplugged" status for troubleshooting
         if re.search(r'^\s*status\s*:\s*unplugged\b', optical_data,
                      re.IGNORECASE | re.MULTILINE):
-            state_op(port_name, 'unplugged', optical_data[:500])
+            unplugged(port_name, optical_data)
             continue
 
         state_match = re.search(
@@ -437,9 +528,10 @@ def _classify_optical_file(filepath, hostname):
                     'voltage_v', 'bias_current_ma'
                 )
             )
+            why_idle = idle(port_name, optical_data)
             if not usable_dom:
                 if _has_optical_history(analyzer, port_name):
-                    state_op(port_name, 'down', optical_data[:500])
+                    state_op(port_name, 'unused' if why_idle else 'down', optical_data[:500], why_idle, module_of(port_name, 'since') if serial else None)
                 else:
                     never_optical.add(port_name)
                 continue
@@ -449,7 +541,13 @@ def _classify_optical_file(filepath, hostname):
                     port_name, optical_data, parsed=parsed,
                     lanes_per_subport=breakout_lanes.get(interface),
                     link_down=True):
-                ops.append(('update', port_name, *updated_entries(port_name)))
+                row = analyzer.current_optical_stats[port_name]
+                # Enough light for a link on every lane: somebody is at the other end, and the two do not agree (FEC, speed)
+                lit = why_idle == NEVER_LINKED_NOTE and (row.get('link_margin_db') or 0) > 0
+                if why_idle and not lit and not row.get('health_causes'):       # the module itself can have a fault all the same
+                    row.update(health_status='unused', note=why_idle)
+                holds(port_name, serial)
+                row_op(port_name)
             continue
         if interface_state == 'unknown':
             state_op(port_name, 'unknown', optical_data[:500])
@@ -478,7 +576,9 @@ def _classify_optical_file(filepath, hostname):
         if analyzer.update_optical_stats(
                 port_name, optical_data, parsed=parsed,
                 lanes_per_subport=breakout_lanes.get(interface)):
-            ops.append(('update', port_name, *updated_entries(port_name)))
+            holds(port_name, serial)
+            memory.setdefault(port_name, {})['linked'] = True
+            row_op(port_name)
 
     # A well-formed timeout marker normally sits inside its interface
     # block.  Retain visibility even if a future collector emits the
@@ -522,8 +622,9 @@ def _classify_optical_file(filepath, hostname):
         if snapshot is stale_current:
             prior_faults.update(conditions)
     # One failed read lists any port as unknown. A later answer that shows
-    # nothing optical settles that, whatever the other ports do.
-    conditions.difference_update(never_optical)
+    # nothing optical settles that, whatever the other ports do. An empty cage
+    # that was told for a week, or whose module is in use elsewhere, is settled too.
+    conditions.difference_update(never_optical, told_enough)
     # Where another port fails in every poll, no complete inventory comes to
     # confirm a removal. A port without a row is forgotten after a day.
     now = time.time()
@@ -601,6 +702,8 @@ def _classify_optical_file(filepath, hostname):
             pending_conditions=conditions, last_healthy_ports=last_healthy,
             pending_seen={port: seen for port, seen in pending_seen.items() if port in pending_ports},
             optics_retired=bool(empty and retired_at), optics_retired_at=retired_at,
+            port_memory={port: entry for port, entry in memory.items()
+                         if entry and (port in analyzer.optical_history or port in analyzer.current_optical_stats)},
         )
 
     # Keep the last fault visible as unverified in the report and summary.
@@ -627,12 +730,41 @@ def _merge_optical_ops(analyzer, hostname, ops):
         kind = op[0]
         if kind == 'state':
             _kind, port_name, health, snippet = op[:4]
-            record_optical_state(analyzer, port_name, hostname, health, snippet,
-                                 op[4] if len(op) > 4 else None)
+            record_optical_state(analyzer, port_name, hostname, health, snippet, *op[4:])
         elif kind == 'update':
             _kind, port_name, stats_entry, _history_entry = op
             if stats_entry:
                 analyzer.current_optical_stats[port_name] = stats_entry
+
+
+def _settle_moved_modules(analyzer):
+    """A module that is in another port now was not unplugged: end that state in the history of its switch, too."""
+    moved, present, pulled = {}, {}, {}
+    for port_name, row in analyzer.current_optical_stats.items():
+        serial, at = (row.get('module') or {}).get('sn'), row.get('module_at') or 0
+        if serial and row.get('health_status') == 'unplugged':
+            pulled[port_name] = (serial, at)
+        elif serial:
+            cages, cage = present.setdefault(serial, {}), module_cage(port_name)
+            cages[cage] = min(at, cages.get(cage, at))
+    for port_name in moved_modules(present, pulled):
+        analyzer.current_optical_stats.pop(port_name, None)
+        moved.setdefault(port_name.partition(':')[0], []).append(port_name)
+    errors = []
+    for hostname, ports in moved.items():
+        _history, current, shard = analyzer.load_history_shard(hostname)
+        if not shard:
+            continue
+        for port_name in ports:
+            current.pop(port_name, None)
+            (shard.get('pending_seen') or {}).pop(port_name, None)
+            shard.setdefault('port_memory', {}).setdefault(port_name, {})['moved'] = True
+        for key in ('pending_conditions', 'missing_faults'):
+            if isinstance(shard.get(key), list):
+                shard[key] = [port for port in shard[key] if port not in ports]
+        errors.append(analyzer._write_history_shard(hostname, {
+            key: value for key, value in shard.items() if key not in ('version', 'updated_at', 'host')}))
+    return [error for error in errors if error]
 
 
 def _optical_parse_worker_limit(task_count):
@@ -646,7 +778,7 @@ def _optical_parse_worker_limit(task_count):
     return max(1, min(value, task_count))
 
 
-def _classify_optical_files(result_dir, tasks):
+def _classify_optical_files(result_dir, tasks, collected=None):
     """Yield (hostname, ops, file_failures, shard_error) per file.
 
     Parallel when possible; each worker also owns the device's history
@@ -663,7 +795,7 @@ def _classify_optical_files(result_dir, tasks):
             ) as executor:
                 futures = [
                     (hostname,
-                     executor.submit(_classify_optical_file, filepath, hostname))
+                     executor.submit(_classify_optical_file, filepath, hostname, collected))
                     for filepath, hostname in tasks
                 ]
                 for hostname, future in futures:
@@ -678,7 +810,7 @@ def _classify_optical_files(result_dir, tasks):
             pass
     _init_optical_parse_worker(result_dir)
     for filepath, hostname in tasks[completed:]:
-        ops, file_failures, shard_error = _classify_optical_file(filepath, hostname)
+        ops, file_failures, shard_error = _classify_optical_file(filepath, hostname, collected)
         yield hostname, ops, file_failures, shard_error
 
 
@@ -757,7 +889,7 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
 
     # List files in directory
     asset_snapshot = read_asset_snapshot()
-    statuses, _asset_mtime, assets_available = asset_snapshot
+    statuses, collected, assets_available = asset_snapshot
     snapshot_valid = asset_snapshot_is_valid(asset_snapshot)
     if assets_available and not snapshot_valid:
         print("❌ Asset snapshot is invalid or incomplete")
@@ -804,7 +936,7 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
     ]
     shard_errors = []
     for hostname, ops, file_failures, shard_error in _classify_optical_files(
-            result_dir, tasks):
+            result_dir, tasks, collected if snapshot_valid else None):
         # Category-local collector failures remain per file so the optical
         # report can expose incomplete coverage without invalidating BGP,
         # BER, PFC, hardware, logs, or other complete categories.
@@ -822,6 +954,7 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
             shard_errors.append(shard_error)
         total_processed += 1
         _merge_optical_ops(optical_analyzer, hostname, ops)
+    shard_errors += _settle_moved_modules(optical_analyzer)
 
     print(f"\nProcessed {total_processed} files total")
     finish_phase("parse_records")
@@ -916,6 +1049,7 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
         "critical": len(summary["critical_ports"]),
         "down": len(summary["down_ports"]),
         "unplugged": len(summary["unplugged_ports"]),
+        "unused": len(summary["unused_ports"]),
         "unknown": len(summary["unknown_ports"]),
         # The same problems with one module of a breakout cage counted once
         # (module temperature or voltage, the module pulled): one hot or
@@ -954,6 +1088,7 @@ def process_optical_data_files(data_dir="monitor-results/optical-data"):
     print(f"  Link down / no receive light: {len(summary['down_ports'])}")
     print(f"  Modules unplugged: {summary_counts['unplugged_modules']} "
           f"({len(summary['unplugged_ports'])} ports)")
+    print(f"  Not in use (shut, or never connected): {len(summary['unused_ports'])}")
     print(f"  Diagnostics unavailable: {len(summary['unknown_ports'])}")
     print(f"  Anomalies detected: {len(anomalies)}")
 

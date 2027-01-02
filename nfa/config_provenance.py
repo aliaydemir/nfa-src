@@ -75,6 +75,10 @@ EXCLUDED_PATHS = frozenset({
 HISTORICAL_DEFAULTS: Dict[str, Tuple[Any, ...]] = {
     "thresholds.system.disk_usage_warning": (80,),
     "thresholds.system.disk_usage_critical": (90,),
+    "thresholds.hardware.cpu_temp_warning": (75,),
+    "thresholds.hardware.cpu_temp_critical": (85,),
+    "thresholds.hardware.memory_usage_warning": (80,),
+    "thresholds.hardware.memory_usage_critical": (90,),
 }
 
 SCALAR_TYPES = (bool, int, float, str)

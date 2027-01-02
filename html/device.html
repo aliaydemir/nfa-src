@@ -348,7 +348,7 @@
             font-weight: bold;
         }
         
-        .status-unplugged {
+        .status-unplugged, .status-unused {
             color: #9e9e9e;
             font-style: italic;
         }
@@ -4584,6 +4584,7 @@
                 critical: 0,
                 down: 0,
                 unplugged: 0,
+                unused: 0,      // shut on the switch, or never connected so far
                 unknown: 0
             };
             optical.forEach(o => {
@@ -4596,7 +4597,7 @@
             });
 
             const opticalOk = opticalHealth.excellent + opticalHealth.good;
-            const opticalIssues = Math.max(0, optical.length - opticalOk);
+            const opticalIssues = Math.max(0, optical.length - opticalOk - opticalHealth.unused);
             const opticalIssueColor = opticalHealth.critical + opticalHealth.down + opticalHealth.unknown > 0
                 ? '#f44336'
                 : (opticalHealth.warning > 0 ? '#ff9800' : '#808080');
@@ -4616,7 +4617,7 @@
                 createSummaryCard(
                     opticalAvailable ? opticalOk : unavailableValue,
                     'Optical OK', opticalAvailable ? '#4caf50' : '#808080',
-                    `Excellent: ${opticalHealth.excellent} • Good: ${opticalHealth.good}`
+                    `Excellent: ${opticalHealth.excellent} • Good: ${opticalHealth.good} • Not in use: ${opticalHealth.unused}`
                 ),
                 createSummaryCard(
                     opticalAvailable ? opticalIssues : unavailableValue,
@@ -4670,7 +4671,7 @@
             records.forEach(record => {
                 const port = String(record?.port || 'Unknown');
                 const rawHealth = String(record?.health || 'unknown').toLowerCase();
-                const health = ['excellent', 'good', 'warning', 'critical', 'down', 'unplugged'].includes(rawHealth)
+                const health = ['excellent', 'good', 'warning', 'critical', 'down', 'unplugged', 'unused'].includes(rawHealth)
                     ? rawHealth
                     : 'unknown';
                 const row = document.createElement('tr');
@@ -4691,7 +4692,7 @@
                 portCell.appendChild(strong);
                 const healthCell = document.createElement('td');
                 healthCell.className = `status-${health}`;
-                healthCell.textContent = rawHealth;
+                healthCell.textContent = health === 'unused' ? 'not in use' : rawHealth;
                 const values = [
                     formatMetric(record?.rx_power_dbm, 2),
                     formatMetric(record?.tx_power_dbm, 2),

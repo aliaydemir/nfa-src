@@ -40,11 +40,13 @@ def environment_row(line):
     return None
 
 
-# Boundaries between EXCELLENT, GOOD, WARNING and CRITICAL, in that order.
+# Boundaries between EXCELLENT, GOOD, WARNING and CRITICAL, in that order. Those of the CPU stand just below the limits
+# of the switches (95 and 100), which steer their fans to hold it between 70 and 100 degrees; those of the memory are
+# the ones of its own watchdog (sysmonitor).
 DEFAULT_METRIC_THRESHOLDS = {
-    "cpu_temp": (60.0, 75.0, 85.0),
+    "cpu_temp": (60.0, 90.0, 95.0),
     "asic_temp": (70.0, 95.0, 105.0),
-    "memory_usage": (60.0, 80.0, 90.0),
+    "memory_usage": (60.0, 90.0, 95.0),
 }
 
 
@@ -62,6 +64,10 @@ def metric_thresholds(configured, key):
     defaults = DEFAULT_METRIC_THRESHOLDS[key]
     warning = finite_threshold(configured, key + "_warning", defaults[1])
     critical = finite_threshold(configured, key + "_critical", defaults[2])
+    if warning >= critical:
+        # Setup asks for the critical limit alone: one of 85 stands below the warning of 90 that NFA comes with. The
+        # limit of the administrator counts, and the warning goes below it
+        warning = critical - 5.0
     excellent = finite_threshold(
         configured, key + "_excellent", min(defaults[0], warning - 1.0)
     )

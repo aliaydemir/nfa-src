@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -125,6 +126,24 @@ class ProvenanceTestCase(unittest.TestCase):
         system = self.loaded()["thresholds"]["system"]
         self.assertEqual(system["disk_usage_warning"], 85)
         self.assertEqual(system["disk_usage_critical"], 95)
+
+    def test_the_limits_of_the_hardware_follow_where_nobody_has_chosen_any(self):
+        """75/85 degrees and 80/90 % were warnings of healthy switches. Installed before there was a record, and with one."""
+        shipped = Path(config_provenance.__file__).with_name("notifications.yaml")
+        now = {"cpu_temp_critical": 95, "cpu_temp_warning": 90, "memory_usage_critical": 95, "memory_usage_warning": 90}
+        before = {"cpu_temp_critical": 85, "cpu_temp_warning": 75, "memory_usage_critical": 90, "memory_usage_warning": 80}
+        text = shipped.read_text(encoding="utf-8")
+        for key, value in now.items():
+            self.assertRegex(text, rf"(?m)^    {key}: {value} ")
+        for chosen in ({}, {"cpu_temp_critical": 82}):
+            old = text
+            for key, value in {**before, **chosen}.items():
+                old = re.sub(rf"(?m)^    {key}: \d+", f"    {key}: {value}", old)
+            self.target.write_text(old, encoding="utf-8")
+            self.state.unlink(missing_ok=True)
+            config_provenance.merge(str(self.target), str(shipped), str(self.state))
+            hardware = self.loaded()["thresholds"]["hardware"]
+            self.assertEqual({key: hardware[key] for key in now}, {**now, **chosen})
 
     def test_key_absent_from_an_older_install_is_added(self):
         self.assertNotIn(

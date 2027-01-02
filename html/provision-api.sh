@@ -7284,6 +7284,36 @@ def list_os_image_objects():
     images.sort(key=lambda x: x['name'])
     return images
 
+# What clagd says of a switch with an MLAG peer: who the two are, whether it sees the peer, which bonds both of them have
+# up, and which are up on this switch alone. After its start clagd holds the bonds of a switch down for three minutes.
+# "MLAG=null" is a clagd that gave no answer.
+MLAG_PROBE = (
+    "if grep -qsE '^[[:space:]]*clagd-peer-ip' /etc/network/interfaces /etc/network/interfaces.d/*; then timeout 5 clagctl -j 2>/dev/null | python3 -c '"
+    'import json, sys; said = json.load(sys.stdin); state = said["status"]; '
+    'bonds = {name: bond for name, bond in said.get("clagIntfs", {}).items() if bond.get("clagId")}; '
+    'print("MLAG=" + json.dumps({"id": state["ourId"], "peer": state["peerId"], "alive": state["peerAlive"] is True, "pair": state.get("sysMac"), '
+    '"both": sorted(name for name in bonds if bonds[name].get("status") == "dual"), '
+    '"alone": sorted(name for name in bonds if bonds[name].get("status") == "single" and bonds[name].get("operstate") == "up")}))'
+    "' 2>/dev/null || echo MLAG=null; fi"
+)
+
+
+def mlag_pairs(infos):
+    """{ip: the ip of its MLAG peer} for the pairs of which both switches are among these, by what their clagd says."""
+    said = {info['ip']: info['mlag'] for info in infos if info.get('mlag')}
+    by_id, by_mac = {one['id']: ip for ip, one in said.items()}, {}
+    for ip, one in said.items():
+        by_mac.setdefault(one.get('pair'), []).append(ip)
+    pairs = {}
+    for ip, one in said.items():
+        # Without its peerlink clagd knows no peer, 00:00:00:00:00:00, and the system MAC is that of both still
+        others = [other for other in by_mac[one.get('pair')] if other != ip and one.get('pair') and not one['alive']]
+        peer = by_id.get(one['peer'], others[0] if len(others) == 1 else None)
+        if peer and peer != ip:
+            pairs[ip], pairs[peer] = peer, ip
+    return pairs
+
+
 def get_device_version(device):
     from parse_devices import SSH_USERNAME_RE
     ip = device.get('ip', '')
@@ -7316,7 +7346,8 @@ def get_device_version(device):
             "test -f /etc/nfa-base-deployed && echo BASE_DEPLOYED || echo BASE_PENDING; "
             "test -s /tmp/nfa-upgrade.operation && printf 'UPGRADE_OPERATION=%s\\n' \"$(cat /tmp/nfa-upgrade.operation)\" || true; "
             "test -s /tmp/nfa-upgrade.exit && printf 'UPGRADE_EXIT=%s\\n' \"$(cat /tmp/nfa-upgrade.exit)\" || true; "
-            "test -s /tmp/nfa-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/nfa-upgrade.log | tr '\\r\\n' '  ')\" || true"
+            "test -s /tmp/nfa-upgrade.log && printf 'UPGRADE_LOG=%s\\n' \"$(tail -1 /tmp/nfa-upgrade.log | tr '\\r\\n' '  ')\" || true; "
+            + MLAG_PROBE
         )
         # A reboot may return a different machine on the same address.
         # Run the identity check and OS probe in one SSH session.
@@ -7351,6 +7382,9 @@ def get_device_version(device):
                 continue
             if line.startswith('UPGRADE_LOG='):
                 result['upgrade_log'] = line.split('=', 1)[1][:300]
+                continue
+            if line.startswith('MLAG='):
+                result['mlag'] = json.loads(line.split('=', 1)[1])
                 continue
             version = re.fullmatch(r'NFA_VERSION=([0-9][A-Za-z0-9._-]{0,99})', line)
             if version:
@@ -7659,6 +7693,19 @@ def action_upgrade_precheck():
             )
             results.append(entry)
     results.sort(key=lambda x: x.get('hostname', ''))
+    pairs, names = mlag_pairs(results), {entry['ip']: entry['hostname'] for entry in results}
+    for entry in results:
+        if entry['ip'] in pairs:
+            entry['checks'].append(f"{entry['hostname']} and {names[pairs[entry['ip']]]} are an MLAG pair: one after the other, "
+                                   'the second when the first is back in it')
+        if entry['precheck_ok'] and entry.get('mlag', {}) is None:
+            entry['checks'].append('clagd gives no answer: whether its MLAG peer is among these switches is not known, and both can be upgraded at the same time')
+        mlag = entry.get('mlag') or {'alive': True, 'alone': []}
+        if entry['precheck_ok'] and not mlag['alive']:
+            entry['checks'].append('clagd does not see its MLAG peer: no server of the pair has network while this switch is upgraded')
+        elif entry['precheck_ok'] and mlag['alone']:
+            entry['checks'].append(f"Up on this switch alone, and not on its MLAG peer: {', '.join(mlag['alone'][:3])}{' and more' * (len(mlag['alone']) > 3)}. "
+                                   'No network there while it is upgraded')
     result_json({'success': True, 'results': results})
 
 def ensure_upgrade_jobs_dir():
@@ -8754,6 +8801,52 @@ def start_claimed_upgrade(job, dev, image_url, ztp_url):
         save_upgrade_job(current)
         return dict(current_dev)
 
+MLAG_PATIENCE_SECONDS = 15 * 60
+
+
+def learn_mlag_pairs(job):
+    """Which switches of a job are an MLAG pair, asked before the first one goes, and the bonds that both of them have up.
+
+    None when one of them gave no answer: all are asked again, three times at most.
+    """
+    devices = job['devices']
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        infos = [dict(info, ip=dev['ip']) for dev, info in zip(devices, executor.map(observe_upgrade_target, devices))]
+    if job.get('mlag_asked', 0) < 3 and any(not info.get('reachable') or 'mlag' in info and not info['mlag'] for info in infos):
+        job['mlag_asked'] = job.get('mlag_asked', 0) + 1
+        return None
+    pairs = mlag_pairs(infos)
+    return {info['ip']: {'peer': pairs[info['ip']], 'both': info['mlag']['both']} for info in infos if info['ip'] in pairs}
+
+
+def may_leave_its_mlag_peer(job, dev, now):
+    """Whether a queued switch may go. The servers of an MLAG pair have no network when both are away.
+
+    The second one waits until the first is through, and until clagd of the second sees its peer again and has none of
+    the bonds for itself that both had before: a server that is off has no link on either. After 15 minutes without
+    that something is wrong with the first, and the second is not touched.
+    """
+    pair = job.get('mlag', {}).get(dev['ip'])
+    peer = next((item for item in job['devices'] if pair and item['ip'] == pair['peer']), None)
+    if peer is None or peer['status'] not in ('starting', 'upgrading', 'waiting_reboot') and not peer.get('launch_attempted_at'):
+        return True         # no pair, or nothing has happened to the other one
+    if peer['status'] in ('starting', 'upgrading', 'waiting_reboot'):
+        dev['message'] = f"Waits for {peer['hostname']}, its MLAG peer"
+        return False
+    said = observe_upgrade_target(dev).get('mlag')
+    alone = sorted(set(pair['both']) & set(said['alone'])) if said else []
+    if said and said['alive'] and not alone:
+        dev.pop('message', None)
+        dev.pop('mlag_wait_since', None)
+        return True
+    dev['message'] = f"Waits until {peer['hostname']} is back in its MLAG pair"
+    if now - dev.setdefault('mlag_wait_since', int(now)) >= MLAG_PATIENCE_SECONDS:
+        dev.pop('message')
+        dev.update(status='failed', error=f"Not upgraded: {peer['hostname']} is not back in its MLAG pair 15 minutes after its own upgrade "
+                                          f"({'clagd gives no answer' if not said else 'clagd sees no peer' if not said['alive'] else ', '.join(alone[:3]) + ' up on this switch alone'})")
+    return False
+
+
 def update_upgrade_job(job):
     now = time.time()
     # A newly persisted job is not claimable until its ONIE aliases and pinned
@@ -8882,16 +8975,28 @@ def update_upgrade_job(job):
         for d in job['devices']:
             if d['status'] == 'queued':
                 d['status'] = 'cancelled'
+                d.pop('message', None)
         finalize_upgrade_job(job, now)
         return job
     if job.get('stop_on_failure', True) and failed:
         for d in job['devices']:
             if d['status'] == 'queued':
                 d['status'] = 'blocked'
+                d.pop('message', None)
         finalize_upgrade_job(job, now)
         return job
     slots = max(0, int(job.get('batch_size', 1)) - len(active))
-    for dev in [d for d in job['devices'] if d['status'] == 'queued'][:slots]:
+    queued = [d for d in job['devices'] if d['status'] == 'queued']
+    if 'mlag' not in job and len(queued) > 1:
+        pairs = learn_mlag_pairs(job)
+        if pairs is None:
+            return job
+        job['mlag'] = pairs
+    for dev in queued:
+        # Also without a free place: the 15 minutes begin when the first of a pair is through
+        if not may_leave_its_mlag_peer(job, dev, now) or not slots:
+            continue
+        slots -= 1
         dev['status'] = 'starting'
         dev['operation_id'] = str(uuid.uuid4())
         dev['claimed_at'] = int(now)
@@ -8975,6 +9080,7 @@ def run_upgrade_worker(job_id):
                                 item.pop('operation_id', None)
                             elif item['status'] == 'queued':
                                 item['status'] = 'cancelled'
+                                item.pop('message', None)
                         finalize_upgrade_job(updated)
                     updated['worker_heartbeat'] = int(time.time())
                     save_upgrade_job(updated)
@@ -9791,6 +9897,7 @@ def action_upgrade_cancel():
                 ):
                     item['status'] = 'cancelled'
                     item.pop('operation_id', None)
+                    item.pop('message', None)
             finalize_upgrade_job(job)
             save_upgrade_job(job)
     result_json({'success': True, 'job': job})

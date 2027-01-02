@@ -166,6 +166,9 @@ opens Prometheus from another machine).
   had not set up, switched ZTP off there and gave it the name of Inventory, without a word: in a fabric that has
   been running for years, that was all of it. It looks first now, names the switches and what it would do on each, and offers
   **Scan and apply** or **Scan only**.
+- **Provision → Upgrade** never takes both switches of an MLAG pair at once. With two or more at a time, and with the second right
+  behind the first, the servers of the pair had no network for some minutes. Precheck names the pairs, and the second
+  waits until it sees the first again and no server hangs on it alone. Not tried with real switches.
 - **Provision → DHCP Server** shows how many addresses of a pool are free, `12 of 40 addresses free`. With more new switches than
   addresses the last ones got none, and only the log of the DHCP server said so.
 - **ZTP** takes no switch down to a release that does not know its model. The target release is one for all: an SN5610 that

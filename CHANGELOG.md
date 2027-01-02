@@ -45,6 +45,17 @@ top. How to update is described in [README.md](README.md#05-update).
   came back without its interfaces and its routing**, with `eth0` by DHCP.
 - **Telemetry → Enable** and **Disable** leave such a switch alone. The apply would have replaced its interfaces and
   FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well.
+- **A scan asks sudo for no password.** Where the key of NFA works and sudo wants a password, as after
+  `send-key.sh --no-sudo` or an installation that brought the key back alone, each scan was fifty failed logins, and from
+  Cumulus Linux 5.15 on the fifth one locks the account of the switch for everybody, for 15 seconds or as long as the site says.
+- **Setup → SSH** and `send-key.sh` try a password on one switch at a time until one takes it, and after two refusals
+  on no other one. Twenty or fifty at once locked the account everywhere where RADIUS, TACACS+ or LDAP checks it.
+- **Provision → Base Config** keeps what it replaces at the first time, as `FILE.before-nfa` beside it. An automatic
+  logout in `/etc/bash.bashrc`, a banner or a `.profile` of the site was gone, also after a **Scan** that deploys it by itself.
+- **Device Details**: a live capture, a log or a PCAP that starts clears only files of NFA in `/tmp` of the switch. It
+  deleted every `capture_*.pcap`, `live_*.txt` and `tail_*.txt` there that was an hour old, whoever had made it.
+- A scan started a program for the name of every interface, three times: with 2,000 VXLAN or VLAN interfaces a switch
+  was busy with that for ten seconds and more.
 - **Tracepath** knows the networks in which the switch of a host is not the one that routes for it, and says
   where a way is broken. With the gateways on the borders or on a distribution pair, every question failed
   ("No usable route", "not found in any device"), or the path was "border-01, local switching" for two

@@ -588,7 +588,7 @@ say about it, each with a link to its report. The topology maps show them as wel
 - **live mode**: real-time packet output with polling
 - **PCAP mode**: capture to file and download for Wireshark
 - **duration/count controls**: configurable capture limits
-- **cleanup**: automatic old PCAP cleanup, delete all PCAP button
+- **cleanup**: NFA's own captures in `/tmp` of the switch go after an hour, when the next one starts; delete all PCAP button
 
 ### diagnostic bundle (cl-support)
 - **background generation**: runs `cl-support -M -T0` in background. Older bundles on the
@@ -2782,6 +2782,12 @@ outside the uninstall targets. An uninstall that ended as incomplete can be
 started again: what its first run has kept stays. The native telemetry stack
 is stopped with its Compose volumes removed even when selected data is kept.
 
+An uninstall does not log in to the switches. What NFA has put there stays: its key in
+`~/.ssh/authorized_keys` of the account (and in NVUE, as `nfa`, where the ZTP script added it), the
+rule `/etc/sudoers.d/10_nfa_collector`, `10_ACCOUNT` or `10_cumulus` that lets this account use
+`sudo` without a password, the marks `/etc/nfa-*`, the files of Base Config, and the telemetry
+settings. Remove them with the tool of your site, the key and the rule at least.
+
 The advanced **Remove the `NFA_SRC` source checkout** option is independent
 of the data choice and is off by default. When explicitly selected, the
 dry-run shows the exact path plus its Git/working-tree state; the real uninstall
@@ -3338,6 +3344,12 @@ safely removes only completed update backups.
 3. Select the devices (none is selected when the window opens) and enter their password
 4. Click **Run Setup** — generates SSH key (if missing) + distributes to the selected devices + configures sudo
 5. Results shown per device. Failed devices can be retried with a different password.
+
+A wrong password is a failed login on each switch, and where one server checks it for all of them
+(RADIUS, TACACS+, LDAP) many at once lock the account. So NFA tries it on one switch at a time
+until one takes it, and after two refusals on no other one: those are `Not tried`. Select the
+switches that have this password, or correct it. Each click asks them in another order, so that two
+with a password of their own hold up the others once and not for good. `send-key.sh` does the same.
 
 NFA uses the key of the account it was installed with, `~/.ssh/id_ed25519` or
 `~/.ssh/id_rsa`, and makes one where there is none. It cannot use a key with a
@@ -4852,6 +4864,9 @@ Deploy standard switch tools and configs to selected devices:
 
 - **Device Selector**: grouped by role, with checkboxes, search, All/None
 - **Files deployed**: `bash.bashrc`, `motd.sh`, `tmux.conf`, `nanorc`, `cmd`, `nvc`, `nvt`, `exa`
+- **What it replaces**: `/etc/bash.bashrc`, `/etc/profile.d/motd.sh`, `/etc/tmux.conf` and `/etc/nanorc`, the same files of
+  `cumulus`, its `.profile`, and its `.bash_login` goes. The first deployment keeps each of them beside it as
+  `FILE.before-nfa`: look there for an automatic logout or a banner that your site asks for
 - **Parallel deploy**: 20 concurrent SSH/SCP workers
 - **Progress table**: per-device OK/FAIL status
 - **ZTP disable** option after deploy

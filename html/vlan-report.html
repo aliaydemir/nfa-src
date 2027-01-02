@@ -1173,6 +1173,7 @@
         let sortState = { column: 'id', dir: 'asc' };
         let parseWarning = '';  // out-of-band warning: some host_vars files failed to parse
         let keptElsewhere = {};  // why a list is empty: the project keeps these profiles in a file NFA does not read
+        let groupFiles = {};  // {VLAN profile: files of groups that list it}, whose devices NFA does not know
 
         // Escape any server/user supplied string before injecting into innerHTML
         function escapeHtml(value) {
@@ -1235,6 +1236,7 @@
                     vlanProfiles = data.vlan_profiles || {};
                     vlanProfilesRevision = typeof data.vlan_profiles_revision === 'string' ? data.vlan_profiles_revision : null;
                     vlanDeviceMap = data.vlan_device_map || {};
+                    groupFiles = data.group_files || {};
                     totalDeviceCount = data.device_count || 0;
                     vrfCount = data.vrf_count || 0;
                     hostVlans = data.host_vlans || [];
@@ -1254,7 +1256,7 @@
         // Update summary cards
         function updateSummary() {
             const totalVlans = Object.keys(vlanProfiles).length;
-            const unusedVlans = Object.values(vlanDeviceMap).filter(d => d.length === 0).length;
+            const unusedVlans = Object.entries(vlanDeviceMap).filter(([name, d]) => d.length === 0 && !groupFiles[name]).length;
             
             document.getElementById('total-vlans').textContent = totalVlans;
             document.getElementById('total-devices').textContent = totalDeviceCount;
@@ -1272,6 +1274,16 @@
             }, []).map(([from, to]) => from === to ? `${from}` : `${from}-${to}`).join(', ');
         }
 
+        // The VLANs of a profile as [ID, settings], in ascending order. NVUE takes
+        // a range as the key as well, 601-610
+        function vlanEntries(vlans) {
+            return Object.entries(vlans).flatMap(([key, info]) => {
+                const [, from, to] = key.match(/^(\d+)-(\d+)$/) || [];
+                return from && to - from < 4096
+                    ? Array.from({ length: Math.max(to - from + 1, 0) }, (_, i) => [Number(from) + i, info]) : [[Number(key), info]];
+            }).sort((a, b) => a[0] - b[0]);
+        }
+
         // Helper to extract VLAN details from nested structure
         function getVlanDetails(vlanData) {
             let vlanId = '-';
@@ -1280,20 +1292,23 @@
             let l2vni = '-';
             let vrrVip = '-';
             let ip = '-';
+            let vrrVip6 = '';
+            let ip6 = '';
             let vlanCount = 0;
             let hasL3 = false;  // Track if any VLAN has L3 config
             
             if (vlanData.vlans && typeof vlanData.vlans === 'object') {
-                const vlanIds = Object.keys(vlanData.vlans).map(Number).sort((a, b) => a - b);
+                const entries = vlanEntries(vlanData.vlans);
+                const vlanIds = entries.map(([vid]) => vid);
                 vlanCount = vlanIds.length;
                 
                 if (vlanCount === 1) {
                     // Single VLAN
                     vlanId = vlanIds[0].toString();
-                    const vlanInfo = vlanData.vlans[vlanIds[0]];
+                    const vlanInfo = entries[0][1];
                     if (vlanInfo) {
                         // Check for L3 config (VRF, IP, VRR)
-                        if (vlanInfo.vrf || vlanInfo.ip || vlanInfo.vrr_vip || vlanInfo.even_ip || vlanInfo.odd_ip) {
+                        if (['vrf', 'ip', 'vrr_vip', 'even_ip', 'odd_ip', 'ip6', 'vrr_vip6', 'even_ip6', 'odd_ip6'].some(k => vlanInfo[k])) {
                             hasL3 = true;
                             vrf = vlanInfo.vrf || 'default';
                         }
@@ -1302,16 +1317,17 @@
                         vrrVip = vlanInfo.vrr_vip || '-';
                         // If VRR VIP exists, IP should be '-' (IPs are per-device as even/odd)
                         ip = vlanInfo.vrr_vip ? '-' : (vlanInfo.ip || '-');
+                        vrrVip6 = vlanInfo.vrr_vip6 || '';
+                        ip6 = vlanInfo.vrr_vip6 ? '' : (vlanInfo.ip6 || '');
                     }
                 } else if (vlanCount > 1) {
                     // Multiple VLANs - show ranges
                     vlanId = idRanges(vlanIds);
                     
                     // Check all VLANs for L3 config and get first VRF/description
-                    for (const vid of vlanIds) {
-                        const vlanInfo = vlanData.vlans[vid];
+                    for (const [, vlanInfo] of entries) {
                         if (vlanInfo) {
-                            if (vlanInfo.vrf || vlanInfo.ip || vlanInfo.vrr_vip) {
+                            if (vlanInfo.vrf || vlanInfo.ip || vlanInfo.vrr_vip || vlanInfo.ip6 || vlanInfo.vrr_vip6) {
                                 hasL3 = true;
                                 if (!vrf && vlanInfo.vrf) {
                                     vrf = vlanInfo.vrf;
@@ -1360,14 +1376,13 @@
                 subnet = ipToNetwork(ipForSubnet);
             }
             
-            return { vlanId, vrf, description, l2vni, vrrVip, ip, vlanCount, hasL3, subnet };
+            return { vlanId, vrf, description, l2vni, vrrVip, ip, vrrVip6, ip6, vlanCount, hasL3, subnet };
         }
         
         // Per-VLAN details of a profile, one entry per VLAN ID in ascending order
         function getVlanRows(vlanData) {
             if (!vlanData || !vlanData.vlans || typeof vlanData.vlans !== 'object') return [];
-            return Object.keys(vlanData.vlans).map(Number).sort((a, b) => a - b)
-                .map(vid => getVlanDetails({ vlans: { [vid]: vlanData.vlans[vid] } }));
+            return vlanEntries(vlanData.vlans).map(([vid, info]) => getVlanDetails({ vlans: { [vid]: info } }));
         }
         
         // Devices that define one of the VLAN IDs host-locally (vlan_unique)
@@ -1632,14 +1647,19 @@
                     : '-';
                 const vrfList = rows.length ? [...new Set(rows.map(r => r.vrf))] : [details.vrf];
                 const perVlan = '<span style="color: #888;" title="Expand the row for the per-VLAN values">per VLAN</span>';
-                const vipCell = d => d.vrrVip !== '-' ? `<span class="badge badge-orange">${escapeHtml(d.vrrVip)}</span>` : '-';
-                const ipCell = d => d.ip !== '-' ? `<span class="badge badge-blue">${escapeHtml(d.ip)}</span>` : '-';
+                // IPv4, and IPv6 below it
+                const addressCell = (v4, v6, color) => [v4, v6].filter(a => a && a !== '-').map(a => `<span class="badge ${color}">${escapeHtml(a)}</span>`).join('<br>') || '-';
+                const vipCell = d => addressCell(d.vrrVip, d.vrrVip6, 'badge-orange');
+                const ipCell = d => addressCell(d.ip, d.ip6, 'badge-blue');
+                const hasVip = d => d.vrrVip !== '-' || d.vrrVip6;
+                const hasIp = d => d.ip !== '-' || d.ip6;
                 const vrfCell = v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`;
                 const l2vniCell = d => d.l2vni !== '-' ? escapeHtml(d.l2vni) : '-';
                 // One device can have the subnet in its prefix-list and another one not
                 const leakGap = d => (leakedSubnets[d.subnet].not_on || []).length ? ` <span style="color: #ffb74d;" title="${escapeHtml('No entry for this subnet in the prefix-list of ' + deviceNames(leakedSubnets[d.subnet].not_on))}">not on ${leakedSubnets[d.subnet].not_on.length}</span>` : '';
                 const leakCell = d => leakTargets(d).length ? leakTargets(d).map(v => `<span class="badge ${getVrfBadgeClass(v)}">${escapeHtml(v)}</span>`).join(' ') + leakGap(d) : '-';
                 const localDevices = hostVlanDevices(rows.length ? rows.map(r => r.vlanId) : [details.vlanId]);
+                const ofGroups = groupFiles[vlanName] || [];
                 
                 const vlanNameEsc = escapeHtml(vlanName);
                 html += `
@@ -1647,8 +1667,8 @@
                         <td><span class="expand-icon" id="icon-${vlanNameEsc}">›</span></td>
                         <td><span class="vlan-name">${vlanNameEsc}</span></td>
                         <td>${escapeHtml(details.vlanId)}</td>
-                        <td>${rows.length ? (rows.some(r => r.vrrVip !== '-') ? perVlan : '-') : vipCell(details)}</td>
-                        <td>${rows.length ? (rows.some(r => r.ip !== '-') ? perVlan : '-') : ipCell(details)}</td>
+                        <td>${rows.length ? (rows.some(hasVip) ? perVlan : '-') : vipCell(details)}</td>
+                        <td>${rows.length ? (rows.some(hasIp) ? perVlan : '-') : ipCell(details)}</td>
                         <td>${vrfList.map(vrfCell).join(' ')}</td>
                         <td>${rows.length ? (vlanLines.length ? (vnis.length ? perVlan : '-') : vniRange) : l2vniCell(details)}</td>
                         <td>${rows.length ? (rows.some(r => leakTargets(r).length) ? perVlan : '-') : leakCell(details)}</td>
@@ -1657,6 +1677,7 @@
                             <span class="badge ${deviceCount > 0 ? 'badge-green' : 'badge-gray'}">
                                 ${deviceCount} device${deviceCount !== 1 ? 's' : ''}
                             </span>
+                            ${ofGroups.length ? `<div style="color: #ffb74d; font-size: 11px; margin-top: 3px;" title="${escapeHtml('NFA reads the groups from inventory/inventory.ini or inventory/hosts, in INI format, and does not know the devices of ' + ofGroups.join(', '))}">+ a group, devices not known</div>` : ''}
                             ${localDevices.length ? `<div style="color: #ffb74d; font-size: 11px; margin-top: 3px;" title="${escapeHtml('Defined in vlan_unique on: ' + localDevices.join(', '))}">+ host-local on ${localDevices.length} device${localDevices.length !== 1 ? 's' : ''}</div>` : ''}
                         </td>
                         <td>
@@ -1680,7 +1701,7 @@
                                 <div class="device-chips">
                                     ${devices.map(d => `<span class="device-chip" data-action="open-device" data-device="${escapeHtml(d)}" title="Open ${escapeHtml(d)} config in Fabric Config"><span>${escapeHtml(d)}</span><button class="remove-btn" data-action="remove-vlan-device" data-vlan="${vlanNameEsc}" data-device="${escapeHtml(d)}" title="Remove from ${escapeHtml(d)}">×</button></span>`).join('')}
                                 </div>
-                            ` : '<span style="color: #888;">No devices assigned</span>'}
+                            ` : `<span style="color: #888;">${ofGroups.length ? escapeHtml('Listed in ' + ofGroups.join(', ') + ', for a group whose devices NFA does not know') : 'No devices assigned'}</span>`}
                             ${vlanLines.length ? `
                                 <div style="margin-top: 12px; font-size: 12px;">
                                     ${vlanLines.map(r => `<div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 3px 0;"><span class="vlan-name">VLAN ${escapeHtml(r.vlanId)}</span><span>VIP ${vipCell(r)}</span><span>IP ${ipCell(r)}</span><span>VRF ${vrfCell(r.vrf)}</span><span>L2VNI ${l2vniCell(r)}</span><span>Leak To ${leakCell(r)}</span><span style="color: #888;">${escapeHtml(r.description)}</span></div>`).join('')}
@@ -2644,8 +2665,13 @@
                         ${devices.map(d => `<span style="background: #444; padding: 2px 8px; border-radius: 4px; font-size: 12px;">${escapeHtml(d)}</span>`).join('')}
                     </div>
                 `;
-            } else {
+            } else if (!groupFiles[vlanName]) {
                 affectedDiv.innerHTML = '<p style="color: #888;">This VLAN is not assigned to any devices.</p>';
+            } else {
+                affectedDiv.innerHTML = '';
+            }
+            if (groupFiles[vlanName]) {
+                affectedDiv.innerHTML += `<p style="color: #ff6b6b; margin-top: 8px;">Warning: ${escapeHtml(groupFiles[vlanName].join(', '))} lists this VLAN for a group, and NFA does not know its devices. They lose the VLAN as well.</p>`;
             }
             
             document.getElementById('delete-modal').classList.add('visible');
@@ -2878,8 +2904,8 @@
             const options = [];
             for (const [name, vp] of Object.entries(vlanProfiles)) {
                 if (vp.vlans) {
-                    for (const vid of Object.keys(vp.vlans)) {
-                        options.push({ id: parseInt(vid), name: name });
+                    for (const [vid] of vlanEntries(vp.vlans)) {
+                        options.push({ id: vid, name: name });
                     }
                 }
             }

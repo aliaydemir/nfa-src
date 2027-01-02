@@ -19,6 +19,13 @@ top. How to update is described in [README.md](README.md#05-update).
   cable was a mismatch. The ports of panels, cassettes and trays are passed over now. Of a server with both of its
   cables in one row only the first was read, without a word, or one cable was made from `Switch A` to `Switch B`:
   the card of the upload names the columns that are not read. Upload such a workbook again.
+- **VLAN Report** with an Ansible inventory in YAML, whose groups NFA does not read: every VLAN of a group had
+  "0 devices" and counted as unused, and Delete said that no device has it while it took it from the group. The
+  report and the dialog name the file of the group now. A VLAN with an IPv6 gateway only was "L2 Only", the IPv6
+  address of a dual-stack VLAN was not shown, and a range as the key of a profile (`601-610`) was `NaN`.
+- **VRF Report** shows every L3VNI that a VRF has, with the number of devices. It showed one, whichever file the
+  directory lists first: one leaf with another number, cut off from the VRF of the others, was not to be seen. It
+  counts devices with a folder in `host_vars` and names the VRFs that only a group has.
 - **Generate topology.dot**: port 49 of a switch, written `49/1`, is `swp49` where the last LLDP run lists that port
   unsplit, and no longer `swp49s0`. `1/49` is port 49 in slot 1 of another make and stays as it is, with a warning.
 

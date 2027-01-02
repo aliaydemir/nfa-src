@@ -592,7 +592,7 @@ test('report: getVlanDetails keeps its summary of a multi-VLAN profile', () => {
     const p = open();
     p.seed({ multi: MULTI });
     assert.equal(p.run('JSON.stringify(getVlanDetails(multi))'), JSON.stringify({ vlanId: '2001-2004', vrf: 'core',
-        description: 'transit-default', l2vni: '-', vrrVip: '-', ip: '-', vlanCount: 4, hasL3: true, subnet: '-' }));
+        description: 'transit-default', l2vni: '-', vrrVip: '-', ip: '-', vrrVip6: '', ip6: '', vlanCount: 4, hasL3: true, subnet: '-' }));
 });
 
 test('report: getVlanRows gives every VLAN of a profile its own values', () => {
@@ -642,6 +642,42 @@ test('report: an L2-only range profile gets no per-VLAN lines', () => {
     // a range without any L2VNI shows none
     const bare = report({ vlanProfiles: { BARE: { vlans: { 700: {}, 701: {} } } }, vlanDeviceMap: { BARE: [] } });
     assert.equal(rowsOf(bare.html, 'BARE').main.split('<td>-</td>').length - 1, 4);
+});
+
+test('report: a VLAN with an IPv6 gateway is routed, and a dual-stack one shows both addresses', () => {
+    const { html } = report({ vlanDeviceMap: {}, vlanProfiles: {
+        V6: { vlans: { 20: { ipv6: true, vrr_vip6: 'fd00:20::1/64', even_ip6: 'fd00:20::2/64', odd_ip6: 'fd00:20::3/64' } } },
+        ONE: { vlans: { 21: { ipv6: true, ip6: 'fd00:21::1/64' } } },
+        DUAL: { vlans: { 22: { vrf: 'core', vrr_vip: '192.0.2.1/24', ipv6: true, vrr_vip6: 'fd00:22::1/64' } } },
+        MANY: { vlans: { 23: { l2vni: 100023 }, 24: { ip6: 'fd00:24::1/64' } } } } });
+    const badge = (color, address) => `<td><span class="badge badge-${color}">${address}</span></td>`;
+    assert.ok(rowsOf(html, 'V6').main.includes(badge('orange', 'fd00:20::1/64')) && rowsOf(html, 'V6').main.includes('>default</span>'));
+    assert.ok(rowsOf(html, 'ONE').main.includes(badge('blue', 'fd00:21::1/64')) && rowsOf(html, 'ONE').main.includes('>default</span>'));
+    assert.ok(rowsOf(html, 'DUAL').main.includes(badge('orange', '192.0.2.1/24</span><br><span class="badge badge-orange">fd00:22::1/64')));
+    assert.ok(rowsOf(html, 'MANY').main.includes('>per VLAN</span>') && rowsOf(html, 'MANY').expanded.includes('IP <span class="badge badge-blue">fd00:24::1/64</span>'));
+});
+
+test('report: a range as the key of a profile is its VLANs', () => {
+    const { p, html } = report({ vlanProfiles: { RANGE: { vlans: { '601-610': { description: 'storage' } } }, WIDE: { vlans: { 7: {}, '9-9': {}, '30-20': {} } } },
+        vlanDeviceMap: { RANGE: ['edge-1'] } });
+    assert.ok(rowsOf(html, 'RANGE').main.includes('<td>601-610</td>') && rowsOf(html, 'WIDE').main.includes('<td>7, 9</td>'));
+    assert.equal(p.run('JSON.stringify(getVlanOptions().map(o => o.id))'), '[7,9,601,602,603,604,605,606,607,608,609,610]');
+});
+
+test('report: a VLAN of a group whose devices are not known is not called unused', () => {
+    const file = 'group_vars/leafs/vlans.yaml';
+    const { p, html } = report({ vlanProfiles: { A: { vlans: { 10: {} } }, B: { vlans: { 11: {} } }, C: { vlans: { 12: {} } } },
+        vlanDeviceMap: { A: [], B: ['leaf-a'], C: [] }, groupFiles: { A: [file], B: [file] } });
+    for (const name of ['A', 'B']) assert.match(rowsOf(html, name).main, /title="NFA reads the groups from [^"]*INI format, and does not know the devices of group_vars\/leafs\/vlans\.yaml">\+ a group, devices not known</);
+    assert.ok(rowsOf(html, 'A').expanded.includes(`Listed in ${file}, for a group whose devices NFA does not know`));
+    assert.ok(!rowsOf(html, 'C').main.includes('a group') && rowsOf(html, 'C').expanded.includes('No devices assigned'));
+    p.run('updateSummary()');
+    assert.equal(p.element('unused-vlans').textContent, 1);
+    const dialog = name => { p.run(`confirmDeleteVlan('${name}')`); return p.element('affected-devices-list').innerHTML; };
+    const warning = `Warning: ${file} lists this VLAN for a group, and NFA does not know its devices. They lose the VLAN as well.`;
+    assert.ok(dialog('A').includes(warning) && !dialog('A').includes('not assigned to any'));
+    assert.ok(dialog('B').includes(warning) && dialog('B').includes('assigned to 1 device(s)'));
+    assert.ok(!dialog('C').includes('Warning') && dialog('C').includes('not assigned to any devices'));
 });
 
 test('report: a single-VLAN profile row shows its own values', () => {

@@ -69,8 +69,7 @@ LIST_EXTERNAL_PEERS_BODY = _heredoc_body(
 GET_ALL_LEAKED_SUBNETS_BODY = _heredoc_body('"get-all-leaked-subnets")')
 GET_AVAILABLE_VRFS_BODY = _heredoc_body(
     "get_available_vrfs() {", opener="python3 << 'PYTHON'\n")
-GET_VRF_REPORT_BODY = _heredoc_body(
-    "get_vrf_report() {", opener="python3 << 'PYTHON'\n")
+GET_VRF_REPORT_BODY = _heredoc_body("get_vrf_report() {")
 CREATE_PORT_PROFILE_BODY = _heredoc_body("create_port_profile() {")
 
 

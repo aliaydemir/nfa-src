@@ -5084,12 +5084,14 @@ groups from `inventory/inventory.ini` or `inventory/hosts`, with the order of An
 child group over its parent, then `ansible_group_priority`, then the last by name. Without
 such an INI file, and for a device that the file does not name, it does not know the
 groups. An edit that these devices may not be able to use is saved then, and the answer
-says it. A folder in `host_vars` that is no device of the inventory, with old switches for
+says it. VLAN Report marks a VLAN that such a group lists, and Delete warns of it: the
+deletion takes it from the group as well. A folder in `host_vars` that is no device of the inventory, with old switches for
 example, does not count for a VLAN; a port profile or a peer group that a file in it names
 is still in use. The page of a device in Fabric Config names the file that its
 VRFs, VLANs, DHCP relays, ports and bonds come from when that is one of a group; they are
 changed in that file, in Fabric Editor. VRF Report counts the devices that have a VRF in
-their own file. It counts as infrastructure what the list `infra_vrfs` in
+their own file, and names the VRFs of groups above its table. Where the L3VNI of a VRF is
+not the same on all of its devices, it shows each number with them. It counts as infrastructure what the list `infra_vrfs` in
 `group_vars/all/bgp_profiles.yaml` names, `default` alone without one, and every other VRF as
 a tenant.
 

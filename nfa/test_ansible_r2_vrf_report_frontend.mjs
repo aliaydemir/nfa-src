@@ -88,6 +88,20 @@ test('a report without a warning shows none', async () => {
     assert.match(element('content-area').innerHTML, /^\s*<table class="data-table">/);
 });
 
+test('the VRFs that only a group has are named, also when no device has one', async () => {
+    const note = 'This report counts the VRFs in the files of the devices, not those of a group: blue, red of group_vars/leaf/vrfs.yaml';
+    let { context, element } = load(report({ group_vrfs: { 'group_vars/leaf/vrfs.yaml': ['blue', 'red'] } }));
+    await context.loadData();
+    const html = element('content-area').innerHTML;
+    assert.ok(html.includes(note + '.</div>') && html.indexOf(note) < html.indexOf('<table class="data-table">'), html);
+    ({ context, element } = load(report({ vrfs: {}, warning: WARNING, group_vrfs: Object.fromEntries(['leaf/vrfs', 'leaf<1>', 'x2', 'x3', 'x4', 'x5']
+        .map(name => [`group_vars/${name}.yaml`, ['blue', 'red']])) })));
+    await context.loadData();
+    const empty = element('content-area').innerHTML;
+    assert.ok(empty.startsWith('<div id="report-warning"') && empty.includes(note + '; ') && empty.includes('leaf&lt;1&gt;') && empty.includes(' and 2 more files.</div>'), empty);
+    assert.ok(empty.endsWith('<div class="no-data">No VRF profiles found.</div>'));
+});
+
 test('the warning text is escaped', async () => {
     const { context, element } = load(report({ warning: 'could not be parsed: <b>.yaml' }));
     await context.loadData();

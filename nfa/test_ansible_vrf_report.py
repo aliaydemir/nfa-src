@@ -129,7 +129,7 @@ class VrfReportVxlanIntTest(_Inventory):
 
     def test_other_fields_of_a_vrf_are_unchanged(self):
         legacy = self.report()["vrfs"]["legacy"]
-        self.assertEqual(legacy, {"name": "legacy", "l3vni": 5000, "bgp_profile": "LEGACY_T",
+        self.assertEqual(legacy, {"name": "legacy", "l3vni": 5000, "l3vni_devices": {"5000": ["leaf3"]}, "bgp_profile": "LEGACY_T",
                                   "devices": ["leaf3"], "vxlan_int": 4001,
                                   "vxlan_int_devices": {"4001": ["leaf3"]},
                                   "vxlan_int_vrf_key_only": ["leaf3"]})
@@ -220,6 +220,40 @@ class VrfReportVrfKeyOnlyTest(_Inventory):
         t2 = self.report()["vrfs"]["t2"]
         self.assertEqual(t2["vxlan_int_devices"], {"4002": ["leaf1", "leaf2"]})
         self.assertEqual(t2["vxlan_int_vrf_key_only"], [])
+
+
+class VrfReportL3vniTest(_Inventory):
+    def put(self, name, text):
+        path = self.ansible_dir / "inventory" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_a_leaf_with_another_l3vni_is_seen(self):
+        """The cell had the number of whatever file the directory lists first."""
+        for odd in range(1, 6):
+            with self.subTest(odd=odd):
+                for number in range(1, 6):
+                    self.put(f"host_vars/leaf{number}.yaml", f"vrfs:\n  default: {{}}\n  red:\n    l3vni: {4002 if number == odd else 4001}\n")
+                vrfs = self.report()["vrfs"]
+                self.assertEqual((vrfs["red"]["l3vni"], vrfs["default"]["l3vni"], vrfs["default"]["l3vni_devices"]), (4001, None, {}))
+                self.assertEqual(vrfs["red"]["l3vni_devices"], {"4001": [f"leaf{number}" for number in range(1, 6) if number != odd], "4002": [f"leaf{odd}"]})
+
+    def test_a_device_with_a_folder_of_its_own_counts(self):
+        self.put("inventory.ini", "[leaf]\nleaf1\nleaf2\n")
+        self.put("host_vars/leaf1/vrfs.yaml", "vrfs:\n  red: {l3vni: 4001}\n")
+        self.put("host_vars/leaf2.yaml", "vrfs:\n  red: {l3vni: 4001}\n")
+        self.put("host_vars/retired/leaf9.yaml", "vrfs:\n  red: {l3vni: 9}\n")
+        result = self.report()
+        self.assertEqual((result["vrfs"]["red"]["devices"], result["device_count"]), (["leaf1", "leaf2"], 2))
+        self.assertEqual(result["group_vrfs"], {})
+
+    def test_what_a_group_has_is_named(self):
+        self.put("inventory.ini", "[leaf]\nleaf1\n")
+        self.put("group_vars/leaf/vrfs.yaml", "vrfs:\n  red: {l3vni: 4001}\n  blue: {l3vni: 4002}\n")
+        self.put("group_vars/spine.yml", "vrfs:\n")
+        self.put("host_vars/leaf1.yaml", "hostname: leaf1\n")
+        result = self.report()
+        self.assertEqual((result["vrfs"], result["group_vrfs"]), ({}, {"group_vars/leaf/vrfs.yaml": ["blue", "red"]}))
 
 
 class VrfReportCoverageTest(_Inventory):

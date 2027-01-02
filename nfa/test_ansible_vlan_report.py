@@ -114,6 +114,21 @@ class VlanReportTest(unittest.TestCase):
         self.assertEqual(report["device_count"], 1)
         self.assertEqual(report["vrf_count"], 2)
 
+    def test_groups_that_nfa_does_not_know(self):
+        """With an inventory in YAML every VLAN of a group was "0 devices" and unused, and its deletion reached no device."""
+        inventory = self.ansible_dir / "inventory"
+        (inventory / "group_vars" / "leafs").mkdir()
+        (inventory / "group_vars" / "leafs" / "vlans.yaml").write_text("vlan_templates: [VLAN_A_100, VLAN_MULTI]\n")
+        (inventory / "group_vars" / "all" / "more.yaml").write_text("vlan_templates: [VLAN_A_100]\n")
+        yaml_hosts = "all:\n  children:\n    leafs:\n      hosts:\n        leaf1:\n        leaf5:\n"
+        for name in ("hosts.yml", "hosts"):
+            (inventory / name).write_text(yaml_hosts)
+            self.assertEqual(self.report()["group_files"], {"VLAN_A_100": ["group_vars/leafs/vlans.yaml"], "VLAN_MULTI": ["group_vars/leafs/vlans.yaml"]}, name)
+            (inventory / name).unlink()
+        (inventory / "hosts").write_text("[leafs]\nleaf1\nleaf5\n")
+        report = self.report()
+        self.assertEqual((report["group_files"], report["vlan_device_map"]["VLAN_MULTI"]), ({}, ["leaf1", "leaf5"]))
+
     def test_report_answers_without_a_vlan_profiles_file(self):
         self.vlan_file.unlink()
         report = self.report()

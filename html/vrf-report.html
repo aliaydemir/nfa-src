@@ -800,6 +800,7 @@
         // Warning of get-vrf-report: the host_vars files it could not read,
         // whose devices are in no row
         let reportWarning = '';
+        let groupVrfs = {};  // {file in group_vars: its VRFs}, which the report does not count
         let infraVrfList = ['default'];  // Will be loaded from config
         let deletingBgpProfile = null;
         let bgpSubmitting = false;
@@ -905,6 +906,7 @@
                 
                 if (data.success) {
                     vrfData = data.vrfs || {};
+                    groupVrfs = data.group_vrfs || {};
                     totalDeviceCount = data.device_count || 0;
                     reportWarning = data.warning || '';
                     
@@ -948,6 +950,24 @@
                 : '<div style="color: #888; font-size: 12px;">No tenant VRFs</div>') + from('Not named by');
         }
         
+        // How many devices of a VRF carry a value that is set per device; nothing
+        // when all of them do
+        function devicesOfValue(on, all, only) {
+            if (only && on.length === all.length) return '';
+            const title = only
+                ? 'Not set on: ' + all.filter(d => !on.includes(d)).sort().join(', ')
+                : 'Set on: ' + on.join(', ');
+            return ` <span style="color: #888; font-size: 11px;" title="${escapeHtml(title)}">${on.length} of ${all.length} devices</span>`;
+        }
+
+        // Two L3VNIs are a leaf that is not in the VRF of the others, or two fabrics
+        function renderL3vni(vrf) {
+            const byValue = vrf.l3vni_devices || {};
+            const values = Object.keys(byValue).sort((a, b) => byValue[b].length - byValue[a].length);
+            if (values.length === 0) return escapeHtml(vrf.l3vni || '-');
+            return values.map(v => escapeHtml(v) + devicesOfValue(byValue[v], vrf.devices || [], values.length === 1)).join('<br>');
+        }
+
         // The L3VNI VLAN is set per device, so each value is shown with the
         // number of devices that carry it unless all devices of the VRF agree
         function renderVxlanInt(vrf) {
@@ -965,20 +985,21 @@
                 const unmapped = on.filter(d => keyOnly.includes(d));
                 const mark = unmapped.length === 0 ? '' :
                     ` <span style="color: #ff9800; font-size: 11px;" title="${escapeHtml('Set only by the vxlan_int key inside the VRF, which roles/nvue_yaml does not render; the top-level vxlan_int mapping has no entry on: ' + unmapped.join(', '))}">not in vxlan_int mapping on ${unmapped.length} device${unmapped.length !== 1 ? 's' : ''}</span>`;
-                if (values.length === 1 && on.length === all.length) return badge + mark;
-                const title = values.length === 1
-                    ? 'Not set on: ' + all.filter(d => !on.includes(d)).sort().join(', ')
-                    : 'Set on: ' + on.join(', ');
-                return `${badge} <span style="color: #888; font-size: 11px;" title="${escapeHtml(title)}">${on.length} of ${all.length} devices</span>${mark}`;
+                return badge + devicesOfValue(on, all, values.length === 1) + mark;
             }).join('<br>');
         }
 
         // Render table
         function renderTable() {
             const vrfNames = Object.keys(vrfData);
-            const warnHtml = reportWarning
+            const files = Object.keys(groupVrfs).sort();
+            const inGroups = files.slice(0, 4).map(file => `${groupVrfs[file].join(', ')} of ${file}`).join('; ')
+                + (files.length > 4 ? ` and ${files.length - 4} more files` : '');
+            const warnHtml = (reportWarning
                 ? `<div id="report-warning" style="color: #ffb74d; font-size: 12px; padding: 8px 12px; margin-bottom: 10px; background: rgba(255, 152, 0, 0.1); border-left: 3px solid #ff9800; border-radius: 4px;">⚠ ${escapeHtml(reportWarning)}. The VRFs of these devices are missing from this report.</div>`
-                : '';
+                : '') + (files.length
+                ? `<div id="group-vrfs" style="color: #888; font-size: 12px; padding: 8px 12px; margin-bottom: 10px; border-left: 3px solid #404040;">This report counts the VRFs in the files of the devices, not those of a group: ${escapeHtml(inGroups)}.</div>`
+                : '');
             
             if (vrfNames.length === 0) {
                 document.getElementById('content-area').innerHTML = warnHtml + '<div class="no-data">No VRF profiles found.</div>';
@@ -1017,7 +1038,7 @@
                     <tr class="expandable" data-action="toggle" data-vrf="${vrfNameAttr}">
                         <td><span class="expand-icon" id="icon-${vrfNameAttr}">›</span></td>
                         <td><span class="badge ${getVrfBadgeClass(vrfName)}">${escapeHtml(vrfName)}</span></td>
-                        <td>${escapeHtml(vrf.l3vni || '-')}</td>
+                        <td>${renderL3vni(vrf)}</td>
                         <td>${renderVxlanInt(vrf)}</td>
                         <td>
                             <span class="badge ${deviceCount > 0 ? 'badge-green' : 'badge-gray'}">

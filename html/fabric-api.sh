@@ -2311,8 +2311,11 @@ def _profile_vlan_ids(_profile):
     _vl = _profile.get("vlans") if hasattr(_profile, "get") else None
     if hasattr(_vl, "keys"):
         for _vid in _vl.keys():
+            # NVUE takes a range as the key as well, 601-610
+            _first, _sep, _last = str(_vid).partition("-")
             try:
-                _ids.add(int(_vid))
+                _ids.add(int(_first))
+                _ids.update(range(int(_first), min(int(_last or _first), 4095) + 1))
             except (TypeError, ValueError):
                 pass
     return _ids
@@ -5140,11 +5143,13 @@ PYTHON
 
 # Get VRF report - VRFs with device assignments
 get_vrf_report() {
-    python3 << 'PYTHON'
+    python3 << PYTHON
+$NFA_REF_SCAN_DEF
 import json
 import yaml  # PyYAML - faster for read-only operations
 import os
 import glob
+import sys
 
 # The safe loader, which also takes the tags Ansible adds (!vault, !unsafe):
 # the plain one rejects a file with such a value as a whole, which would hide
@@ -5177,7 +5182,10 @@ seen_hosts = set()
 # a group value is reported only when a mapping reaches every host
 # (group_vars/all) and every mapping names the same VLAN for the VRF. The
 # report still answers when a file is missing or cannot be parsed.
+# This report counts what the devices have in files of their own. The VRFs in
+# the file of a group are named beside it: {file: VRFs}
 group_maps = []
+group_vrfs = {}
 _for_all = False
 _group_dir = os.path.join(ansible_dir, 'inventory', 'group_vars')
 for _group_file in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursive=True)
@@ -5188,6 +5196,8 @@ for _group_file in (glob.glob(os.path.join(_group_dir, '**', '*.yaml'), recursiv
         if isinstance(_group_cfg.get('vxlan_int'), dict):
             group_maps.append(_group_cfg['vxlan_int'])
             _for_all = _for_all or os.path.relpath(_group_file, _group_dir).split(os.sep)[0] in ('all', 'all.yaml', 'all.yml')
+        if isinstance(_group_cfg.get('vrfs'), dict) and _group_cfg['vrfs']:
+            group_vrfs[os.path.relpath(_group_file, os.path.dirname(_group_dir))] = sorted(map(str, _group_cfg['vrfs']))
     except Exception:
         continue
 group_vxlan_int = {}
@@ -5201,15 +5211,22 @@ if _for_all:
 # it, so the devices that have only that key are reported for the page to mark.
 _mapping_style = bool(group_maps)
 
-for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
-    hostname = os.path.basename(host_file).rsplit('.', 1)[0]
-    if hostname in seen_hosts:
-        continue
-    seen_hosts.add(hostname)
-    
+def _devices():
+    for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
+        hostname = os.path.basename(host_file).rsplit('.', 1)[0]
+        if hostname not in seen_hosts:
+            seen_hosts.add(hostname)
+            yield hostname, host_file, None
+    # Those with a folder of their own
+    for hostname, host_data in _other_devices(os.path.dirname(host_vars_dir), seen_hosts):
+        yield hostname, hostname, host_data
+
+for hostname, host_file, host_data in _devices():
     try:
-        with open(host_file, 'r') as f:
-            host_data = yaml.load(f, Loader=_ReportLoader) or {}
+        if host_data is None:
+            with open(host_file, 'r') as f:
+                host_data = yaml.load(f, Loader=_ReportLoader)
+        if host_data:
             # An empty vrfs key (vrfs:) is a device without VRFs
             device_vrfs = host_data.get('vrfs') or {}
             
@@ -5231,7 +5248,8 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
                 if vrf_name not in vrfs:
                     vrfs[vrf_name] = {
                         'name': vrf_name,
-                        'l3vni': _cfg.get('l3vni'),
+                        'l3vni': None,
+                        'l3vni_devices': {},
                         'vxlan_int': None,
                         'vxlan_int_devices': {},
                         'vxlan_int_vrf_key_only': [],
@@ -5240,13 +5258,13 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
                     }
                 else:
                     # A row started by a host that has the VRF without a body
-                    # (or without these keys) takes them from the first device
-                    # that has them
-                    if vrfs[vrf_name]['l3vni'] is None:
-                        vrfs[vrf_name]['l3vni'] = _cfg.get('l3vni')
+                    # (or without this key) takes it from the first device
+                    # that has it
                     if vrfs[vrf_name]['bgp_profile'] is None and isinstance(_bgp, dict):
                         vrfs[vrf_name]['bgp_profile'] = _bgp.get('bgp_profile')
                 vrfs[vrf_name]['devices'].append(hostname)
+                if _cfg.get('l3vni') is not None:
+                    vrfs[vrf_name]['l3vni_devices'].setdefault(str(_cfg['l3vni']), []).append(hostname)
 
                 # L3VNI VLAN of the VRF on this device: the mapping, which the
                 # role renders for a non-default VRF with an l3vni, else the
@@ -5264,8 +5282,15 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
     except Exception as e:
         parse_errors[os.path.basename(host_file)] = str(e)
 
-# vxlan_int stays a single value only when every device that has one agrees
+# vxlan_int stays a single value only when every device that has one agrees;
+# l3vni is the one of the most devices
 for _vrf in vrfs.values():
+    _vrf['devices'].sort()
+    for _devs in _vrf['l3vni_devices'].values():
+        _devs.sort()
+    if _vrf['l3vni_devices']:
+        _vni = min(_vrf['l3vni_devices'], key=lambda _v: (-len(_vrf['l3vni_devices'][_v]), _v))
+        _vrf['l3vni'] = int(_vni) if _vni.isdigit() else _vni
     for _devs in _vrf['vxlan_int_devices'].values():
         _devs.sort()
     _vrf['vxlan_int_vrf_key_only'] = sorted(_vrf['vxlan_int_vrf_key_only']) if _mapping_style else []
@@ -5276,6 +5301,7 @@ for _vrf in vrfs.values():
 _resp = {
     'success': True,
     'vrfs': vrfs,
+    'group_vrfs': group_vrfs,
     'device_count': len(unique_devices)
 }
 if parse_errors:
@@ -5382,6 +5408,15 @@ def _count_vlans(hostname, host_data):
         else:
             vlan_device_map[vlan_name] = [hostname]
 
+# {VLAN profile: files of groups that list it}. Without an INI inventory NFA
+# cannot tell which devices such a group has
+group_files = {}
+if _inventory_ini(inventory_base) is None:
+    for _group, _vars in _group_vars_by_group(inventory_base).items():
+        _list, _file = _vars.get('vlan_templates', (None, ''))
+        for vlan_name in _list if _group != 'all' and isinstance(_list, list) else ():
+            group_files.setdefault(str(vlan_name), []).append(_file)
+
 # Scan all host_vars files for vlan_templates
 # (host_vars may use either extension; .yaml wins when both exist)
 for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os.path.join(host_vars_dir, '*.yml')):
@@ -5397,6 +5432,8 @@ for host_file in glob.glob(os.path.join(host_vars_dir, '*.yaml')) + glob.glob(os
         parse_errors[os.path.basename(host_file)] = str(e)
 for hostname, host_data in _other_devices(inventory_base, seen_hosts):
     _count_vlans(hostname, host_data)
+for _devices in vlan_device_map.values():
+    _devices.sort()
 
 _resp = {
     'success': True,
@@ -5404,6 +5441,7 @@ _resp = {
     'vlan_profiles_revision': vlan_profiles_revision,
     'elsewhere': _kept_elsewhere(vlan_file, 'vlan_profiles'),
     'vlan_device_map': vlan_device_map,
+    'group_files': group_files,
     'host_vlans': sorted(host_vlans, key=lambda v: (int(v['vlan_id']) if v['vlan_id'].isdigit() else 0, v['device'], v['group'])),
     'device_count': len(unique_devices),
     'vrf_count': len(vrfs)

@@ -93,7 +93,7 @@ class VrfReportUnreadableHostTest(unittest.TestCase):
         (self.host_vars / "full1.yml").write_text(
             "vrfs:\n  late:\n    l3vni: 60001\n    bgp:\n      bgp_profile: LATE_T\n")
         late = self.report()["vrfs"]["late"]
-        self.assertEqual(late["devices"], ["stub1", "full1"])
+        self.assertEqual(late["devices"], ["full1", "stub1"])
         self.assertEqual(late["l3vni"], 60001)
         self.assertEqual(late["bgp_profile"], "LATE_T")
 

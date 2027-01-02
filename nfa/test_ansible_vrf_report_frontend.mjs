@@ -86,6 +86,18 @@ test('device names and values are escaped', () => {
     assert.match(html, /vlan40&quot;60_l3/);
 });
 
+test('another L3VNI on some devices is shown with them, the most common one first', () => {
+    const { context } = load();
+    const red = { l3vni: 4002, devices: ['leaf-01', 'leaf-02', 'leaf-03'] };
+    const lines = context.renderL3vni({ ...red, l3vni_devices: { 4001: ['leaf-02'], 4002: ['leaf-01', 'leaf-03'] } }).split('<br>');
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /^4002 <span [^>]*title="Set on: leaf-01, leaf-03">2 of 3 devices<\/span>$/);
+    assert.match(lines[1], /^4001 <span [^>]*title="Set on: leaf-02">1 of 3 devices<\/span>$/);
+    assert.equal(context.renderL3vni({ ...red, l3vni_devices: { 4002: red.devices } }), '4002');
+    assert.match(context.renderL3vni({ ...red, l3vni_devices: { 4002: ['leaf-01'] } }), /^4002 <span [^>]*title="Not set on: leaf-02, leaf-03">1 of 3 devices</);
+    assert.equal(context.renderL3vni({ name: 'default', l3vni: null, devices: ['leaf-01'], l3vni_devices: {} }), '-');
+});
+
 test('the table puts the resolved value in the VXLAN Int column', () => {
     const { context, content } = load();
     const vrfs = {

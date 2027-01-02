@@ -101,13 +101,14 @@ class FilesByHandTests(unittest.TestCase):
             ("a bridge", {"interfaces": NEW + "auto br_default\n"}, [main]), ("an address of its own", {"interfaces": NEW.replace("inet dhcp", "inet static\n    address 10.9.0.11/24")}, [main]),
             ("a loopback", {"interfaces": NEW.replace("inet loopback", "inet loopback\n    address 10.0.0.1/32")}, [main]),
             ("files below it", {"swp1": PORT, "bond1": "auto bond1\n"}, ["/etc/network/interfaces.d/bond1.intf", "/etc/network/interfaces.d/swp1.intf"]),
+            ("files below those", {"all": "source /etc/network/more/*\nsource /etc/network/interfaces.d/*.intf\n", "../more/swp1": PORT}, ["/etc/network/more/swp1.intf"]),
             ("FRR alone", {"interfaces": nvue(NEW + PORT), "frr": FRR}, [frr]), ("routes alone", {"frr": FRR_NEW + "ip route 0.0.0.0/0 10.9.0.1\n"}, [frr]),
             ("a port added to the file of NVUE", {"interfaces": nvue(NEW + PORT, "auto swp9\n"), "startup": STARTUP_BGP, "frr": nvue(FRR)}, [main]),
             ("a line added to FRR of NVUE", {"interfaces": nvue(NEW + PORT), "frr": nvue(FRR, "ip route 10.0.0.0/8 blackhole\n"), "startup": STARTUP_BGP}, [frr]),
         ):
             for purpose in ("apply", "install"):
                 with self.subTest(what, purpose=purpose):
-                    for old in self.etc.glob("network/interfaces.d/*"):
+                    for old in [*self.etc.glob("network/interfaces.d/*"), *self.etc.glob("network/more/*")]:
                         old.unlink()
                     self.assertEqual(self.switch(**layout).ask(purpose), (", ".join(files), ""))
 

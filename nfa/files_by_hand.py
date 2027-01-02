@@ -40,10 +40,19 @@ def by_hand(path, lines):
     return bool(head) and hashlib.md5(text[head.end():]).hexdigest().encode() != head.group(1)
 
 
+def below(path, files):
+    """*files* and those that *path* sources, and those that these source, as ifupdown2 reads them."""
+    for pattern in re.findall(rb"^[ \t]*source[ \t]+(\S+)", read(path), re.M):
+        for found in sorted(glob.glob(pattern.decode("utf-8", "replace").replace("/etc", etc, 1))):
+            found = found.replace(etc, "/etc", 1)
+            if found not in files:
+                files.append(found)
+                below(found, files)
+    return files
+
+
 main, frr, own = "/etc/network/interfaces", "/etc/frr/frr.conf", read("/etc/nvue.d/startup.yaml")
-patterns = [name.decode("utf-8", "replace") for name in re.findall(rb"^[ \t]*source[ \t]+(\S+)", read(main), re.M)]
-sourced = [path for pattern in patterns
-           for path in (found.replace(etc, "/etc", 1) for found in sorted(glob.glob(pattern.replace("/etc", etc, 1)))) if by_hand(path, PORTS)]
+sourced = [path for path in below(main, []) if by_hand(path, PORTS)]
 kept = [main] if by_hand(main, PORTS) else []
 # The file of NVUE has the line "source" too, and leaves those below it alone
 of_nvue = bool(re.match(HEAD, read(main)))

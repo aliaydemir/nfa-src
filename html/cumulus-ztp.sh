@@ -223,7 +223,7 @@ function tell_nvue_the_password(){
 
 function keep_the_login(){
     # NVUE deletes an account that it knows and the new config does not name, and it writes the
-    # keys of an account from the config alone.
+    # keys of an account from the config alone. A password of "*" locks the account.
     local left_out=""
     local type=""
     local key=""
@@ -237,27 +237,33 @@ for part in document if isinstance(document, list) else [document]:
     for name in ("set", "system", "aaa", "user"):
         part = part.get(name) if isinstance(part, dict) else None
     users.update(part or {})
-keys = ((users.get("cumulus") or {}).get("ssh") or {}).get("authorized-key") or {}
+cumulus = users.get("cumulus") or {}
+keys = (cumulus.get("ssh") or {}).get("authorized-key") or {}
 if not users:
     print("account")
-elif keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
+if keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
     print("key")
+if cumulus.get("hashed-password") == "*":
+    print("password")
 PYTHON
     ) || return 0
-    case "$left_out" in
-        account)
-            [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
-            echo "The config names no account; cumulus stays, with the password and the key of this script"
-            nv set system aaa user cumulus role system-admin &&
-                nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
-            ;;
-        key)
-            echo "The config has keys for cumulus without that of NFA; it is added as nfa"
-            read -r type key _ <<< "$KEY"
-            nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
-                nv set system aaa user cumulus ssh authorized-key nfa type "$type"
-            ;;
-    esac
+    if [[ "$left_out" == *account* ]]; then
+        [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
+        echo "The config names no account; cumulus stays, with the password and the key of this script"
+        nv set system aaa user cumulus role system-admin || return 1
+    fi
+    if [[ "$left_out" == *key* ]]; then
+        echo "The config has keys for cumulus without that of NFA; it is added as nfa"
+        read -r type key _ <<< "$KEY"
+        nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
+            nv set system aaa user cumulus ssh authorized-key nfa type "$type" || return 1
+    fi
+    if [[ "$left_out" == *password* ]]; then
+        echo "The password of cumulus is * in the config, as nv config show prints it; that of this script stays"
+    fi
+    if [[ "$left_out" == *account* || "$left_out" == *password* ]]; then
+        nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
+    fi
 }
 
 function apply_generated_config(){

@@ -10741,11 +10741,13 @@ def validate_generated_config(raw):
 
 
 def config_login_loss(document, account, public_key):
-    """How NVUE takes the login of NFA away with this configuration: 'account', 'key' or ''.
+    """What NVUE takes from the login of NFA with this configuration: 'account', 'key', 'password'.
 
     Since Cumulus Linux 5.9 it deletes an account of its own that the configuration does not
     name, and it writes the keys of an account from the configuration alone. Who names other
-    accounts means it. *public_key* is a function, asked only where the configuration has keys.
+    accounts means it. "nv config show" prints every password as *, and a file made of that
+    locks the account for a password. *public_key* is a function, asked only where the
+    configuration has keys.
     """
     def below(value, *names):
         for name in names:
@@ -10756,10 +10758,11 @@ def config_login_loss(document, account, public_key):
     for part in document if isinstance(document, list) else [document]:
         users.update(below(part, 'set', 'system', 'aaa', 'user'))
     if not users:
-        return 'account'
+        return ['account']
     keys = [str(below(row).get('key')) for row in below(users, account, 'ssh', 'authorized-key').values()]
     own = str(public_key() or '').split()[1:2] if keys else []
-    return 'key' if own and own[0] not in keys else ''
+    return [loss for loss, lost in (('key', own and own[0] not in keys),
+                                    ('password', below(users, account).get('hashed-password') == '*')) if lost]
 
 
 def saved_ztp_key():
@@ -10912,8 +10915,7 @@ def action_sync_generated_configs():
                         if not same:
                             raise ValueError(reserved)
                         continue
-                    loss = config_login_loss(write_generated_config(dst, content), 'cumulus', saved_ztp_key)
-                    if loss:
+                    for loss in config_login_loss(write_generated_config(dst, content), 'cumulus', saved_ztp_key):
                         login_loss.setdefault(loss, []).append(f)
                     copied += 1
                 except Exception as e:
@@ -11024,7 +11026,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 explicit=canonical.get('username', '') or device.get('username', ''),
             )
             login_loss = config_login_loss(document, username, lambda: get_ssh_key_info()[0])
-            if login_loss == 'key':
+            if 'key' in login_loss:
                 return {'ip': ip, 'hostname': hostname, 'success': False,
                         'error': f'{filename} has keys for {username} without that of NFA. NVUE would write only those, and NFA '
                                  'could not log in any more. Nothing was changed. Add the key of NFA to the file.'}
@@ -11053,9 +11055,13 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                    '    echo ' + shlex.quote(f'{filename} names no account under system aaa user. NVUE would delete {username}, and nobody '
                                              'could log in any more. Nothing was changed. Add the account to the file.') + ' >&2',
                    '    exit 43',
-                   'fi'] if login_loss == 'account' else []),
+                   'fi'] if 'account' in login_loss else []),
                 # What NVUE refuses must not stay behind as a staged change: the next apply of anybody would try it again
-                'sudo nv config replace "$TMP" && sudo nv config apply -y || { sudo nv config detach >/dev/null 2>&1; exit 1; }',
+                'sudo nv config replace "$TMP" && ' + (
+                    # The switch keeps the password that it has. In a shell of its own: sudo logs its arguments
+                    'sudo sh -c ' + shlex.quote('''hash=$(awk -F: -v name="$1" '$1 == name { print $2 }' /etc/shadow)
+[ -z "$hash" ] || nv set system aaa user "$1" hashed-password "$hash"''') + f' sh {shlex.quote(username)} && '
+                    if 'password' in login_loss else '') + 'sudo nv config apply -y || { sudo nv config detach >/dev/null 2>&1; exit 1; }',
                 'sudo nv config save',
                 'echo NFA_CONFIG_OK',
             ]) + '\n'

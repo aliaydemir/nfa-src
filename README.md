@@ -4714,9 +4714,13 @@ another one. On a switch without a generated configuration the script tells it, 
   writes only the keys it knows.
 - Without any account NVUE would delete `cumulus`, its home and its keys. The script keeps the
   account, with the password and the key of Quick Settings.
+- `nv config show` prints every password as `*`. NVUE takes `hashed-password: '*'` as it stands, and
+  nobody can log in with a password any more. The script keeps the password of Quick Settings. Another
+  account with `*` has none: give it a hash (`openssl passwd -6`).
 
 **Upload** and **Sync** name such files. **Re-deploy** on a running switch changes nothing there
-and says what to add to the file.
+and says what to add to the file; where only the password is `*`, it applies the file and the switch
+keeps the password that it has.
 
 `/cumulus-ztp.sh` is served without login, as ZTP requires. **Save** therefore
 stores the `cumulus` password as a SHA-512 crypt hash, not in clear text:

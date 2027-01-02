@@ -239,12 +239,15 @@ test('a config that takes the login of NFA away is named after the upload, the s
     h.replyWith({success: true, message: 'Synced 2 config(s) from /x', copied: 2, login_loss: {}});
     await h.context.syncGeneratedConfigs();
     assert.equal(h.confirmations.length, 1);
-    h.context.fetch = async (_url, request) => ({json: async () => ({success: true, login_loss: JSON.parse(request.body).filename === 'leaf-a.yaml' ? 'account' : ''})});
+    h.context.fetch = async (_url, request) => ({json: async () => ({success: true, login_loss: JSON.parse(request.body).filename === 'leaf-a.yaml' ? ['account'] : []})});
     await h.context.uploadGeneratedConfigs({files: ['leaf-a.yaml', 'leaf-b.yaml'].map(name => ({name, text: async () => 'set: {}'})), value: 'x'});
     assert.match(h.confirmations.at(-1).message, /^2 config\(s\) uploaded\.<br><br><strong>leaf-a\.yaml<\/strong>: no account/);
-    h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: 'account'});
+    h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: ['key', 'password']});
     await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
-    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: no account .* deletes netadmin/);
+    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: keys for netadmin.*<br><br><strong>leaf-a\.yaml<\/strong>: the password of netadmin is <code>\*<\/code>/);
+    h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: []});
+    await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
+    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span>$/);
 });
 
 test('a switch whose ZTP script still works has not failed, and a failure names its own reason', () => {

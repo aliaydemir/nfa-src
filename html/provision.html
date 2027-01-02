@@ -4929,7 +4929,7 @@ async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial
         `This will run:<br>` +
         `<code style="font-size:11px;color:#76b900;">nv config replace + apply + save</code><br><br>` +
         `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>` +
-        (preview.login_loss ? `<br><br>${configLoginNotes({[preview.login_loss]: [preview.filename]}, preview.account)}` : ''),
+        (preview.login_loss?.length ? `<br><br>${configLoginNotes(Object.fromEntries(preview.login_loss.map(loss => [loss, [preview.filename]])), preview.account)}` : ''),
         async () => {
             if (configDeploymentBusy(ip)) return;
             showToast(`Re-deploying config to ${hostname}...`, 'info');
@@ -5276,7 +5276,7 @@ async function uploadGeneratedConfigs(input) {
             const data = await resp.json();
             if (data.success) ok++;
             else failed.push(`${file.name}: ${data.error || 'refused'}`);
-            if (data.login_loss) (loginLoss[data.login_loss] ??= []).push(file.name);
+            for (const loss of data.login_loss || []) (loginLoss[loss] ??= []).push(file.name);
         } catch (e) {
             failed.push(`${file.name}: ${e.message}`);
         }
@@ -5303,7 +5303,7 @@ function deleteGeneratedConfig(filename) {
 }
 
 // What NVUE does with the login of NFA when it applies these configs
-function configLoginNotes({account = [], key = []} = {}, user = 'cumulus') {
+function configLoginNotes({account = [], key = [], password = []} = {}, user = 'cumulus') {
     const some = names => `<strong>${names.slice(0, 5).map(escHtml).join(', ')}</strong>` + (names.length > 5 ? ` and ${names.length - 5} more` : '');
     const old = document.getElementById('ztpEditor').ztpSaved?.includes('keep_the_login') === false ? ' once it was applied and saved again' : '';
     return [
@@ -5311,6 +5311,8 @@ function configLoginNotes({account = [], key = []} = {}, user = 'cumulus') {
             `such a config, and nobody can log in any more. The ZTP script keeps the account${old}. Re-deploy refuses the config on a switch that would lose it.`,
         key.length && `${some(key)}: keys for ${escHtml(user)}, and that of NFA is not among them. NVUE writes only the keys of the config: NFA could not log in any more. ` +
             `The ZTP script adds its key${old}. Re-deploy refuses the config.`,
+        password.length && `${some(password)}: the password of ${escHtml(user)} is <code>*</code>, as <code>nv config show</code> prints every password. NVUE takes it as it ` +
+            `stands, and nobody can log in with a password any more, also at the console. The ZTP script keeps its own one${old}, Re-deploy the one that the switch has.`,
     ].filter(Boolean).join('<br><br>');
 }
 
@@ -6228,7 +6230,7 @@ function tell_nvue_the_password(){
 
 function keep_the_login(){
     # NVUE deletes an account that it knows and the new config does not name, and it writes the
-    # keys of an account from the config alone.
+    # keys of an account from the config alone. A password of "*" locks the account.
     local left_out=""
     local type=""
     local key=""
@@ -6242,27 +6244,33 @@ for part in document if isinstance(document, list) else [document]:
     for name in ("set", "system", "aaa", "user"):
         part = part.get(name) if isinstance(part, dict) else None
     users.update(part or {})
-keys = ((users.get("cumulus") or {}).get("ssh") or {}).get("authorized-key") or {}
+cumulus = users.get("cumulus") or {}
+keys = (cumulus.get("ssh") or {}).get("authorized-key") or {}
 if not users:
     print("account")
-elif keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
+if keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
     print("key")
+if cumulus.get("hashed-password") == "*":
+    print("password")
 PYTHON
     ) || return 0
-    case "$left_out" in
-        account)
-            [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
-            echo "The config names no account; cumulus stays, with the password and the key of this script"
-            nv set system aaa user cumulus role system-admin &&
-                nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
-            ;;
-        key)
-            echo "The config has keys for cumulus without that of NFA; it is added as nfa"
-            read -r type key _ <<< "$KEY"
-            nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
-                nv set system aaa user cumulus ssh authorized-key nfa type "$type"
-            ;;
-    esac
+    if [[ "$left_out" == *account* ]]; then
+        [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
+        echo "The config names no account; cumulus stays, with the password and the key of this script"
+        nv set system aaa user cumulus role system-admin || return 1
+    fi
+    if [[ "$left_out" == *key* ]]; then
+        echo "The config has keys for cumulus without that of NFA; it is added as nfa"
+        read -r type key _ <<< "$KEY"
+        nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
+            nv set system aaa user cumulus ssh authorized-key nfa type "$type" || return 1
+    fi
+    if [[ "$left_out" == *password* ]]; then
+        echo "The password of cumulus is * in the config, as nv config show prints it; that of this script stays"
+    fi
+    if [[ "$left_out" == *account* || "$left_out" == *password* ]]; then
+        nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
+    fi
 }
 
 function apply_generated_config(){

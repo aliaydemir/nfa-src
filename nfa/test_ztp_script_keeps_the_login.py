@@ -4,7 +4,8 @@
 Since Cumulus Linux 5.9 cumulus is an account of NVUE's own. The script sets the password as a hash,
 which passes by the hook that tells NVUE: the next "nv config apply", such as the one of "Set
 hostname", put the password of the factory back. A config without an account deleted cumulus with the
-key of NFA, behind "Config applied and saved", and one with keys of its own took that key away.
+key of NFA, behind "Config applied and saved", and one with keys of its own took that key away. And
+"nv config show" prints every password as *: a config made of that locked the account.
 """
 
 import os
@@ -103,6 +104,18 @@ class LoginTests(unittest.TestCase):
                                                             "set system aaa user cumulus ssh authorized-key nfa type ssh-ed25519"]), said)
                 for staged, key in ((account("cumulus", "AAAAsomebody", own), KEY), (account("cumulus", "AAAAsomebody"), "")):
                     self.assertEqual(len(self.applied(text, staged=config(staged), key=key)[1]), 3)
+
+    def test_a_star_is_no_password(self):
+        kept = "set system aaa user cumulus hashed-password $6$salt$ofNFA"
+        for source, text in SCRIPTS.items():
+            with self.subTest(source):
+                status, calls, said = self.applied(text, staged=config(account("cumulus").replace("$6$site$hash", "'*'")))
+                self.assertEqual((status, calls[1:]), (0, [kept, "config apply -y", "config save"]), said)
+                self.assertIn("that of this script stays", said)
+                status, calls, said = self.applied(text, staged=config(account("cumulus", "AAAAsomebody").replace("$6$site$hash", '"*"')))
+                self.assertEqual((status, [call.split()[-2] for call in calls[1:4]]), (0, ["key", "type", "hashed-password"]), said)
+                # Of another account the script knows no password
+                self.assertEqual(len(self.applied(text, staged=config(account("admin").replace("$6$site$hash", "'*'")))[1]), 3)
 
     def test_what_nvue_refuses_is_not_applied(self):
         for source, text in SCRIPTS.items():

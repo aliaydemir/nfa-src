@@ -3058,6 +3058,11 @@ try:
                 reaches(name, mine) for name in own)
         return cut_off[device]
 
+    def paired(device, other):
+        """Whether two switches are an MLAG pair: by their peerlink, or by the VTEP address that they share."""
+        return base(other) in bond_peers.get(base(device), ()) or bool(
+            set(all_data[device].get('loopbacks') or ()).intersection(all_data[other].get('loopbacks') or ()))
+
     def still_behind(device, mac, vlan):
         """Whether those that have answered have a MAC address behind this switch, or know of no other place."""
         elsewhere = False
@@ -3067,8 +3072,7 @@ try:
                 if device in leads_to:
                     return True
                 # At a port of its own, unless the two are an MLAG pair
-                elsewhere |= bool(end and leads_to) or end is None and not (
-                    beyond(other, port) or base(other) in bond_peers.get(base(device), ()))
+                elsewhere |= bool(end and leads_to) or end is None and not (beyond(other, port) or paired(device, other))
         return not elsewhere
 
     def missed(device, ip, vrf):
@@ -3179,15 +3183,14 @@ try:
         return (own, None) if own and not (host and host['ports']) else (set(), host)
 
     def next_hops(device, vrf, port, gateway):
-        """{switch: VRF} that have the address of a next hop: in the VRF of the port, or where the other end has
-        another name for it, on the same VLAN or at the cable."""
+        """{switch: VRF} that have the address of a next hop: in the VRF of the port, or on the same VLAN where
+        the other end has another name for the VRF."""
         if gateway.startswith(('169.254.', 'fe80')):
             return {}
         own = vrf_of(device, port) or vrf
         pairs = {pair: interfaces for pair, interfaces in sorted(holders(gateway).items()) if pair[0] != device}
         return dict(pair for pair in pairs if pair[1] == own) or dict(
-            pair for pair, interfaces in pairs.items() if vlan_of(port) and vlan_of(port) in map(vlan_of, interfaces)
-            or not no_tables(pair[0]) and vrf_behind(pair[0], device, port) == pair[1])
+            pair for pair, interfaces in pairs.items() if vlan_of(port) and vlan_of(port) in map(vlan_of, interfaces))
 
     def onward(state, target, doors):
         """What follows on a state: (1 on another switch or 0, state), ('end', (port, next hop)), ('lost', text)
@@ -3505,7 +3508,9 @@ try:
         up, _, more = way_up({device for device, _ in gates})
         if not up:
             return None, None, min(gates)[1], None, more, None
-        # Of the gateways one that is nearest to it routes its traffic
+        # Of the gateways one that is nearest to it routes its traffic. The other one of a pair is as near,
+        # also when nobody sees its cables
+        unseen = {device for device, _ in gates if device not in up[0] and any(paired(device, other) for other in up[0])}
         gates = {pair for pair in gates if pair[0] in up[0]}
         levels, _, name, ends, missing = follow_from(gates, target, target_vrf)
         routing = sorted({device for device, _ in gates})
@@ -3514,6 +3519,8 @@ try:
                 f"No way from {ip} to {target} in VRF {name}: {', '.join(routing)} "
                 f"{'routes' if len(routing) == 1 else 'route'} for it, and it is plugged in to {plugged_in_to}.")
         up, _, more = way_up(set(levels[0]))
+        for device in unseen:
+            more.update(way_up({device})[2])
         return [*reversed(up[1:]), *levels], len(up) - 1, name, ends, {**missing, **more}, None
 
     def follow_from(pairs, target, target_vrf):

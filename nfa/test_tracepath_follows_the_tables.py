@@ -248,6 +248,14 @@ class GatewaysElsewhereTests(unittest.TestCase):
         self.assertIn("spine-02 has no usable route to 10.0.1.34 in VRF default", messages(result))
         self.assertEqual(way(net.trace(WEB1, WEB2, "red")), f"{WEST} > spine-01 > {EAST}")
 
+    def test_a_gateway_whose_cables_nobody_sees(self):
+        """LLDP is off on border-01. The path has the other one, and says what is missing."""
+        net = layer_2_leaves("red")
+        net.cables = [cable for cable in net.cables if "border-01" not in (cable[0], cable[2]) or cable[1] == "swp3"]
+        result = net.trace(WEB1, DB2, "red")
+        self.assertEqual(way(result), f"{WEST} > {MIDDLE} > border-02 > {MIDDLE} > {EAST}")
+        self.assertIn("border-01 sends it out of swp51, where LLDP shows no neighbor", messages(result))
+
     def test_two_networks_in_one_vlan(self):
         """They share the wire, and the gateway routes between them all the same."""
         net = layer_2_leaves("red")
@@ -634,6 +642,10 @@ class TheTablesAloneTests(unittest.TestCase):
             with self.subTest(source=source, target=target):
                 result = net.alone(source, target, "red")
                 self.assertEqual((way(result), warning_codes(result)), (right, []))
+        # A server of the management network: every switch has it as a neighbor, and the tenant reaches it over the firewall
+        for name in net.tables:
+            net.neighbor(name, "198.51.100.50", "eth0", "mgmt")
+        self.assertEqual(way(net.alone(WEB1, "198.51.100.50", "red")), outside)
 
     def test_who_a_host_is_and_where(self):
         net = tenant()
@@ -818,6 +830,17 @@ class TenantsWithOneAddressTests(unittest.TestCase):
         attach(net, "192.168.1.104", 199, dict.fromkeys(LEAVES[2:], "bond3"), "blue")
         self.assertIn("leaf-03 has no neighbor entry for 192.168.1.104", messages(net.trace(WEB1, "192.168.1.104", "red", "blue")))
 
+    def test_the_firewall_of_a_tenant_has_the_address_of_a_loopback(self):
+        """The underlay and the tenant are two worlds. The route was taken for one into a tunnel to leaf-02."""
+        net = tenant()
+        net.gateway("leaf-01", 99, "10.0.0.77")
+        table = net.tables["leaf-01"]
+        table["routes"]["red"] = [row for row in table["routes"]["red"] if row["prefix"] != "0.0.0.0/0"]
+        net.route("leaf-01", "red", "0.0.0.0/0", (LOOPBACKS["leaf-02"], "vlan99"), protocol="static")
+        net.neighbor("leaf-01", LOOPBACKS["leaf-02"], "vlan99")
+        table["mac"].append(dict(mac="00:00:5e:00:fe:01", interface="swp9", vlan="99"))
+        self.assertEqual(way(net.alone(WEB1, "198.51.100.7", "red")), "leaf-01 > (External Network)")
+
     def test_one_transfer_network_in_every_vrf(self):
         """Easy to remember, and allowed: 10.254.0.0/31 in each VRF between two switches."""
         for names, leg in ((("red", "blue"), "swp10.300{}"), (("red", "blue"), "vlan300{}"), (("red", "customer"), "vlan300{}")):
@@ -973,6 +996,15 @@ class SwitchesThatDidNotAnswerTests(unittest.TestCase):
         del net.tables["leaf-04"]
         result = net.trace("10.1.30.10", "10.1.30.12", "red")
         self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-03+leaf-04", ["switch_not_read"]))
+        # A machine in two VLANs, and it is the other VLAN that leads there. The row of a far end names none
+        both = net.tables["leaf-01"]["mac"]
+        ends = [row for row in both if row.pop("remote_vteps", None)]
+        both += [dict(ends[0], remote_vtep=LOOPBACKS["leaf-03"]), dict(ends[0], remote_vtep=LOOPBACKS["leaf-04"]), dict(ends[0], vlan="40")]
+        both.remove(ends[0])
+        result = net.trace("10.1.30.10", "10.1.30.12", "red")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-03", []))
+        both[:] = [row for row in both if row["vlan"] != "40" and row.get("remote_vtep") not in LOOPBACKS.values()] + [
+            dict(ends[0], remote_vteps=[LOOPBACKS["leaf-03"], LOOPBACKS["leaf-04"]])]
         # Neither of them
         del net.tables["leaf-03"]
         result = net.trace("10.1.30.10", "10.1.30.12", "red")

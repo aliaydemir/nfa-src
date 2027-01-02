@@ -54,7 +54,7 @@ case " $* " in
         for unit do :; done
         case " $NFA_STOPPED " in *" $unit "*) exit 3 ;; esac
         exit 0 ;;
-    *" sudo cat /"*) for file do :; done; exec cat "$file" ;;
+    *" sudo -n cat /"*) for file do :; done; exec cat "$file" ;;
     *" dmesg --level"*) if [ -n "$NFA_OLD_TOOLS" ]; then exec dmesg "--${*#*dmesg --}"; fi; exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
     *) exec "$NFA_HARNESS_TIMEOUT" "$@" ;;
 esac

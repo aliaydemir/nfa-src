@@ -581,8 +581,11 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
             )
 
     def test_root_ends_a_command_where_sudo_outlives_the_limit(self):
-        """With sudo 1.8 a command that hung was not ended, and the scan waited for all of the limits together."""
-        start = self.source.index("        # The sudo of Cumulus Linux 5.0 to 5.8 outlives")
+        """With sudo 1.8 a command that hung was not ended, and the scan waited for all of the limits together.
+
+        And no call may ask for a password: each of them was a failed login, and the fifth one locks the account.
+        """
+        start = self.source.index("        # Where sudo wants a password, a call without -n is a failed login")
         block = self.source[start:self.source.index("        _nfa_net_class_root=", start)]
         for version, refused, called in (
                 ("1.8.27", "", "-n timeout -k 2s 20s"), ("1.8.27", "timeout", ""), ("1.9.15p5", "", ""), ("1.9.17p1", "", ""), ("", "", "")):
@@ -601,15 +604,17 @@ class MonitorCommandTimeoutContractTests(unittest.TestCase):
                     _nfa_run_bounded sudo printf "%s-" vtysh "show bgp"
                     _nfa_run_bounded sudo -n printf "%s-" cat "a  b"
                     _nfa_run_bounded printf "%s-" nv show
+                    sudo printf "%s-" ethtool; sudo -n printf "%s-" clagctl
                     _nfa_run_bounded sudo sh -c "exit 7"; echo $?
                     """)
                 for shell in ("/bin/sh", "/bin/bash"):
                     calls.write_text("")
                     result = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, env={
                         "PATH": f"{folder}:{os.environ['PATH']}", "MONITOR_COMMAND_TIMEOUT_SECONDS": "20", "MONITOR_SCOPE": "all"})
-                    self.assertEqual((result.stdout, result.stderr), ("vtysh-show bgp-cat-a  b-nv-show-7\n", ""))
+                    self.assertEqual((result.stdout, result.stderr), ("vtysh-show bgp-cat-a  b-nv-show-ethtool-clagctl-7\n", ""))
                     self.assertEqual([line for line in calls.read_text().splitlines() if line != "-n timeout 2s true"], [
-                        f"{called} printf %s- vtysh show bgp".strip(), f"{called or '-n'} printf %s- cat a  b", f"{called} sh -c exit 7".strip()])
+                        f"{called or '-n'} printf %s- vtysh show bgp", f"{called or '-n'} printf %s- cat a  b",
+                        "-n printf %s- ethtool", "-n printf %s- clagctl", f"{called or '-n'} sh -c exit 7"])
 
     def test_shared_and_category_commands_use_bounded_runner(self):
         required = (

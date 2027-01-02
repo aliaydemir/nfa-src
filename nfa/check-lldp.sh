@@ -859,7 +859,7 @@ execute_commands_optimized() {
         case \$? in
             0) ;;
             124|137) echo '__NFA_LLDP_COLLECTION_ERROR__' ;;
-            *) timeout -k 2 30 sudo lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__' ;;
+            *) timeout -k 2 30 sudo -n lldpctl 2>/dev/null || echo '__NFA_LLDP_COLLECTION_ERROR__' ;;
         esac
         
         # Port status
@@ -871,7 +871,7 @@ execute_commands_optimized() {
         # Known management and virtual interfaces cannot satisfy topology endpoints.
         for port in /sys/class/net/*; do
             [ -d \"\$port\" ] || continue
-            port_name=\$(basename \"\$port\")
+            port_name=\${port##*/}
             case \"\$port_name\" in
                 lo|eth0|mgmt*|docker*|veth*|virbr*|br-*|cni*|flannel*|\
                 vxlan*|vni*|vrf*|dummy*|tun*|tap*) continue ;;
@@ -914,7 +914,7 @@ execute_commands_optimized() {
         echo '===PORT_SPEED_START==='
         for port in /sys/class/net/*; do
             [ -d \"\$port\" ] || continue
-            port_name=\$(basename \"\$port\")
+            port_name=\${port##*/}
             case \"\$port_name\" in
                 lo|eth0|mgmt*|docker*|veth*|virbr*|br-*|cni*|flannel*|\
                 vxlan*|vni*|vrf*|dummy*|tun*|tap*) continue ;;
@@ -940,7 +940,7 @@ execute_commands_optimized() {
         echo '===PORT_MTU_START==='
         for port in /sys/class/net/*; do
             [ -d \"\$port\" ] || continue
-            port_name=\$(basename \"\$port\")
+            port_name=\${port##*/}
             case \"\$port_name\" in
                 lo|eth0|mgmt*|docker*|veth*|virbr*|br-*|cni*|flannel*|\
                 vxlan*|vni*|vrf*|dummy*|tun*|tap*) continue ;;
@@ -1007,7 +1007,7 @@ execute_commands_optimized() {
         if [ -n \"\$nfa_ethtool\" ]; then
             for port in /sys/class/net/*; do
                 [ -d \"\$port\" ] || continue
-                port_name=\$(basename \"\$port\")
+                port_name=\${port##*/}
                 case \"\$port_name\" in
                     lo|eth0|mgmt*|docker*|veth*|virbr*|br-*|cni*|flannel*|\
                     vxlan*|vni*|vrf*|dummy*|tun*|tap*) continue ;;

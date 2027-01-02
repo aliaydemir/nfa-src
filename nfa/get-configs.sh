@@ -741,7 +741,7 @@ execute_commands() {
         ssh -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout="$connect_timeout" \
         -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
         -o StrictHostKeyChecking=no \
-        "${user}@${device}" "sudo cat /etc/nvue.d/startup.yaml" \
+        "${user}@${device}" "sudo -n cat /etc/nvue.d/startup.yaml" \
         > "$yaml_temp" 2> "$error_file" || status=$?
     if (( status == 0 )) && [[ -s "$yaml_temp" ]]; then
         mv "$yaml_temp" "$STAGING_DIR/nv-yaml/${hostname}.yaml"

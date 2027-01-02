@@ -622,10 +622,14 @@ class PublishEquivalenceTests(unittest.TestCase):
 
 
 class RemoteSudoUntouchedTests(unittest.TestCase):
-    """sudo on a switch, over SSH, is the switch's own and must stay bare."""
+    """sudo on a switch, over SSH, is the switch's own, and not the local decision.
+
+    It asks for no password either: each such call is a failed login, and the fifth one locks the
+    account of the switch. monitor.sh has a function of that name for it.
+    """
 
     REMOTE_CALLS = {
-        "nfa/check-lldp.sh": ("sudo lldpctl 2>/dev/null",),
+        "nfa/check-lldp.sh": ("sudo -n lldpctl 2>/dev/null",),
         "nfa/monitor.sh": (
             "_nfa_run_bounded sudo /usr/sbin/bridge vlan",
             "_nfa_run_bounded sudo /usr/sbin/bridge fdb show",
@@ -638,7 +642,7 @@ class RemoteSudoUntouchedTests(unittest.TestCase):
             'sudo ethtool -m "$interface" 2>/dev/null',
         ),
         "nfa/collect-transceiver-fw.sh": (
-            "timeout 5 sudo mlxlink -d /dev/mst/$MST_DEV -m -p $port_num",
+            "timeout 5 sudo -n mlxlink -d /dev/mst/$MST_DEV -m -p $port_num",
         ),
     }
 
@@ -669,8 +673,16 @@ class RemoteSudoUntouchedTests(unittest.TestCase):
 
     def test_the_config_collector_still_reads_startup_yaml_over_ssh(self) -> None:
         _require(
-            '"sudo cat /etc/nvue.d/startup.yaml"', GET_CONFIGS, "nfa/get-configs.sh"
+            '"sudo -n cat /etc/nvue.d/startup.yaml"', GET_CONFIGS, "nfa/get-configs.sh"
         )
+
+    def test_no_collector_waits_for_a_password(self) -> None:
+        _require('        sudo() {\n            [ "$1" != -n ] || shift\n            command sudo -n "$@"\n        }\n',
+                 REMOTE_TEXT["nfa/monitor.sh"], "nfa/monitor.sh remote payload")
+        for relative in ("nfa/check-lldp.sh", "nfa/collect-transceiver-fw.sh"):
+            with self.subTest(relative=relative):
+                lines = [line for line in REMOTE_TEXT[relative].splitlines() if not line.strip().startswith("#")]
+                self.assertEqual([line for line in lines if re.search(r"\bsudo (?!-n )", line)], [])
 
     def test_the_already_degrading_local_sites_were_left_alone(self) -> None:
         """assets.sh and the transceiver publisher already fell back gracefully."""

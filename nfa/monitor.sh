@@ -3192,23 +3192,34 @@ EOF
         MONITOR_SCOPE="'"$MONITOR_SCOPE"'"
         STORM_ASKED="'"$storm_asked"'"
 
-        # The sudo of Cumulus Linux 5.0 to 5.8 outlives a limit in front of it, and one
-        # command that hung held the scan for 27 minutes: there root ends it.
-        case "$(command -v timeout >/dev/null 2>&1 && sudo -V 2>/dev/null | head -n 1)" in
-            "Sudo version 1."[0-8].*)
-                if sudo -n timeout 2s true 2>/dev/null; then
-                    timeout() {     # -k GRACE LIMIT COMMAND...
-                        if [ "$4" = sudo ]; then
-                            _nfa_grace=$2 _nfa_limit=$3
-                            shift 4
-                            [ "$1" != -n ] || shift
-                            sudo -n timeout -k "$_nfa_grace" "$_nfa_limit" "$@"
-                        else
-                            command timeout "$@"
-                        fi
-                    }
-                fi ;;
-        esac
+        # Where sudo wants a password, a call without -n is a failed login, and the fifth one
+        # locks the account from Cumulus Linux 5.15 on: a scan had fifty of them.
+        sudo() {
+            [ "$1" != -n ] || shift
+            command sudo -n "$@"
+        }
+        if command -v timeout >/dev/null 2>&1; then
+            # The sudo of Cumulus Linux 5.0 to 5.8 outlives a limit in front of it, and one
+            # command that hung held the scan for 27 minutes: there root ends it.
+            _nfa_root_ends=""
+            case "$(command sudo -V 2>/dev/null | head -n 1)" in
+                "Sudo version 1."[0-8].*) ! sudo timeout 2s true 2>/dev/null || _nfa_root_ends=1 ;;
+            esac
+            timeout() {     # -k GRACE LIMIT COMMAND...
+                if [ "$4" != sudo ]; then
+                    command timeout "$@"
+                    return
+                fi
+                _nfa_grace=$2 _nfa_limit=$3
+                shift 4
+                [ "$1" != -n ] || shift
+                if [ -n "$_nfa_root_ends" ]; then
+                    sudo timeout -k "$_nfa_grace" "$_nfa_limit" "$@"
+                else
+                    command timeout -k "$_nfa_grace" "$_nfa_limit" sudo -n "$@"
+                fi
+            }
+        fi
         _nfa_scope_selected() {
             [ "$MONITOR_SCOPE" = "all" ] || [ "$MONITOR_SCOPE" = "$1" ]
         }

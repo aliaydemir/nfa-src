@@ -147,7 +147,7 @@ test('a neighbor that says nothing to compare is no Mismatch', () => {
     const seen = port => { const { code, badge, reason } = p.status(find(p, 'leaf-01', port)); return [code, badge, reason]; };
     for (const [port, why] of [['swp1', 'No LLDP Response Received'], ['swp2', 'The neighbor sends no name'],
         ['swp3', 'The neighbor is the right one, its port has no interface name'],
-        ['swp4', 'Not read: no answer from the switch or its lldpd, or no such port'], ['swp5', 'Local Port is DOWN']]) {
+        ['swp4', 'The switch has no such port'], ['swp5', 'Local Port is DOWN']]) {
         assert.deepEqual(seen(port), ['not-verified', 'badge-gray', `${why}. Cannot verify the design peer ${rows[port.slice(3) - 1][1]}:ens1f0.`]);
     }
     assert.deepEqual(seen('swp6'), ['mismatch', 'badge-red', 'Design expects srv-06:ens1f0, live shows esx-06:Unknown.']);

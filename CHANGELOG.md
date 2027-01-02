@@ -15,6 +15,8 @@ top. How to update is described in [README.md](README.md#05-update).
   without a domain is the switch of the same site. So is one with the DNS domain behind it,
   `leaf01.ams.example.com`.
 - **LLDP** names a server whose `eth0` is plugged in where its `eth1` belongs. The row said that no LLDP was received.
+- **LLDP** says `The switch has no such port` of a port of the plan that the switch does not list, `swp49s0` beside
+  an unsplit `swp49`. It said that the switch or its lldpd did not answer, "or no such port".
 - **Results** called a cable a red `Mismatch` with the P2P design beside a server without `lldpd`, a network card
   that sends no name, ESXi, or a switch that did not answer. It says `Not Verified` and why.
 - **Matrix**: servers with the rack in their name (`r01-srv05`, `compute-r03-n07`) were leaves, in "Leaf pairs".

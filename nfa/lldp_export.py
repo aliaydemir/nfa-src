@@ -26,7 +26,7 @@ alias-free by design: it is the canonical machine view.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import ai_p2p
 import device_locations
@@ -90,8 +90,8 @@ def _same_hostname(left: Any, right: Any) -> bool:
     )
 
 
-def classify(row: LLDPRow) -> tuple[str, str]:
-    """Verbatim port of determineLLDPStatus (html/lldp.html:1012-1107)."""
+def classify(row: LLDPRow, answered: Iterable[str] = ()) -> tuple[str, str]:
+    """Port of determineLLDPStatus (html/wiring-report.js). *answered* are the switches that told the state of a port."""
     lldp_status = _normalized(row.status).lower()
     port_status = _normalized(row.port_status).upper()
 
@@ -103,7 +103,8 @@ def classify(row: LLDPRow) -> tuple[str, str]:
         if port_status == "DOWN":
             return "NO INFO", "Local Port is DOWN"
         if _missing(row.port_status):
-            return "NO INFO", "Not read: no answer from the switch or its lldpd, or no such port"
+            return "NO INFO", ("The switch has no such port" if row.local_device in answered
+                               else "Not read: no answer from the switch or its lldpd, or no such port")
         if not _missing(row.actual_device):
             return "NO INFO", ("The neighbor sends no name" if row.actual_device == "Unknown"
                                else "The neighbor is the right one, its port has no interface name")
@@ -138,7 +139,8 @@ def classify(row: LLDPRow) -> tuple[str, str]:
 
 def classified_rows(report: LLDPReport) -> list[tuple[LLDPRow, str, str]]:
     """(row, status, health) triples in the page's default problems-first order."""
-    items = [(row, *classify(row)) for row in report.rows]
+    answered = {row.local_device for row in report.rows if not _missing(row.port_status)}
+    items = [(row, *classify(row, answered)) for row in report.rows]
     items.sort(key=lambda item: _STATUS_PRIORITY.get(item[1], 4))  # stable
     return items
 

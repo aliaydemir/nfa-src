@@ -393,6 +393,13 @@ class LLDPExportGoldenTests(unittest.TestCase):
             row = LLDPRow("leaf-01", "swp2", "No-Info", "spine-01", "swp11", "None", "None", status)
             self.assertEqual(lldp_export.classify(row), ("NO INFO", health))
 
+    def test_a_port_that_the_switch_does_not_have(self):
+        heard = "swp49 Fail None None spine-01 swp1 UP\n"
+        for more, health in ((heard, "The switch has no such port"), ("", "Not read: no answer from the switch or its lldpd, or no such port")):
+            report = parse_lldp_report("Created on 2026-12-14 00-00-00\n\n=== leaf-01 ===\n\n------\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\n"
+                                       "------\nswp49s0 No-Info spine-01 swp1 None None N/A\n" + more)
+            self.assertEqual([said for row, _status, said in lldp_export.classified_rows(report) if row.local_port == "swp49s0"], [health])
+
     def test_absent_design_keeps_blank_p2p_columns(self):
         rows = _csv_rows(lldp_export.build_csv(self.report))
         self.assertEqual(

@@ -49,6 +49,14 @@ test('a port of a switch that was not read is not one without LLDP', () => {
     assert.equal(health('DOWN'), 'Local Port is DOWN');
 });
 
+test('a port that the switch does not have is no silence of the switch', () => {
+    const report = 'Created on 2026-12-14 00-00-00\n=== leaf-a ===\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\nswp49s0 No-Info spine-1 swp1 None None N/A\n';
+    const health = text => status(parse(text).find(c => c.localPort === 'swp49s0')).health;
+    assert.equal(health(report), 'Not read: no answer from the switch or its lldpd, or no such port');
+    assert.equal(health(report + 'swp49 Fail None None spine-1 swp1 UP\n'), 'The switch has no such port');
+    assert.equal(health(report + '=== leaf-b ===\nPort Status Exp-Nbr Exp-Nbr-Port Act-Nbr Act-Nbr-Port Port-Status\nswp49 Fail None None spine-1 swp1 UP\n'), health(report));
+});
+
 test('a neighbor that cannot be compared is not silence', () => {
     const health = (actualDevice, actualPort) => status({ lldpStatus: 'No-Info', localPort: 'swp1', expectedDevice: 'gpu-01', expectedPort: 'eth1', actualDevice, actualPort, portStatus: 'UP' }).health;
     assert.equal(health('None', 'None'), 'No LLDP Response Received');

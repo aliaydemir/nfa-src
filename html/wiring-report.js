@@ -99,7 +99,7 @@ function determineLLDPStatus(connection) {
                 healthClass: 'lldp-unknown',
                 statusClass: 'status-no-info',
                 health: isMissingValue(portStatus)
-                    ? 'Not read: no answer from the switch or its lldpd, or no such port'
+                    ? connection.noSuchPort ? 'The switch has no such port' : 'Not read: no answer from the switch or its lldpd, or no such port'
                     : isMissingValue(actualDevice) ? 'No LLDP Response Received'
                     : actualDevice === 'Unknown' ? 'The neighbor sends no name'
                     : 'The neighbor is the right one, its port has no interface name'
@@ -802,6 +802,9 @@ function parseLLDPReportData(data) {
 
     if (completeEmpty && (connections.length || !hasColumns)) throw new Error('Invalid LLDP empty report marker');
     if (!connections.length && !completeEmpty) throw new Error('LLDP report contains no port rows');
+    // swp49s0 in the plan and swp49 on the switch: one that told the state of other ports has no such port
+    const answered = new Set(connections.filter(c => c.portStatus !== 'N/A').map(c => c.localDevice));
+    connections.forEach(c => { if (c.portStatus === 'N/A' && answered.has(c.localDevice)) c.noSuchPort = true; });
     return connections;
 }
 

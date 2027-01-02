@@ -33,7 +33,7 @@ class Net:
 
     def __init__(self, cables, loopbacks, shared=None):
         self.cables = [(*a.split(":"), *b.split(":")) for a, b in map(str.split, cables)]
-        self.loopbacks = loopbacks
+        self.loopbacks, self.unavailable = loopbacks, 0
         self.owners = {**{ip: [name] for name, ip in loopbacks.items()}, **(shared or {})}
         self.tables = {name: {
             "arp": [], "mac": [], "vtep": [], "bonds": {}, "lldp": [], "vrf_loopbacks": {}, "addresses": [],
@@ -125,8 +125,8 @@ class Net:
             for name, table in self.tables.items():
                 (folder / (name + ".json")).write_text(json.dumps(table))
             (folder / "summary.json").write_text(json.dumps({
-                "timestamp": datetime.now().astimezone().isoformat(), "complete": True,
-                "status_counts": {"current": len(self.tables), "stale": 0, "unavailable": 0}}))
+                "timestamp": datetime.now().astimezone().isoformat(), "complete": not self.unavailable,
+                "status_counts": {"current": len(self.tables), "stale": 0, "unavailable": self.unavailable}}))
             lines = ["Created on %s" % datetime.now().strftime("%Y-%m-%d %H-%M-%S")]
             for name in self.tables:
                 lines.append("=" * 20 + f" {name} " + "=" * 20)
@@ -309,6 +309,11 @@ class RoutesOfTheirOwnTests(unittest.TestCase):
                 self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02 > ({names})", []))
                 self.assertEqual(result["path"][-2]["label"], "Next hop")
                 self.assertEqual(way(net.trace("10.1.30.11", "10.20.0.9", "default")), f"leaf-02 > ({names})")
+                # Another switch that was not read in the last scan changes nothing for it
+                net.unavailable = 1
+                result = net.trace(CLIENT, "10.20.0.9", "default")
+                self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > leaf-02 > ({names})", ["partial_snapshot"]))
+                self.assertIn("Cannot determine whether", net.trace(CLIENT, "10.99.0.9", "default")["error"])
 
     def test_a_server_with_a_session_of_its_own(self):
         """A /32 over an unnumbered port, in both directions. Without LLDP its port is all that is known."""
@@ -388,7 +393,8 @@ class SwitchesThatNfaDoesNotReadTests(unittest.TestCase):
             del net.tables[name]
             del net.loopbacks[name]
         result = net.trace(WEB1, "198.51.100.7", "red")
-        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > {EDGE} > (External Network)", ["switch_not_read"]))
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > {EDGE}", ["switch_not_read"]))
+        self.assertEqual((result["path"][-2]["label"], result["egress_resolved"]), ("Not read by NFA", False))
 
 
 def tenant(vrfs=("red",)):

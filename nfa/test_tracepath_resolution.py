@@ -719,9 +719,11 @@ class TracepathResolutionTests(unittest.TestCase):
             source["routes"]["red"].append(dict(ecmp("10.0.0.31", "10.0.0.32"), prefix="10.200.0.0/16"))
             f.write("leaf-01", source)
             self.assertIn("path", f.trace("10.1.1.10", "10.200.0.5", "red"))
+            # Behind the switch that was not read it can be anywhere, also on it
             source["routes"]["red"][-1].update(ecmp("10.0.0.3"))
             f.write("leaf-01", source)
-            self.assertIn("incomplete device data", f.trace("10.1.1.10", "10.200.0.5", "red")["error"])
+            result = f.trace("10.1.1.10", "10.200.0.5", "red")
+            self.assertEqual((hop_devices(result)[-2], result["path"][-2]["label"], result["egress_resolved"]), ("leaf-03", "Not read by NFA", False))
 
     def test_the_mlag_peer_is_the_next_hop_of_a_route_over_the_peerlink(self):
         with Fabric() as f:
@@ -1216,7 +1218,8 @@ class TracepathResolutionTests(unittest.TestCase):
                     self.assertFalse(result["data_quality"]["complete"])
                     self.assertEqual(result["data_quality"]["status_counts"]["unavailable"], 1)
                     self.assertFalse(result["egress_resolved"])
-                    self.assertNotIn("path", result)
+                    self.assertEqual(hop_devices(result), ["10.1.1.10", "leaf-01", ["spine-01", "spine-02"], "leaf-02", "10.1.2.10"])
+                    self.assertEqual([hop["label"] for hop in result["path"] if hop["role"] in ("border", "external")], ["Not read by NFA"])
 
     def test_external_exit_requires_complete_endpoint_coverage(self):
         with Fabric() as f:

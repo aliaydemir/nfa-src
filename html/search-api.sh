@@ -3382,7 +3382,7 @@ try:
             return None, error, missing
         there = None if holders(dest_ip) else seat(dest_ip, to_vrf)
         inside = bool(holders(dest_ip) or there and there['ports']) or any(not via for _, _, via in ends)
-        leaves = all(via for _, _, via in ends)
+        leaves, dark_end = all(via for _, _, via in ends), not inside and all(map(no_tables, levels[-1]))
         if not leaves:
             missing.update({f'{device} also sends it to {via}': False for device, _, via in ends if via})
 
@@ -3475,12 +3475,15 @@ try:
             elif path[-1]['role'] == 'transit':
                 path[-1].update(role='border', label='Border Leaf')
             last = path[-1]['devices'][0]
-            length = 0 if no_tables(last) else best_route(last, (levels[-1][last] or [vrfs[1]])[0], dest_ip)[1]
-            path.append({'device': 'External Network', 'role': 'external', 'indent': len(path) + 1,
-                         'nexthop': ', '.join(machines), 'src_vrf': vrfs[1], 'dst_vrf': 'external'})
-            if length == 32:
-                # Not a network: a machine has or announces this one address
-                path[-1].update(device=path[-1].pop('nexthop'), label='Next hop')
+            if dark_end:
+                # The address can be on this switch, or anywhere behind it
+                path[-1]['label'] = 'Not read by NFA'
+            else:
+                path.append({'device': 'External Network', 'role': 'external', 'indent': len(path) + 1,
+                             'nexthop': ', '.join(machines), 'src_vrf': vrfs[1], 'dst_vrf': 'external'})
+                if best_route(last, (levels[-1][last] or [vrfs[1]])[0], dest_ip)[1] == 32:
+                    # Not a network: a machine has or announces this one address
+                    path[-1].update(device=path[-1].pop('nexthop'), label='Next hop')
         notes = [('branch_not_followed', 'Not every branch is shown: ' + '; '.join(missing) + '.')] if missing else []
         # A neighbor of many other switches is one itself, and the way goes on there
         beyond = [name for name in machines if not inside and len(
@@ -3500,7 +3503,7 @@ try:
         return dict(path=[{'device': source_ip, 'role': 'endpoint_src', 'indent': 0}, *named(path),
                           {'device': dest_ip, 'role': 'endpoint_dst', 'indent': 0}],
                     vrf_display=vrf_display if inside else f'{vrfs[0]} -> external',
-                    inter_vrf=inside and leaves, egress_resolved=not beyond if leaves else None, dest_device=inside,
+                    inter_vrf=inside and leaves, egress_resolved=not (beyond or dark_end) if leaves else None, dest_device=inside,
                     whole=whole, notes=notes, places=[(source_ip, vrfs[0], seat(source_ip, from_vrf, only=bool(from_vrf))),
                                          (dest_ip, vrfs[1], there)]), None, missing
 
@@ -3799,8 +3802,10 @@ try:
             outside = (ipaddress.ip_address(dest_ip).is_global or not (
                 summary is None or unread or data_quality['status_counts'].get('unavailable')))
         if not outside:
-            emit_trace_error(f"Cannot determine whether {dest_ip} is external with incomplete device data.",
-                             egress_resolved=False, **({'devices': sorted(unread)} if unread else {}))
+            # A route of its own leads somewhere, whichever switch was not read
+            (no_way if length > 0 else emit_trace_error)(
+                f"Cannot determine whether {dest_ip} is external with incomplete device data.",
+                egress_resolved=False, **({'devices': sorted(unread)} if unread else {}))
 
     if dest_is_local:
         # First require the selected destination VRF. If the IP does not exist

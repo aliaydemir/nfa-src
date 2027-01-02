@@ -248,6 +248,19 @@ class GatewaysElsewhereTests(unittest.TestCase):
         self.assertIn("spine-02 has no usable route to 10.0.1.34 in VRF default", messages(result))
         self.assertEqual(way(net.trace(WEB1, WEB2, "red")), f"{WEST} > spine-01 > {EAST}")
 
+    def test_a_host_on_one_switch_of_a_pair(self):
+        """The gateway sends to both of them, but the host to one. "A longer way leads over leaf-02" was not true."""
+        net = layer_2_leaves("red")
+        net.cables.append(("leaf-01", "swp49", "leaf-02", "swp49"))
+        for name in LEAVES[:2]:
+            net.tables[name]["bonds"]["peerlink"] = ["swp49"]
+        net.host("10.1.10.15", 10, {"leaf-01": "swp7"}, LEAVES[2:] + BORDERS, dict.fromkeys(BORDERS, "red"), PAIRS["leaf-01"])
+        net.tables["leaf-02"]["mac"].append(dict(mac="00:00:5e:01:0a:0f", interface="peerlink", vlan="10"))
+        result = net.trace("10.1.10.15", DB2, "red")
+        self.assertEqual((way(result), warning_codes(result)), (f"leaf-01 > {MIDDLE} > {EDGE} > {MIDDLE} > {EAST}", []))
+        # Down to it the share of leaf-02 is real
+        self.assertIn("a longer way leads over leaf-02", messages(net.trace(DB2, "10.1.10.15", "red")))
+
     def test_a_gateway_whose_cables_nobody_sees(self):
         """LLDP is off on border-01. The path has the other one, and says what is missing."""
         net = layer_2_leaves("red")

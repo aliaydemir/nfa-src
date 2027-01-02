@@ -3559,6 +3559,8 @@ try:
         up, _, more = way_up(set(levels[0]))
         for device in unseen:
             more.update(way_up({device})[2])
+        # The other one of an MLAG pair gets a share of what comes down, and nothing of what goes up
+        more = {text: sure for text, sure in more.items() if not text.startswith('a longer way')}
         return [*reversed(up[1:]), *levels], len(up) - 1, name, ends, {**missing, **more}, None
 
     def follow_from(pairs, target, target_vrf):

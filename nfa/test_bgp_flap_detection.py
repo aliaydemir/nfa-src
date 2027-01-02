@@ -820,11 +820,9 @@ class BgpUpdateStormTests(unittest.TestCase):
         self.assertEqual(30, anomaly["details"]["storm_warning"])
         self.assertEqual(120, anomaly["details"]["storm_critical"])
 
-        (timeline_event,) = [e for e in self.analyzer.cycle_events
-                             if e["kind"] == "bgp-update-storm"]
-        self.assertEqual("warning", timeline_event["severity"])
-        self.assertIn("msgs/min received", timeline_event["detail"])
-        self.assertIn("above its quiet rate", timeline_event["detail"])
+        # The Timeline waits for the next scan, as the summary does
+        self.assertEqual([], [e for e in self.analyzer.cycle_events
+                              if e["kind"] == "bgp-update-storm"])
 
         # The per-neighbor rate reaches the row-details panel only.
         neighbor = self.analyzer.current_bgp_stats["tor-a"]["neighbors"][0]
@@ -975,20 +973,39 @@ class BgpUpdateStormTests(unittest.TestCase):
             delta=0.2)
 
     def test_a_storm_is_on_the_timeline_when_it_begins_and_when_it_is_over(self):
-        now, received = time.time(), 0
-        self._baseline(msg_rcvd=0, age=9600)
-        told = []
-        #                     quiet     storm          worse  a breath  again   over      quiet
-        for step, rate in enumerate((2, 2, 60, 61, 62, 200, 190, 3, 60, 200, 3, 2, 2, 2)):
-            received += rate * 10
-            self.analyzer.cycle_events.clear()
-            self.analyzer.update_bgp_flap_stats(
-                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now - 9000 + step * 600)
-            told += [(step, e["kind"], e["severity"]) for e in self.analyzer.cycle_events]
-        self.assertEqual(told, [(2, "bgp-update-storm", "warning"), (5, "bgp-update-storm", "critical"),
-                                (11, "bgp-updates-quiet", "info")])
+        def told(*rates):
+            now, received, lines = time.time(), 0, []
+            self.analyzer.flap_baselines.clear(), self.analyzer.update_storms.clear()
+            self._baseline(msg_rcvd=0, age=9600)
+            for step, rate in enumerate(rates):
+                received += rate * 10
+                self.analyzer.cycle_events.clear()
+                self.analyzer.update_bgp_flap_stats(
+                    "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received), now=now - 9000 + step * 600)
+                lines += [(step, e["kind"], e["severity"]) for e in self.analyzer.cycle_events]
+            return lines
+        #                     quiet storm       worse     a breath again over    quiet
+        self.assertEqual(told(2, 2, 60, 61, 62, 200, 190, 3, 60, 200, 3, 2, 2, 2),
+                         [(3, "bgp-update-storm", "warning"), (5, "bgp-update-storm", "critical"), (11, "bgp-updates-quiet", "info")])
         # The report and the messages still have each sample of it
         self.assertEqual(len(self.analyzer.update_storms["tor-a"]), 7)
+        # One scan alone has no beginning, and so no end
+        self.assertEqual(told(2, 2, 200, 2, 2, 2), [])
+        self.assertEqual(told(2, 2, 200, 60, 2, 2), [(3, "bgp-update-storm", "critical"), (5, "bgp-updates-quiet", "info")])
+
+    def test_a_storm_in_which_the_session_drops_once(self):
+        """The first rate of the new session was its quiet one, and the Timeline said "storm over" with 320 messages a minute."""
+        now, received, lines = time.time(), 0, []
+        self.analyzer.flap_baselines.clear(), self.analyzer.update_storms.clear()
+        self._baseline(msg_rcvd=0, age=9600)
+        for step, rate in enumerate((2, 2, 320, 320, 320, None, 320, 320, 320, 320, 2, 2, 2)):
+            dropped = int(step >= 5)
+            received = received + rate * 10 if rate else 100        # the counters begin again with the session
+            self.analyzer.cycle_events.clear()
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=dropped, established=1 + dropped, msg_rcvd=received), now=now - 9000 + step * 600)
+            lines += [(step, event["kind"]) for event in self.analyzer.cycle_events]
+        self.assertEqual(lines, [(3, "bgp-update-storm"), (5, "bgp-session-flap"), (11, "bgp-updates-quiet")])
 
     def test_the_first_rate_measured_only_sets_the_quiet_rate(self):
         # 150 msgs/min in the first interval: there is nothing of the
@@ -1007,13 +1024,14 @@ class BgpUpdateStormTests(unittest.TestCase):
 
     def test_a_fast_session_that_storms_is_seen_against_its_own_rate(self):
         now = time.time()
-        self._baseline(msg_rcvd=0, age=1800)
-        self._quiet_sample(820, age=1200)              # 82 msgs/min
-        self._quiet_sample(1640, age=600)              # 82 msgs/min
-        self.analyzer.update_bgp_flap_stats(
-            "tor-a", summary_json(dropped=0, established=1, msg_rcvd=4140),
-            now=now)                                   # 250 msgs/min
-        (storm,) = self.analyzer.update_storms["tor-a"]
+        self._baseline(msg_rcvd=0, age=2400)
+        self._quiet_sample(820, age=1800)              # 82 msgs/min
+        self._quiet_sample(1640, age=1200)             # 82 msgs/min
+        for received, age in ((4140, 600), (6640, 0)):
+            self.analyzer.update_bgp_flap_stats(
+                "tor-a", summary_json(dropped=0, established=1, msg_rcvd=received),
+                now=now - age)                         # 250 msgs/min
+        _first, storm = self.analyzer.update_storms["tor-a"]
         self.assertEqual("critical", storm["severity"])
         self.assertAlmostEqual(250.0, storm["rate"], delta=0.5)
         self.assertAlmostEqual(168.0, storm["above_quiet"], delta=0.5)

@@ -49,8 +49,9 @@ top. How to update is described in [README.md](README.md#05-update).
   switches. Of a storm the line also says the route that comes and goes and the switch that sends it
   (`172.31.79.0/31 from leaf-06`): the scan reads the table of one of the switches four times within
   ten seconds, never one with more than 50,000 paths. Many routes that change once each, as on a morning when everybody starts to work, are
-  no storm there. The storm stands among the Open Issues as well, and the MAC address on the maps and in
-  Device Details. On the **Timeline** there is now when it began and ended, and the same for an IP
+  no storm there, and have no line on the **Timeline**, which had one for each session of each switch. The
+  storm stands among the Open Issues as well, and the MAC address on the maps and in
+  Device Details. On the Timeline there is now when that address began and ended, and the same for an IP
   address that two machines answer for, a possible loop and a critical EVPN Multihoming segment.
 - **Duplicates** finds a host whose address stands on the VLAN interface of a switch as well, by one wrong
   digit for instance. Who was behind that switch reached the switch and not the host, and the page

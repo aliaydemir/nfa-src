@@ -1422,7 +1422,7 @@ class BGPAnalyzer:
             # without it only re-baselines.  Skipped (re-baseline only) on
             # first sight, counter decrease (session reset), a flap this
             # cycle, or an elapsed window too short to rate meaningfully.
-            for name in ("storm", "calm", "storm_scans", "storm_rate"):
+            for name in ("storm", "calm", "storm_scans", "storm_rate", "storm_told", "storm_quiet"):
                 if (baseline or {}).get(name):
                     new_baseline[name] = baseline[name]
             if record["msg_rcvd"] is not None:
@@ -1492,23 +1492,30 @@ class BGPAnalyzer:
                             "quiet": quiet,
                             "severity": storm_severity,
                         })
-                    # The Timeline has where it begins, where it gets critical and
-                    # where it ends, at the second quiet sample. A line for each
-                    # sample were 1,152 a day for the eight neighbors of one
-                    # switch, and the events of all others went for them.
+                    # The Timeline has where it begins, at the second sample in a row,
+                    # where it gets critical and where it ends, at the second quiet
+                    # sample. A line for each sample were 1,152 a day for the eight
+                    # neighbors of one switch, and the events of all others went for
+                    # them. By the second one a switch has been asked as well: on a
+                    # morning when every route changes once there is no line
+                    # (_forget_busy_sessions).
                     storming = baseline.get("storm")
                     if storm_severity is not None:
                         new_baseline.pop("calm", None)
+                        new_baseline.setdefault("storm_quiet", quiet)
                         new_baseline["storm_scans"] = (baseline.get("storm_scans") or 0) + 1 if storming else 1
                         new_baseline["storm_rate"] = round(excess)
-                        if not storming or (storm_severity == "critical" != storming):
+                        if not storming or storm_severity == "critical":
                             new_baseline["storm"] = storm_severity
+                        if new_baseline["storm_scans"] > 1 and baseline.get("storm_told") != new_baseline["storm"]:
+                            new_baseline["storm_told"] = new_baseline["storm"]
                             self.cycle_events.append({
                                 "ts": int(now),
                                 **({"sample_id": sample_id} if sample_id is not None else {}),
-                                "severity": storm_severity,
+                                "severity": new_baseline["storm"],
                                 "device": hostname,
                                 "object": neighbor,
+                                "session": key,
                                 "kind": "bgp-update-storm",
                                 "detail": "BGP update storm: %s vrf %s %s "
                                           "(%.1f msgs/min received, %.1f above "
@@ -1516,22 +1523,27 @@ class BGPAnalyzer:
                                               hostname, vrf, neighbor, rate,
                                               excess, quiet),
                             })
+                    elif storming and self.storm_severity(bgp_thresholds.storm_excess(
+                            self.thresholds, rate, baseline.get("storm_quiet", quiet))) is not None:
+                        # The session dropped in the middle of it and is up again: its first rate is no quiet one
+                        new_baseline.pop("calm", None)
                     elif storming and not baseline.get("calm"):
                         new_baseline["calm"] = 1
                     elif storming:
-                        for name in ("storm", "calm", "storm_scans", "storm_rate"):
+                        for name in ("storm", "calm", "storm_scans", "storm_rate", "storm_told", "storm_quiet"):
                             new_baseline.pop(name, None)
-                        self.cycle_events.append({
-                            "ts": int(now),
-                            **({"sample_id": sample_id} if sample_id is not None else {}),
-                            "severity": "info",
-                            "device": hostname,
-                            "object": neighbor,
-                            "kind": "bgp-updates-quiet",
-                            "detail": "BGP update storm over: %s vrf %s %s "
-                                      "(%.1f msgs/min received)" % (
-                                          hostname, vrf, neighbor, rate),
-                        })
+                        if baseline.get("storm_told"):
+                            self.cycle_events.append({
+                                "ts": int(now),
+                                **({"sample_id": sample_id} if sample_id is not None else {}),
+                                "severity": "info",
+                                "device": hostname,
+                                "object": neighbor,
+                                "kind": "bgp-updates-quiet",
+                                "detail": "BGP update storm over: %s vrf %s %s "
+                                          "(%.1f msgs/min received)" % (
+                                              hostname, vrf, neighbor, rate),
+                            })
                 if quiet is not None:
                     new_baseline["msg_floor"] = quiet
                 if same_session and "msg_usual" in baseline:
@@ -2571,6 +2583,7 @@ class BGPAnalyzer:
 
     def _forget_busy_sessions(self):
         """Take the samples of sessions whose routes changed once each out of the storms of the day: no page, message or report is to speak of them."""
+        told = {(event["device"], event.get("session")) for event in self.cycle_events if event.get("kind") == "bgp-update-storm"}
         for host, sessions in self.flap_baselines.items():
             if (self.current_bgp_stats.get(host) or {"data_status": "unknown"}).get("data_status", "current") != "current":
                 continue
@@ -2582,8 +2595,13 @@ class BGPAnalyzer:
                 of_it = [event for event in self.update_storms.get(host) or () if "%s|%s" % (event.get("vrf"), event.get("neighbor")) == key][-count:]
                 if of_it:
                     self.update_storms[host] = [event for event in self.update_storms[host] if not any(event is one for one in of_it)]
+                if (host, key) in told:
+                    told.remove((host, key))
+                    session.pop("storm_told", None)
             if host in self.update_storms and not self.update_storms[host]:
                 del self.update_storms[host]
+        self.cycle_events[:] = [event for event in self.cycle_events
+                                if event.get("kind") != "bgp-update-storm" or (event["device"], event.get("session")) in told]
 
     def set_collection_coverage(
         self,

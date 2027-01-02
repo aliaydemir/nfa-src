@@ -227,7 +227,8 @@ class SourceTests(unittest.TestCase):
         flaps = self.ask(*(table(*self.STILL, *([path("172.31.79.0/31", look)] if look % 2 else [])) for look in range(4)))
         for looks, kept in ((busy, [1, 0, 0, 0]), ([flaps] * 6, [1, 2, 3, 4])):
             with self.subTest(kept):
-                (self.root / "bgp_history.json").unlink(missing_ok=True)
+                for left in ("bgp_history.json", "events/bgp.json"):
+                    (self.root / left).unlink(missing_ok=True)
                 received, samples, now = 0, [], time.time() - 9000
                 for step, rate in enumerate((6, 6, 60, 61, 62, 60)):
                     received += rate * 10
@@ -241,6 +242,9 @@ class SourceTests(unittest.TestCase):
                         analyzer.save_bgp_history()
                     samples.append(len(json.loads((self.root / "bgp_history.json").read_text())["update_storms"].get("tor-a", ())))
                 self.assertEqual(samples, [0, 0, *kept])
+                # Nor has the Timeline a line for each session of each switch on such a morning
+                lines = json.loads((self.root / "events/bgp.json").read_text())["events"]
+                self.assertEqual([event["kind"] for event in lines], ["bgp-update-storm"] if kept[-1] else [])
 
     def test_many_routes_that_change_once_are_no_storm(self):
         """Two thousand desktops start between half past seven and half past eight, or the machines of a hypervisor move."""

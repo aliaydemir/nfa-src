@@ -310,14 +310,15 @@ function switch_model(){
 }
 
 # The oldest release for a model, as NVIDIA names it in "Minimum Cumulus Linux Release for Each Switch Model"
-# (docs.nvidia.com, knowledge base; read on 2027-01-02). Nothing for a model that is not in that list.
+# (docs.nvidia.com, knowledge base; read on 2027-01-02). The SN4600C is missing there; "What's New in Cumulus Linux 5.1"
+# names it beside the SN4410 and the SN4700. Nothing for another model that is not in that list.
 function oldest_release_for(){
     case "$1" in
         SN2010|SN2100|SN2700) echo 3.3.0 ;;
         SN2410) echo 3.5.0 ;;
         SN3700|SN3700C) echo 4.0.0 ;;
         SN3420) echo 4.2.0 ;;
-        SN4410|SN4600|SN4700) echo 5.1.0 ;;
+        SN4410|SN4600|SN4600C|SN4700) echo 5.1.0 ;;
         SN2201) echo 5.2.0 ;;
         SN5600) echo 5.8.0 ;;
         SN5400) echo 5.9.0 ;;

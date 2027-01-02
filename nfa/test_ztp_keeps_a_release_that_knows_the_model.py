@@ -2,8 +2,8 @@
 """ZTP has one target release for all switches. A new model that comes with a later one is not taken down to
 a release that does not know it: it would start without its ports, and the installer does not object.
 
-What a model needs is NVIDIA's list "Minimum Cumulus Linux Release for Each Switch Model". A model that
-is not in it keeps its release as well.
+What a model needs is NVIDIA's list "Minimum Cumulus Linux Release for Each Switch Model"; the SN4600C is missing
+there and has its release from "What's New in Cumulus Linux 5.1". Another model that is not in it keeps its release as well.
 """
 
 import re
@@ -51,7 +51,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.why("", "5.14.0", "5.9.3"), "The model of this switch " + NOT_IN_IT.format("5.14.0", "5.9.3"))
 
     def test_a_model_that_the_older_release_knows(self):
-        for platform in ("nvidia,sn5600", "nvidia,sn5400", "nvidia,sn2201", "mlnx,msn3700", "mlnx,msn4600", "mlnx,x86_MSN2700"):
+        for platform in ("nvidia,sn5600", "nvidia,sn5400", "nvidia,sn2201", "mlnx,msn3700", "mlnx,msn4600", "mlnx,msn4600c", "mlnx,x86_MSN2700"):
             self.assertEqual(self.why(platform, "5.14.0", "5.9.3"), "", platform)
         self.assertEqual(self.why("mlnx,x86", "5.14.0", "5.9.3", "MSN2700-CS2F"), "")
         self.assertEqual(self.why("nvidia,sn5610", "5.14.0", "5.13.1"), "")
@@ -78,7 +78,7 @@ class ModelTests(unittest.TestCase):
     def test_every_model_of_the_list_has_a_release(self):
         listed = re.findall(r"^ +(SN[\w|-]+)\) echo (\d+\.\d+\.\d+) ;;$", FUNCTIONS, re.M)
         models = [model for names, _release in listed for model in names.split("|")]
-        self.assertEqual((len(models), len(set(models))), (16, 16))
+        self.assertEqual((len(models), len(set(models))), (17, 17))
 
 
 if __name__ == "__main__":

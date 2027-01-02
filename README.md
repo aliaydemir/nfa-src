@@ -4929,10 +4929,11 @@ and the generated configuration of the switch.
 The target release is one for all switches. A new switch with an older release is upgraded to it, and
 one with a later release is taken down to it, but not below what its model needs: the script has the list
 of NVIDIA, [Minimum Cumulus Linux Release for Each Switch Model](https://docs.nvidia.com/networking-ethernet-software/knowledge-base/Support/Support-Offerings/Minimum-Cumulus-Linux-Release-for-Each-Switch-Model/),
-as it stood on 2 January 2027. An older release than that starts such a switch without its ports, and the
-installer does not object. The switch keeps the release that it came with, and the output of ZTP says why
+as it stood on 2 January 2027. The SN4600C is missing there and has 5.1.0, from NVIDIA's
+[What's New in Cumulus Linux 5.1](https://docs.nvidia.com/networking-ethernet-software/cumulus-linux-51/Whats-New/).
+An older release than that starts such a switch without its ports, and the installer does not object. The switch keeps the release that it came with, and the output of ZTP says why
 (`sudo journalctl -u ztp`): `SN5610 needs 5.13.1 or later: it keeps 5.14.0 and is not taken down to 5.9.3`. A model that is
-not in the list, such as the SN5640 or the SN4600C, is not taken down either. Such a switch gets its configuration where its
+not in the list, such as the SN5640, is not taken down either. Such a switch gets its configuration where its
 release takes it: NVUE refuses the whole file for one name that it does not know, and some have moved (`service syslog` of
 5.9 is `system syslog` in 5.13, the addresses of an interface stand elsewhere since 5.15). ZTP says so and tries
 again until there is a configuration for that release.

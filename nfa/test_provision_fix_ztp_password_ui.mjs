@@ -255,7 +255,7 @@ test('a new model keeps a release that knows it, by one list in the script and b
     assert.equal(note('5.9.3'), 'A new switch that comes with a later release is taken down to 5.9.3. Not a model that needs a later one, SN2201-M (5.11.0), SN5610 (5.13.1), ' +
         "SN6600-LD (5.18.2), and none that is missing in NVIDIA's list of minimum releases: it keeps its release. sudo journalctl -u ztp on the switch " +
         'says why, and whether that release takes a configuration that was written for 5.9.3.');
-    assert.match(note('5.0.1'), /later one, SN4410, SN4600, SN4700 \(5\.1\.0\), SN2201 \(5\.2\.0\), SN5600 \(5\.8\.0\)/);
+    assert.match(note('5.0.1'), /later one, SN4410, SN4600, SN4600C, SN4700 \(5\.1\.0\), SN2201 \(5\.2\.0\), SN5600 \(5\.8\.0\)/);
     assert.match(note('5.19.0'), /^A new switch that comes with a later release is taken down to 5\.19\.0, but not a model that is missing in NVIDIA's list of minimum releases: it keeps/);
     assert.deepEqual([note(''), note('__TARGET_OS_VERSION__'), note('5.9')], ['', '', '']);
     h.element('ztpTargetOS').value = '5.10.0';

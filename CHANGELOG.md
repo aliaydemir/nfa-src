@@ -206,8 +206,8 @@ switch whose model the target release does not know), **Cabling workbooks** (upl
   addresses the last ones got none, and only the log of the DHCP server said so.
 - **ZTP** takes no switch down to a release that does not know its model. The target release is one for all: an SN5610 that
   came with 5.14 into a fabric of 5.9 was taken down to 5.9 and would have started without its ports. It keeps its release now
-  and says why. The same goes for a model that NVIDIA's list of minimum releases does not have, such as the SN5640 and the
-  SN4600C. Such a switch needs a configuration that its release takes, see [README.md](README.md#ztp-tab).
+  and says why. The same goes for a model that NVIDIA's list of minimum releases does not have, such as the SN5640.
+  Such a switch needs a configuration that its release takes, see [README.md](README.md#ztp-tab).
   Not tried on a real switch. **A script of NFA that you have saved needs it**: open **Provision → ZTP** and read what stands below
   the target release. Press **Apply to Script** and **Save** where it says so; where somebody has changed the script there, NFA
   cannot add it, and the text says what to do. Leave a script of your own alone: **Apply to Script** would replace it.

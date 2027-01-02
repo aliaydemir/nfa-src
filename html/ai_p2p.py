@@ -443,21 +443,28 @@ _OTHER_WORDS = _ADDRESS_WORDS | {"vlan", "vlans", "vni", "vrf", "speed", "mtu", 
 def _place_ports(col_map, found, heads):
     """Give each end its port column; *found* is [(side prefix or '', kind, column)].
 
-    Both are chosen together: the likeliest kinds, two columns of one heading before a likelier one
-    ("Device | QSFP Port | Device | QSFP Port | Interface"), and the first one behind its own device.
+    Both are chosen together: the likeliest kinds, two columns that stand alike beside their
+    devices, and two of one heading before a likelier one ("Device | QSFP Port | Device |
+    QSFP Port | Interface"). Among equals it is the first.
     """
     source, dest = ([("port", col_map[side + "port"])] if side + "port" in col_map else
                     [(kind, idx) for where, kind, idx in found if where == side]
                     or [(kind, idx) for where, kind, idx in found if not where] for side, _words in _SIDES)
     names = [col_map.get(side + "name", -1) for side, _words in _SIDES]
 
-    def strange(idx, name):
-        """True when the column stands behind the other device."""
-        return max((other for other in names if other <= idx), default=name) != name
+    def stands(idx, name):
+        """Behind its device, or in front of it, with no other one between them."""
+        return {max((other for other in names if other < idx), default=None) == name and "behind",
+                min((other for other in names if other > idx), default=None) == name and "before"} - {False}
 
-    pairs = [(_PORT_KINDS[one] + _PORT_KINDS[two]
-              + 2 * (one != two and heads[a] != heads[b]) + 9 * (strange(a, names[0]) + strange(b, names[1])), a, b)
-             for one, a in source for two, b in dest if a != b]
+    def cost(one, a, two, b):
+        mine, its = stands(a, names[0]), stands(b, names[1])
+        # "NIC | Port" is the card and its socket
+        sockets = sum(heads[idx] == "port" and idx > 0 and heads[idx - 1] in ("nic", "hca") for idx in (a, b))
+        return (_PORT_KINDS[one] + _PORT_KINDS[two] + 2 * sockets + (heads[a] != heads[b]) * (1 + (one != two))
+                + (0 if mine & its else 3 if mine and its else 9))
+
+    pairs = [(cost(one, a, two, b), a, b) for one, a in source for two, b in dest if a != b]
     if pairs:
         _cost, col_map["source_port"], col_map["dest_port"] = min(pairs)
 

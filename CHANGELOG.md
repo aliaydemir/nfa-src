@@ -17,6 +17,15 @@ top. How to update is described in [README.md](README.md#05-update).
   whose configuration was never saved (`nv config save`). See
   [README.md](README.md#a-switch-that-is-not-as-configured) for what is compared, and how to
   leave out a file that is changed by hand on purpose.
+- **Provision**: the password that a new switch with Cumulus Linux 5.9 or later got did not last. The script
+  sets it as a hash, NVUE was not told, and the next `nv config apply`, such as the one of **Set hostname**,
+  put the factory password back. A configuration without an account under `system aaa user` deleted `cumulus`
+  and with it the login of NFA, and one with keys of its own took away the key of NFA. The script tells NVUE
+  now, keeps the account and adds the key. **Upload** and **Sync** name such files, and **Re-deploy** refuses
+  them where a running switch would lose its login. Behind a firewall that drops ping the script
+  installed no other release; it does not ask for a ping any more. **A saved script stays as it is until you open
+  Provision → ZTP, press Apply to Script and Save.** Switches that were set up before may have the factory password:
+  try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).
 - **Tracepath** knows the networks in which the switch of a host is not the one that routes for it, and says
   where a way is broken. With the gateways on the borders or on a distribution pair, every question failed
   ("No usable route", "not found in any device"), or the path was "border-01, local switching" for two

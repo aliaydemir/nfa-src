@@ -1255,6 +1255,7 @@
             <div>
                 <label style="font-size: 11px; color: #888; display: block; margin-bottom: 4px;">IMAGE SERVER IP</label>
                 <input type="text" class="form-input input-ip" id="ztpImageServer" autocomplete="off" style="width: 100%;" placeholder="e.g. 192.168.100.200">
+                <div style="margin-top: 4px; font-size: 11px; color: #888;">This NFA server as the switches reach it, by plain HTTP. Serial mapping, configs and images come from there.</div>
             </div>
         </div>
         <button class="btn btn-secondary btn-sm" style="margin-top: 10px;" onclick="applyQuickSettings()">Apply to Script</button>
@@ -4915,7 +4916,8 @@ async function deployGeneratedConfig(hostname, ip, expected_mac, expected_serial
         `<code>${escHtml(preview.filename)}</code><br>SHA-256 <code style="overflow-wrap:anywhere">${escHtml(preview.config_sha256)}</code><br><br>` +
         `This will run:<br>` +
         `<code style="font-size:11px;color:#76b900;">nv config replace + apply + save</code><br><br>` +
-        `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>`,
+        `<span style="color:#ff9800;">The switch configuration will be fully replaced.</span>` +
+        (preview.login_loss ? `<br><br>${configLoginNotes({[preview.login_loss]: [preview.filename]}, preview.account)}` : ''),
         async () => {
             if (configDeploymentBusy(ip)) return;
             showToast(`Re-deploying config to ${hostname}...`, 'info');
@@ -5249,7 +5251,7 @@ async function uploadGeneratedConfigs(input) {
 
     showToast(`Uploading ${yamlFiles.length} config(s)...`, 'info');
     let ok = 0;
-    const failed = [];
+    const failed = [], loginLoss = {};
 
     for (const file of yamlFiles) {
         try {
@@ -5262,6 +5264,7 @@ async function uploadGeneratedConfigs(input) {
             const data = await resp.json();
             if (data.success) ok++;
             else failed.push(`${file.name}: ${data.error || 'refused'}`);
+            if (data.login_loss) (loginLoss[data.login_loss] ??= []).push(file.name);
         } catch (e) {
             failed.push(`${file.name}: ${e.message}`);
         }
@@ -5269,9 +5272,10 @@ async function uploadGeneratedConfigs(input) {
 
     input.value = '';
     loadGeneratedConfigs();
-    if (failed.length) {
-        showConfirmModal('Upload', `${ok} config(s) uploaded, ${failed.length} not:` +
-            `<div style="max-height:180px;overflow:auto;">${failed.map(escHtml).join('<br>')}</div>`, null, undefined, 'Close');
+    const notes = configLoginNotes(loginLoss);
+    if (failed.length || notes) {
+        showConfirmModal('Upload', `${ok} config(s) uploaded` + (failed.length ? `, ${failed.length} not:` +
+            `<div style="max-height:180px;overflow:auto;">${failed.map(escHtml).join('<br>')}</div>` : '.<br>') + (notes && '<br>' + notes), null, undefined, 'Close');
     } else showToast(`Uploaded ${ok} config(s)`, 'success');
 }
 
@@ -5286,11 +5290,25 @@ function deleteGeneratedConfig(filename) {
         }, 'Delete');
 }
 
+// What NVUE does with the login of NFA when it applies these configs
+function configLoginNotes({account = [], key = []} = {}, user = 'cumulus') {
+    const some = names => `<strong>${names.slice(0, 5).map(escHtml).join(', ')}</strong>` + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+    const old = document.getElementById('ztpEditor').ztpSaved?.includes('keep_the_login') === false ? ' once it was applied and saved again' : '';
+    return [
+        account.length && `${some(account)}: no account under <code>system aaa user</code>. NVUE (Cumulus Linux 5.9 and later) deletes ${escHtml(user)} when it applies ` +
+            `such a config, and nobody can log in any more. The ZTP script keeps the account${old}. Re-deploy refuses the config on a switch that would lose it.`,
+        key.length && `${some(key)}: keys for ${escHtml(user)}, and that of NFA is not among them. NVUE writes only the keys of the config: NFA could not log in any more. ` +
+            `The ZTP script adds its key${old}. Re-deploy refuses the config.`,
+    ].filter(Boolean).join('<br><br>');
+}
+
 async function syncGeneratedConfigs() {
     showToast('Syncing configs from Ansible...', 'info');
     const data = await apiCall('sync-generated-configs');
     if (data.success || data.copied > 0) await loadGeneratedConfigs();
-    if (data.success) {
+    const notes = configLoginNotes(data.login_loss);
+    if (notes) showConfirmModal('Sync', `${escHtml(data.message || '')}${data.success ? '' : '<br>' + escHtml(data.error || '')}<br><br>${notes}`, null, undefined, 'Close');
+    else if (data.success) {
         showToast(data.message, 'success');
     } else {
         showToast('Sync failed: ' + (data.error || 'Unknown error'), 'error');
@@ -5368,8 +5386,8 @@ async function useImageForZTP(name) {
     }
     const migrationNotice = regenerate
         ? '<br><br><span style="color:#ff9800;">The empty or legacy script will be replaced by the v3 template using the current Quick Settings, including server, password and SSH key.</span>'
-        : '<br><br>Only the saved script’s release and image will change' + (withOldInstallerCheck(original) !== original
-            ? ', and the script gets what switches with a release before Cumulus 5.9 need' : '') + '. Other Quick Settings edits stay unsaved.';
+        : '<br><br>Only the saved script’s release and image will change' + (ztpScriptFaults(original)
+            ? `, and the script is repaired, which ${ztpScriptFaults(original)}` : '') + '. Other Quick Settings edits stay unsaved.';
     const servedNotice = ztpImagesUnserved.has(name)
         ? '<br><br><span style="color:#ff9800;">This image is stored but not reachable over HTTP. Saving will retry publishing its web-root link; the selection can be saved once the image is reachable.</span>'
         : '';
@@ -5385,7 +5403,7 @@ async function useImageForZTP(name) {
                 if (!applyQuickSettings(null, true)) return;
             } else {
                 // Image selection must never replay the entire Quick Settings form.
-                editor.value = withOldInstallerCheck(target.update(version));
+                editor.value = repairedZtpScript(target.update(version));
             }
             const submitted = editor.value;
             if (await saveZTPScript(name)) {
@@ -5429,8 +5447,8 @@ async function loadZTPScript() {
         parseQuickSettings(data.ztp_script.content);
         if (ztpTemplateNeedsUpgrade(data.ztp_script.content || '')) {
             showToast('Legacy ZTP script detected — Apply to Script to review the hardened upgrade', 'info');
-        } else if (withOldInstallerCheck(editor.value) !== editor.value) {
-            showToast('This ZTP script fails on switches that come with a release before Cumulus 5.9 — Apply to Script repairs it', 'info');
+        } else if (ztpScriptFaults(editor.value)) {
+            showToast(`This ZTP script ${ztpScriptFaults(editor.value)} — Apply to Script repairs it`, 'info');
         }
     } else {
         showToast(data.ztp_script?.error || 'ZTP script unavailable. Reload before editing.', 'error');
@@ -5715,7 +5733,9 @@ function renderZtpPasswordState(content) {
         status.innerHTML = 'No password line in the script. A generated template uses the built-in default when this is left blank.';
     } else if (/\s-e$/.test(command)) {
         input.placeholder = 'Password is set - leave blank to keep it';
-        status.innerHTML = '<span style="color:#76b900;">Password is set</span> (stored as a hash, it cannot be shown). Leave blank to keep it.';
+        status.innerHTML = '<span style="color:#76b900;">Password is set</span> (stored as a hash, it cannot be shown). Leave blank to keep it.' +
+            (content.includes('reconcile_password_with_nvue') || /nv set system aaa user/.test(content) ? '' :
+            '<br><span style="color:#ff9800;">On Cumulus Linux 5.9 and later the next "nv config apply" puts the factory password back. Apply to Script, then Save.</span>');
     } else {
         input.placeholder = 'Password is set - leave blank to keep it';
         status.innerHTML = '<span style="color:#ff9800;">Password is set in clear text.</span> Save the script to store it as a hash; leave blank to keep it.';
@@ -5821,6 +5841,32 @@ function withOldInstallerCheck(content) {
         found => lines + found);
 }
 
+// Cumulus 5.9 and later: NVUE did not know the password that earlier scripts set, and a
+// config without an account, or with keys of its own, took the login of NFA away.
+function withLoginKept(content) {
+    if (content.includes('reconcile_password_with_nvue')) return content;
+    const block = generateZTPTemplate('', '', '', '').match(/^function tell_nvue_the_password\(\)[\s\S]*?(?=^function apply_generated_config\(\))/m)[0];
+    const places = [
+        [/^function apply_generated_config\(\)/m, found => block + found],
+        [/! nv config replace "\$staged" \|\|(?= ! nv config apply)/, found => found + ' ! keep_the_login "$staged" ||'],
+        [/^( *) {4}apply_generated_config "\$CONFIG_FILE" \|\| return 1\n(?= *fi\n)/m, (found, indent) => `${found}${indent}else\n${indent}    tell_nvue_the_password\n`],
+    ];
+    return places.every(([place]) => place.test(content)) ? places.reduce((text, [place, put]) => text.replace(place, put), content) : content;
+}
+
+function repairedZtpScript(content) {
+    // What the script has downloaded by then came from the same server: a closed ping says nothing
+    return withLoginKept(withOldInstallerCheck(content)).replace(/^ *ping_until_reachable "\$IMAGE_SERVER_PING_TARGET" \|\| return 1\n/m, '');
+}
+
+function ztpScriptFaults(content) {
+    return [
+        withOldInstallerCheck(content) !== content && 'fails on switches that come with a release before Cumulus 5.9',
+        withLoginKept(content) !== content && 'loses the password of cumulus on Cumulus 5.9 and later',
+        /^ *ping_until_reachable "\$IMAGE_SERVER_PING_TARGET" \|\| return 1$/m.test(content) && 'installs nothing where a firewall drops ping',
+    ].filter(Boolean).join(', ');
+}
+
 function isValidZtpPublicKey(value) {
     if (!value) return true;
     if (/[\r\n\0]/.test(value) || value.length > 16384) return false;
@@ -5833,8 +5879,8 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
         return false;
     }
     const original = document.getElementById('ztpEditor').value;
-    let content = withOldInstallerCheck(original);
-    const checkAdded = content !== original;
+    let content = repairedZtpScript(original);
+    const faults = ztpScriptFaults(original);
     const os = document.getElementById('ztpTargetOS').value.trim();
     const pwTyped = document.getElementById('ztpPassword').value.trim();
     // Blank keeps the stored password line. A script that never had one gets
@@ -5926,8 +5972,8 @@ function applyQuickSettings(afterApply = null, upgradeConfirmed = false) {
     // Show editor to see changes
     if (!scriptEditorVisible) toggleScriptEditor();
     document.getElementById('ztpEditor').value = content;
-    showToast('Quick settings applied to script' + (checkAdded && !needsUpgrade
-        ? ', and the script repaired for switches with a release before Cumulus 5.9' : '') + ' (unsaved — click Save)', 'info');
+    showToast('Quick settings applied to script' + (faults && !needsUpgrade
+        ? `, and the script repaired, which ${faults}` : '') + ' (unsaved — click Save)', 'info');
     if (afterApply) afterApply();
     return true;
 }
@@ -5950,27 +5996,6 @@ function generateZTPTemplate(os, pw, ip, key) {
 # Generated by NFA Provision
 # NFA_ZTP_TEMPLATE_VERSION=3
 #
-
-function ping_until_reachable(){
-    local target="\${1-}"
-    local max_tries=30
-    local tries=0
-
-    if [ -z "$target" ]; then
-        echo "$(date) ERROR: Image server target is empty." >&2
-        return 1
-    fi
-    while [ "$tries" -lt "$max_tries" ]; do
-        tries=$((tries+1))
-        echo "$(date) INFO: ( Attempt $tries of $max_tries ) Pinging $target Target Until Reachable."
-        if ping "$target" -c2 --no-vrf-switch >/dev/null; then
-            return 0
-        fi
-        sleep 1
-    done
-    echo "$(date) ERROR: Reached maximum number of attempts to ping the target $target ." >&2
-    return 1
-}
 
 function set_password(){
     passwd -x 99999 cumulus &&
@@ -6178,6 +6203,54 @@ function install_cumulus_sudoers(){
     mv -f "$staged" "$target"
 }
 
+function tell_nvue_the_password(){
+    # Since Cumulus Linux 5.9 NVUE has a password of its own for cumulus, that of the factory,
+    # and the next "nv config apply" restores it. Its own hook tells it of another one, but runs
+    # with PAM alone, which a password that is given as a hash passes by.
+    local hook=/usr/lib/cumulus/reconcile_password_with_nvue.sh
+
+    [ ! -x "$hook" ] || PAM_USER=cumulus "$hook"
+}
+
+function keep_the_login(){
+    # NVUE deletes an account that it knows and the new config does not name, and it writes the
+    # keys of an account from the config alone.
+    local left_out=""
+    local type=""
+    local key=""
+
+    left_out=$(python3 - "\${1-}" "$KEY" <<'PYTHON'
+import sys
+import yaml
+
+document, users = yaml.safe_load(open(sys.argv[1], encoding="utf-8")), {}
+for part in document if isinstance(document, list) else [document]:
+    for name in ("set", "system", "aaa", "user"):
+        part = part.get(name) if isinstance(part, dict) else None
+    users.update(part or {})
+keys = ((users.get("cumulus") or {}).get("ssh") or {}).get("authorized-key") or {}
+if not users:
+    print("account")
+elif keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
+    print("key")
+PYTHON
+    ) || return 0
+    case "$left_out" in
+        account)
+            [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
+            echo "The config names no account; cumulus stays, with the password and the key of this script"
+            nv set system aaa user cumulus role system-admin &&
+                nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
+            ;;
+        key)
+            echo "The config has keys for cumulus without that of NFA; it is added as nfa"
+            read -r type key _ <<< "$KEY"
+            nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
+                nv set system aaa user cumulus ssh authorized-key nfa type "$type"
+            ;;
+    esac
+}
+
 function apply_generated_config(){
     local staged="\${1-}"
 
@@ -6186,7 +6259,7 @@ function apply_generated_config(){
         return 1
     fi
     command -v nv >/dev/null 2>&1 || return 1
-    if ! nv config replace "$staged" || ! nv config apply -y || ! nv config save; then
+    if ! nv config replace "$staged" || ! keep_the_login "$staged" || ! nv config apply -y || ! nv config save; then
         echo "Failed to apply generated config for \${MY_HOSTNAME-unknown}" >&2
         return 1
     fi
@@ -6218,6 +6291,8 @@ function init_ztp(){
     if [ -n "\${CONFIG_FILE-}" ]; then
         echo "Applying generated config for $MY_HOSTNAME..."
         apply_generated_config "$CONFIG_FILE" || return 1
+    else
+        tell_nvue_the_password
     fi
     return 0
 }
@@ -6247,7 +6322,6 @@ function main(){
         IMAGE_SERVER=http://$IMAGE_SERVER_HOSTNAME/cumulus-linux-$CUMULUS_TARGET_RELEASE-mlx-amd64.bin
     fi
     ZTP_URL=http://$IMAGE_SERVER_HOSTNAME/cumulus-ztp.sh
-    IMAGE_SERVER_PING_TARGET=\${IMAGE_SERVER_HOSTNAME%%:*}
     WORK_DIR=$(mktemp -d /tmp/nfa-ztp.XXXXXX) || return 1
     trap 'rm -rf -- "\${WORK_DIR-}"' EXIT
 
@@ -6292,7 +6366,6 @@ function main(){
     echo "Checking if the device is running the correct version..."
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
-        ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1
         if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then
             # "onie-install -t" came with Cumulus Linux 5.8. This script runs
             # again on the new release and applies the config there.

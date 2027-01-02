@@ -23,11 +23,10 @@ echo "$@" >> "$CALLS"
 """
 HELP_SINCE_5_8 = "-t\n        startup.yaml: Stage Cumulus NVUE startup.yaml file"
 SURROUNDINGS = """
-ping_until_reachable() { :; }
 reboot() { echo rebooted; }
 init_ztp() { echo "not on the old release"; return 1; }
 CUMULUS_CURRENT_RELEASE=5.7.0 CUMULUS_TARGET_RELEASE=5.19.0 MY_HOSTNAME=leaf-01
-IMAGE_SERVER=http://192.0.2.1/image.bin IMAGE_SERVER_PING_TARGET=192.0.2.1
+IMAGE_SERVER=http://192.0.2.1/image.bin
 ZTP_URL=http://192.0.2.1/cumulus-ztp.sh
 """
 

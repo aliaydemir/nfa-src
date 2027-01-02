@@ -175,12 +175,12 @@ test('a saved script that gives a config to every installer gets the check, and 
     h.context.applyQuickSettings();
     assert.equal(h.confirmations.length, 0);
     assert.equal(h.editor(), current);
-    assert.match(h.events.at(-1).message, /repaired for switches with a release before Cumulus 5\.9/);
+    assert.match(h.events.at(-1).message, /the script repaired, which fails on switches that come with a release before Cumulus 5\.9/);
     // "Use for ZTP" says so before it saves
     const image = harness(old);
     image.replyWith({success: true, content: old, images: []});
     await image.context.useImageForZTP('cumulus-linux-5.19.0-mlx-amd64.bin');
-    assert.match(image.confirmations[0].message, /gets what switches with a release before Cumulus 5\.9 need/);
+    assert.match(image.confirmations[0].message, /is repaired, which fails on switches that come with a release before Cumulus 5\.9\./);
     await image.confirmations[0].callback();
     const sent = image.requests.find(request => request.payload?.content);
     assert.equal(sent.payload.content, current.replace('CUMULUS_TARGET_RELEASE=5.16.0', 'CUMULUS_TARGET_RELEASE=5.19.0'));
@@ -192,6 +192,59 @@ test('a saved script that gives a config to every installer gets the check, and 
     assert.equal(after, current.replace(/ *# The awk of Cumulus Linux 5\.0 to 5\.8.*\n/, ''));
     // A script that has it is left alone, and so is one without that place
     for (const script of [current, '#!/bin/bash\necho custom\n']) assert.equal(h.context.withOldInstallerCheck(script), script);
+});
+
+test('a script saved by an earlier version keeps the login of NFA once it is applied again', async () => {
+    const own = '    ntp_server=192.0.2.123   # our own addition';
+    const current = savedScript(HASHED_LINE).replace('function init_ztp(){\n', 'function init_ztp(){\n' + own + '\n');
+    // As every release up to 0.1.88 wrote it
+    const ping = '        ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1\n';
+    const old = current.replace(/^function tell_nvue_the_password\(\)[\s\S]*?(?=^function apply_generated_config\(\))/m, '').replace(' ! keep_the_login "$staged" ||', '')
+        .replace('    else\n        tell_nvue_the_password\n', '').replace(/(^ *echo "Version mismatch: .*\n)/m, found => found + ping);
+    assert.ok(old.length < current.length - 2000 && !/nvue_the_password|keep_the_login/.test(old) && old.includes(own + '\n') && old.includes(ping));
+    const h = harness(old);
+    assert.match(h.element('ztpPasswordStatus').innerHTML, /puts the factory password back\. Apply to Script, then Save/);
+    assert.equal(h.context.ztpTemplateNeedsUpgrade(old), false);
+    h.context.applyQuickSettings();
+    assert.equal(h.confirmations.length, 0);
+    assert.equal(h.editor(), current);
+    assert.match(h.events.at(-1).message, /which loses the password of cumulus on Cumulus 5\.9 and later, installs nothing where a firewall drops ping \(unsaved/);
+    const image = harness(old);
+    image.replyWith({success: true, content: current, images: []});
+    await image.context.useImageForZTP('cumulus-linux-5.19.0-mlx-amd64.bin');
+    await image.confirmations[0].callback();
+    assert.equal(image.requests.find(request => request.payload?.content).payload.content, current.replace('CUMULUS_TARGET_RELEASE=5.16.0', 'CUMULUS_TARGET_RELEASE=5.19.0'));
+    assert.doesNotMatch(image.element('ztpPasswordStatus').innerHTML, /factory password/);
+    // A script of their own, which may apply its config in another way, stays as it is; the note stands there as well
+    const custom = old.replace('! nv config replace "$staged" ||', '! my_own_replace "$staged" ||').replace(ping, '');
+    assert.equal(h.context.repairedZtpScript(custom), custom);
+    assert.equal(h.context.ztpScriptFaults(custom) + h.context.ztpScriptFaults(current), '');
+    assert.match(harness(custom).element('ztpPasswordStatus').innerHTML, /factory password/);
+});
+
+test('a config that takes the login of NFA away is named after the upload, the synchronization and before a deployment', async () => {
+    const h = harness(savedScript(HASHED_LINE));
+    assert.equal(h.context.configLoginNotes(undefined) + h.context.configLoginNotes({}), '');
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(name => `leaf-${name}.yaml`);
+    const notes = h.context.configLoginNotes({account: names, key: ['<x>.yaml']}, 'netadmin');
+    assert.match(notes, /leaf-a\.yaml, .*leaf-e\.yaml<\/strong> and 2 more: no account under <code>system aaa user<\/code>\. .* deletes netadmin /);
+    assert.match(notes, /<strong>&lt;x&gt;\.yaml<\/strong>: keys for netadmin, and that of NFA is not among them/);
+    assert.doesNotMatch(notes, /applied and saved again/);
+    h.element('ztpEditor').ztpSaved = '#!/bin/bash\n# CUMULUS-AUTOPROVISIONING\n';
+    assert.match(h.context.configLoginNotes({account: names}), /The ZTP script keeps the account once it was applied and saved again\./);
+    h.context.loadGeneratedConfigs = async () => {};
+    h.replyWith({success: true, message: 'Synced 2 config(s) from /x', copied: 2, login_loss: {key: ['leaf-a.yaml']}});
+    await h.context.syncGeneratedConfigs();
+    assert.match(h.confirmations.at(-1).message, /^Synced 2 config\(s\) from \/x<br><br><strong>leaf-a\.yaml<\/strong>: keys for cumulus/);
+    h.replyWith({success: true, message: 'Synced 2 config(s) from /x', copied: 2, login_loss: {}});
+    await h.context.syncGeneratedConfigs();
+    assert.equal(h.confirmations.length, 1);
+    h.context.fetch = async (_url, request) => ({json: async () => ({success: true, login_loss: JSON.parse(request.body).filename === 'leaf-a.yaml' ? 'account' : ''})});
+    await h.context.uploadGeneratedConfigs({files: ['leaf-a.yaml', 'leaf-b.yaml'].map(name => ({name, text: async () => 'set: {}'})), value: 'x'});
+    assert.match(h.confirmations.at(-1).message, /^2 config\(s\) uploaded\.<br><br><strong>leaf-a\.yaml<\/strong>: no account/);
+    h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: 'account'});
+    await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
+    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: no account .* deletes netadmin/);
 });
 
 test('a switch whose ZTP script still works has not failed, and a failure names its own reason', () => {

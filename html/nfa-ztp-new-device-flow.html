@@ -295,7 +295,8 @@ h1 { color: #76b900; font-size: 28px; margin-bottom: 5px; }
                 <div class="branch-text">
                     <strong>With config:</strong> <span class="step-code">nv config replace /tmp/startup.yaml && nv config apply -y && nv config save</span><br>
                     <strong>Without config:</strong> Skips config step.<br>
-                    Then proceeds to password, SSH key, sudo setup below.
+                    Password, sudo and SSH key (below) come first. A config that names no account under <span class="step-code">system aaa user</span>
+                    keeps <span class="step-code">cumulus</span> with them, and one that has keys for <span class="step-code">cumulus</span> gets that of NFA as well.
                 </div>
             </div>
         </div>

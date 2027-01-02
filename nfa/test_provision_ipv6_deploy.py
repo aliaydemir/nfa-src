@@ -1195,12 +1195,18 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.api['launch_upgrade_worker'].assert_called_once_with(job['id'])
         self.assertFalse(any('ssh' in argv for argv, _ in self.calls))
 
+    def with_ping(self, command):
+        """The script as the releases up to 0.1.88 saved it, with a ping of the image server."""
+        text = self.original_script
+        for before, line in (('function set_password(){', 'function ping_until_reachable(){\n    %s "$1" -c2 --no-vrf-switch >/dev/null\n}\n\n' % command),
+                             ('    WORK_DIR=$(mktemp', '    IMAGE_SERVER_PING_TARGET=${IMAGE_SERVER_HOSTNAME%%:*}\n'),
+                             ('        if [ -n "$CONFIG_FILE" ] && ! grep', '        ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1\n')):
+            self.assertEqual(text.count(before), 1, before)
+            text = text.replace(before, line + before)
+        return text
+
     def test_legacy_saved_template_provides_settings_for_separate_upgrade_hook(self):
-        legacy = self.original_script
-        legacy = re.sub(r'^    IMAGE_SERVER_PING_TARGET=.*$',
-                        '    IMAGE_SERVER_PING_TARGET=${IMAGE_SERVER_HOSTNAME%%:*}',
-                        legacy, flags=re.MULTILINE)
-        legacy = legacy.replace('ping "${family_args[@]}" "$target"', 'ping "$target"')
+        legacy = self.with_ping('ping')
         self.script.write_text(legacy)
         job = self.start_job(server_ip='[2001:db8::250]:8080')
         self.assertEqual(self.script.read_text(), legacy)
@@ -1211,7 +1217,7 @@ function find_config_url(){""" + lookup + '\n}\nfind_config_url leaf-v4 startup.
         self.assertNotIn('nv config replace', pinned)
 
     def test_custom_provisioning_ping_is_not_used_by_upgrade_hook(self):
-        custom = self.original_script.replace('ping "${family_args[@]}" "$target"', 'custom_ping "$target"')
+        custom = self.with_ping('custom_ping')
         self.script.write_text(custom)
         job = self.start_job()
         self.assertEqual(self.script.read_text(), custom)

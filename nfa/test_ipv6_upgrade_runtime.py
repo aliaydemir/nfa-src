@@ -20,7 +20,6 @@ from nfa.addressing import normalize_address, normalize_server_ref
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = (ROOT / 'install.sh').read_text()
-ZTP = ROOT / 'html/cumulus-ztp.sh'
 ENTRYPOINT = (ROOT / 'docker/docker-entrypoint.sh').read_text()
 JOB_ID = '12345678-1234-1234-1234-123456789abc'
 
@@ -171,27 +170,6 @@ class UpgradeRuntimeTests(unittest.TestCase):
 
 
 class PostInstallTransportTests(unittest.TestCase):
-    def test_script_extracts_host_and_pings_expected_family(self):
-        with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory) / 'ping.args'
-            for server, target, ipv6 in (
-                    ('192.0.2.10', '192.0.2.10', False),
-                    ('images.example.net:8080', 'images.example.net', False),
-                    ('[2001:db8::10]:8080', '2001:db8::10', True),
-                    ('[fd00::10]', 'fd00::10', True),
-                    ('2001:db8::10', '2001:db8::10', True)):
-                with self.subTest(server=server):
-                    script = ('source ' + shlex.quote(str(ZTP)) + '\n'
-                              'ping() { printf "%s\\0" "$@" > "$PING_LOG"; }\n'
-                              'target=$(image_server_ping_target ' + shlex.quote(server) + ')\n'
-                              'ping_until_reachable "$target"\n')
-                    result = subprocess.run(['bash', '-c', script], capture_output=True,
-                                            text=True, timeout=5,
-                                            env=dict(os.environ, PING_LOG=str(log)))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    expected = (['-6'] if ipv6 else []) + [target, '-c2', '--no-vrf-switch']
-                    self.assertEqual(log.read_bytes().decode().rstrip('\0').split('\0'), expected)
-
     def test_nginx_has_dual_stack_listener_and_both_installations_keep_ipv4_fallback(self):
         site = (ROOT / 'etc/nginx/sites-available/nfa').read_text()
         self.assertIn('listen 80 default_server;', site)

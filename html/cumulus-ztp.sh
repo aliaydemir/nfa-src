@@ -6,41 +6,6 @@
 # NFA_ZTP_TEMPLATE_VERSION=3
 #
 
-function image_server_ping_target(){
-    local server="${1-}"
-    local target=""
-    case "$server" in
-        \[*\]*) target="${server#\[}"; target="${target%%\]*}" ;;
-        *:*:*) target="$server" ;;
-        *) target="${server%%:*}" ;;
-    esac
-    [ -n "$target" ] || return 1
-    printf '%s\n' "$target"
-}
-
-function ping_until_reachable(){
-    local target="${1-}"
-    local max_tries=30
-    local tries=0
-    local family_args=()
-
-    if [ -z "$target" ]; then
-        echo "$(date) ERROR: Image server target is empty." >&2
-        return 1
-    fi
-    [[ "$target" == *:* ]] && family_args=(-6)
-    while [ "$tries" -lt "$max_tries" ]; do
-        tries=$((tries+1))
-        echo "$(date) INFO: ( Attempt $tries of $max_tries ) Pinging $target Target Until Reachable."
-        if ping "${family_args[@]}" "$target" -c2 --no-vrf-switch >/dev/null; then
-            return 0
-        fi
-        sleep 1
-    done
-    echo "$(date) ERROR: Reached maximum number of attempts to ping the target $target ." >&2
-    return 1
-}
-
 function set_password(){
     passwd -x 99999 cumulus &&
         echo 'cumulus:Nvidia@123' | chpasswd
@@ -247,6 +212,54 @@ function install_cumulus_sudoers(){
     mv -f "$staged" "$target"
 }
 
+function tell_nvue_the_password(){
+    # Since Cumulus Linux 5.9 NVUE has a password of its own for cumulus, that of the factory,
+    # and the next "nv config apply" restores it. Its own hook tells it of another one, but runs
+    # with PAM alone, which a password that is given as a hash passes by.
+    local hook=/usr/lib/cumulus/reconcile_password_with_nvue.sh
+
+    [ ! -x "$hook" ] || PAM_USER=cumulus "$hook"
+}
+
+function keep_the_login(){
+    # NVUE deletes an account that it knows and the new config does not name, and it writes the
+    # keys of an account from the config alone.
+    local left_out=""
+    local type=""
+    local key=""
+
+    left_out=$(python3 - "${1-}" "$KEY" <<'PYTHON'
+import sys
+import yaml
+
+document, users = yaml.safe_load(open(sys.argv[1], encoding="utf-8")), {}
+for part in document if isinstance(document, list) else [document]:
+    for name in ("set", "system", "aaa", "user"):
+        part = part.get(name) if isinstance(part, dict) else None
+    users.update(part or {})
+keys = ((users.get("cumulus") or {}).get("ssh") or {}).get("authorized-key") or {}
+if not users:
+    print("account")
+elif keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
+    print("key")
+PYTHON
+    ) || return 0
+    case "$left_out" in
+        account)
+            [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
+            echo "The config names no account; cumulus stays, with the password and the key of this script"
+            nv set system aaa user cumulus role system-admin &&
+                nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
+            ;;
+        key)
+            echo "The config has keys for cumulus without that of NFA; it is added as nfa"
+            read -r type key _ <<< "$KEY"
+            nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
+                nv set system aaa user cumulus ssh authorized-key nfa type "$type"
+            ;;
+    esac
+}
+
 function apply_generated_config(){
     local staged="${1-}"
 
@@ -255,7 +268,7 @@ function apply_generated_config(){
         return 1
     fi
     command -v nv >/dev/null 2>&1 || return 1
-    if ! nv config replace "$staged" || ! nv config apply -y || ! nv config save; then
+    if ! nv config replace "$staged" || ! keep_the_login "$staged" || ! nv config apply -y || ! nv config save; then
         echo "Failed to apply generated config for ${MY_HOSTNAME-unknown}" >&2
         return 1
     fi
@@ -287,6 +300,8 @@ function init_ztp(){
     if [ -n "${CONFIG_FILE-}" ]; then
         echo "Applying generated config for $MY_HOSTNAME..."
         apply_generated_config "$CONFIG_FILE" || return 1
+    else
+        tell_nvue_the_password
     fi
     return 0
 }
@@ -316,7 +331,6 @@ function main(){
         IMAGE_SERVER=http://$IMAGE_SERVER_HOSTNAME/cumulus-linux-$CUMULUS_TARGET_RELEASE-mlx-amd64.bin
     fi
     ZTP_URL=http://$IMAGE_SERVER_HOSTNAME/cumulus-ztp.sh
-    IMAGE_SERVER_PING_TARGET=$(image_server_ping_target "$IMAGE_SERVER_HOSTNAME") || return 1
     WORK_DIR=$(mktemp -d /tmp/nfa-ztp.XXXXXX) || return 1
     trap 'rm -rf -- "${WORK_DIR-}"' EXIT
 
@@ -361,7 +375,6 @@ function main(){
     echo "Checking if the device is running the correct version..."
     if [ "$CUMULUS_TARGET_RELEASE" != "$CUMULUS_CURRENT_RELEASE" ]; then
         echo "Version mismatch: $CUMULUS_CURRENT_RELEASE -> $CUMULUS_TARGET_RELEASE"
-        ping_until_reachable "$IMAGE_SERVER_PING_TARGET" || return 1
         if [ -n "$CONFIG_FILE" ] && ! grep -qx -- '-t' /usr/cumulus/bin/onie-install; then
             # "onie-install -t" came with Cumulus Linux 5.8. This script runs
             # again on the new release and applies the config there.

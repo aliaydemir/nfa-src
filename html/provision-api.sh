@@ -10649,7 +10649,7 @@ def check_generated_config_name(name, index, mapped):
 
 
 def validate_generated_config(raw):
-    """Validate the NVUE document before replacing any existing bytes."""
+    """Validate the NVUE document before replacing any existing bytes, and return it."""
     import yaml
     if not raw or len(raw) > 16777216:
         raise ValueError('Config must be nonempty and no larger than 16 MiB')
@@ -10677,6 +10677,38 @@ def validate_generated_config(raw):
         isinstance(row.get('set'), (dict, list)) for row in entries
     ):
         raise ValueError('Expected an NVUE configuration with a set section')
+    return doc
+
+
+def config_login_loss(document, account, public_key):
+    """How NVUE takes the login of NFA away with this configuration: 'account', 'key' or ''.
+
+    Since Cumulus Linux 5.9 it deletes an account of its own that the configuration does not
+    name, and it writes the keys of an account from the configuration alone. Who names other
+    accounts means it. *public_key* is a function, asked only where the configuration has keys.
+    """
+    def below(value, *names):
+        for name in names:
+            value = value.get(name) if isinstance(value, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    users = {}
+    for part in document if isinstance(document, list) else [document]:
+        users.update(below(part, 'set', 'system', 'aaa', 'user'))
+    if not users:
+        return 'account'
+    keys = [str(below(row).get('key')) for row in below(users, account, 'ssh', 'authorized-key').values()]
+    own = str(public_key() or '').split()[1:2] if keys else []
+    return 'key' if own and own[0] not in keys else ''
+
+
+def saved_ztp_key():
+    """The key that a new switch gets, from the saved ZTP script."""
+    try:
+        with open(ZTP_SCRIPT_FILE, encoding='utf-8') as handle:
+            return ztp_script_public_key(handle.read())
+    except (OSError, UnicodeError):
+        return ''
 
 
 def generated_config_snapshot(hostname, index=None):
@@ -10717,8 +10749,10 @@ def action_list_generated_configs():
                     error_json('Invalid device hostname')
                 with upgrade_coordinator_lock():
                     name, raw = generated_config_snapshot(hostname)
+                account = resolve_device_ssh_username(hostname=hostname)
                 result_json({'success': True, 'filename': name,
-                             'config_sha256': hashlib.sha256(raw).hexdigest()})
+                             'config_sha256': hashlib.sha256(raw).hexdigest(), 'account': account,
+                             'login_loss': config_login_loss(validate_generated_config(raw), account, lambda: get_ssh_key_info()[0])})
         except Exception as exc:
             error_json(str(exc))
     configs = []
@@ -10739,7 +10773,7 @@ def action_list_generated_configs():
 def write_generated_config(path, content):
     """Verify the exact bytes and owner operations before exposing the file."""
     raw = content.encode('utf-8')
-    validate_generated_config(raw)
+    document = validate_generated_config(raw)
     directory = os.path.dirname(path)
     fd, stage = tempfile.mkstemp(prefix='.nvue-', dir=directory)
     try:
@@ -10757,6 +10791,7 @@ def write_generated_config(path, content):
         if os.path.exists(stage):
             os.unlink(stage)
     fsync_directory(directory)
+    return document
 
 
 def action_sync_generated_configs():
@@ -10782,6 +10817,7 @@ def action_sync_generated_configs():
 
     copied = 0
     errors = []
+    login_loss = {}
     with upgrade_coordinator_lock(), inventory_shared_lock():
         upgrade_jobs = reject_provision_source_change_during_upgrade()
         try:
@@ -10816,7 +10852,9 @@ def action_sync_generated_configs():
                         if not same:
                             raise ValueError(reserved)
                         continue
-                    write_generated_config(dst, content)
+                    loss = config_login_loss(write_generated_config(dst, content), 'cumulus', saved_ztp_key)
+                    if loss:
+                        login_loss.setdefault(loss, []).append(f)
                     copied += 1
                 except Exception as e:
                     errors.append(f"{f}: {str(e)}")
@@ -10830,6 +10868,7 @@ def action_sync_generated_configs():
         "error": '; '.join(errors) if errors else '',
         "copied": copied,
         "errors": errors,
+        "login_loss": login_loss,
     })
 
 def action_upload_generated_config():
@@ -10862,14 +10901,15 @@ def action_upload_generated_config():
         except (OSError, ValueError) as exc:
             result_json({'success': False, 'error_code': 'config_conflict', 'error': str(exc)})
         try:
-            write_generated_config(dest, content)
+            document = write_generated_config(dest, content)
         except Exception as exc:
             result_json({
                 'success': False, 'error_code': 'write_failed',
                 'error': f'Generated config was not uploaded: {exc}',
             })
 
-    result_json({"success": True, "message": f"Uploaded {filename}"})
+    result_json({"success": True, "message": f"Uploaded {filename}",
+                 "login_loss": config_login_loss(document, 'cumulus', saved_ztp_key)})
 
 def action_delete_generated_config():
     """Take one switch configuration out of what ZTP serves."""
@@ -10917,7 +10957,17 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                     selected, config_bytes = generated_config_snapshot(hostname)
                     if filename != selected:
                         raise ValueError('Generated config name changed')
-            validate_generated_config(config_bytes)
+            document = validate_generated_config(config_bytes)
+            username = resolve_device_ssh_username(
+                hostname=hostname,
+                ip=ip,
+                explicit=canonical.get('username', '') or device.get('username', ''),
+            )
+            login_loss = config_login_loss(document, username, lambda: get_ssh_key_info()[0])
+            if login_loss == 'key':
+                return {'ip': ip, 'hostname': hostname, 'success': False,
+                        'error': f'{filename} has keys for {username} without that of NFA. NVUE would write only those, and NFA '
+                                 'could not log in any more. Nothing was changed. Add the key of NFA to the file.'}
             encoded_config = base64.b64encode(config_bytes).decode('ascii')
             config_sha256 = hashlib.sha256(config_bytes).hexdigest()
             download_commands = [
@@ -10938,16 +10988,17 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 'trap cleanup EXIT',
                 *download_commands,
                 'test -s "$TMP"',
+                # Only where NVUE knows the account already: on a switch that came with 5.9 or later
+                *([f'if sudo nv show system aaa user {shlex.quote(username)} --applied >/dev/null 2>&1; then',
+                   '    echo ' + shlex.quote(f'{filename} names no account under system aaa user. NVUE would delete {username}, and nobody '
+                                             'could log in any more. Nothing was changed. Add the account to the file.') + ' >&2',
+                   '    exit 43',
+                   'fi'] if login_loss == 'account' else []),
                 'sudo nv config replace "$TMP"',
                 'sudo nv config apply -y',
                 'sudo nv config save',
                 'echo NFA_CONFIG_OK',
             ]) + '\n'
-            username = resolve_device_ssh_username(
-                hostname=hostname,
-                ip=ip,
-                explicit=canonical.get('username', '') or device.get('username', ''),
-            )
             r = subprocess.run(
                 ['sudo', '-u', NFA_USER, 'ssh'] + ssh_opts +
                 [f'{username}@{ip}', 'bash -s'],

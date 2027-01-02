@@ -4649,7 +4649,7 @@ keep DHCP disabled.
 Manage the Zero Touch Provisioning script (`cumulus-ztp.sh`):
 
 - **SSH Key**: generate, import, or copy the public key used for provisioning
-- **Quick Settings**: target OS version, default password, image server IP
+- **Quick Settings**: target OS version, default password, and under **Image server IP** the address of this NFA server as the switches reach it. The script gets the serial mapping, the configurations and the images from there over plain HTTP; a web server of your own in that field has no mapping, and a redirect to HTTPS stops the script as well
 - **Apply to Script**: auto-generates full ZTP template or updates existing script via regex
 - **OS Image**: upload/delete Cumulus Linux `.bin`, `.img`, or `.iso` images for ZTP OS upgrades. An upload takes up to 2 GB; copy a larger image into `/var/www/html/provision-uploads` on the server and reload the page. When an OS upgrade is started, generic ONIE serving aliases (`onie-installer-x86_64`, `onie-installer-x86_64-mlnx`, `onie-installer`) are auto-created/refreshed in the web root pointing at the selected image, so ONIE's HTTP waterfall discovery finds it across Spectrum platforms
 - **Serial Mapping**: map device serial numbers to inventory identity for ZTP
@@ -4680,7 +4680,21 @@ reload blocks Apply and Save. When changing releases, use **Use for ZTP**
 to choose between matching images. If both the upload folder and the web
 root contain a regular file with the same name, their contents must agree.
 
-The ZTP script handles: OS version check + upgrade, password change, sudo fix, SSH key installation.
+The ZTP script handles: OS version check + upgrade, password change, sudo fix, SSH key installation,
+and the generated configuration of the switch.
+
+Since Cumulus Linux 5.9 `cumulus` is an account of NVUE, with the factory password until NVUE is told
+another one. On a switch without a generated configuration the script tells it, so that the next
+`nv config apply` leaves the password alone. A configuration decides itself:
+
+- With an account under `system aaa user` it is applied as it is. If `cumulus` has keys there
+  (`ssh authorized-key`) and that of NFA is not among them, the script adds it as `nfa`, for NVUE
+  writes only the keys it knows.
+- Without any account NVUE would delete `cumulus`, its home and its keys. The script keeps the
+  account, with the password and the key of Quick Settings.
+
+**Upload** and **Sync** name such files. **Re-deploy** on a running switch changes nothing there
+and says what to add to the file.
 
 `/cumulus-ztp.sh` is served without login, as ZTP requires. **Save** therefore
 stores the `cumulus` password as a SHA-512 crypt hash, not in clear text:
@@ -4726,7 +4740,9 @@ crypt hash; the message then continues
 
 To verify on a switch after ZTP:
 `sudo getent shadow cumulus | cut -d: -f2 | cut -c1-3` prints `$6$`, and
-`sudo chage -l cumulus | head -2` must not ask for a password change.
+`sudo chage -l cumulus | head -2` must not ask for a password change. `$y$` after an
+`nv config apply` is the factory password: the script was saved by a release before 0.1.89
+and not applied again.
 
 ### Upgrade Tab
 
@@ -4822,6 +4838,7 @@ New switch powers on
       - Change default password
       - Configure passwordless sudo
       - Install SSH public key
+      - Apply and save the generated configuration, or tell NVUE the password
   → Discovery scan detects device:
       - Ping OK → reachable
       - SSH key auth OK → Provisioned

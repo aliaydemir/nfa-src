@@ -372,6 +372,7 @@ for line in sections.get('ARP', []):
 
 # Parse MAC
 mac_entries = []
+segment_macs = []
 remote_fdb = set()
 for line in sections.get('MAC', []):
     if not line.strip():
@@ -399,8 +400,10 @@ for line in sections.get('MAC', []):
             entry['extern_learn'] = True
         if dst:
             entry['remote_vtep'] = dst
-        if dst or 'nhid' in parts:      # several far ends, as EVPN multihoming has them
+        if dst or 'nhid' in parts:
             remote_fdb.add((mac.lower(), iface))
+        if 'nhid' in parts[:-1]:        # several far ends, as EVPN multihoming has them
+            segment_macs.append((entry, parts[parts.index('nhid') + 1]))
         if is_permanent:
             entry['type'] = 'static'
         mac_entries.append(entry)
@@ -495,6 +498,12 @@ def usable_hops(nhid, members):
         if ip or dev:
             hops[ip, dev] = down or hops.get((ip, dev), False)
     return [{'ip': ip, 'interface': dev} for (ip, dev), down in hops.items() if not down]
+
+
+for entry, nhid in segment_macs:
+    far_ends = sorted({hop['ip'] for hop in usable_hops(nhid, []) if hop['ip']})
+    if far_ends:
+        entry['remote_vteps'] = far_ends
 
 
 # Parse ROUTES (per VRF)

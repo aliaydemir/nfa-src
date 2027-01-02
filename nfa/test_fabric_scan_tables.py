@@ -85,6 +85,12 @@ class VrfLoopbackTests(unittest.TestCase):
                 "aa:bb:cc:00:00:12 dev bond1 vlan 10 master br_default\n")
         found = {(row["mac"][-2:], row["interface"], row.get("remote", False)) for row in scan(RAW + "===MAC===\n" + rows)["mac"]}
         self.assertEqual(found, {("11", "vni10", True), ("12", "bond1", False)})
+        # "ip nexthop show" has them. One that is gone from it leaves the row as it was
+        groups = ("===NEXTHOPS===\nid 268435460 via 10.0.0.4 scope link proto zebra fdb\nid 268435459 via 10.0.0.3 scope link proto zebra fdb\n"
+                  "id 536870913 group 268435459/268435460 proto zebra fdb\n")
+        for listed, ends in ((groups, ["10.0.0.3", "10.0.0.4"]), ("", None)):
+            found = [row.get("remote_vteps") for row in scan(RAW + listed + "===MAC===\n" + rows)["mac"]]
+            self.assertEqual(found, [None, ends, None])
 
     def test_address_of_a_vrf_is_kept_with_its_vrf(self):
         start = FABRIC_SCAN.index('        echo "===LOOPBACKS==="\n')

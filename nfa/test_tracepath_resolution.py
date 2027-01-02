@@ -1350,17 +1350,19 @@ class TracepathResolutionTests(unittest.TestCase):
 
     def test_a_firewall_at_a_port_of_the_leaf_itself_needs_no_lldp(self):
         """The leaf of the host is the exit then. It was an error, "no active LLDP attachment", and only for the hosts of this leaf."""
-        for state, next_hop, found in (("REACHABLE", "203.0.113.1", True), ("FAILED", "203.0.113.1", False), ("REACHABLE", "169.254.0.1", False)):
+        for state, next_hop, said in (("REACHABLE", "203.0.113.1", []), ("FAILED", "203.0.113.1", None), ("PERMANENT", "169.254.0.1", [
+                "Not every branch is shown: leaf-03 sends it out of swp20, where LLDP shows no neighbor."])):
             with self.subTest(state, next_hop=next_hop), Fabric() as f:
                 f.change("leaf-03", red={"prefix": "0.0.0.0/0", "nexthop": next_hop, "interface": "swp20", "protocol": "bgp", "metric": "20"})
                 leaf = f.read("leaf-03")
                 leaf["arp"].append({"ip": next_hop, "mac": "00:09:0f:09:00:01", "interface": "swp20", "vrf": "red", "state": state})
                 f.write("leaf-03", leaf)
                 result = f.trace("10.1.3.10", "198.51.100.10", "red")
-                if found:
-                    self.assertEqual(hop_devices(result)[:2] + [result.get("error")], ["10.1.3.10", "leaf-03", None])
+                if said is not None:
+                    self.assertEqual((hop_devices(result)[:2], result.get("error"), [row["message"] for row in result["warnings"]]), (["10.1.3.10", "leaf-03"], None, said))
                 else:
                     self.assertEqual(result["error"], "The selected source exit has no active LLDP attachment.")
+                    self.assertEqual(result["warnings"][-1]["message"], "The tables lead no further: leaf-03 gets no answer from 203.0.113.1.")
 
     def test_a_firewall_at_a_port_of_the_border_needs_no_lldp(self):
         """Only one behind a VLAN was an exit. The border was missing and had "no usable route", or the trace had none at all."""
@@ -1382,7 +1384,8 @@ class TracepathResolutionTests(unittest.TestCase):
                     # The port has lost it
                     neighbor("border-01", "203.0.113.1", "FAILED")
                     result = f.trace("10.1.1.10", "198.51.100.10", "red")
-                    self.assertEqual((hop_devices(result)[-3], warning_codes(result)), ("border-02", ["border_route_rejected"]))
+                    self.assertEqual((hop_devices(result)[-3], [(row["code"], row["message"]) for row in result["warnings"]]), (
+                        "border-02", [("branch_not_followed", "Not every branch is shown: border-01 gets no answer from 203.0.113.1.")]))
 
     def test_a_port_that_delivers_nothing_to_the_host_is_named(self):
         """The switch had shut it, or it had lost the VLAN: the tables still name the host, and the path was whole."""

@@ -24,10 +24,13 @@ top. How to update is described in [README.md](README.md#05-update).
   and others go over the **Gateway**. The same for two sites, leaves with nothing but a default route, a
   service address that servers announce, downstream VNIs, and spines that NFA does not read. A route
   of its own, such as a static one to a VPN appliance in a VLAN, wins over what the other leaves have as
-  their default route: the path led over the borders. And three faults looked like a whole path: a VLAN that
-  is not joined between two racks, a host that is off, and a network that a second leaf has as well. Each
-  path is now checked against the tables of every switch on it. **Ask-AI** gets the whole way from a switch
-  as well, in a routed fabric it was given the first switch and took it for the end, and the reasons why a way ends.
+  their default route: the path led over the borders. And faults looked like a whole path: a VLAN that
+  is not joined between two racks, a host that is off, a network that a second leaf has as well, a firewall
+  that does not answer at one of two borders, a tenant that no firewall leads into, an address that two
+  machines have. Each path is now checked against the tables of every switch on it. A switch that did not
+  answer the last scan counts as long as the others lead to it; a server at it alone was drawn at the other
+  one of the pair. **Ask-AI** gets the whole way from a switch as well, in a routed fabric it was given the
+  first switch and took it for the end, and the reasons why a way ends.
 - **MLAG** names the switch that the other one has lost, in the message too, and says when `clagd` does not
   answer there. "Peer Device" was a dash, and the reason stood on the Hardware page.
 - **Search** finds what it has under other spellings: a MAC address as Huawei, H3C and HPE write it

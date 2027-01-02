@@ -132,7 +132,11 @@ class SearchApiFixesTests(unittest.TestCase):
                 "leaf-01": {"swp1": {"oper": "UP"}, "swp2": {"oper": "UP"}}, "leaf-02": {"swp1": {"oper": "DOWN"}, "swp2": {"oper": "UP"}}},
                 "neighbors": {"leaf-01": {"swp1": {"device": "srv-01", "port": "eth0"}, "swp2": {"device": "srv-03", "port": "eth0"},
                                           "swp9": {"device": "visitor.example", "port": "eth7"}}},
-                "ambiguous": {"leaf-02": {"swp7": [{"device": "hub-a", "port": "1"}, {"device": "hub-b", "port": "2"}]}}}))
+                # As lldp-validate.py writes them: a server whose BMC speaks at the same port, and a router that names no port
+                "ambiguous_neighbors": {"leaf-02": {"swp7": [{"device": "hub-a", "port": "1"}, {"device": "hub-b", "port": "2"}]}},
+                "incomplete_neighbors": {"leaf-02": {"swp8": {"device": "edge-1", "port": "Unknown"}}}}))
+            writer = (ROOT / "nfa/lldp-validate.py").read_text(encoding="utf-8")
+            self.assertTrue(all(f"payload['{kind}_neighbors'] = " in writer for kind in ("ambiguous", "incomplete")))
             environment = {"PYTHONPATH": str(ROOT / "nfa"), "NFA_DIR": folder}
 
             def find(name):
@@ -145,7 +149,8 @@ class SearchApiFixesTests(unittest.TestCase):
             self.assertEqual(find("srv-02"), [("srv-02", "eth0", "leaf-01", "swp2", False, "srv-03 eth0", False, False), ("srv-02", "eth1", "leaf-03", "swp1", False, "", False, True)])
             self.assertEqual([row[0] for row in find("srv-0")], ["srv-01", "srv-01", "srv-02", "srv-02", "srv-03", "srv-012"])
             # What is not in the design, by its short name, and two neighbors at one port
-            self.assertEqual([row[2:5] for name in ("visitor", "hub-b") for row in find(name)], [("leaf-01", "swp9", True), ("leaf-02", "swp7", True)])
+            self.assertEqual([row[1:5] for name in ("visitor", "hub-b", "edge-1") for row in find(name)],
+                             [("eth7", "leaf-01", "swp9", True), ("2", "leaf-02", "swp7", True), ("", "leaf-02", "swp8", True)])
             self.assertEqual(find("nobody"), [])
             # With its domain, as in a ticket, when its LLDP sends the short name. Another domain is another server
             self.assertEqual([row[0] for row in find("srv-01.rack1.example")], ["srv-01", "srv-01"])

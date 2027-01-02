@@ -1053,10 +1053,10 @@ try:
     with open(f'{nfa_dir}/lldp-results/lldp_neighbors.json', encoding='utf-8') as handle:
         report, checked = json.load(handle), os.fstat(handle.fileno()).st_mtime
     ports = report.get('ports') or {}
-    for kind in ('incomplete', 'neighbors', 'ambiguous'):
+    for kind in ('incomplete_neighbors', 'neighbors', 'ambiguous_neighbors'):
         for switch, found in (report.get(kind) or {}).items():
             for port, others in found.items():
-                heard[switch, port] = [(str(other.get('device') or ''), str(other.get('port') or ''))
+                heard[switch, port] = [(str(other.get('device') or ''), str(other.get('port') or '').replace('Unknown', ''))
                                        for other in (others if isinstance(others, list) else [others])]
 except (OSError, ValueError, AttributeError, TypeError):
     pass
@@ -1082,7 +1082,7 @@ for place in {*heard, *design}:
             continue
         entries.append({'name': name, 'name_port': theirs, 'device': switch, 'port': port,
                         'heard': (name, theirs) in there,
-                        'instead': ', '.join(' '.join(other) for other in there if other[0] != name),
+                        'instead': ', '.join(' '.join(other).strip() for other in there if other[0] != name),
                         'unread': switch not in ports,
                         'down': str(((ports.get(switch) or {}).get(port) or {}).get('oper')).upper() == 'DOWN'})
 number = lambda text: [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', text.lower())]

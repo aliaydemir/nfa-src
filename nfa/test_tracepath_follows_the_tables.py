@@ -660,6 +660,19 @@ class TenantsTests(unittest.TestCase):
             result = net.trace(WEB1, DB2, "red", "blue")
             self.assertEqual((way(result).split(" > ")[-1], result["route_leak"]["from_vrf"]), ("leaf-03", "blue"))
 
+    def test_a_leaked_route_from_a_rack_that_did_not_answer(self):
+        """Both switches of the host are as old. The path had the first one."""
+        net = two_tenants()
+        net.gateway("leaf-02", 10, "10.1.10.1")
+        net.host("10.1.10.19", 10, {"leaf-01": "bond6", "leaf-02": "bond6"})
+        for name in LEAVES[:2]:
+            net.tables[name]["routes"]["blue"] = []
+            net.route(name, "red", "10.1.20.0/24", (LOOPBACKS["leaf-03"], "vlan4002_l3"))
+            net.neighbor(name, LOOPBACKS["leaf-03"], "vlan4002_l3", "blue")
+            net.tables[name]["_collection"]["status"] = "stale"
+        result = net.trace("10.1.10.19", DB2, "red", "blue")
+        self.assertEqual((way(result), result["route_leak"]["from_vrf"]), (f"{WEST} > {MIDDLE} > leaf-03", "blue"))
+
     def test_a_hop_of_switches_that_route_and_switches_that_pass_on(self):
         """Half of it over the spines, half over a cable to a switch that routes: one hop names all of them."""
         net = tenant()

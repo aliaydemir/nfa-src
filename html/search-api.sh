@@ -2771,8 +2771,9 @@ try:
         candidates.sort(key=sort_key)
         selected, vrf = candidates[0][:2]
         stale = {host for host, v, *_ in candidates if v == vrf and stale_device(host)}
-        local = {host for host, v, unconfirmed, _ in candidates
-                 if v == vrf and not unconfirmed and host not in stale}
+        confirmed = {host for host, v, unconfirmed, _ in candidates if v == vrf and not unconfirmed}
+        # Of a rack that did not answer, both switches are as old
+        local = confirmed - stale or confirmed
 
         def routed_to(switches):
             """Those that the route of the other end to this address names."""
@@ -2800,6 +2801,8 @@ try:
             routed = routed_to(local)
             attached = (list(routed) if len(routed) == 1
                         else attached_switches(ip, vrf, routed or local))
+            if not attached and local <= stale:
+                attached = [selected]
             if not attached:
                 add_warning('ambiguous_endpoint', 'Several devices report a local endpoint.',
                             ip=ip, vrf=vrf, devices=sorted(local))
@@ -4935,8 +4938,8 @@ try:
         name for hop in answer['path'] if hop['role'] in ('source', 'border', 'destination')
         for name in hop.get('devices') or [hop['device']]}.difference(
         name for hop in path for name in hop.get('devices') or [hop['device']])
-    if answer and (others or answer['whole'] and (not same or doubts and not answer['longer'])):
-        publish_tables(dict(answer, route_leak=route_leak_info))
+    if answer and not route_leak_info and (others or answer['whole'] and (not same or doubts and not answer['longer'])):
+        publish_tables(answer)
     named = json.dumps(warnings[warnings_before:])
     lost = [text for text, gone in reasons.items() if gone
             and not ('no usable route' in text and f'"{text.split()[0]}"' in named)

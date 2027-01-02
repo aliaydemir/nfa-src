@@ -383,6 +383,12 @@ class Incidents(Site):
             "[WARNING] protocol leaf-1:swp7: bgp idle",
             "  bgp leaf-1:swp7: BGP neighbor swp7 never established (state idle)"])
 
+    def test_a_switch_in_maintenance_mode(self):
+        self.sessions(leaf_1=[self.session("spine-1(swp49)", "active", "01:00:00"), self.session("spine-2(swp50)", "active", "01:00:00")],
+                      spine_1=[self.session("leaf-1(swp1)", "idle", "01:00:00"), self.session("leaf-2(swp2)", "idle", "01:00:00")])
+        self.write("export/fabric-check.json", {"rows": [{"check": "maintenance-mode", "device_a": "Spine-1", "detail": "in maintenance mode"}]})
+        self.assertEqual([incident["summary"] for incident in self.found()], ["leaf-1:swp50: bgp active"])
+
     def test_an_analysis_that_is_switched_off(self):
         self.write("optical_history.json", {"current_optical_stats": {"leaf-1:swp9": {"health_status": "critical"}}})
         self.assertEqual([incident["severity"] for incident in self.found()], ["CRITICAL"])

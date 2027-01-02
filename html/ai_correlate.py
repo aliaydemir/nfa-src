@@ -218,6 +218,12 @@ def _collect_bgp(mr_dir, now=None):
         for device, stats in current_stats.items() if isinstance(stats, dict)
         for row in stats.get("neighbors") or () if isinstance(row, dict) and row.get("admin_down")
     }
+    # A switch in maintenance mode has given up its sessions on purpose; Fabric Check names it
+    checks = (_load_json(os.path.join(mr_dir, "export", "fabric-check.json")) or {}).get("rows")
+    resting = {
+        str(row.get("device_a")).casefold() for row in (checks if isinstance(checks, list) else ())
+        if isinstance(row, dict) and row.get("check") == "maintenance-mode"
+    }
     for device in sorted(current_stats):
         stats = current_stats.get(device)
         neighbors = stats.get("neighbors") if isinstance(stats, dict) else None
@@ -231,7 +237,8 @@ def _collect_bgp(mr_dir, now=None):
                 continue
             neighbor = str(info.get("neighbor_name") or info.get("neighbor_ip") or "?")
             vrf = info.get("vrf") or "default"
-            if (vrf, neighbor) in told or (neighbor.partition("(")[0].casefold(), str(device).casefold()) in shut:
+            peer = neighbor.partition("(")[0].casefold()
+            if (vrf, neighbor) in told or (peer, str(device).casefold()) in shut or {peer, str(device).casefold()} & resting:
                 continue  # a session has a row for each address family
             told.add((vrf, neighbor))
             port = re.search(r"(?:^|\()((?:swp|bond|eth|peerlink)[\w.]*)\)?$", neighbor)

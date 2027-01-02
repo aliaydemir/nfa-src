@@ -12,10 +12,14 @@ import io
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -26,8 +30,8 @@ SETUP_API = ROOT / "html/setup-api.sh"
 SOURCE = SETUP_API.read_text().split("python3 << 'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
 TREE = ast.parse(SOURCE)
 FUNCTIONS = compile(ast.Module(body=[
-    node for node in TREE.body if isinstance(node, ast.FunctionDef)
-    and node.name in ("load_devices", "select_key_devices", "setup_device", "ssh_failure")
+    node for node in TREE.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+    and node.name in ("load_devices", "select_key_devices", "PasswordTries", "setup_device", "ssh_failure")
 ], type_ignores=[]), str(SETUP_API), "exec")
 HANDLERS = {}
 for node in TREE.body:
@@ -69,9 +73,9 @@ devices:
         self.key_validator = mock.Mock(return_value=("ssh-ed25519 test-key", None))
         self.release_lock = mock.Mock()
         self.namespace = {
-            "json": json, "sys": sys, "os": os, "importlib": importlib,
+            "json": json, "sys": sys, "os": os, "importlib": importlib, "random": random,
             "subprocess": SimpleNamespace(run=self.run_process, TimeoutExpired=subprocess.TimeoutExpired),
-            "ThreadPoolExecutor": ThreadPoolExecutor, "as_completed": as_completed,
+            "ThreadPoolExecutor": ThreadPoolExecutor, "as_completed": as_completed, "threading": threading, "re": re,
             "devices_yaml": str(self.inventory), "nfa_user": "collector",
             "ensure_ssh_key_lock": self.key_lock, "ensure_ssh_key": self.key_provider,
             "validate_ssh_key_pair": self.key_validator,
@@ -231,6 +235,46 @@ devices:
         result = self.call("setup", selected_devices=["192.0.2.10"])["results"][0]
         self.assertEqual((result["send_key"], result["send_key_msg"]),
                          ("fail", "Permission denied: this password was not accepted"))
+
+    def many(self, number, answer):
+        """The rows of a setup of so many switches; *answer* says how sending the key ends at an address."""
+        self.inventory.write_text("devices:\n" + "".join(f"  192.0.2.{last}: LEAF-{last:02}\n" for last in range(1, number + 1)))
+        self.key_auth, running, together = False, [], []
+
+        def run(argv, **kwargs):
+            if argv[:2] == [sys.executable, str(self.directory / "parse_devices.py")]:
+                return subprocess.run(argv, **kwargs)
+            self.commands.append((argv, kwargs))
+            if "ssh" == argv[4]:
+                return subprocess.CompletedProcess(argv, 1 if argv[-1] == "true" else 0, "", "Permission denied (publickey).\n")
+            running.append(argv)
+            together.append(len(running))
+            time.sleep(0.02)
+            running.pop()
+            status = answer(argv[-1].split("@")[1])
+            return subprocess.CompletedProcess(argv, status, "", "Authorized use only.\n" if status else "")
+        self.namespace["subprocess"].run = run
+        return [row["send_key_msg"] for row in self.call("setup")["results"]], together
+
+    def test_a_wrong_password_is_tried_on_two_switches(self):
+        """Twenty at a time locked the account where one server checks the password for all."""
+        said, together = self.many(60, lambda _ip: 5)
+        self.assertEqual((said.count("Permission denied: this password was not accepted"), sum(text.startswith("Not tried: two switches refused") for text in said)), (2, 58))
+        self.assertEqual((len(together), max(together)), (2, 1))
+
+    def test_two_with_another_password_hold_nobody_up_for_good(self):
+        """The first two of the inventory were asked first at each click, and 48 others never."""
+        sent = [self.many(8, lambda ip: 5 if ip in ("192.0.2.1", "192.0.2.2") else 0)[0].count("Key sent successfully") for _click in range(12)]
+        self.assertIn(6, sent)
+
+    def test_one_that_is_taken_lets_the_others_go_together(self):
+        said, together = self.many(30, lambda ip: 5 if ip == "192.0.2.1" else 0)
+        self.assertEqual((said.count("Key sent successfully"), len(together)), (29, 30))
+        self.assertGreater(max(together), 5)
+        # An answer that says nothing about the password, as of a RADIUS server that is away: the others do not wait for ever
+        said, together = self.many(24, lambda _ip: 1)
+        self.assertEqual((set(said), len(together), together[:3]), ({"Authorized use only."}, 24, [1, 1, 1]))
+        self.assertGreater(max(together), 5)
 
     def test_equivalent_ipv6_selection_deduplicates_before_fanout(self):
         for action in ("verify", "setup"):

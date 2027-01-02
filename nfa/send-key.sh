@@ -160,13 +160,37 @@ ssh_failure() {
     fi
 }
 
+# A wrong password is a failed login on every switch, and where one server checks it for all of
+# them (RADIUS, TACACS+, LDAP) fifty at once lock the account everywhere. So one switch is asked
+# at a time until one takes it, and none any more after two refusals: each can count twice there, and
+# many lock at the fifth. Three that neither take nor refuse it, as when that server does not answer,
+# hold the others up no longer.
+NOT_TRIED="not tried: two switches refused this password, and where one server checks it for all of them (RADIUS, TACACS+) more tries can lock the account"
+may_try_password() {
+    [[ ! -e "$TRIES/taken" ]] || return 0
+    exec 9> "$TRIES/turn" && flock 9
+    [[ ! -e "$TRIES/taken" ]] || { exec 9>&-; return 0; }
+    [[ $(wc -l < "$TRIES/refused") -lt 2 ]] || { exec 9>&-; return 1; }
+    [[ $(wc -l < "$TRIES/unclear") -lt 3 ]] || exec 9>&-
+}
+# 0: a switch took it, 5: one refused it, -: it was not asked for; any other status says nothing about it
+password_said() {
+    case "$1" in
+        -) ;;
+        0) touch "$TRIES/taken" ;;
+        5) echo "$BASHPID" >> "$TRIES/refused" ;;
+        *) echo "$BASHPID" >> "$TRIES/unclear" ;;
+    esac
+    exec 9>&-
+}
+
 process_device() {
     local device=$1
     local user=$2
     local hostname=$3
     local key_status="--"
     local sudo_status="--"
-    local said
+    local said code
     # The password goes through the environment and stdin. In a command every
     # user could read it in the list of processes, here and on the switch.
     local -x SSHPASS="$PASSWORD"
@@ -179,28 +203,46 @@ process_device() {
             # No connection: each further step would only wait for one again.
             echo -e "  ${hostname}\t${device}\tKey: ${RED}FAILED${NC} ($said)\tSudo: --"
             return
+        elif ! may_try_password; then
+            key_status="${RED}FAILED${NC} ($NOT_TRIED)"
         # A wrong password ends ssh-copy-id before it removes the folder it
         # makes in ~/.ssh, so that is not the ~/.ssh of this account.
         elif said=$(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && mkdir -m 700 "$d/.ssh" &&
-                HOME=$d sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -o ConnectTimeout=10 -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
+                HOME=$d timeout -k 5 60 sshpass -e ssh-copy-id -o StrictHostKeyChecking=no -o ConnectTimeout=10 -i "$SSH_KEY" "$user@$device" 2>&1 >/dev/null); then
+            password_said 0
             key_status="${GREEN}SENT${NC}"
         else
-            key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" $?))"
+            code=$?
+            password_said "$code"
+            key_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" "$code"))"
         fi
     fi
 
-    # Step 2: Passwordless Sudo Setup
-    if $DO_SUDO; then
+    # Step 2: Passwordless Sudo Setup. Without the key each step would try the password again
+    if $DO_SUDO && [[ "$key_status" != *FAILED* ]]; then
         local target="/etc/sudoers.d/10_$user"
-        local -a on_switch=(sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o LogLevel=ERROR "$user@$device")
+        local -a on_switch=(timeout -k 5 60 sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o LogLevel=ERROR "$user@$device")
         # Asked first: a sudo that wants no password would leave it in the file.
-        if "${on_switch[@]}" "sudo -n true" < /dev/null 2>/dev/null; then
+        if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o LogLevel=ERROR "$user@$device" \
+                "sudo -n true" < /dev/null 2>/dev/null; then
             sudo_status="${GREEN}OK${NC}"
+        elif ! may_try_password; then
+            sudo_status="${RED}FAILED${NC} ($NOT_TRIED)"
+        elif said=$("${on_switch[@]}" "sudo -n true" < /dev/null 2>&1); then
+            password_said -
+            sudo_status="${GREEN}OK${NC}"
+        elif code=$?; [[ "$code" == 5 ]]; then
+            password_said 5
+            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" 5))"
         elif said=$(printf '%s\n' "$PASSWORD" "$user ALL=(ALL) NOPASSWD:ALL" | "${on_switch[@]}" \
                 "sudo -S -p '' /bin/sh -c 'cat > $target && chmod 440 $target'" 2>&1); then
+            password_said 0
             sudo_status="${GREEN}OK${NC}"
         else
-            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" $?))"
+            code=$?
+            [[ "$said" != *"try again"* && "$said" != *"incorrect password"* ]] || code=5
+            password_said "$code"
+            sudo_status="${RED}FAILED${NC} ($(ssh_failure "$device" "$said" "$code"))"
         fi
     fi
 
@@ -214,6 +256,7 @@ main() {
     check_dependencies
     get_password
 
+    TRIES=$(mktemp -d) && touch "$TRIES/refused" "$TRIES/unclear" || exit 1
     local total=${#devices[@]}
     echo -e "${BLUE}Processing $total devices...${NC}"
     echo ""
@@ -224,7 +267,8 @@ main() {
     fi
 
     local job_count=0
-    for device in "${!devices[@]}"; do
+    # In another order each time: two with a password of their own may not hold up all the others for good
+    for device in $(printf '%s\n' "${!devices[@]}" | shuf); do
         IFS=' ' read -r user hostname <<< "${devices[$device]}"
         process_device "$device" "$user" "$hostname" &
         ((job_count++))
@@ -243,6 +287,7 @@ main() {
     done
 
     wait || true
+    rm -rf -- "$TRIES"
 
     echo ""
     echo "=================================="

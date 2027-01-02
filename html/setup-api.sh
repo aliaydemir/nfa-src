@@ -161,10 +161,12 @@ import stat
 import tempfile
 import hashlib
 import importlib.util
+import random
 import time
 import uuid
 import grp
 import pwd
+import threading
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -835,7 +837,45 @@ def ssh_failure(stderr, ip):
     lines = [line.strip() for line in stderr.splitlines() if line.strip() and 'ssh-copy-id: INFO: ' not in line]
     return lines[-1].split('ssh-copy-id: ERROR: ')[-1][:200] if lines else ''
 
-def setup_device(device, password, ssh_key_path, nfa_user):
+class PasswordTries:
+    """One switch at a time until one takes the password, and none any more after two refusals.
+
+    A wrong password is a failed login on every switch. Where one server checks it for all of
+    them (RADIUS, TACACS+, LDAP), twenty at once locked the account everywhere; each can count
+    twice there, and many lock at the fifth. Three that neither take nor refuse it, as when that
+    server does not answer, hold the others up no longer.
+    """
+
+    NOT_TRIED = ('Not tried: two switches refused this password. Where one server checks it for '
+                 'all of them (RADIUS, TACACS+), more tries can lock the account')
+
+    def __init__(self):
+        self.turn, self.taken, self.refused, self.unclear = threading.Lock(), False, 0, 0
+
+    def run(self, send, was_refused):
+        """The answer of *send*, or None when it may not be tried any more."""
+        with self.turn:
+            if not self.taken and self.refused >= 2:
+                return None
+            if not self.taken and self.unclear < 3:
+                return self._try(send, was_refused)
+        return self._try(send, was_refused)
+
+    def _try(self, send, was_refused):
+        try:
+            answer = send()
+        except Exception:
+            self.unclear += 1
+            raise
+        if answer.returncode == 0:
+            self.taken = True
+        elif was_refused(answer):
+            self.refused += 1
+        else:
+            self.unclear += 1
+        return answer
+
+def setup_device(device, password, ssh_key_path, nfa_user, tries):
     """Run send-key + sudo-fix for a single device. Returns result dict."""
     ip = device['ip']
     username = device['username']
@@ -878,7 +918,7 @@ def setup_device(device, password, ssh_key_path, nfa_user):
     except Exception:
         # Key not configured - send it
         try:
-            send = subprocess.run(
+            send = tries.run(lambda: subprocess.run(
                 ['sudo', '-n', '-u', nfa_user, '/usr/bin/bash', '-c',
                  # A wrong password ends ssh-copy-id before it removes the folder it
                  # makes in ~/.ssh, so that is not the ~/.ssh of the account. No trap for
@@ -889,8 +929,11 @@ def setup_device(device, password, ssh_key_path, nfa_user):
                  '-o', 'IdentitiesOnly=yes', '-i', ssh_key_path,
                  f'{username}@{ip}'],
                 input=password + '\n', capture_output=True, text=True, timeout=30,
-            )
-            if send.returncode == 0:
+            ), lambda answer: answer.returncode == 5)
+            if send is None:
+                result['send_key'] = 'fail'
+                result['send_key_msg'] = tries.NOT_TRIED
+            elif send.returncode == 0:
                 result['send_key'] = 'ok'
                 result['send_key_msg'] = 'Key sent successfully'
             elif send.returncode == 5:
@@ -928,14 +971,17 @@ def setup_device(device, password, ssh_key_path, nfa_user):
                     "mv -f \"$t\" /etc/sudoers.d/10_nfa_collector'"
                 )
                 payload = password + '\n' + username + ' ALL=(ALL) NOPASSWD:ALL\n'
-                sudo = subprocess.run(
+                sudo = tries.run(lambda: subprocess.run(
                     ssh_base[:-2] + [f'{username}@{ip}', remote],
                     input=payload, capture_output=True, text=True, timeout=30,
-                )
+                ), lambda answer: answer.returncode and re.search('try again|incorrect password', answer.stderr or ''))
                 verified = subprocess.run(
                     ssh_base + ['sudo -n true'], capture_output=True, text=True, timeout=15,
-                ) if sudo.returncode == 0 else sudo
-                if sudo.returncode == 0 and verified.returncode == 0:
+                ) if sudo and sudo.returncode == 0 else sudo
+                if sudo is None:
+                    result['sudo_fix'] = 'fail'
+                    result['sudo_fix_msg'] = tries.NOT_TRIED
+                elif sudo.returncode == 0 and verified.returncode == 0:
                     result['sudo_fix'] = 'ok'
                     result['sudo_fix_msg'] = 'Sudo configured and verified'
                 else:
@@ -3764,9 +3810,13 @@ if key_error:
 # ssh-key lock alone covers the fan-out.
 release_configuration_lock()
 results = []
+tries = PasswordTries()
+# In another order each time: two switches with a password of their own at the head of the list held up all the others, and again with
+# the next click
+random.shuffle(all_devices)
 with ThreadPoolExecutor(max_workers=20) as executor:
     futures = {
-        executor.submit(setup_device, device, password, ssh_key_path, nfa_user): device
+        executor.submit(setup_device, device, password, ssh_key_path, nfa_user, tries): device
         for device in all_devices
     }
     for future in as_completed(futures):

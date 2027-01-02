@@ -3,6 +3,19 @@
 What each release of NFA changed, and what to look at before an update. The newest release stands on
 top. How to update is described in [README.md](README.md#05-update).
 
+## NFA 0.1.90 upgrade notes
+
+- **LLDP**: a right cable to another maker's device was a `Port Mismatch` or a `Wrong Device`. A switch with
+  SONiC, Cisco ACI or Onyx and a router with Junos send a port in words of their own beside the description
+  that somebody typed, and the description was taken for the port. The plan decides now which of them is
+  meant, and the long and the short form of a name are one: `Ethernet1/49` and `Eth1/49`, `Gi1/0/1`. A Nexus
+  that speaks CDP sends its serial number behind the name, `n9k-1(FDO21120ABC)`.
+- **Two sites with the same host names** in one NFA: with `leaf01.ams` and `leaf01.fra` in the list of devices
+  and switches that call themselves `leaf01`, every cable was wrong and an unplanned one stood nowhere. A name
+  without a domain is the switch of the same site. So is one with the DNS domain behind it,
+  `leaf01.ams.example.com`.
+- **LLDP** names a server whose `eth0` is plugged in where its `eth1` belongs. The row said that no LLDP was received.
+
 ## NFA 0.1.89 upgrade notes
 
 Five of these ask for a look after the update, and none before it: **ZTP** (two clicks, and the password of

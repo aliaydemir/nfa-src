@@ -63,7 +63,7 @@ class TheMapTests(unittest.TestCase):
                 self.assertEqual({pair: state for pair, state in cables.items() if "srv" in pair[1]}, {("leaf-a", "srv-1"): "no", ("leaf-b", "srv-2"): "no_lldp"})
                 # A name of two words is no name for the plan or the maps, and is what somebody looks for
                 # The full map draws one that speaks from another port than its eth0
-                self.assertEqual(strangers, ["leaf-a\tswp9\tvisitor one\tEthernet", *["leaf-a\tswp10\tvisitor-3\teth1"] * (not seen),
+                self.assertEqual(strangers, ["leaf-a\tswp9\tvisitor one\tEthernet1/1", *["leaf-a\tswp10\tvisitor-3\teth1"] * (not seen),
                                              "leaf-b\tswp9\t02:00:00:00:00:09\teth1", "leaf-b\tswp10\tvisitor-2\teth0"])
                 self.assertEqual("visitor-3" in names, seen)
         self.assertNotIn("office-switch", str(strangers))

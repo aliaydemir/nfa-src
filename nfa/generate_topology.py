@@ -26,6 +26,7 @@ try:
         add_neighbors_seen,
         add_shut_ports,
         collection_resolver,
+        data_neighbors,
         parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
@@ -46,6 +47,7 @@ except ImportError:  # Source-tree imports used by unit tests.
         add_neighbors_seen,
         add_shut_ports,
         collection_resolver,
+        data_neighbors,
         parse_endpoint_hosts,
         is_eth0,
         disputed_ports,
@@ -461,14 +463,15 @@ def parse_lldp_results(
         local_advertisements = {}
         if device_name_from_lldp in reachable_devices:
             local_advertisements = advertised_ports.setdefault(device_name_from_lldp, {})
-        for neighbor in iter_lldp_neighbors(
-                data,
-                resolver=resolver, cards=cards):
+        neighbors = list(iter_lldp_neighbors(data, resolver=resolver, cards=cards, owner=raw_device_name))
+        fabric = set(data_neighbors(
+            neighbors, resolver.planned_ports.get(resolver.key(raw_device_name), {}), resolver.planned_ports, resolver))
+        for neighbor in neighbors:
             interface_name = neighbor.local_port
             if device_name_from_lldp in reachable_devices and not is_eth0(interface_name):
                 heard.setdefault((device_name_from_lldp, port_key(interface_name)), set()).add(
                     (neighbor.device or neighbor.said, port_key(neighbor.remote_port)))
-            if is_eth0(interface_name) or is_eth0(neighbor.remote_port):
+            if neighbor not in fabric:
                 continue
             # A partial record or a discovery outside the graph is still an advertisement.
             local_advertisements.setdefault(port_key(interface_name), set()).add(

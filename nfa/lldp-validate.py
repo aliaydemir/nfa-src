@@ -29,6 +29,7 @@ try:
     from topology_edges import (
         DeviceNameResolver,
         collection_resolver,
+        data_neighbors,
         observation_resolver,
         parse_endpoint_hosts,
         LLDPNeighbor,
@@ -49,6 +50,7 @@ except ImportError:  # Source-tree imports used by unit tests.
     from nfa.topology_edges import (
         DeviceNameResolver,
         collection_resolver,
+        data_neighbors,
         observation_resolver,
         parse_endpoint_hosts,
         LLDPNeighbor,
@@ -358,7 +360,8 @@ def parse_lldp_output(filename, known_device_names=(), *, resolver=None, cards=N
         # The topology view and wiring validator share this exact TLV parser and
         # hostname/interface normalization contract.
         for neighbor in iter_lldp_neighbors(
-                content, resolver=resolver, cards=cards):
+                content, resolver=resolver, cards=cards,
+                owner=os.path.basename(filename).removesuffix('_lldp_result.ini')):
             neighbors.append({
                 'interface': neighbor.local_port,
                 'sys_name': neighbor.device or 'Unknown',
@@ -426,18 +429,18 @@ def _neighbor_sort_key(neighbor, resolver):
     )
 
 
-def _group_neighbors(neighbors, resolver):
+def _group_neighbors(neighbors, resolver, planned=None, devices=()):
     grouped = {}
     seen = set()
-    for raw in neighbors:
-        neighbor = LLDPNeighbor(
-            local_port=str(raw.get('interface') or '').strip(', '),
-            device=resolver.canonical(
-                str(raw.get('sys_name') or 'Unknown').strip()
-            ),
-            remote_port=str(raw.get('port_id') or 'Unknown').strip(),
-        )
-        if not neighbor.local_port or is_eth0(neighbor.local_port) or is_eth0(neighbor.remote_port):
+    heard = [LLDPNeighbor(
+        local_port=str(raw.get('interface') or '').strip(', '),
+        device=resolver.canonical(
+            str(raw.get('sys_name') or 'Unknown').strip()
+        ),
+        remote_port=str(raw.get('port_id') or 'Unknown').strip(),
+    ) for raw in neighbors]
+    for neighbor in data_neighbors(heard, planned or {}, devices, resolver):
+        if not neighbor.local_port:
             continue
         identity = (
             neighbor.local_port,
@@ -632,8 +635,15 @@ def check_connections(
             ordered_devices.append((resolver.canonical(name), key))
             ordered_keys.add(key)
 
-    grouped = {key: _group_neighbors(device_neighbors[name], resolver)
-               for key, name in collected_by_key.items()}
+    # Index both ports, including a planned cable between ports on one switch.
+    expected_by_device = {}
+    for edge in edges:
+        a, p, b, q = edge.as_tuple()
+        expected_by_device.setdefault(resolver.key(a), []).append((p, b, q))
+        expected_by_device.setdefault(resolver.key(b), []).append((q, a, p))
+    grouped = {key: _group_neighbors(
+        device_neighbors[name], resolver, {port_key(port): {far} for port, _, far in expected_by_device.get(key, ())},
+        expected_by_device.keys()) for key, name in collected_by_key.items()}
     advertisements = {
         key: {port: [(peer.device, peer.remote_port) for peer in peers
                      if 'Unknown' not in (peer.device, peer.remote_port)]
@@ -653,12 +663,6 @@ def check_connections(
                         LLDPNeighbor(remote_port, collected_by_key[key], port))
     for places in claimants.values():
         places.sort(key=lambda item: _neighbor_sort_key(item, resolver))
-    # Index both ports, including a planned cable between ports on one switch.
-    expected_by_device = {}
-    for edge in edges:
-        a, p, b, q = edge.as_tuple()
-        expected_by_device.setdefault(resolver.key(a), []).append((p, b, q))
-        expected_by_device.setdefault(resolver.key(b), []).append((q, a, p))
     results = {}
     for device, device_key in ordered_devices:
         collected_name = collected_by_key.get(device_key)

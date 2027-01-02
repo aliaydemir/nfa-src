@@ -1791,7 +1791,10 @@ The **Wiring** pages compare the cabling LLDP reports with `topology.dot`:
   `NO INFO` when it says nothing that can be compared: `The neighbor sends no name`
   is the network card of a server, whose firmware speaks LLDP by itself (start
   `lldpd` on the server), and `its port has no interface name` is the right device,
-  such as ESXi or a router that sends the description of its port.
+  such as ESXi or a router that sends the description of its port. The plan can
+  name a port in the long or the short form of its maker, `Ethernet1/49` or `Eth1/49`.
+  In the plan of two sites a switch is `leaf01.ams`, as in the list of devices; what
+  it calls itself may leave the site out.
   The cards count Total,
   Successful, Failed and Warning ports and those with No Information, and a
   click on a card filters the table. **Download CSV** saves it, problems

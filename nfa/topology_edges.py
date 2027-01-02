@@ -104,6 +104,7 @@ class DeviceNameResolver:
                  managed: Iterable[str] = (), allow_unlisted_fqdn: bool = True):
         self._allow_unlisted_fqdn = allow_unlisted_fqdn
         self.literal_ports: set[tuple[str, str]] = set()
+        self.planned_ports: dict[str, dict[str, set[str]]] = {}
         managed = list(managed)
         names: list[str] = []
         seen: set[str] = set()
@@ -187,7 +188,8 @@ class DeviceNameResolver:
         }
         self.managed = {self.key(name) for name in managed}
 
-    def key(self, name: Optional[str]) -> str:
+    def key(self, name: Optional[str], near: Optional[str] = None) -> str:
+        """*near* is the device that hears the name: two sites can have a leaf-01 each."""
         raw = str(name or "").strip().rstrip(".")
         if not raw:
             return ""
@@ -198,17 +200,30 @@ class DeviceNameResolver:
         if normalized in self._unique_aliases:
             return self._unique_aliases[normalized]
         short, dot, _ = normalized.partition(".")
+        # leaf-01.site-a.example.com is leaf-01.site-a, and no other known name
+        longer = normalized
+        while longer.count(".") > 1:
+            longer = longer.rpartition(".")[0]
+            if longer in self._exact_to_key:
+                return self._exact_to_key[longer]
+        # Without a domain it is the one of the site of whoever hears it
+        site = normalize_hostname(near).casefold().partition(".")[2]
+        if not dot and site and f"{short}.{site}" in self._exact_to_key:
+            return self._exact_to_key[f"{short}.{site}"]
         # A first label may complete a short name, never replace one
         # explicit DNS domain with another, even with only one known site.
         if dot and (not self._allow_unlisted_fqdn or short in self._qualified_labels):
             return normalized
         return self._unique_aliases.get(short, normalized)
 
-    def canonical(self, name: Optional[str]) -> str:
+    def is_known(self, name: Optional[str]) -> bool:
+        return str(name or "").casefold() in self._exact_to_key
+
+    def canonical(self, name: Optional[str], near: Optional[str] = None) -> str:
         raw = str(name or "").strip().rstrip(".")
         if not raw:
             return ""
-        key = self.key(raw)
+        key = self.key(raw, near)
         # Preserve an unknown device's advertised spelling for diagnostics.  A
         # known FQDN/case variant still resolves to the configured canonical name.
         return self._canonical_by_key.get(key, raw)
@@ -312,6 +327,8 @@ def collection_resolver(directory, configured, managed, planned):
             literal_ports.add((a, p))
         if "-" in q:
             literal_ports.add((b, q))
+        for device, port, far in ((a, p, q), (b, q, p)):
+            resolver.planned_ports.setdefault(resolver.key(device), {}).setdefault(port_key(port), set()).add(far)
     resolver.literal_ports = {(resolver.key(owner), port) for owner, port in literal_ports}
     return resolver, set(names)
 
@@ -407,6 +424,24 @@ def port_key(port: Optional[str]) -> str:
     return normalize_port_name(port)
 
 
+# One port in the words of its maker: Ethernet1/49, Eth1/49 and Et1/49, HundredGigE1/0/1 and Hu1/0/1
+_LONG_PORT_NAMES = (
+    ("ethernet", r"ethernet|eth|et"), ("1g", r"gigabitethernet|gige|gi"), ("10g", r"tengigabitethernet|tengige|te"),
+    ("25g", r"twentyfivegigabitethernet|twentyfivegige|twe"), ("40g", r"fortygigabitethernet|fortygige|fo"),
+    ("50g", r"fiftygigabitethernet|fiftygige|fi"), ("100g", r"hundredgigabitethernet|hundredgige|hu"),
+    ("200g", r"twohundredgigabitethernet|twohundredgige|th"), ("400g", r"fourhundredgigabitethernet|fourhundredgige|f"),
+)
+
+
+def port_words(port: Optional[str]) -> tuple[str, str]:
+    """(kind, number) of a port name, so that the long and the short form of one name are equal."""
+    kind, number = re.fullmatch(r"([^\d]*)(.*)", normalize_port_name(port).casefold()).groups()
+    for word, forms in _LONG_PORT_NAMES:
+        if re.fullmatch(forms, kind):
+            return word, number
+    return kind, number
+
+
 def disputed_ports(advertised_ports, resolver):
     """Find ports claimed by multiple peers without a unique return observation."""
     incoming = {}
@@ -477,6 +512,25 @@ def is_eth0(port: Optional[str]) -> bool:
     return normalize_port_name(port).casefold() == "eth0"
 
 
+def data_neighbors(neighbors, planned, devices, resolver):
+    """Leave out what stands on an eth0: management has no cable in the fabric.
+
+    Unless it is the only neighbor of a port that is *planned* ({port: far ports}) for another one,
+    and a device of the plan: then somebody has taken the wrong socket. A BMC that speaks from its
+    eth0 while its server is off is none of them.
+    """
+    neighbors = list(neighbors)
+    others = {peer.local_port for peer in neighbors if not is_eth0(peer.remote_port)}
+    for peer in neighbors:
+        if is_eth0(peer.local_port):
+            continue
+        if is_eth0(peer.remote_port):
+            meant = planned.get(port_key(peer.local_port))
+            if not meant or any(map(is_eth0, meant)) or peer.local_port in others or resolver.key(peer.device) not in devices:
+                continue
+        yield peer
+
+
 def _strip_device_prefix(port: str, known_device_names: Iterable[str]) -> str:
     best = ""
     folded_port = port.casefold()
@@ -489,12 +543,21 @@ def _strip_device_prefix(port: str, known_device_names: Iterable[str]) -> str:
     return port[len(best) :] if best else port
 
 
+def _looks_like_a_port(word: str) -> bool:
+    """swp1s0, xe-0/0/0, Ethernet1/1, enp1s0f0np0, 1/1/c1. A description is free text: "LEAF01_swp1", "agreed"."""
+    return bool(re.fullmatch(r"(?:[A-Za-z]+(?:-[A-Za-z]+)?-?)?\d+(?:[a-z]{1,2}\d+)*(?:[-/.:][a-z]?\d+(?:[a-z]{1,2}\d+)*)*", word))
+
+
 def normalize_advertised_port(
     port_id: Optional[str],
     port_description: Optional[str],
     known_device_names: Iterable[str] = (),
+    own_names: Iterable[str] = (),
 ) -> Optional[str]:
-    """Select and normalize one remote interface from LLDP TLVs consistently."""
+    """Select and normalize one remote interface from LLDP TLVs consistently.
+
+    A description can have one of the *own_names* of the device in front of its port, which stays here.
+    """
     candidate = normalize_port_name(port_id)
     if not candidate:
         description = str(port_description or "").strip()
@@ -503,9 +566,9 @@ def normalize_advertised_port(
             candidate = normalize_port_name(as_match.group(1))
         elif description and not any(char.isspace() for char in description):
             candidate = normalize_port_name(description)
-        else:
-            # The aggregate report is whitespace-delimited.  A prose PortDescr
-            # is not a safe interface identity and must remain explicitly unknown.
+        # The aggregate report is whitespace-delimited.  A prose PortDescr
+        # is not a safe interface identity and must remain explicitly unknown.
+        if candidate.isdecimal() or not _looks_like_a_port(_strip_device_prefix(candidate, [*known_device_names, *own_names])):
             candidate = ""
     if not candidate or candidate.upper().startswith("TLV"):
         return None
@@ -579,8 +642,9 @@ def iter_lldp_neighbors(
     resolver: Optional[DeviceNameResolver] = None,
     known_device_names: Iterable[str] = (),
     cards=None,
+    owner: Optional[str] = None,
 ) -> Iterator[LLDPNeighbor]:
-    """Yield normalized neighbor records from one ``lldpctl`` capture.
+    """Yield normalized neighbor records from one ``lldpctl`` capture, that of the switch *owner*.
 
     The LLDP agent in a NIC's firmware sends neither a system name nor an
     interface name, or calls itself "Broadcom Adv. Dual 25Gb Ethernet". Next to
@@ -589,7 +653,7 @@ def iter_lldp_neighbors(
     its address from (learn_cards).
     """
     records = []
-    for record, anonymous in _lldp_records(content, resolver, known_device_names):
+    for record, anonymous in _lldp_records(content, resolver, known_device_names, owner):
         known = (cards or {}).get(record.mac) if anonymous and record.mac else None
         if known and known[0]:
             device = resolver.canonical(known[0]) if resolver else known[0]
@@ -634,27 +698,30 @@ def read_cards(path):
         return {}
 
 
-def _lldp_records(content, resolver, known_device_names):
+def _lldp_records(content, resolver, known_device_names, owner=None):
     known_names = tuple(known_device_names)
     if resolver is None:
         resolver = DeviceNameResolver(known_names)
+    own_plan = resolver.planned_ports.get(resolver.key(owner), {})
     for section in _LLDP_SEPARATOR_RE.split(content):
         interface_match = re.search(r"Interface:\s*([^\s,]+)", section, re.IGNORECASE)
         if not interface_match or "\ufffd" in interface_match.group(1):
             continue
         sys_name_match = re.search(r"SysName:\s*([^\r\n]+)", section, re.IGNORECASE)
+        # Dell OS9 writes "TenGigabitEthernet 0/12"
         port_id_match = re.search(
-            r"PortID:\s+(?:ifname|ifalias)\s+(\S+)", section, re.IGNORECASE
+            r"PortID:\s+(?:ifname|ifalias)\s+([A-Za-z]+ (?=\d[\d/.:]*[ \t]*$)\S+|\S+)", section, re.IGNORECASE | re.MULTILINE
         )
         port_description_match = re.search(
             r"PortDescr:\s*([^\r\n]+)", section, re.IGNORECASE
         )
-        raw_device = sys_name_match.group(1).strip() if sys_name_match else ""
+        # CDP, which a Nexus speaks when LLDP is off, puts the serial number behind the name
+        raw_device = re.sub(r"\([A-Z]{3}[A-Z0-9]{8}\)$", "", sys_name_match.group(1).strip()) if sys_name_match else ""
         # devices.yaml and the aggregate schema both require one hostname token.
         # Preserve the neighbor as Unknown in validation, but never serialize a
         # prose/malformed SysName into multiple report columns.
         device = (
-            resolver.canonical(raw_device)
+            resolver.canonical(raw_device, near=owner)
             if raw_device and "\ufffd" not in raw_device and not any(char.isspace() for char in raw_device)
             else None
         )
@@ -665,13 +732,24 @@ def _lldp_records(content, resolver, known_device_names):
         if short and (resolver.key(short) == resolver.key(device) or
                       (port_id_match and port_id_match.group(1).casefold() == short.casefold() + "-eth0")):
             prefix_names += (short,)
+        description = port_description_match.group(1) if port_description_match else None
         remote_port = normalize_advertised_port(
-            port_id_match.group(1) if port_id_match else None,
-            port_description_match.group(1) if port_description_match else None,
-        )
-        if not remote_port:     # Onyx: "local Eth1/1", beside a description in words. Juniper sends a number there.
-            local_id = re.search(r"PortID:\s+local\s+([A-Za-z][\w/.:-]*\d)[ \t]*$", section, re.IGNORECASE | re.MULTILINE)
-            remote_port = normalize_advertised_port(local_id.group(1), None) if local_id else None
+            port_id_match.group(1).replace(" ", "") if port_id_match else None, description, own_names=prefix_names)
+        # SONiC and ACI send "local etp1" or "local Eth1/1" beside a name or a description, Juniper a number
+        local_id = re.search(r"PortID:\s+local\s+(\S+)[ \t]*$", section, re.IGNORECASE | re.MULTILINE)
+        names = [remote_port] if remote_port else []
+        if local_id:
+            word = normalize_port_name(local_id.group(1))
+            names += [word] if _looks_like_a_port(word) and not word.isdecimal() else []
+            names = [name for name in names if not resolver.is_known(name)]
+        planned = sorted(own_plan.get(port_key(interface_match.group(1)), ()))
+        # RouterOS puts the bridge in front, "bridge/sfp28-1"
+        spelled = [*names, *(tail for name in names for tail in [name.rpartition("/")[2]] if tail != name and tail[0:1].isalpha())]
+        meant = next((port for port in planned for name in spelled if port_words(port) == port_words(name)), None)
+        if not meant and local_id and planned:
+            # Nobody can tell a port that its maker counts in another way from a wrong one
+            names = [name for name in names if port_words(name)[0] in {port_words(port)[0] for port in planned}]
+        remote_port = meant or next(iter(names), None)
         if remote_port and (resolver.key(device), remote_port) not in resolver.literal_ports:
             remote_port = _strip_device_prefix(remote_port, prefix_names)
         yield LLDPNeighbor(

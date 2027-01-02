@@ -174,6 +174,36 @@ class Programs(Server):
                 self.assertRegex(path.read_text(encoding="utf-8", errors="replace"), "NFA|LLDPq", path.name)
 
 
+class TheGroupDocker(Server):
+    def test_what_nfa_gives_it_takes_back(self):
+        """www-data stayed in a group that is as good as root, on a server whose NFA was gone."""
+        note, groups = self.put("docker-group", ""), self.put("groups", "www-data www-data\nnoc noc sudo docker\n")
+        tools = f"""
+            sudo() {{ "$@"; }}
+            id() {{ sed -n "s/^$2 //p" {groups}; }}
+            usermod() {{ sed -i "s/^$3 .*/& $2/" {groups}; }}
+            gpasswd() {{ sed -i "/^$2 /s/ $3$//" {groups}; }}
+            """
+        give = tools + function("give_docker_group").replace("/var/lib/nfa/docker-group", str(note))
+        for _twice in range(2):
+            self.run_bash(give + "\ngive_docker_group www-data; give_docker_group noc")
+        self.assertEqual((note.read_text(), groups.read_text()), ("www-data\n", "www-data www-data docker\nnoc noc sudo docker\n"))
+        self.assertEqual(re.findall(r"usermod -aG docker", INSTALL.replace(function("give_docker_group"), "")), [])
+        start = UNINSTALL.index('for account in "${DOCKER_GROUP_GIVEN[@]}"; do')
+        back = UNINSTALL[start:UNINSTALL.index("\nfi\n", start) + 4]
+        read = next(line for line in UNINSTALL.splitlines() if line.startswith("mapfile -t DOCKER_GROUP_GIVEN")).replace("/var/lib/nfa/docker-group", str(note))
+        self.assertLess(UNINSTALL.index("mapfile -t DOCKER_GROUP_GIVEN"), UNINSTALL.index('remove_native_nfa_fixed_tree "$NFA_USER" /var/lib/nfa'))
+        said = self.run_bash(f"{tools}\nDRY_RUN=false\nrun() {{ eval \"$@\"; }}\n{read}\n{back}".replace("! $DRY_RUN", "! false"))
+        self.assertEqual(groups.read_text(), "www-data www-data\nnoc noc sudo docker\n")
+        self.assertNotIn("[!]", said)
+        # An installation that noted nothing
+        note.write_text("")
+        groups.write_text("www-data www-data docker\n")
+        said = self.run_bash(f"{tools}\nDRY_RUN=false\nrun() {{ eval \"$@\"; }}\n{read}\n{back}".replace("! $DRY_RUN", "! false"))
+        self.assertIn("If nothing else here needs it: sudo gpasswd -d www-data docker", said)
+        self.assertEqual(groups.read_text(), "www-data www-data docker\n")
+
+
 class AFileThatTheOperatorChanged(Server):
     def test_the_compose_file_of_the_telemetry(self):
         """Its ports were closed as the manual says, and open again after the next update."""

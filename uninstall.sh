@@ -3000,6 +3000,7 @@ else
     echo "  removed /var/log/nfa"
 fi
 verify_absent "Dedicated NFA log tree" /var/log/nfa || true
+mapfile -t DOCKER_GROUP_GIVEN < <(sudo cat /var/lib/nfa/docker-group 2>/dev/null)
 if [[ -e /var/lib/nfa || -L /var/lib/nfa ]]; then
     if remove_native_nfa_fixed_tree "$NFA_USER" /var/lib/nfa; then
         if $DRY_RUN; then
@@ -3276,6 +3277,16 @@ if id www-data >/dev/null 2>&1; then
     run "sudo gpasswd -d www-data '$NFA_USER' 2>/dev/null || true"
     run "sudo gpasswd -d '$NFA_USER' www-data 2>/dev/null || true"
     echo "  removed group cross-membership"
+fi
+for account in "${DOCKER_GROUP_GIVEN[@]}"; do
+    [[ "$account" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*[$]?$ ]] || continue
+    run "sudo gpasswd -d '$account' docker 2>/dev/null || true"
+    echo "  took $account out of the group docker, in which NFA had put it"
+done
+# Up to 0.1.89 nobody noted who had put it there
+if ! $DRY_RUN && id -nG www-data 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+    echo "  [!] www-data is in the group docker, which is as good as root for every website of this server."
+    echo "      If nothing else here needs it: sudo gpasswd -d www-data docker"
 fi
 
 # ─── 12. Optional package removal ─────────────────────────────────────

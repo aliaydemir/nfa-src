@@ -21,6 +21,9 @@ top. How to update is described in [README.md](README.md#05-update).
   its images as Docker does by itself: with `vfs` they took 4.6 GB instead of 0.8. Where an earlier version has written
   `{"storage-driver": "vfs"}` and nothing else uses this Docker, delete `/etc/docker/daemon.json`, restart Docker, and
   run `./install.sh --enable-telemetry` again.
+- **The uninstallation** takes `www-data` and the account of NFA out of the group `docker` again, in which NFA had put
+  them for the telemetry: it is as good as root, for every website of that server. Where an earlier version did
+  that, it says so and names the command.
 - **An update keeps `telemetry/docker-compose.yaml`** when it was changed. Whoever had closed the ports of Prometheus there, as
   the manual advises, had them open again after each update. The file of the new version stands beside it.
 - The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,

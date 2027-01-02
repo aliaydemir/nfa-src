@@ -932,6 +932,14 @@ native_telemetry_compose() (
         sudo docker compose "$@" || sudo docker-compose "$@"
 )
 
+give_docker_group() {
+    # It is as good as root, and www-data is the account of every website of this server. What NFA gives is
+    # noted, so that an uninstallation takes that back and nothing else.
+    ! id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qx docker || return 0
+    sudo usermod -aG docker "$1" 2>/dev/null || return 1
+    echo "$1" | sudo tee -a /var/lib/nfa/docker-group > /dev/null || true
+}
+
 overlay_works() {
     # As Docker would do it, on the disk where its images are going to be
     local folder status=1
@@ -960,7 +968,7 @@ docker_for_telemetry() {
         fi
         rm -f "$script"
         installed_now=true
-        sudo usermod -aG docker "$NFA_USER"
+        give_docker_group "$NFA_USER"
         echo "  Docker installed successfully"
         echo "  [!] NOTE: You may need to logout/login for Docker group to take effect"
     else
@@ -5282,8 +5290,8 @@ if [[ "$ENABLE_TELEMETRY" == "true" ]] || [[ "$DISABLE_TELEMETRY" == "true" ]]; 
 
         # The web UI runs as www-data and nfa scripts as the current user; both need
         # Docker socket access to (re)start the telemetry stack from the UI later.
-        sudo usermod -aG docker www-data 2>/dev/null || true
-        sudo usermod -aG docker "$(whoami)" 2>/dev/null || true
+        give_docker_group www-data || true
+        give_docker_group "$(whoami)" || true
         sudo systemctl restart fcgiwrap 2>/dev/null || sudo service fcgiwrap restart 2>/dev/null || true
 
         enable_native_telemetry_stack || exit 1
@@ -7977,7 +7985,7 @@ if command -v docker >/dev/null 2>&1 && \
         if id -nG "$_u" 2>/dev/null | grep -qw docker; then
             continue
         fi
-        if sudo usermod -aG docker "$_u" 2>/dev/null; then
+        if give_docker_group "$_u"; then
             _docker_granted=true
             echo "  Granted Docker access to '$_u' (telemetry stack management)"
         fi

@@ -36,7 +36,7 @@ VFS_MARKER = '{"storage-driver": "vfs"}'
 OPERATOR_CONFIG = '{"data-root": "/srv/docker"}\n'
 
 def _functions() -> str:
-    start = INSTALL.index("\noverlay_works() {\n") + 1
+    start = INSTALL.index("\ngive_docker_group() {\n") + 1
     return INSTALL[start:INSTALL.index("\nenable_native_telemetry_stack", start) + 1]
 
 
@@ -89,7 +89,7 @@ class FakeHost:
         self._add("whoami", FAKE_WHOAMI)
         if docker_present:
             self._add("docker", FAKE_DOCKER)
-        for tool in ("sh", "rm", "mkdir", "tee", "mktemp", "uname"):
+        for tool in ("sh", "rm", "mkdir", "tee", "mktemp", "uname", "tr", "grep", "id"):
             (self.bin / tool).symlink_to(shutil.which(tool))
 
     def _add(self, name: str, body: str) -> None:
@@ -101,9 +101,9 @@ class FakeHost:
         self._tmp.cleanup()
 
     def run(self, **overrides: str) -> subprocess.CompletedProcess:
-        block = _functions().replace("/etc/docker", str(self.docker_etc)).replace("/usr/local/bin/", f"{self.root}/")
+        block = _functions().replace("/etc/docker", str(self.docker_etc)).replace("/usr/local/bin/", f"{self.root}/").replace("/var/lib/nfa/", f"{self.root}/state-")
         # Nothing may be left that points at the machine running the test.
-        for real_path in ("/etc/", "/usr/"):
+        for real_path in ("/etc/", "/usr/", "/var/lib/nfa"):
             if real_path in block:
                 raise AssertionError(f"block still names {real_path}")
         env = dict(os.environ)
@@ -134,7 +134,7 @@ class DockerStorageDriverTests(unittest.TestCase):
             "the Docker service was restarted",
         )
         self.assertEqual(
-            [call for call in calls if call.startswith(("mkdir", "tee")) and "nfa-overlay" not in call],
+            [call for call in calls if call.startswith(("mkdir", "tee")) and "nfa-overlay" not in call and "docker-group" not in call],
             [],
             "something was written below /etc/docker",
         )

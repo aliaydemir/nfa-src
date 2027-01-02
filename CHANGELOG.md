@@ -5,6 +5,11 @@ top. How to update is described in [README.md](README.md#05-update).
 
 ## NFA 0.1.89 upgrade notes
 
+Four of these ask for a look before or after the update: **ZTP** (one click, and the password of the
+switches that it has set up), **Provision → DHCP** (the mask of a pool that an earlier installation
+wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files) and **Fabric
+Check** (its first summary can name many switches at once).
+
 - **Fabric Check** names a switch that does otherwise than its own configuration says, `NOT AS CONFIGURED`.
   Somebody typed a command on it, or a change was applied by half: the configuration looked right, every
   port and session was well, and no page said why. There are eight kinds, and two scans in a row have to
@@ -17,17 +22,18 @@ top. How to update is described in [README.md](README.md#05-update).
   whose configuration was never saved (`nv config save`). See
   [README.md](README.md#a-switch-that-is-not-as-configured) for what is compared, and how to
   leave out a file that is changed by hand on purpose.
-- **Provision**: the password that a new switch with Cumulus Linux 5.9 or later got did not last. The script
-  sets it as a hash, NVUE was not told, and the next `nv config apply`, such as the one of **Set hostname**,
-  put the factory password back. A configuration without an account under `system aaa user` deleted `cumulus`
-  and with it the login of NFA, and one with keys of its own took away the key of NFA. The script tells NVUE
-  now, keeps the account and adds the key. **Upload** and **Sync** name such files, and **Re-deploy** refuses
-  them where a running switch would lose its login. `cumulus` without a hash in the file had an empty password on 5.9
-  and was locked on later releases, as with the `*` that `nv config show` prints, and a saved `startup.yaml` often has
-  the password of the factory; the switch keeps the password of the script now. Behind a
-  firewall that drops ping the script installed no other release; it does not ask for a ping any more. **A saved
-  script stays as it is until you open Provision → ZTP, press Apply to Script and Save.** Switches that were set up
-  before may have the factory password: try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).
+- **Provision → ZTP: the password of a new switch did not last**, with Cumulus Linux 5.9 and later. The script sets it
+  as a hash, NVUE was not told, and the next `nv config apply`, such as the one of **Set hostname**, put the
+  password of the factory back. The script tells NVUE now. **What to do:** open the **ZTP** tab, press **Apply to
+  Script** and **Save**; a saved script stays as it is until then. Then try the password on the switches that were set
+  up before. Where it is that of the factory, set it again on the switch: `sudo passwd cumulus` tells NVUE. Behind a
+  firewall that drops ping the script installed no other release; it asks for no ping any more.
+- **Provision: a configuration that says only a part of the account `cumulus`** took the login away, without a word.
+  With no account under `system aaa user` NVUE deletes `cumulus`; with keys of its own but not that of NFA, NFA is
+  out; without a password the account was open on 5.9 and locked on later releases. `nv config show` prints every
+  password as `*`, which locks it as well, and a saved `startup.yaml` often has the password of the factory. The ZTP
+  script fills in what is missing now, **Upload** and **Sync** name such files, and **Re-deploy** changes nothing where
+  a running switch would lose its login.
 - **Provision → DHCP**: the first pool of a new installation has the mask and the router of its server. It was a /24
   with .1 as the router on every network: a server with a /26 offered addresses of other networks once somebody
   pressed **Start**, and scanned them. Gateway, DNS server and domain may stay empty now and are not sent then; the

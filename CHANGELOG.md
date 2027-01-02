@@ -73,6 +73,8 @@ top. How to update is described in [README.md](README.md#05-update).
     middle of a line: it gets the worst first now, and how many had no room.
   - The hourly report called the link flaps `UNKNOWN` on a day on which a single port had flapped, and the count of
     acknowledged findings "unknown" on every site.
+  - What is over, a session that came back at once for instance, was a critical finding of the hourly report for three hours
+    by its log lines, and ports without traffic made the bit errors `UNKNOWN`.
   - Rules that were not true: a raw BER of 1e-8 as a reason to reseat a module, an MLAG backup address that has to be the one
     of the management, "0 prefixes" in one address family as a fault.
 - **Ask-AI** was told that switches of one role have the same AS number, VLANs and number of BGP peers, and that a

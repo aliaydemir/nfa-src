@@ -491,6 +491,10 @@ class HowFarBack(Site):
         ai["add_suppression"]("leaf-1", "BGP", "swp7", "planned", 3600)
         self.assertEqual(ai["_suppressions_in_force"](), 1)
         self.assertIn('(6) Suppressed: the count of operator-acknowledged findings, here {acknowledged}. "', PROGRAM)
+        # 227 ports without traffic beside 583 excellent ones made the bit errors "UNKNOWN" in every report
+        self.assertIn('without traffic, without a module or shut have nothing to measure and are no "', PROGRAM)
+        # Five sessions that had come back within two seconds were "CRITICAL, ongoing" for three hours, by their log lines
+        self.assertIn("what is over, such as a session that is Established again or the log line of its reset, is INFO", self.ai()["_FINDINGS_CONTRACT_PROMPT"])
 
     def test_what_the_timeline_page_has_is_told(self):
         """A cable in the wrong port and an MLAG pair that broke in the night: the page had both, the model read of no event."""
@@ -539,6 +543,8 @@ class ABusyDay(unittest.TestCase):
                                 ("40 switches", "BGP snapshot changed: established 8→6; down 0→2 (leaf-33, leaf-34, leaf-35, leaf-36, leaf-37, leaf-38, leaf-39, leaf-40, ...)".replace(
                                     "leaf-33, leaf-34, leaf-35, leaf-36, leaf-37, leaf-38, leaf-39, leaf-40, ...", some)), ("spine-02", "does not answer")])
         self.assertRegex(found["events_without_room"], r"^\d+ of 203 events of this window: \d+ warning$")
+        flaps = ai_insights._together([{**self.day[200], "id": str(n), "device": f"leaf-{n}", "summary": f"BGP session flap: leaf-{n} vrf default leaf-10(swp{n})"} for n in (1, 2, 3)])
+        self.assertEqual([event["summary"] for event in flaps], ["BGP session flap: each vrf default leaf-10(swp1); the others the same with their own ports and numbers (leaf-1, leaf-2, leaf-3)"])
         # Two switches are two lines, and the same an hour later is another event
         self.assertEqual(len(ai_insights._together(self.day[200:202] + [{**self.day[200 + n], "ts": self.now + 4000} for n in range(3, 6)])), 3)
 

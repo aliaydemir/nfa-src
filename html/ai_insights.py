@@ -2770,8 +2770,8 @@ def _together(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     forty such lines seven had room."""
     groups: List[List[Dict[str, Any]]] = []
     newest: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
-    each: Callable[[Mapping[str, Any]], str] = lambda event: (
-        str(event["summary"]).replace(str(event["device"]), "each") if event.get("device") else str(event["summary"]))
+    each: Callable[[Mapping[str, Any]], str] = lambda event: (      # leaf-1 is not in leaf-10
+        re.sub(r"(?<![\w.-])" + re.escape(str(event["device"])) + r"(?![\w-])", "each", str(event["summary"])) if event.get("device") else str(event["summary"]))
     for event in sorted(events, key=lambda event: float(event["ts"])):
         same = (str(event.get("category")), str(event.get("severity")), re.sub(
             r"\b(?:swp|bond|eth)\d+(?:s\d+)?\b|(?<![\w.-])-?[0-9][0-9.,e+:-]*(?![\w-])", "#", each(event)))

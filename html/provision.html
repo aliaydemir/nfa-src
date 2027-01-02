@@ -5514,7 +5514,7 @@ function showSSHKeyState(data) {
     } else if (data.success && (data.key_state || 'absent') === 'absent') {
         sshKeyMayExist = false;
         keyInput.value = '';
-        status.innerHTML = '<span style="color:#ff9800;">No SSH key found.</span> Click "Generate New Key" to create one.';
+        status.innerHTML = '<span style="color:#ff9800;">No SSH key found.</span> Click "Generate" to create one.';
     } else {
         // A key that could not be read is not a missing key.
         sshKeyMayExist = true;

@@ -3914,8 +3914,10 @@ _FINDINGS_CONTRACT_PROMPT = (
     '[{"severity": "CRITICAL", "category": "BGP", "device": "<hostname>", '
     '"description": "<one line naming the interface/neighbor/metric>"}]\n'
     "```\n"
-    "severity is exactly one of CRITICAL, WARNING, INFO. category is exactly "
-    "one of: " + ", ".join(FINDING_CATEGORIES) + '. device is one fabric '
+    "severity is exactly one of CRITICAL, WARNING, INFO, and that of the state "
+    "now: what is over, such as a session that is Established again or the log "
+    "line of its reset, is INFO, or WARNING when it came again and again. "
+    "category is exactly one of: " + ", ".join(FINDING_CATEGORIES) + '. device is one fabric '
     'hostname (or "fabric" for fabric-wide findings). Return [] when '
     "everything is healthy; never narrate before the array. An object may "
     'also carry "id": when the observations hold a TRACKED FINDINGS list and '
@@ -10712,7 +10714,9 @@ Correlations show temporal coincidence only and do not prove causation.""")
             "\n\nStructure the prose analysis with these sections in order: "
             "(1) Executive summary. (2) Fabric scorecard: a per-domain status "
             "table covering BGP/EVPN, Optical, BER, Flaps, PFC/ECN, Hardware and "
-            "Logs, each marked OK, WARN, CRITICAL or UNKNOWN. (3) Cases: for each "
+            "Logs, each marked OK, WARN, CRITICAL or UNKNOWN by what was measured: ports "
+            "without traffic, without a module or shut have nothing to measure and are no "
+            "gap. (3) Cases: for each "
             "INCIDENT CANDIDATE a short story with its evidence chain written as "
             "device:port items, the trend, and the read-only command chips that "
             "confirm it; fold in any CRITICAL VERIFICATION audit verdict. "

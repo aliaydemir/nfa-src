@@ -1919,7 +1919,7 @@ async function openSSHSetupModal() {
             label.style.color = '#f44336';
             label.textContent = '✘ No SSH key found.';
             const destination = document.createElement('strong');
-            destination.textContent = 'Provision → ZTP Script';
+            destination.textContent = 'Provision → ZTP';
             status.append(label, document.createTextNode(' Go to '), destination,
                 document.createTextNode(' tab to generate a key first.'));
             status.dataset.hasKey = 'false';

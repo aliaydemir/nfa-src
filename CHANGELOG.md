@@ -7,9 +7,10 @@ top. How to update is described in [README.md](README.md#05-update).
 
 Five of these ask for a look before or after the update: **ZTP** (one click, and the password of the
 switches that it has set up), **Provision → DHCP** (the mask of a pool that an earlier installation
-wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files), **Fabric
-Check** (its first summary can name many switches at once) and, where NFA is not alone on its server,
-**What belongs to the server** (a DHCP server that nobody wanted, files of another website that were opened).
+wrote), **Provision → Upgrade** (it refuses switches that are configured by Linux files, and a step down to
+an older release), **Fabric Check** (its first summary can name many switches at once) and, where NFA is
+not alone on its server, **What belongs to the server** (a DHCP server that nobody wanted, files of another
+website that were opened).
 
 - **Fabric Check** names a switch that does otherwise than its own configuration says, `NOT AS CONFIGURED`.
   Somebody typed a command on it, or a change was applied by half: the configuration looked right, every
@@ -50,6 +51,9 @@ Check** (its first summary can name many switches at once) and, where NFA is not
 - **Provision → Upgrade** refuses a switch that is configured by Linux files and not by NVUE. Precheck said `OK`, for
   every switch from Cumulus Linux 5.9 on has a `startup.yaml`, and the installer takes only that along: **the switch
   came back without its interfaces and its routing**, with `eth0` by DHCP.
+- **Provision → Upgrade** refuses a step down to an older release. NVUE there refuses the saved configuration as a whole for
+  one name that it does not know, and from 5.10 to 5.9 or from 5.15 to 5.14 the configuration that a switch is shipped with
+  has one already: the switch came back without a configuration, and the page said `Upgraded`.
 - **Telemetry → Enable** and **Disable** leave such a switch alone. The apply would have replaced its interfaces and
   FRR with the few things that NVUE knows. A file of NVUE that somebody has changed by hand since counts as well, also
   `authorized_keys`: where NVUE has keys for the account, its next apply takes one away that `ssh-copy-id` put there, as

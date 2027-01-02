@@ -3017,6 +3017,10 @@ recovery path blocks installation with a reason in the device row.
 
 Precheck is read-only. It refuses a switch with a release before Cumulus Linux
 5.8, whose `onie-install` cannot take the configuration along (`-t`).
+It refuses a step down to an older release, 5.14 to 5.9 or 5.15 to 5.14: NVUE
+there refuses the saved configuration as a whole for one name that it does not
+know, and the switch would come back without it. Install such a release by hand,
+with a configuration that was written for it.
 It refuses a switch that is configured by files as well: the installer takes
 the configuration of NVUE along and nothing else, and every switch from 5.9 on
 has one, with `eth0` by DHCP in it. Such files are `/etc/network/interfaces`,

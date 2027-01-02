@@ -167,7 +167,7 @@ class FilesByHandTests(unittest.TestCase):
         self.assertEqual((ran.returncode, ran.stdout), (5, ""))
         self.assertIn("Could not read how this switch is configured, nothing was changed.", ran.stderr)
 
-    def precheck(self, answer, status=0):
+    def precheck(self, answer, status=0, now="5.14.0", target="5.19.0"):
         """What the precheck of an upgrade says of a switch that answers so."""
         def function(name):
             return re.search(rf"^def {name}\(.*?(?=^(?:def |class |@|[A-Z_]+ = ))", API, re.S | re.M)[0]
@@ -177,13 +177,15 @@ class FilesByHandTests(unittest.TestCase):
             sent.append((argv, kwargs.get("input", "")))
             return subprocess.CompletedProcess(argv, status, answer, "sudo: a password is required\n" if status else "")
         api = {"re": re, "subprocess": subprocess, "NFA_USER": "nfa", "resolve_os_image_path": lambda _name: "/x", "is_valid_server_ref": lambda _ref: True,
-               "get_device_version": lambda _device: {"reachable": True, "current_version": "5.14.0", "startup_config": True},
+               "get_device_version": lambda _device: {"reachable": True, "current_version": now, "startup_config": True},
                "check_upgrade_image_download": lambda *_args: "", "check_upgrade_management_recovery": lambda _device: {"evidence": "IPv4 management transport"}}
         exec(API[API.index("CONFIGURED_BY_FILES = ("):API.index("def check_upgrade_files_by_hand(")], api)
         for name in ("check_upgrade_files_by_hand", "run_upgrade_precheck"):
             exec(function(name), api)
         with mock.patch("subprocess.run", side_effect=run):
-            result = api["run_upgrade_precheck"]({"ip": "192.0.2.11", "hostname": "leaf01", "username": "netops"}, "5.19.0", "image.bin", "192.0.2.1")
+            result = api["run_upgrade_precheck"]({"ip": "192.0.2.11", "hostname": "leaf01", "username": "netops"}, target, "image.bin", "192.0.2.1")
+        if not sent:
+            return result["precheck_ok"], result["checks"]
         (argv, text), = sent
         self.assertEqual((argv[-2:], text), (["netops@192.0.2.11", "bash -s"], files_by_hand.command("install")))
         return result["precheck_ok"], result["checks"]
@@ -198,6 +200,13 @@ class FilesByHandTests(unittest.TestCase):
         for answer, status in (("", 1), ("", 0)):
             ready, checks = self.precheck(answer, status)
             self.assertEqual((ready, checks[0].startswith("Could not read how this switch is configured: ")), (False, True), checks)
+
+    def test_no_step_down_to_an_older_release(self):
+        """Its NVUE refuses the saved file as a whole, by NVIDIA's own schemas: the switch came back without a configuration, and the job said "Upgraded"."""
+        for now, target, why in (("5.14.0", "5.9.3", 1), ("5.15.0", "5.14.0", 1), ("5.10.1", "5.9.4", 1), ("5.9.4", "5.9.3", 0), ("5.9.3", "5.14.0", 0), ("5.14.0", "6.0.0", 0)):
+            self.assertEqual(self.precheck("BY_HAND=\nBESIDE=\n", now=now, target=target), (False, [
+                f"{target} is older than {now}: its NVUE refuses a configuration with names that it does not know, and the switch would come back without its own"
+            ]) if why else (True, ["OK"]))
 
     def test_it_is_asked_again_before_the_installation(self):
         """The job can be from before somebody changed the files. In front of what saves and installs, as text."""

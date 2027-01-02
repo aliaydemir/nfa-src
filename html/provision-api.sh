@@ -7473,6 +7473,11 @@ def run_upgrade_precheck(device, target_version, image_name, server_ip):
         # Its onie-install knows no -t and refuses the whole command, after
         # the image has been sent. Without -t the settings would be lost.
         checks.append('onie-install before Cumulus Linux 5.8 cannot take the saved configuration along')
+    elif release and [int(part) for part in re.findall(r'\d+', target_version)[:2]] < release:
+        # NVUE refuses a file as a whole for one name that it does not know: the auto-save of 5.10
+        # and the addresses of 5.15 are in the configuration that these releases are shipped with.
+        checks.append(f"{target_version} is older than {info['current_version']}: its NVUE refuses a configuration with names that it "
+                      'does not know, and the switch would come back without its own')
     if not info.get('startup_config'):
         checks.append('startup.yaml missing')
     if not resolve_os_image_path(image_name):

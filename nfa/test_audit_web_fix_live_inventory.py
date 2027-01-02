@@ -544,7 +544,7 @@ class _FakeCorrelate:
     def __init__(self):
         self.links = None
 
-    def collect_anomalies(self, mr_dir):
+    def collect_anomalies(self, mr_dir, cables=None):
         return []
 
     def load_expected_links(self, mr_dir=None):

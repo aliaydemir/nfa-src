@@ -2462,6 +2462,7 @@ def process_pfc_ecn_data_files(data_dir: str = "monitor-results/pfc-ecn-data") -
     export_artifacts.write_export(
         result_dir, "pfc-ecn", export_rows, metrics,
         metrics["collection_status"], generated_at=now,
+        extra={"traffic_class": int(lossless_priority)},
     )
     finish_phase("export")
     print(f"PFC/ECN analysis report generated: {report_path}")

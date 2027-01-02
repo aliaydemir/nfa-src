@@ -186,7 +186,7 @@ class FabricSummaryTests(unittest.TestCase):
     def summary(self):
         ns = load_symbols(
             "_load_ber_current_stats", "build_fabric_summary", "_cable_problem_lines", "_open_problem_lines", "_bgp_storms", "_bgp_storm_lines", "_fabric_check_line", "_analysis_file", "_names", "_mr_path", "_load_json_cached", "_load_json_file",
-            "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established",
+            "_current_bgp_stats", "_bgp_neighbor_rows", "_bgp_state_established", "_bgp_never_up", "_bgp_down_for", "_uptime_seconds", "_why_down", "_age_text",
             "_nonnegative_int", "_JSON_MEMO", "_log_sample_lines", "_ports_in_log_lines", "_log_message_key",
             "LOG_SAMPLE_MAX_LINES", "LOG_SAMPLE_NAMED_DEVICES", "LOG_SAMPLE_LINES_PER_DEVICE",
             "LOG_SAMPLE_LISTED_NAMES", "LOG_SAMPLE_KEY_CHARS", "_LOG_SAMPLE_LEVEL_RE",
@@ -240,7 +240,7 @@ class FabricSummaryTests(unittest.TestCase):
         text = fabric(3, "border-01", "border-02")
         self.assertIn("BGP: 14 session rows (one per address family), 8 not established", text)
         self.assertIn("""BGP ISSUES:
-spine-2: 3 sessions not established on 3 switches: leaf-01, leaf-02, leaf-03
+spine-2: 3 sessions not established on 3 switches (Active): leaf-01, leaf-02, leaf-03
 border-01 → host-of-border-01(10.9.0.1): Idle
 border-02 → host-of-border-02(10.9.0.1): Idle
 """, text + "\n")
@@ -284,7 +284,7 @@ border-02 → host-of-border-02(10.9.0.1): Idle
             self.assertEqual(lost((address, {"state": "Active"}))[0], f"leaf-01 → {address}: Active")
         # One of two cables to a spine; both, shut down on purpose
         self.assertIn("spine-1: 30 sessions not established on 30 switches (spine-1(swp51): Active): leaf-01, ", lost(("spine-1(swp51)", {"state": "Active"}))[0])
-        self.assertIn("spine-1: 60 sessions not established on 30 switches (administratively shut down): leaf-01, ", lost(
+        self.assertIn("spine-1: 60 sessions not established on 30 switches (Idle (administratively shut down)): leaf-01, ", lost(
             *((f"spine-1(swp{port})", {"state": "Idle", "admin_down": True}) for port in (51, 52)))[0])
 
     def test_every_lost_session_is_named(self):

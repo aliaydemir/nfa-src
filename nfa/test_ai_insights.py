@@ -704,7 +704,8 @@ class AskAiInsightsTest(unittest.TestCase):
                 text = timeline_prompt_context(timeline, 10000)
                 told = json.loads(text.split("\n", 1)[1])
                 self.assertIn("leaf99", [event["device"] for event in told["events"]])
-                self.assertEqual(len(told["events"]) if routine else len(told["events"]) >= 15, 1 if routine else True)
+                # What the forty have in common is one event of each kind
+                self.assertEqual(sorted(event["device"] for event in told["events"]), ["leaf99"] if routine else ["40 switches", "40 switches", "leaf99"])
                 self.assertEqual(bool(told["correlations"]), not routine)
         (self.monitor / "flap_history.json").unlink()
         # A port that flaps all night, and a supply that failed at its beginning
@@ -1472,7 +1473,8 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertLessEqual(len(output), 1000)
 
     def test_per_source_candidates_are_bounded_before_public_cap(self):
-        history = {f"leaf{number % 20:02}:swp{number}": [{
+        # Of two switches: what three have at the same time is one event in a full timeline
+        history = {f"leaf{number % 2:02}:swp{number}": [{
             "timestamp": NOW - 2000 + number + index,
             "sample_status": "analyzed",
             "signal": "quiet" if index % 2 == 0 else "loss",

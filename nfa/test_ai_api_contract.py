@@ -208,13 +208,13 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertIn("130 devices unavailable", captured["analysis"])
 
     def test_common_comparison_phrases_choose_the_expected_window(self):
-        ns = load_symbols("_requested_duration_hours", "_timeline_window_for_question", "_NUMBER_WORDS", "_HOURS_OF", "_DURATION_UNIT", "_AMOUNT")
+        ns = load_symbols("_requested_duration_hours", "_timeline_window_for_question", "_NUMBER_WORDS", "_HOURS_OF", "_DURATION_UNIT", "_AMOUNT", "_MONTH", "_DATE", "_CLOCK")
         ns["math"] = math
         window = ns["_timeline_window_for_question"]
         self.assertEqual(window("What changed since 6 hours ago?"), "6h")
         self.assertEqual(window("Compare now with 20 hours ago"), "24h")
         self.assertEqual(window("6 saat önceye göre ne değişti?"), "6h")
-        self.assertEqual(window("Dün ne oldu?"), "24h")
+        self.assertEqual(window("Dün ne oldu?"), "48h")
         self.assertIsNone(window("Show the last device in inventory"))
 
     def test_web_search_requires_explicit_operator_intent(self):
@@ -1079,7 +1079,7 @@ class AskAiApiContractTest(unittest.TestCase):
         self.assertEqual(fitted[-1]["content"], "current question")
 
     def test_device_list_attributes_bgp_down_to_exact_hostname(self):
-        ns = load_symbols("build_device_list")
+        ns = load_symbols("build_device_list", "_bgp_never_up")
         ns.update({
             "_load_json_cached": lambda _path: {"devices": {}},
             "_mr_path": lambda *parts: "/nonexistent",

@@ -42,6 +42,7 @@ class Site(unittest.TestCase):
             (self.results / part).mkdir(parents=True)
         for part in ("nfa/lldp-results", "www/configs", "ai"):
             (self.root / part).mkdir(parents=True)
+        (self.www / "ai_correlate.py").symlink_to(ai_correlate.__file__)
 
     def write(self, name, value, base=None):
         path = (base or self.results) / name
@@ -103,7 +104,7 @@ class OneSwitch(Site):
         self.sessions(spine_1=[self.session("leaf-1(swp7)", interface="swp7")])
         said = self.context("Is leaf-1 dead?")
         self.assertIn("its own table was not read in the last scan. These hear it now, so it runs and its ports send: spine-1 swp7 (from its swp49)", said)
-        self.assertIn("BGP: not read from it in the last scan. Sessions of others with it: spine-1 swp7: established for 01w3d00h", said)
+        self.assertIn("BGP: not read from it in the last scan. Sessions of others with it: spine-1 swp7: up, established for 01w3d00h", said)
         self.assertNotIn(": 0", said)
         self.write("lldp-results/lldp_neighbors.json", {"neighbors": {}, "ports": {"spine-1": {}}}, self.root / "nfa")
         self.assertIn("No other switch that was read hears it", self.context("Is leaf-1 dead?"))
@@ -134,6 +135,32 @@ class Names(Site):
         self.assertIn("this NFA has no switch spine-03; the names most like it are spine-02, which are other switches", said)
         self.assertNotIn("DEVICE: ", said)
         self.assertEqual(self.context("Is swp1 of VLAN 120 fine in the last 24 hours?").count("DEVICE"), 0)
+
+    def test_a_number_that_is_no_switch(self):
+        """"Why is there no route from leaf-01 to 10.1.20.0/24?" had got ten leaves, and "leaf-01, 2 hours ago" leaf-02."""
+        self.inventory(*(f"leaf-{n:02}" for n in range(1, 13)), "spine-01", "spine-02", "border-01")
+        ai = self.ai()
+        for question, names in {
+                "Why is there no route from leaf-01 to 10.1.20.0/24?": "leaf-01", "Trace the path from leaf-01 to leaf-08": "leaf-01 leaf-08", "Compare leaf-01 to leaf-05": "leaf-01 leaf-05",
+                "leaf-01 ile leaf-05 arasında neden kayıp var?": "leaf-01 leaf-05", "On leaf-01, 3 links are down": "leaf-01", "What happened on leaf-01, 2 hours ago?": "leaf-01",
+                "leaf-01, 2 saat önce neden kapandı?": "leaf-01", "Are leaf-01 and 10 others down?": "leaf-01", "Was leaf-02 up until 5 pm?": "leaf-02", "On the leaf 4 ports are down, which?": "",
+                "Is leaf-01a ok?": "", "Is this VLAN L1 only?": "", "Is leaf-03 to 7 days without errors?": "leaf-03",
+                # and those that are
+                "Why did leaf-01 and 02 lose BGP?": "leaf-01 leaf-02", "Is leaf-01, 02 or 03 affected?": "leaf-01 leaf-02 leaf-03", "leaf 1 ve 2 iyi mi?": "leaf-01 leaf-02", "leaf-01 to 04 rebooted": "leaf-01 leaf-02 leaf-03 leaf-04",
+                "leaf-01..03": "leaf-01 leaf-02 leaf-03", "leaf-02 bis leaf-04 prüfen": "leaf-02 leaf-03 leaf-04"}.items():
+            with self.subTest(question):
+                self.assertEqual(" ".join(re.findall(r"(?m)^DEVICE: (\S+)", self.context(question, ai))), names)
+
+    def test_a_slip_of_the_keyboard(self):
+        self.inventory("leaf-07", "leaf-08", "spine-02", "border-01")
+        self.write("lldp-results/lldp_neighbors.json", {"neighbors": {"leaf-07": {"swp1": {"device": "leap-07.example.net", "port": "eth0"}}}, "ports": {}}, self.root / "nfa")
+        for question, name in (("Is spien-02 healthy?", "spine-02"), ("Is boarder-01 healthy?", "border-01"), ("Is laef-07 ok?", "leaf-07")):
+            said = self.context(question)
+            self.assertIn(f"DEVICE: {name} ", said, question)
+            self.assertIn(f"taken for {name}, the only one that is spelled nearly so: say that you took it so", said)
+        # Another number is another switch, and the name of a server is no slip
+        for question in ("Is border-02 healthy?", "Is leap-07 healthy?"):
+            self.assertNotIn("DEVICE: ", self.context(question), question)
 
     def test_who_was_not_asked(self):
         self.inventory(*(f"leaf-{n:03}" for n in range(1, 91)), "spine-1")
@@ -167,7 +194,7 @@ class Summary(Site):
         self.sessions(leaf_1=waiting, leaf_2=[*waiting, self.session("swp50", "active", "01:00:00", last_reset="Hold Timer Expired"), self.session("swp51", "idle", "01:00:00", admin_down=True)])
         self.assertEqual(self.lines("BGP ISSUES:\n")[:4], [
             "leaf-2 → swp50: active, down for 01:00:00, last reset: Hold Timer Expired", "leaf-2 → swp51: idle (administratively shut down)",
-            "BGP SESSIONS THAT WERE NEVER ESTABLISHED (60; nobody has answered on these ports yet: a server or a peer that is not there, or a wrong configuration):",
+            "BGP SESSIONS THAT WERE NEVER ESTABLISHED (60; no scan has seen them up: a server or a peer that is not there yet, or a wrong configuration):",
             "leaf-1: 30 (swp1: idle, swp2: idle, swp3: idle, swp4: idle and 26 more)"])
         self.sessions(leaf_1=[self.session("spine-1(swp49)", "idle", "02:00:00", admin_down=True)], spine_1=[self.session("leaf-1(swp1)", "active", "02:00:00", last_reset="Peer closed the session")])
         self.assertEqual(self.lines("BGP ISSUES:\n")[:2], ["spine-1 → leaf-1(swp1): active, down for 02:00:00, shut down on purpose on leaf-1", "leaf-1 → spine-1(swp49): idle (administratively shut down)"])
@@ -175,6 +202,40 @@ class Summary(Site):
         listed = self.ai()["build_device_list"](self.devices, self.health)
         self.assertIn("leaf-1 (192.0.2.1) role=leaf BGP_NEVER_ESTABLISHED:30_sessions\n", listed)
         self.assertIn("leaf-2 (192.0.2.2) role=leaf BGP_DOWN:1_sessions BGP_NEVER_ESTABLISHED:30_sessions\n", listed)
+
+    def test_a_session_that_a_restart_lost(self):
+        """FRR says "never" from its own start on: after an upgrade the lost uplink was "a server that is not there"."""
+        self.inventory("leaf-1", "border-1")
+        self.sessions(leaf_1=[self.session("swp51", "idle", "never", was_up=True, prefixes_from="spine-2", down_since=time.time() - 1500), self.session("swp7", "idle", "never")],
+                      border_1=[self.session("10.9.9.9", "active", "never", vrf="RED", prefixes_before=1)])
+        self.assertEqual(self.lines("BGP ISSUES:\n")[:4], [
+            "border-1 → 10.9.9.9: active in VRF RED, down since FRR was started again; it was up before",
+            "leaf-1 → swp51: idle, down since FRR was started again, seen so for 25 min; it was up before, with spine-2",
+            "BGP SESSIONS THAT WERE NEVER ESTABLISHED (1; no scan has seen them up: a server or a peer that is not there yet, or a wrong configuration):", "leaf-1: 1 (swp7: idle)"])
+        self.assertIn("leaf-1 (192.0.2.1) role=leaf BGP_DOWN:1_sessions BGP_NEVER_ESTABLISHED:1_sessions\n", self.ai()["build_device_list"](self.devices, self.health))
+        self.assertIn("swp51: idle, down since FRR was started again, seen so for 25 min; it was up before, with spine-2", self.context("Is leaf-1 fine?"))
+
+    def test_a_spine_that_is_gone(self):
+        """Each leaf has it down for some seconds more or less, and its two tables are read a second apart."""
+        self.inventory(*(f"leaf-{n}" for n in range(1, 9)), "spine-2")
+        rows = lambda n: [self.session("spine-2(swp52)", "active", f"00:40:0{(n + extra) % 7}", family, last_reset="Hold Timer Expired") for extra, family in enumerate(("IPv4 Unicast", "L2VPN EVPN"))]
+        self.sessions(**{f"leaf_{n}": rows(n) for n in range(1, 9)})
+        self.assertEqual(self.lines("BGP ISSUES:\n")[0], "spine-2: 8 sessions not established on 8 switches (spine-2(swp52): active, down for 00:40:00 to 00:40:06, last reset: Hold Timer Expired): "
+                         + ", ".join(f"leaf-{n}" for n in range(1, 9)))
+        self.sessions(leaf_1=rows(1), leaf_2=rows(2))
+        self.assertEqual(self.lines("BGP ISSUES:\n")[:2], [f"leaf-{n} → spine-2(swp52): active, down for 00:40:0{n}, last reset: Hold Timer Expired" for n in (1, 2)])
+
+    def test_the_uplink_among_servers_that_are_off(self):
+        self.inventory("leaf-3", "spine-2")
+        row = "{:<8} {:<8} {:<8} {:<8} {:<8} {:<8} {}\n".format
+        ports = [(f"swp{n}", f"srv-{n}", "eth1") for n in range(9, 15)] + [("swp52", "spine-2", "swp3")]
+        self.write("problems-lldp_results.ini", "===== leaf-3 =====\n" + "".join(row(port, "Fail", *wanted, "None", "None", "DOWN") for port, *wanted in ports), self.www)
+        when = int(time.time()) - 3600
+        said = time.strftime("%m-%d %H:%M", time.localtime(when))
+        self.write("open-link-down-since.json", {"leaf-3": {"swp52": when, "swp9": when, "swp10": when}})
+        self.assertEqual(self.ai()["_cable_problem_lines"](["leaf-3", "Spine-2"]), [
+            f"  leaf-3: 3 ports of the plan are DOWN and hear nobody, and were up before (down since {said}): swp52 (spine-2 swp3), swp9 (srv-9 eth1), swp10 (srv-10 eth1)",
+            "  leaf-3: 4 ports of the plan are DOWN and no scan has seen them up (a cable or a server that is not there yet): swp11 (srv-11 eth1), swp12 (srv-12 eth1), swp13 (srv-13 eth1), swp14 (srv-14 eth1)"])
 
     def test_models_and_releases(self):
         self.inventory("leaf-1", "leaf-2", "spine-1", spine_1={"model": "SN2201", "release": "5.9.2"})
@@ -192,7 +253,7 @@ class Summary(Site):
         silent = {"not_read": ["leaf-2"], "generation": {"current": True}, "assets_snapshot_valid": True, "sources": {
             "bgp": {"required": True, "available": True, "current": False, "all_but_unread": True}, "assets": {"required": True, "available": True, "current": True}}}
         say = self.ai()["format_collection_metadata"]
-        self.assertIn("NOT READ: leaf-2 did not answer in the last scan: what they do is UNKNOWN, say so. Everything else was read in this scan", say(silent))
+        self.assertIn("NOT READ: leaf-2 did not answer in the last scan: what they do is UNKNOWN, say so. Every other switch answered and can be judged, but for what a line above says could not be read.", say(silent))
         self.assertNotIn("do not conclude", say(silent))
         silent["sources"]["bgp"]["all_but_unread"] = False
         self.assertIn("do not conclude that the fabric is healthy", say(silent))
@@ -243,8 +304,36 @@ class Sources(Site):
         row = {"device": "leaf-1", "interface": "swp1", "status": "ecn", "loss_delta": 0, "ecn_marked_rate": 416.6, "ecn_share_percent": 0.5}
         self.rows("pfc-ecn", [row, {**row, "interface": "swp2", "status": "loss", "loss_delta": 7}, {**row, "interface": "swp3", "status": "quiet"}])
         said = self.context("Why is the training job slow?")
-        self.assertIn("PFC/ECN (last sample, 2 of 3 ports with any of it;", said)
+        self.assertIn("PFC/ECN (last sample of the one traffic class that NFA reads; 2 of 3 ports with any of it;", said)
         self.assertLess(said.index("leaf-1 swp2: loss, discards 7"), said.index("leaf-1 swp1: ecn, discards 0"))
+
+    def test_drops_and_ports_that_were_not_read(self):
+        """In a class that may drop the page calls 400,000 discards no finding, and the model read "no discard on any port"."""
+        self.inventory("leaf-1", "leaf-2")
+        row = {"device": "leaf-1", "interface": "swp1", "status": "quiet", "loss_delta": 0, "loss_minimum": None}
+        waiting = [{**row, "device": "leaf-2", "interface": f"swp{n}", "status": status, "loss_delta": None} for n, status in enumerate(("first_sample", "counter_reset", "collection_error"))]
+        self.write("export/pfc-ecn.json", {"extra": {"traffic_class": 3}, "rows": [row, {**row, "interface": "swp5", "loss_delta": 400000}, *waiting]})
+        said = self.context("Why is the storage slow?")
+        self.assertIn("PFC/ECN (last sample of traffic class 3, the only one that NFA reads; 1 of 2 ports with any of it;", said)
+        self.assertIn(" Nothing is known of 2 ports, which have their first sample only: leaf-2. Nothing is known of 1 ports, which could not be read: leaf-2.\n"
+                      "  leaf-1 swp5: full buffer, discards 400000,", said)
+        self.rows("pfc-ecn", [row, *waiting])
+        self.assertIn("no pause frame, no ECN mark and no discard on any of 1 ports. Nothing is known of 2 ports", self.context("Why is the storage slow?"))
+        self.rows("pfc-ecn", waiting)
+        self.assertNotIn("no discard", self.context("Why is the storage slow?"))
+
+    def test_the_plan_writes_the_switches_in_capitals(self):
+        self.inventory("leaf-2", "leaf-3")
+        self.rows("flap", [{"device": "LEAF-2", "interface": "swp7", "status": "ok", "flaps_1h": 4, "flaps_24h": 4, "total_transitions": 10}])
+        self.assertIn("LEAF-2 swp7: 4 in 1h", self.context("Is leaf-2 flapping?"))
+        self.assertIn("the last analysis has no port of leaf-3: nothing is known", self.context("Is leaf-3 flapping?"))
+        self.write("topology.dot", '# ---- uplinks ----\n"LEAF-2":"swp51" -- "SPINE-1":"swp2"\n"LEAF-3":"swp51" -- "SPINE-1":"swp3"\n// "LEAF-2":"swp52" -- "SPINE-2":"swp2"\n', self.www)
+        self.assertIn("1 of 2 links, those of the switches in the question):\n  LEAF-2 swp51 -- SPINE-1 swp2", self.context("Where do the cables of leaf-2 go?"))
+
+    def test_an_empty_port_is_told_before_the_good_ones(self):
+        self.inventory("leaf-1")
+        self.rows("optical", [{"device": "leaf-1", "interface": f"swp{n}", "health": "good", "link_margin_db": 5} for n in range(1, 300)] + [{"device": "leaf-1", "interface": "swp300", "health": "unplugged"}])
+        self.assertIn("first):\n  leaf-1:swp300: unplugged", self.context("Is a module missing?"))
 
     def test_where_a_server_is(self):
         self.inventory("leaf-1", "leaf-2", "leaf-3")
@@ -255,24 +344,73 @@ class Sources(Site):
                                                       "addresses": [{"ip": "10.1.10.1", "interface": "vlan10", "vrf": "RED"}]})
         self.write("lldp-results/lldp_neighbors.json", {"neighbors": {"leaf-1": {"swp1": {"device": "web2", "port": "eth1"}}}, "ports": {}}, self.root / "nfa")
         for question, line in (
-                (f"Where is {address}?", f"  {address} in VRF RED: MAC {mac}, on leaf-1 bond1 (swp1), VLAN 10; behind a VTEP for leaf-2"),
+                (f"Where is {address}?", f"  {address}: in VRF RED: MAC {mac}, on leaf-1 bond1 (swp1), VLAN 10; behind a VTEP for leaf-2"),
                 (f"On which port is {mac.upper().replace(':', '-')}?", f"  MAC {mac.upper().replace(':', '-')}: on leaf-1 bond1 (swp1), VLAN 10; behind a VTEP for leaf-2"),
-                ("Who has 10.1.10.1?", "  10.1.10.1: an address of leaf-1 vlan10 in VRF RED, leaf-2 vlan10 in VRF RED, leaf-3 vlan10 in VRF RED"),
+                ("Who has 10.1.10.1?", "  10.1.10.1: an address of vlan10 in VRF RED on leaf-1, leaf-2, leaf-3"),
                 ("Where is 10.1.10.99?", "  10.1.10.99: in no ARP or address table of the last scan (a host that is silent is in none)"),
                 ("Where is web2 connected?", "  web2: by LLDP on leaf-1 swp1 (its port eth1)")):
             self.assertIn("WHERE THEY ARE (tables and LLDP of the last scan, every switch):\n" + line, self.context(question), question)
         self.assertNotIn("WHERE", self.context("Is leaf-1 fine at 10:15:20, and 192.0.2.1?"))
+        self.assertNotIn("WHERE", self.context("Why has leaf-1 no route to 10.1.20.0/24?"))
         # On a very large site the time ends before the tables do
         self.assertIn("not every switch was looked at", self.ai()["build_where_context"](f"Where is {address}?", self.devices, seconds=-1))
+
+    def places(self, **tables):
+        for name, rows in tables.items():
+            self.write(f"fabric-tables/{name.replace('_', '-')}.json", {"arp": [], "mac": [], "addresses": [], "_collection": {"status": "current"}, **rows})
+
+    def test_a_server_that_is_off(self):
+        """The kernel keeps "10.1.10.77 dev vlan10 FAILED", and the model read "an address of leaf-1 vlan10"."""
+        self.inventory("leaf-1", "leaf-2", "border-1")
+        failed = {"ip": "10.1.10.77", "mac": "", "interface": "vlan10", "vrf": "RED", "state": "FAILED"}
+        self.places(leaf_1={"arp": [failed]}, leaf_2={"arp": [failed]})
+        self.assertIn("  10.1.10.77: in VRF RED leaf-1, leaf-2 asked for it and got no answer: a host that is off, or not in this VLAN\n", self.context("Why is 10.1.10.77 not reachable?") + "\n")
+        # One old entry hides no server that is alive, and the same address of another tenant is another machine
+        mac = "0c:42:a1:00:00:77"
+        self.places(leaf_1={"arp": [{**failed, "mac": mac, "state": "REACHABLE"}], "mac": [{"mac": mac, "interface": "swp7", "vlan": "10"}]}, leaf_2={"arp": [{**failed, "vrf": "BLUE"}]}, border_1={"arp": [failed]})
+        self.assertIn(f"  10.1.10.77: in VRF RED: MAC {mac}, on leaf-1 swp7, VLAN 10; in VRF BLUE leaf-2 asked for it", self.context("Where is 10.1.10.77?"))
+
+    def test_the_port_it_is_plugged_into(self):
+        """Twelve access switches have learned the MAC on their uplink, and the list ended after eight."""
+        mac, names = "0c:42:a1:00:77:01", [f"mgmt-{n:02}" for n in range(1, 13)]
+        self.inventory(*names, "agg-01")
+        self.write("lldp-results/lldp_neighbors.json", {"neighbors": {**{name: {"swp49": {"device": "agg-01", "port": "swp1"}} for name in names}, "agg-01": {"swp11": {"device": "mgmt-11", "port": "swp49"}}}, "ports": {}}, self.root / "nfa")
+        at = lambda port, **more: {"mac": [{"mac": mac, "interface": port, "vlan": "100"}], "bmc": {"macs": [{"mac": mac, "port": port, "vlan": 100}]}, **more}
+        self.places(**{name.replace("-", "_"): at("swp7" if name == "mgmt-11" else "swp49") for name in names}, agg_01=at("swp11"))
+        self.assertIn(f"  MAC {mac}: on mgmt-11 swp7, VLAN 100\n", self.context(f"Where is {mac}?") + "\n")
+        # A switch that is off for three weeks has it in its old table
+        self.places(mgmt_11=at("swp49"), mgmt_02=at("swp9", _collection={"status": "stale", "last_success": "2026-12-12T10:00:00+04:00"}), mgmt_03=at("swp8"))
+        self.assertIn(f"  MAC {mac}: on mgmt-03 swp8, VLAN 100\n", self.context(f"Where is {mac}?") + "\n")
+        self.places(**{name.replace("-", "_"): {} for name in names}, agg_01={})
+        self.places(mgmt_02=at("swp9", _collection={"status": "stale", "last_success": "2026-12-12T10:00:00+04:00"}))
+        self.assertIn("on mgmt-02 swp9, VLAN 100, as of 2026-12-12 10:00: the last scan did not read that switch", self.context(f"Where is {mac}?"))
+
+    def test_the_gateway_of_forty_leaves(self):
+        names = [f"leaf-{n:02}" for n in range(1, 41)]
+        self.inventory(*names)
+        own = lambda vlan, vrf: {"ip": "10.1.10.1", "interface": vlan, "vrf": vrf}
+        self.places(**{name.replace("-", "_"): {"addresses": [own("vlan10", "RED"), own("vlan1010", "BLUE")]} for name in names})
+        self.assertIn("  10.1.10.1: an address of vlan10 in VRF RED on 40 switches: leaf-01, leaf-02, leaf-03, leaf-04, leaf-05, leaf-06, leaf-07, leaf-08 and 32 more; "
+                      "an address of vlan1010 in VRF BLUE on 40 switches: ", self.context("Who has the gateway 10.1.10.1?"))
+
+    def test_a_vlan_that_no_configuration_names(self):
+        self.inventory("leaf-1", "leaf-2")
+        self.places(leaf_1={"mac": [{"mac": "x", "interface": "swp5", "vlan": "10"}], "vtep": [{"mac": "y", "remote_vtep": "10.0.0.9", "vni": "10010"}]}, leaf_2={"addresses": [{"ip": "10.1.10.3", "interface": "vlan10", "vrf": "RED"}]})
+        said = self.context("Which switches have VLAN 10 and 20?")
+        self.assertIn("  VLAN 10: no configuration has been collected yet\n    in the tables of the last scan (a MAC address, a gateway or a remote VTEP in it): leaf-1, leaf-2\n  VLAN 20: no ", said)
+        self.write("configs/leaf-1.txt", "nv set bridge domain br_default vlan 10,20 vni auto\nnv set bridge domain br_default vlan-vni-offset 10000\n", self.www)
+        said = self.context("Where is VNI 10010?")
+        self.assertIn("  VNI 10010: configured on 1 switch: leaf-1\n    nv set bridge domain br_default vlan 10,20 vni auto (VNI 10010 is VLAN 10 there): leaf-1", said)
+        self.assertIn("VNI 10030: in none of the 1 collected configurations", self.context("Where is VNI 10030?"))
 
     def test_which_switches_have_a_vlan(self):
         self.inventory("leaf-1", "leaf-2", "leaf-3")
         for name, vlans in (("leaf-1", "10,20-30"), ("leaf-2", "24"), ("leaf-3", "240")):
             self.write(f"configs/{name}.txt", f"nv set bridge domain br_default vlan {vlans}\nnv set interface swp1 description 'vlan 24'\n"[:None if name != "leaf-3" else 45], self.www)
         said = self.context("Which switches carry VLAN 24?")
-        self.assertIn("  VLAN 24: on 2 switches: leaf-1, leaf-2\n", said)
+        self.assertIn("  VLAN 24: configured on 2 switches: leaf-1, leaf-2\n", said)
         self.assertIn("nv set bridge domain br_default vlan 10,20-30: leaf-1", said)
-        self.assertIn("VLAN 99: in no collected configuration", self.context("Is there a VLAN 99?"))
+        self.assertIn("VLAN 99: in none of the 3 collected configurations", self.context("Is there a VLAN 99?"))
 
     def test_a_plan_and_profiles_that_are_too_long(self):
         self.inventory("leaf-1", "leaf-2")
@@ -319,19 +457,29 @@ class Sources(Site):
         for text in ("Session to 10.9.9.9 in VRF TENANT-B is down", "Session to swp51 is down"):
             ai["_run_critical_drilldown"]([{"device": "leaf-1", "category": "BGP", "description": text}], self.devices, "", time.monotonic() + 60)
         self.assertEqual([command for command in asked if command.startswith("nv")], ["nv show vrf TENANT-B router bgp neighbor", "nv show vrf default router bgp neighbor"])
+        vrf = ai["_vrf_of_finding"]
+        self.assertEqual([vrf("leaf-1", text) for text in ("the session in the TENANT-B VRF is down", "All sessions of VRF down on leaf-1", "sessions in 3 VRFs are down", "swp51 in default VRF not established")],
+                         ["TENANT-B", "", "", ""])
+        self.sessions(leaf_1=[self.session("10.9.9.9", "active", vrf="RED")])
+        self.assertEqual([self.ai()["_vrf_of_finding"]("leaf-1", text) for text in ("session of red lost", "VRF lost its route")], ["RED", ""])
 
 
 class HowFarBack(Site):
     def test_the_time_that_is_asked_about_is_in_the_window(self):
         window = self.ai()["_timeline_window_for_question"]
         for wanted, questions in {
-                "1h": ("What happened in the last hour?", "Son bir saatte ne oldu?", "son 15 dakikada ne oldu?"),
-                "6h": ("Did anything break in the past few hours?", "Son 3 saatte ne değişti?", "2 saat önce ne oldu?"),
-                "24h": ("What changed since yesterday?", "What happened last night?", "Were there any problems last night?", "What changed this morning?", "What changed?", "BUGÜN NE OLDU?",
-                        "Dün gece ne oldu?", "Gece neler oldu?", "Bu sabah ne değişti?", "Was hat sich seit gestern geändert?", "Was ist in den letzten 24 Stunden passiert?"),
-                "7d": ("What happened over the weekend?", "What changed in the last two days?", "What changed since Friday?", "Hafta sonu ne oldu?", "Son iki günde ne değişti?",
-                       "Pazartesiden beri ne değişti?", "iki gündür neden yavaş?", "What happened in the last month?", "Was hat sich seit Montag geändert?"),
-                None: ("Is BGP fine?", "Is the last device of the rack up?", "How many hours has leaf-01 been up?", "Show the MTU for 3 leaves", "Hangi modüller kötü?", "Is NTP fine?")}.items():
+                "1h": ("Why has leaf-01 been down for an hour?", "Bir saattir yavaş", "What happened in the last hour?", "Son bir saatte ne oldu?", "son 15 dakikada ne oldu?"),
+                "6h": ("Was ist vor zwei Stunden passiert?", "Did anything break in the past few hours?", "Son 3 saatte ne değişti?", "2 saat önce ne oldu?"),
+                # In the afternoon yesterday's morning is more than a day ago
+                "48h": ("What happened yesterday morning?", "What changed since yesterday?", "Dün sabah ne oldu?", "Dünkü kesinti neden oldu?", "What changed in the last two days?",
+                        "Son iki günde ne değişti?", "iki gündür neden yavaş?", "Was hat sich seit gestern geändert?"),
+                "24h": ("Son 24 saatteki olaylar neler?", "Saat 3'ten beri yavaş", "What happened yesterday evening?", "Why is BGP down since 03:00?", "What happened at 3 am?", "Was ist um 3 Uhr passiert?", "Who changed the config?", "Değişen bir şey var mı?", "What happened last night?", "Were there any problems last night?", "What changed this morning?", "What changed?", "BUGÜN NE OLDU?",
+                        "Dün gece ne oldu?", "Gece neler oldu?", "Bu sabah ne değişti?", "Was ist in den letzten 24 Stunden passiert?"),
+                # "hafta" begins with the h of an hour
+                "7d": ("Son bir haftada ne oldu?", "Bir hafta önce ne oldu?", "iki haftadır neden yavaş?", "Son bir haftanın özeti", "What happened a week ago?", "What changed since January 1?",
+                       "28 Aralık'ta ne oldu?", "Ayın 28'inden beri yavaş", "Was war am Mittwoch los?", "What changed on 2026-12-28?", "When did swp1 go down?", "Seit wann ist leaf-01 aus?", "What happened over the weekend?", "What changed since Friday?", "Hafta sonu ne oldu?", "What changed in the last three days?",
+                       "Pazartesiden beri ne değişti?", "What happened in the last month?", "Was hat sich seit Montag geändert?"),
+                None: ("Is an upgrade to 5.12. safe?", "Why is 10.1.20.15 slow?", "Where is 44:38:39:01:02:03?", "How do I change the MTU?", "May I reboot leaf-01?", "Is BGP fine?", "Is the last device of the rack up?", "How many hours has leaf-01 been up?", "Show the MTU for 3 leaves", "Hangi modüller kötü?", "Is NTP fine?")}.items():
             for question in questions:
                 with self.subTest(question=question):
                     self.assertEqual(window(question), wanted)
@@ -366,6 +514,61 @@ class HowFarBack(Site):
             self.assertEqual(public(text), "[path]")
 
 
+class ABusyDay(unittest.TestCase):
+    """Spine-2 of forty leaves dies at the end of an ordinary day: seven of the forty lines had room, beside ten of the day."""
+
+    def setUp(self):
+        self.now = 1_800_000_000
+        event = lambda back, severity, device, summary, category="cables": {
+            "id": f"{category}-{device}-{back}-{summary}", "ts": self.now - back, "category": category, "source": category, "severity": severity, "device": device, "subject": "", "summary": summary}
+        self.day = [event(86000 - 400 * n, "warning", f"leaf-{1 + n % 40:02}", f"swp{n % 48} is down, the design has srv-{n} eth1 there") for n in range(200)]
+        self.day += [event(600 + n, "critical", f"leaf-{n:02}", "BGP snapshot changed: established 8→6; down 0→2", "bgp") for n in range(1, 41)]
+        self.day += [event(900, "warning", f"leaf-{n:02}", f"swp50 is down, the design has spine-02 swp{n} there") for n in range(1, 41)]
+        self.day += [event(500, "critical", "spine-02", "does not answer", "system")]
+
+    def told(self, events, **more):
+        text = ai_insights.timeline_prompt_context({"window": "24h", "from": self.now - 86400, "to": self.now, "events": events, **more}, 9000)
+        self.assertLessEqual(len(text), 9000)
+        return json.loads(text.split("\n", 1)[1])
+
+    def test_an_incident_of_this_hour_keeps_its_place(self):
+        found = self.told(sorted(self.day, key=lambda event: event["ts"]))
+        late = [(event["device"], event["summary"]) for event in found["events"] if event["summary"].startswith(("BGP", "does not", "swp50"))]
+        some = "leaf-01, leaf-02, leaf-03, leaf-04, leaf-05, leaf-06, leaf-07, leaf-08, ..."
+        self.assertEqual(late, [("40 switches", f"swp50 is down, the design has spine-02 swp1 there; the others the same with their own ports and numbers ({some})"),
+                                ("40 switches", "BGP snapshot changed: established 8→6; down 0→2 (leaf-33, leaf-34, leaf-35, leaf-36, leaf-37, leaf-38, leaf-39, leaf-40, ...)".replace(
+                                    "leaf-33, leaf-34, leaf-35, leaf-36, leaf-37, leaf-38, leaf-39, leaf-40, ...", some)), ("spine-02", "does not answer")])
+        self.assertRegex(found["events_without_room"], r"^\d+ of 203 events of this window: \d+ warning$")
+        # Two switches are two lines, and the same an hour later is another event
+        self.assertEqual(len(ai_insights._together(self.day[200:202] + [{**self.day[200 + n], "ts": self.now + 4000} for n in range(3, 6)])), 3)
+
+    def test_what_is_critical_has_room_before_what_is_not(self):
+        critical = [{**self.day[200], "id": str(n), "ts": self.now - 50 * n, "summary": f"fault {chr(97 + n % 26)}{chr(97 + n // 26)}"} for n in range(30)]
+        order = ai_insights._from_every_part(self.day[:200] + critical)
+        self.assertEqual(len(order), 230)
+        self.assertEqual([event["severity"] for event in order[:45]].count("critical"), 30)
+        self.assertEqual(ai_insights._from_every_part([]), [])
+        # The line of the log behind the event that says the same
+        line = {**critical[0], "id": "line", "category": "log_critical", "ts": self.now + 1}
+        self.assertEqual([event["id"] for event in ai_insights._from_every_part([line, critical[0]])], ["0", "line"])
+
+    def test_an_incident_that_grows_is_news(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        site = Site()
+        site.root = Path(folder.name)
+        site.www = site.root / "www"
+        news = site.ai()["_timeline_news"]
+        line = lambda events, **more: {"to": self.now - 500, "coverage": [{"source": "bgp", "status": "ok"}], "events": events, **more}
+        lost = self.day[200:210]
+        before, after = ai_insights._together(lost), ai_insights._together(lost + [{**lost[0], "id": "new", "device": "leaf-77", "ts": self.now - 100}])
+        self.assertEqual((len(before), len(after)), (1, 1))
+        self.assertEqual(news(line(before), line(before)), [])
+        self.assertEqual([event["device"] for event in news(line(after), line(before))], ["11 switches"])
+        # An hour later there is room for each of them: nothing has happened
+        self.assertEqual(news(line(lost), line(before, shortened=True)), [])
+
+
 class Incidents(Site):
     def found(self):
         return ai_correlate.correlate(ai_correlate.collect_anomalies(str(self.results)), [
@@ -379,6 +582,31 @@ class Incidents(Site):
             ("leaf-1:swp49", "ecn"), ("spine-1:swp1", "combined"), ("spine-1:swp2", "pfc"))}})
         self.write("optical_history.json", {"current_optical_stats": {"leaf-1:swp9": {"health_status": "down"}}})
         self.assertEqual(self.found(), [])
+
+    def test_one_of_two_sessions_was_shut(self):
+        """Two cables to one spine, or a session for each tenant: the lost one was "shut down on purpose" too."""
+        down = lambda *rest, **more: self.session(*rest, **{"state": "active", "uptime": "00:40:00", **more})
+        stats = lambda **rows: {name.replace("_", "-"): {"neighbors": found} for name, found in rows.items()}
+        shut = ai_correlate.shut_at_the_other_end
+        two = stats(leaf_1=[down("spine-1(swp51)", admin_down=True), down("spine-1(swp52)")], spine_1=[down("leaf-1(swp1)"), down("leaf-1(swp2)")])
+        cables = {"Leaf-1": {"swp51": {"device": "spine-1", "port": "swp1"}, "swp52": {"device": "spine-1", "port": "swp2"}}}
+        self.assertEqual(shut(two), {})
+        self.assertEqual(shut(two, cables), {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"})
+        two["spine-1"]["neighbors"][0]["last_reset"] = "BGP Notification received (Cease/Administrative Shutdown)"
+        self.assertEqual(shut(two), {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"})
+        # FRR has forgotten who was behind the port
+        two["leaf-1"]["neighbors"][0]["neighbor_name"] = "swp51"
+        self.assertEqual((shut(two), shut(two, cables)), ({}, {("spine-1", "default", "leaf-1(swp1)"): "leaf-1"}))
+        tenants = stats(border_1=[down("core-1(10.1.1.1)", vrf="RED", admin_down=True), down("core-1(10.1.2.1)", vrf="BLUE")],
+                        core_1=[down("border-1(10.1.1.2)", vrf="RED"), down("border-1(10.1.2.2)", vrf="BLUE")])
+        self.assertEqual(shut(tenants), {("core-1", "RED", "border-1(10.1.1.2)"): "border-1"})
+        self.write("bgp_history.json", {"current_bgp_stats": tenants})
+        self.assertEqual([incident["summary"] for incident in self.found()], ["border-1: bgp active", "core-1: bgp active"])
+
+    def test_a_session_that_a_restart_lost(self):
+        self.sessions(leaf_1=[self.session("swp51", "idle", "never", was_up=True), self.session("swp7", "idle", "never")])
+        self.assertEqual([(incident["severity"], incident["evidence"][0]["detail"]) for incident in self.found()], [
+            ("CRITICAL", "BGP neighbor swp51 not established (state idle, down since FRR was started again, up before)"), ("WARNING", "BGP neighbor swp7 never established (state idle)")])
 
     def test_a_lost_session_says_which_one_and_since_when(self):
         both = lambda *rest: [self.session(*rest, family=family) for family in ("IPv4 Unicast", "L2VPN EVPN")]
@@ -394,8 +622,11 @@ class Incidents(Site):
     def test_a_switch_in_maintenance_mode(self):
         self.sessions(leaf_1=[self.session("spine-1(swp49)", "active", "01:00:00"), self.session("spine-2(swp50)", "active", "01:00:00")],
                       spine_1=[self.session("leaf-1(swp1)", "idle", "01:00:00"), self.session("leaf-2(swp2)", "idle", "01:00:00")])
-        self.write("export/fabric-check.json", {"rows": [{"check": "maintenance-mode", "device_a": "Spine-1", "detail": "in maintenance mode"}]})
+        self.write("export/fabric-check.json", {"rows": [{"check": "maintenance-mode", "device_a": "Spine-1", "port_a": "all-interfaces", "detail": "in maintenance mode"}]})
         self.assertEqual([incident["summary"] for incident in self.found()], ["leaf-1:swp50: bgp active"])
+        # In the other mode the sessions stay up, and one that is down is a fault
+        self.write("export/fabric-check.json", {"rows": [{"check": "maintenance-mode", "device_a": "Spine-1", "port_a": "all-protocols", "detail": "in maintenance mode"}]})
+        self.assertEqual([incident["severity"] for incident in self.found()], ["CRITICAL"] * 3)
 
     def test_an_analysis_that_is_switched_off(self):
         self.write("optical_history.json", {"current_optical_stats": {"leaf-1:swp9": {"health_status": "critical"}}})
@@ -404,9 +635,12 @@ class Incidents(Site):
         self.assertEqual(self.found(), [])
 
     def test_a_module_that_the_plan_names_otherwise(self):
-        line = re.search(r"models = all\((.+) for name in \(design_x, inst_x\)\)", PROGRAM).group(1)
-        model = eval("lambda name: " + line, {"re": re})
-        self.assertEqual([bool(model(name)) for name in ("MMA4Z00-NS", "MMS4X00-NM", "980-9I510-00NS00", "800G 2xSR4 OSFP")], [True, True, False, False])
+        same, other = self.ai()["_v2_same_module"], "named otherwise in the plan, cannot be compared"
+        for planned, installed, verdict in (
+                ("MMA4Z00-NS", "MMS4X00-NM", "MISMATCH"), ("QSFP-100G-SR4", "QSFP-100G-LR4", "MISMATCH"), ("QDD-400G-DR4", "QDD-400G-XDR4", "MISMATCH"), ("800G 2xSR4 OSFP", "OSFP-800G-SR4", "match"),
+                ("SFP-10G-SR", "SFP-10G-SR", "match"), ("980-9I510-00NS00", "MMA4Z00-NS", other), ("800G 2xSR4 OSFP", "MMA4Z00-NS", other), ("QSFP28-100G-SR4", "MMA1B00-C100D", other),
+                ("FTLX8571D3BCL", "SFP-10G-SR", other), ("FTLX8571D3BCL", "MMA1B00-C100D", other)):
+            self.assertEqual(same(planned, installed), verdict, (planned, installed))
 
 
 class Rules(unittest.TestCase):
@@ -419,7 +653,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.verdict("bgp", bgp_summary=peers("01:00:00", "Active"))["verdict"], "CONFIRMED")
         never = self.verdict("bgp", bgp_summary=peers("never", "Idle"))
         self.assertEqual(never["verdict"], "WARNING")
-        self.assertIn("a BGP peer that was never established: nobody is there yet, or a wrong configuration", never["signals"])
+        self.assertIn("a BGP peer that is not established since FRR was started: nobody is there yet, a wrong configuration, or lost in a restart of the switch", never["signals"])
         nowhere = self.verdict("mtu-path", links_mtu="3: swp1: <UP> mtu 9216", routes_v4="blackhole 10.0.0.0/8 proto static", lldp_peers="lldp.swp1.via=LLDP")
         self.assertEqual((nowhere["verdict"], [text for text in nowhere["limitations"] if "routes to nowhere" in text] != []), ("CLEAN_OR_REVIEW", True))
         kernel = "Jan  2 03:04:05 leaf-01 kernel: {}".format

@@ -208,21 +208,52 @@ def _current_bgp_stats(document):
     return normalized
 
 
-def _collect_bgp(mr_dir, now=None):
+def shut_at_the_other_end(current_stats, cables=None):
+    """{(device, VRF, neighbor as its row names it): the switch that has shut this session on purpose}.
+
+    The other end of such a session only says that it is down. Between two switches with two cables, or
+    with a session for each tenant, one can be shut and another one lost: it has the VRF of the one that is
+    shut, and where more are down than shut, it is the one at the far end of that cable (*cables*: the
+    neighbors of lldp_neighbors.json), or the one that was told so.
+    """
+    cables = {str(device).casefold(): ports for device, ports in (cables or {}).items() if isinstance(ports, dict)}
+    shut, down = {}, {}
+    for device, stats in current_stats.items():
+        for row in stats.get("neighbors") or () if isinstance(stats, dict) else ():
+            if not isinstance(row, dict) or _bgp_state_established(row.get("state")):
+                continue
+            here, name, vrf = str(device).casefold(), str(row.get("neighbor_name") or row.get("neighbor_ip") or "?"), row.get("vrf") or "default"
+            peer, named, rest = name.partition("(")
+            port = str(row.get("interface") or rest.rstrip(")") or peer)
+            far = cables.get(here, {}).get(port) or {}
+            if row.get("admin_down"):
+                # FRR can have forgotten who was behind the port
+                peer = peer if named or not far.get("device") else str(far["device"])
+                shut.setdefault((here, peer.casefold(), vrf), {})[name] = (device, far.get("port"))
+            else:
+                told = "administrative shutdown" in str(row.get("last_reset") or "").lower()
+                down.setdefault((peer.casefold(), here, vrf), {})[name] = (device, port, told)
+    found = {}
+    for pair, closed in shut.items():
+        lost = down.get(pair) or {}
+        if len(lost) > len(closed):
+            ends = {port for _device, port in closed.values() if port}
+            lost = {name: at for name, at in lost.items() if at[1] in ends or at[2]}
+        found.update({(at[0], pair[2], name): next(iter(closed.values()))[0] for name, at in lost.items()})
+    return found
+
+
+def _collect_bgp(mr_dir, now=None, cables=None):
     document = _load_json(os.path.join(mr_dir, "bgp_history.json"))
     current_stats = _current_bgp_stats(document)
     anomalies = []
-    # Sessions that somebody has shut down: the other end of them is down, too
-    shut = {
-        (str(device).casefold(), str(row.get("neighbor_name") or "").partition("(")[0].casefold())
-        for device, stats in current_stats.items() if isinstance(stats, dict)
-        for row in stats.get("neighbors") or () if isinstance(row, dict) and row.get("admin_down")
-    }
-    # A switch in maintenance mode has given up its sessions on purpose; Fabric Check names it
+    shut = shut_at_the_other_end(current_stats, cables)
+    # A switch whose ports are all shut for its maintenance has given up its sessions on purpose; Fabric Check
+    # names it. In the other mode, all-protocols, they stay up, and one that is lost is a fault
     checks = (_load_json(os.path.join(mr_dir, "export", "fabric-check.json")) or {}).get("rows")
     resting = {
         str(row.get("device_a")).casefold() for row in (checks if isinstance(checks, list) else ())
-        if isinstance(row, dict) and row.get("check") == "maintenance-mode"
+        if isinstance(row, dict) and row.get("check") == "maintenance-mode" and row.get("port_a") == "all-interfaces"
     }
     for device in sorted(current_stats):
         stats = current_stats.get(device)
@@ -238,18 +269,21 @@ def _collect_bgp(mr_dir, now=None):
             neighbor = str(info.get("neighbor_name") or info.get("neighbor_ip") or "?")
             vrf = info.get("vrf") or "default"
             peer = neighbor.partition("(")[0].casefold()
-            if (vrf, neighbor) in told or (peer, str(device).casefold()) in shut or {peer, str(device).casefold()} & resting:
+            if (vrf, neighbor) in told or (device, vrf, neighbor) in shut or {peer, str(device).casefold()} & resting:
                 continue  # a session has a row for each address family
             told.add((vrf, neighbor))
             port = re.search(r"(?:^|\()((?:swp|bond|eth|peerlink)[\w.]*)\)?$", neighbor)
             uptime = str(info.get("uptime") or "")
-            never = uptime.lower() == "never"
+            # FRR says "never" from its own start on, also of one that was lost in a restart of the switch
+            again = uptime.lower() == "never" and bool(info.get("was_up") or info.get("prefixes_before"))
+            never = uptime.lower() == "never" and not again
             anomalies.append(_anomaly(
                 "bgp", device, port.group(1) if port else info.get("interface"), "never_established" if never else "session_state", state, state,
                 "BGP neighbor %s%s %s" % (
                     neighbor, "" if vrf == "default" else " in VRF %s" % vrf,
                     "never established (state %s)" % state if never
-                    else "not established (state %s%s)" % (state, ", down for %s" % uptime if uptime else "")),
+                    else "not established (state %s%s)" % (state, ", down since FRR was started again, up before" if again
+                                                           else ", down for %s" % uptime if uptime else "")),
                 "bgp_history.json",
             ))
 
@@ -789,8 +823,8 @@ _AGE_GATED_COLLECTORS = (
 )
 
 
-def collect_anomalies(mr_dir, now=None):
-    """Extract per-domain anomalies from the analyzers' persisted grades."""
+def collect_anomalies(mr_dir, now=None, cables=None):
+    """Extract per-domain anomalies from the analyzers' persisted grades. *cables*: as LLDP has them."""
     reference = _reference_time(now)
     anomalies = []
     # The files of an analysis that is switched off stay as they were on its last day
@@ -804,6 +838,8 @@ def collect_anomalies(mr_dir, now=None):
             args = (str(mr_dir), reference)
         else:
             args = (str(mr_dir),)
+        if collector is _collect_bgp:
+            args += (cables,)
         try:
             anomalies.extend(collector(*args))
         except Exception:

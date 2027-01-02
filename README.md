@@ -821,11 +821,13 @@ correlations, and the checks performed by the agent.
 - A question is given what the pages have of its subject, the worst first: of a switch that it names its cables, BGP
   sessions, tables and configuration, and of one that does not answer, who still hears it; of an address, a MAC or a server
   where it is; of a VLAN the switches that have it; and for hardware, optics, link errors, flaps and congestion the rows of
-  that page. A switch may be written in any spelling (`spine2` for `spine-02`) or with its name in the plan. Of a name that this
-  NFA does not have it is told so, and no other switch is asked in its place. What had no room is said, and so are the
+  that page. A switch may be written in any spelling (`spine2` for `spine-02`), with its name in the plan, or as one of several
+  (`leaf-01 to 04`, `leaf-01, 02 and 03`). A slip (`spien-02`) is taken for the one switch that it can mean, and the answer says
+  so. Of another name that this NFA does not have it is told so, and no other switch is asked in its place. What had no room is said, and so are the
   switches that a check on many of them left out (60 at most).
-- The time that a question names decides how far back its timeline goes: an hour, six hours, a day or a week. "Last
-  night", "since Friday", "dün gece", "hafta sonu" and "seit gestern" are understood; without a word of when it is a day.
+- The time that a question names decides how far back its timeline goes: an hour, six hours, a day, two days or a week. "Last
+  night", "at 3 am", "since Friday", "on 28 December", "dün gece", "son iki haftada" and "seit gestern" are understood; without a
+  word of when it is a day.
 - `[P2P: <device>[:<port>]]` looks up the intended peer, rack/RU,
   transceiver and cable/bundle metadata from the active P2P design.
 - `[IPAM: <ip>|<hostname>]` looks up intended address/subnet ownership and

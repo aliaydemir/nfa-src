@@ -42,17 +42,20 @@ top. How to update is described in [README.md](README.md#05-update).
   - Every switch had "LLDP neighbors: 0". One that lost only its management cable was "unreachable, 0 neighbors" beside
     the rule "no LLDP means no power". It is told its cables now, and who still hears a switch that does not answer.
   - A question or a check for `border-2`, which this NFA does not have, was answered with the data of `border-1`. A name
-    has to be the one of the switch, in any spelling (`spine2`, `Spine 02`, the name in the plan); of any other it is said
-    that there is none. A check on "all leaves" asked the first 60 by name, and the other 140 were not mentioned.
+    has to be the one of the switch, in any spelling (`spine2`, `Spine 02`, `leaf-01 to 04`, the name in the plan) or with a slip
+    that fits one switch alone; of any other it is said that there is none. A check on "all leaves" asked the first 60 by
+    name, and the other 140 were not mentioned.
   - ECN marks without a loss were "links degraded on both ends" at the top of the hourly analysis, a module whose server
     is off and a session that somebody shut down were critical incidents, and in a hall that is being built 285 empty
-    ports hid the three wrong cables and the one uplink that was lost. What was lost comes first now, with since when.
-  - "What happened last night?" got the last hour. Night, morning, weekend, days of the week and "two days" are understood,
-    also in Turkish and German. After a morning with four faults the timeline of 24 hours was its last six minutes: the
-    newest 13 of 530 events had room. It has the worst of every part of the day now, and the events of cables, MLAG,
-    EVPN Multihoming, Fabric Check, duplicates, routes and configurations as well.
+    ports hid the three wrong cables and the one uplink that was lost. What was lost comes first now, with since when, and
+    apart from what no scan has ever seen up.
+  - "What happened last night?" got the last hour. Night, morning, weekend, days of the week, dates, "at 3 am" and "two days"
+    are understood, also in Turkish and German. After a morning with four faults the timeline of 24 hours was its last six minutes: the
+    newest 13 of 530 events had room. It has the worst of every part of the day now, what forty switches saw of one
+    spine as one event, and the events of cables, MLAG, EVPN Multihoming, Fabric Check, duplicates, routes and
+    configurations as well.
   - It knows where an address, a MAC or a server is, which switches have a VLAN, the models, releases and serial
-    numbers, the ports with pause frames and discards. Of hardware and optics it got the first switches by name, cut in the
+    numbers, the ports with pause frames and discards, and which traffic class these are of. Of hardware and optics it got the first switches by name, cut in the
     middle of a line: it gets the worst first now, and how many had no room.
   - The hourly report called the link flaps `UNKNOWN` on a day on which a single port had flapped, and the count of
     acknowledged findings "unknown" on every site.

@@ -30,6 +30,7 @@ WINDOW_SECONDS = {
     "6h": 6 * 60 * 60,
     "12h": 12 * 60 * 60,
     "24h": 24 * 60 * 60,
+    "48h": 48 * 60 * 60,
     "7d": 7 * 24 * 60 * 60,
 }
 
@@ -2403,8 +2404,11 @@ def build_timeline(
         # room; the session that was lost before it was not told any more
         ordered = [event for event in ordered if not event.get("routine")]
     truncated = any(row.get("truncated") is True for row in coverage)
-    if len(ordered) > max_events:
+    shortened = len(ordered) > max_events
+    if shortened:
         ordered = _once(ordered)
+        if len(ordered) > max_events:
+            ordered = _together(ordered)
         if len(ordered) > max_events:
             truncated = True
             ordered = sorted(_from_every_part(ordered)[:max_events], key=lambda event: float(event["ts"]))
@@ -2426,6 +2430,8 @@ def build_timeline(
         "truncated": truncated,
         "limitations": limitations,
         **({"not_listed": ROUTINE_EVENTS} if crowded else {}),
+        # Some of its events stand for several
+        **({"shortened": True} if shortened else {}),
     }
 
 
@@ -2726,14 +2732,24 @@ def _clock(value: Any, form: str = "%m-%d %H:%M:%S") -> Optional[str]:
 
 def _from_every_part(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The events in the order in which there should be room for them: in turn one of each twelfth of their time, the
-    worst of it first. With the newest only, a night was the last six minutes of it."""
+    worst of it first. With the newest only, a night was the last six minutes of it. Two of three are critical
+    as long as there are such: of an incident of this hour the day before it took the room. A line of the log is
+    none of them: it says at length what an event of BGP or of a cable has in a few words."""
+    alarm: Callable[[Mapping[str, Any]], bool] = lambda event: event.get("severity") == "critical" and event.get("category") != "log_critical"
+    critical = [event for event in events if alarm(event)]
+    if 0 < len(critical) < len(events):
+        worst, others = iter(_from_every_part(critical)), iter(_from_every_part([event for event in events if not alarm(event)]))
+        turns = [event for _turn in range(len(events)) for event in (next(worst, None), next(worst, None), next(others, None)) if event is not None]
+        return turns
+    if not events:
+        return []
     stamps = [float(event["ts"]) for event in events]
     first, span = min(stamps), max(max(stamps) - min(stamps), 1)
     parts: List[List[Dict[str, Any]]] = [[] for _ in range(12)]
     for stamp, event in zip(stamps, events):
         parts[min(11, int(12 * (stamp - first) / span))].append(event)
     for part in parts:
-        part.sort(key=lambda event: ({"critical": 0, "warning": 1}.get(str(event.get("severity")), 2), -float(event["ts"])))
+        part.sort(key=lambda event: (0 if alarm(event) else 1 if event.get("severity") in ("critical", "warning") else 2, -float(event["ts"])))
     return [part[place] for place in range(max(map(len, parts))) for part in reversed(parts) if place < len(part)]
 
 
@@ -2747,6 +2763,40 @@ def _once(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         newest[same] = event if earlier is None else {
             **event, "times": earlier.get("times", 1) + 1, "since": earlier.get("since", earlier["ts"])}
     return list(newest.values())
+
+
+def _together(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One event for what several switches had within ten minutes. Each leaf says that the spine is gone, and of
+    forty such lines seven had room."""
+    groups: List[List[Dict[str, Any]]] = []
+    newest: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
+    each: Callable[[Mapping[str, Any]], str] = lambda event: (
+        str(event["summary"]).replace(str(event["device"]), "each") if event.get("device") else str(event["summary"]))
+    for event in sorted(events, key=lambda event: float(event["ts"])):
+        same = (str(event.get("category")), str(event.get("severity")), re.sub(
+            r"\b(?:swp|bond|eth)\d+(?:s\d+)?\b|(?<![\w.-])-?[0-9][0-9.,e+:-]*(?![\w-])", "#", each(event)))
+        if same not in newest or float(event["ts"]) - float(newest[same][0]["ts"]) > 600:
+            newest[same] = []
+            groups.append(newest[same])
+        newest[same].append(event)
+    told: List[Dict[str, Any]] = []
+    for found in groups:
+        names = sorted({str(event.get("device") or "") for event in found})
+        if len(names) < 3:
+            told += found
+            continue
+        first, times = found[0], sum(event.get("times", 1) for event in found)
+        told.append({
+            **{key: value for key, value in first.items() if key not in ("times", "since")},
+            "device": "%d switches" % len(names),
+            "subject": first.get("subject") if len({str(event.get("subject")) for event in found}) == 1 else "",
+            "summary": "%s%s (%s%s)" % (each(first), "" if len({each(event) for event in found}) == 1 else "; the others the same with their own ports and numbers",
+                                        ", ".join(names[:8]), ", ..." if len(names) > 8 else ""),
+            **({"times": times, "since": min(event.get("since", event["ts"]) for event in found)} if times > len(names) else {}),
+            # Whether it is news is a question of the last of them: an incident that grows is
+            "last_id": found[-1].get("id"), "last_ts": found[-1]["ts"],
+        })
+    return sorted(told, key=lambda event: float(event["ts"]))
 
 
 def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
@@ -2817,9 +2867,10 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
         events = [event for event in events if not event.get("routine")]
         payload["not_listed"] = ROUTINE_EVENTS
         text = document()
-    if len(text) > max_chars:
-        events = _once(events)
-        text = document()
+    for shorter in (_once, _together):
+        if len(text) > max_chars:
+            events = shorter(events)
+            text = document()
     if len(text) > max_chars and len(correlations) > 4:
         # An event says what happened, a correlation only that two did: those
         # of thirty switches had taken all the room there is
@@ -2829,14 +2880,20 @@ def timeline_prompt_context(timeline: Any, max_chars: int = 12000) -> str:
     if len(text) > max_chars and events:
         whole, events = events, []
         payload["truncated"] = True
-        payload["events_without_room"] = "of %d events of this window, the lesser ones of every part of it" % len(whole)
-        room = max_chars - len(document())
+        payload["events_without_room"] = "999 of 999 events of this window: 999 critical, 999 warning, 999 others"
+        room, left = max_chars - len(document()), {"critical": 0, "warning": 0, "others": 0}
         for event in _from_every_part(whole):
             size = len(json.dumps(told(event), ensure_ascii=True, separators=(",", ":"))) + 1
             if size <= room:
                 events.append(event)
                 room -= size
+            else:
+                left[event["severity"] if event["severity"] in left else "others"] += 1
         events.sort(key=lambda event: event["ts"])
+        payload["events_without_room"] = "%d of %d events of this window: %s" % (
+            sum(left.values()), len(whole), ", ".join("%d %s" % (count, name) for name, count in left.items() if count))
+        if len(events) == len(whole):
+            del payload["events_without_room"]
         text = document()
     for part in (correlations, coverage):
         while len(text) > max_chars and part:

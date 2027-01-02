@@ -126,9 +126,10 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
         {
             "section": "bgp-summary",
             "kind": "warn",
-            # Of a port that waits for its server as much as of a wrong configuration
+            # Of a port that waits for its server as much as of a wrong configuration, and FRR
+            # counts from its own start: BGP ISSUES knows whether the session was up before
             "pattern": r"(?m)^\S+\s+4\s+\d+.*\snever\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
-            "signal": "a BGP peer that was never established: nobody is there yet, or a wrong configuration",
+            "signal": "a BGP peer that is not established since FRR was started: nobody is there yet, a wrong configuration, or lost in a restart of the switch",
         },
         {
             "section": "bgp-summary",
@@ -168,9 +169,10 @@ _RULES: Dict[str, Tuple[Dict[str, str], ...]] = {
         {
             "section": "evpn-summary",
             "kind": "warn",
-            # Of a port that waits for its server as much as of a wrong configuration
+            # Of a port that waits for its server as much as of a wrong configuration, and FRR
+            # counts from its own start: BGP ISSUES knows whether the session was up before
             "pattern": r"(?m)^\S+\s+4\s+\d+.*\snever\s+(?:Idle|Active|Connect|OpenSent|OpenConfirm)\b(?! \(Admin\))",
-            "signal": "an EVPN peer that was never established: nobody is there yet, or a wrong configuration",
+            "signal": "an EVPN peer that is not established since FRR was started: nobody is there yet, a wrong configuration, or lost in a restart of the switch",
         },
         {
             "section": "evpn-summary",

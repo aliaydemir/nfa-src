@@ -192,6 +192,8 @@ class BGPNeighbor:
     no_prefixes_look: Optional[float] = None
     no_prefixes: bool = False
     prefixes_event: bool = False
+    # Of a session that is not established: NFA has seen it up. FRR forgets that with each start and prints "never".
+    was_up: bool = False
     # Of a lost session, the grade it has at the time of this analysis.
     health: Optional[str] = None
 
@@ -750,6 +752,11 @@ class BGPAnalyzer:
         """The name of the neighbor, None for one that is known by its address or port alone."""
         name, named, _ = str(row.get("neighbor_name") or "").partition("(")
         return row.get("peer_hostname") or (name if named else None)
+
+    @staticmethod
+    def seen_up(row):
+        """Whether the session of this row was up in a scan, or before one that read since when it is down."""
+        return bool(row.get("was_up") or row.get("prefixes_before")) or str(row.get("uptime") or "never").lower() != "never"
 
     def follow_prefixes(self, neighbor, before, now, missed):
         """Note an established session that brings no prefix any more, though it did before.
@@ -1844,6 +1851,7 @@ class BGPAnalyzer:
                 # What follow_prefixes() and follow_bfd() have to know of it in the next scan
                 **{name: before.get(key, {}).get(name) for name in ("prefixes_from", "no_prefixes_since", "prefixes_event",
                                                                     "bfd_state", "bfd_worked", "bfd_with", "bfd_down", "bfd_event")},
+                "was_up": self.seen_up(before.get(key, {})),
                 "prefixes_before": (before.get(key, {}).get("prefixes_received")
                                     or before.get(key, {}).get("prefixes_before")),
             })
@@ -1875,6 +1883,7 @@ class BGPAnalyzer:
             if neighbor.state == BGPState.ESTABLISHED:
                 neighbor.down_since = None
                 continue
+            neighbor.was_up = self.seen_up(before.get(neighbor_key(neighbor), {}))
 
             parsed_duration = (
                 None
@@ -1937,7 +1946,7 @@ class BGPAnalyzer:
             if neighbor.prefixes_before is None:
                 for name in ("prefixes_before", "prefixes_from", "no_prefixes_since", "no_prefixes_look", "no_prefixes", "prefixes_event"):
                     del neighbor_dict[name]
-            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event", "not_spoken"):
+            for name in ("bfd_worked", "bfd_with", "bfd_look", "bfd_down", "bfd_event", "not_spoken", "was_up"):
                 if not neighbor_dict[name]:
                     del neighbor_dict[name]
             if neighbor.state == BGPState.ESTABLISHED:

@@ -3612,9 +3612,8 @@ try:
                          way_of(min(legs), to_vrf, dest_ip, to_vrf) if len(legs) == 1 else None)
             if not entry or not entry[0] or all(via for _, _, via in entry[3]):
                 last = path[-1]['devices']
-                if back and not all(via for _, _, via in back_ends):
-                    no_way_back = {f'the way back from {dest_ip} leads to no firewall': True}
-                    back = None
+                if back and to_vrf != vrfs[0] and not all(via for _, _, via in back_ends):
+                    no_way_back, back = {f'the way back from {dest_ip} leads to no firewall': True}, None
                 missing = {text: sure for text, sure in {**missing, **({} if back else no_way_back)}.items()
                            if not text.startswith('a longer way')}
                 return None, error, {**missing, f"{', '.join(last)} {'send' if len(last) > 1 else 'sends'} it to "

@@ -394,7 +394,7 @@ class RoutesOfTheirOwnTests(unittest.TestCase):
         # The same for a network of the fabric: where the appliance sends it on is in no table
         net.route("leaf-01", "default", "10.1.30.0/25", ("10.1.40.50", "vlan40"), protocol="static")
         result = net.trace(CLIENT, "10.1.30.11", "default")
-        self.assertIn("leaf-01 sends it to vpn, which is no switch of NFA", messages(result))
+        self.assertIn(": leaf-01 sends it to vpn, which is no switch of NFA.", messages(result))
 
     def test_leaves_with_nothing_but_a_default_route(self):
         """RFC 7938 and OSPF stub areas: the spines know the rest. It was "No specific intra-VRF route"."""

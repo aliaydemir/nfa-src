@@ -411,6 +411,7 @@
         .detail-status-match { background: rgba(118, 185, 0, 0.1); border: 1px solid rgba(118, 185, 0, 0.35); }
         .detail-status-mismatch { background: rgba(244, 67, 54, 0.1); border: 1px solid rgba(244, 67, 54, 0.35); }
         .detail-status-design-unresolved { background: rgba(255, 152, 0, 0.1); border: 1px solid rgba(255, 152, 0, 0.35); }
+        .detail-status-not-verified,
         .detail-status-no-active-design { background: rgba(158, 158, 158, 0.1); border: 1px solid rgba(158, 158, 158, 0.3); }
         .detail-status-loading { background: rgba(158, 158, 158, 0.1); border: 1px solid rgba(158, 158, 158, 0.3); }
         @media (max-width: 800px) { .compare-grid { grid-template-columns: 1fr; } }
@@ -1208,6 +1209,13 @@
             if (conn.ambiguity) {
                 return { code: 'ambiguous', label: 'Ambiguous LLDP', badge: 'badge-orange',
                     reason: `${conn.ambiguity}. Cannot verify the design peer ${expected}.`, design: d };
+            }
+            // A server without lldpd, or a switch that did not answer, is no wrong cable
+            const row = determineLLDPStatus(conn);
+            if (row.status === 'NO INFO' && (isMissingValue(conn.actualDevice) || conn.actualDevice === 'Unknown'
+                    || devicesMatch(d.peer_device, conn.actualDevice))) {
+                return { code: 'not-verified', label: 'Not Verified', badge: 'badge-gray',
+                    reason: `${row.health}. Cannot verify the design peer ${expected}.`, design: d };
             }
             if (isMissingValue(conn.actualDevice) && isMissingValue(conn.actualPort)) {
                 return { code: 'mismatch', label: 'Mismatch', badge: 'badge-red',

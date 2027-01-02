@@ -4,7 +4,7 @@ import Matrix from '../html/cabling-matrix.js';
 import Layout from '../html/topology/v2-layout.js';
 import V3 from '../html/topology/v3-layout.js';
 
-const { buildLinks, sections, groups, hint, topology, classify } = Matrix;
+const { buildLinks, sections, railHeadings, groups, hint, topology, classify } = Matrix;
 const scan = 'a7'.repeat(16);
 const row = (localDevice, localPort, expectedDevice, expectedPort, changes = {}) => ({
     localDevice, localPort, expectedDevice, expectedPort, actualDevice: expectedDevice,
@@ -124,6 +124,29 @@ test('one mixed scan preserves all fabrics and places mispatches by the expected
     assert.equal(gpu.rows.get('gpu-srv-01').get(cable.localDevice)[0].state, 'device');
     assert.equal(all.filter(s => s.links.includes(links[4]) || s.links.includes(links[5])).length, 2);
     assert.deepEqual(sections([]), []);
+});
+
+test('a server with the rack in its name is no leaf', () => {
+    const nodes = topology({ nodes: [
+        ...['r01-leaf1', 'tor-r01', 'su1-r4'].map(name => ({ name, icon: 'switch', managed: true })),
+        ...['r01-srv05', 'compute-r03-n07'].map(name => ({ name, icon: 'server' }))
+    ] }, scan, Layout, V3);
+    const seen = (known, ...names) => buildLinks(names.map(name => row(...name.split(' '), 'eth1')), { nodes: known }).map(l => [l.title, l.type]);
+    assert.deepEqual(seen(nodes, 'r01-leaf1 swp5 r01-srv05', 'tor-r01 swp7 compute-r03-n07', 'su1-r4 swp1 r01-srv05'),
+        [['Host ↔ Leaf', 'Host'], ['Host ↔ ToR', 'Host'], ['Host ↔ Leaf', 'Host']]);
+    // The name alone, without a map of this scan
+    assert.deepEqual(seen(new Map(), 'r01-leaf1 swp5 r01-srv05', 'su1-r4 swp1 gpu-01'), [['Host ↔ Leaf', 'Host'], ['GPU ↔ Leaf', 'GPU']]);
+});
+
+test('the leaves of one rail have headings that tell them apart', () => {
+    const headings = (leaves, show) => {
+        const [section] = sections(buildLinks(leaves.map((leaf, i) => row(leaf, 'swp1', 'gpu-01', 'eth' + i))));
+        assert.ok(section.compute);
+        return [...railHeadings(section, show).values()];
+    };
+    assert.deepEqual(headings(['ew-p1-su1-leaf-r1', 'ew-p1-su1-leaf-r2', 'ew-p1-su2-leaf-r1', 'ew-p1-su2-leaf-r2']), ['R1 su1', 'R1 su2', 'R2 su1', 'R2 su2']);
+    assert.deepEqual(headings(['ew-p1-leaf-01', 'ew-p1-leaf-02', 'ew-p2-leaf-01']), ['R1', 'R2', 'R1']);
+    assert.deepEqual(headings(['ew-p1-su1-leaf-r1', 'ew-p1-su2-leaf-r1'], name => name.replace('ew-p1-su1-leaf', 'Hall A')), ['R1 Hall A r1', 'R1 ew p1 su2 leaf r1']);
 });
 
 test('a crossed pair needs two unambiguous planned ports with each other’s actual peers', () => {

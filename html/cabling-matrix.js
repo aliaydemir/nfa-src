@@ -76,9 +76,11 @@
         else if (n.role === 'firewall' || has(/(?:^|[-_])(?:fw|firewall)\d*(?:[-_]|$)/)) role = 'Firewall';
         else if (has(/(?:^|[-_])(?:sspine|super[-_]?spine|core)\d*(?:[-_]|$)/)) role = 'Super spine';
         else if (has(/(?:^|[-_])spine\d*(?:[-_]|$)/)) role = 'Spine';
-        else if (has(/(?:^|[-_])(?:leaf|rail|r)\d*(?:[-_]|$)/) || n.rail) role = 'Leaf';
+        else if (has(/(?:^|[-_])(?:leaf|rail)\d*(?:[-_]|$)/) || n.rail) role = 'Leaf';
         else if (has(/(?:^|[-_])tor\d*(?:[-_]|$)/)) role = 'ToR';
         else if (n.endpoint || has(/(?:^|[-_])(?:cpu|srv|server|host)\d*(?:[-_]|$)/)) role = 'Host';
+        // su1-r4 is the leaf of rail 4; in r01-srv05 and compute-r03-n07 it is the rack
+        else if (has(/(?:^|[-_])r\d*(?:[-_]|$)/)) role = 'Leaf';
         const label = n.block || short;
         const plane = n.plane || (!n.block && scope().classifyHost(short).plane) || '';
         const rail = n.rail || (plane && role === 'Leaf' && short.match(/(?:^|[-_])(?:leaf|rail|r)[-_]?0*(\d+)$/)?.[1]) || '';
@@ -273,6 +275,22 @@
             });
         }
         return sorted.sort((a,b)=>Number(b.compute)-Number(a.compute) || b.links.length-a.links.length || compare(a.label,b.label));
+    }
+
+    // The headings of a compute grid: R1, and in a fabric of several units, where each has a
+    // leaf for rail 1, with the part of the name that tells them apart: R1 su2.
+    function railHeadings(section, show = name => name) {
+        const rails = new Map(), headings = new Map();
+        for (const name of section.colNames) {
+            const {plane,rail} = section.columns.get(name);
+            add(rails,tuple(plane,rail),name);
+        }
+        for (const names of rails.values()) {
+            const parts = names.map(name=>show(name).split(/[-_.]/));
+            names.forEach((name,i)=>headings.set(name,['R'+section.columns.get(name).rail,
+                ...parts[i].filter((part,k)=>parts.some(other=>other[k] !== part))].join(' ')));
+        }
+        return headings;
     }
 
 
@@ -582,10 +600,10 @@
             const colLabels = cols.map(c=>showDevice(c));
             const prefix = colLabels[0]?.match(/^(.+?)[-_]\d+$/)?.[1];
             const short = prefix && colLabels.every(x=>x.startsWith(prefix+'-') || x.startsWith(prefix+'_'));
+            const headings = s.compute && railHeadings(s,showDevice);
             place(el(grid,'span','cm-axis cm-y',s.compute?'':' '+(short?prefix:'')),first-1,1);
             cols.forEach((c,j)=>{
-                const l = s.columns.get(c);
-                const label = s.compute ? 'R'+l.rail : short ? colLabels[j].slice(prefix.length+1) : colLabels[j];
+                const label = s.compute ? headings.get(c) : short ? colLabels[j].slice(prefix.length+1) : colLabels[j];
                 const node = place(el(grid,'span','cm-axis',label),first-1,j+2);
                 node.title = showDevice(c);
             });
@@ -691,5 +709,5 @@
 
         return {refresh, exportRows:()=>visible.flatMap(l=>l.obs.map(o=>o.c))};
     }
-    return {init, buildLinks, sections, groups, hint, topology, classify};
+    return {init, buildLinks, sections, railHeadings, groups, hint, topology, classify};
 });

@@ -129,6 +129,23 @@ test('a neighbor on the wrong breakout leg is a Mismatch once the precise sub-po
         actualDevice: 'LEAF-01', actualPort: 'swp1s1' }).code, 'mismatch');
 });
 
+test('a neighbor that says nothing to compare is no Mismatch', () => {
+    const p = page();
+    const rows = [['swp1', 'srv-01', 'None', 'None', 'UP'], ['swp2', 'srv-02', 'Unknown', 'Unknown', 'UP'], ['swp3', 'esx-01', 'esx-01', 'Unknown', 'UP'],
+        ['swp4', 'srv-04', 'None', 'None', 'N/A'], ['swp5', 'srv-05', 'None', 'None', 'DOWN']];
+    p.design([...rows.map(([port, peer]) => cable('leaf-01', port, peer, 'ens1f0')), cable('leaf-01', 'swp6', 'srv-06', 'ens1f0')]);
+    p.report(reportText([...rows.map(([port, peer, device, seen, state]) => ['leaf-01', port, 'No-Info', peer, 'ens1f0', device, seen, state]),
+        // The plan of the maps has another peer there than the design: the neighbor is the right one of the former only
+        ['leaf-01', 'swp6', 'No-Info', 'esx-06', 'vmnic4', 'esx-06', 'Unknown', 'UP']]));
+    const seen = port => { const { code, badge, reason } = p.status(find(p, 'leaf-01', port)); return [code, badge, reason]; };
+    for (const [port, why] of [['swp1', 'No LLDP Response Received'], ['swp2', 'The neighbor sends no name'],
+        ['swp3', 'The neighbor is the right one, its port has no interface name'],
+        ['swp4', 'Not read: no answer from the switch or its lldpd, or no such port'], ['swp5', 'Local Port is DOWN']]) {
+        assert.deepEqual(seen(port), ['not-verified', 'badge-gray', `${why}. Cannot verify the design peer ${rows[port.slice(3) - 1][1]}:ens1f0.`]);
+    }
+    assert.deepEqual(seen('swp6'), ['mismatch', 'badge-red', 'Design expects srv-06:ens1f0, live shows esx-06:Unknown.']);
+});
+
 test('a design with several LLDP candidates is ambiguous even when one matches', () => {
     const p = page();
     p.design([cable('leaf.b.lab', 'swp1', 'spine', 'swp3')]);

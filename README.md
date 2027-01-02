@@ -1834,7 +1834,8 @@ on `eth0`. OOB fabric switch links are included.
 
 **All** includes compute, front-end, OOB, edge and unclassified links.
 Fabric labels use topology groups and device naming conventions. Compute
-grids show a server per row and a column for each leaf by plane and rail.
+grids show a server per row and a column for each leaf by plane and rail,
+`R1`, or `R1 su2` where every unit has a leaf of its own for that rail.
 Other grids compare device pairs. Use the role filter to see storage and
 edge connections within a fabric. Open **View in Matrix** in a Results detail row to carry the selected
 device and status filters and focus that link. **View in Results** returns
@@ -2403,7 +2404,8 @@ it. A neighbor on a different breakout leg than the design names is a
 `Design Unresolved` when the design has no row for that leg. Where the report
 cannot prove the sub-port (the width was borrowed from another port, or the
 live sub-ports fit two notations), every candidate lane of the design port
-still counts as a match. Design ports that do not resolve to one sub-port
+still counts as a match. Beside a row with `NO INFO`, such as a server without
+`lldpd`, the panel says `Not Verified`. Design ports that do not resolve to one sub-port
 (two-part `49/1`, plain `49`) keep the notation-tolerant comparison.
 
 The Fabric Migration design join, the Ask-AI design lookup and incident

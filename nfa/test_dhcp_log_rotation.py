@@ -513,6 +513,13 @@ class ContainerTrimTests(unittest.TestCase):
         self.assertEqual(self.trim().returncode, 0)
         self.assertEqual(self.log.read_bytes(), original[-KEEP_BYTES:])
 
+    def test_a_log_that_is_not_there_keeps_no_other_one_long(self):
+        original = fixed_lines(21 * MIB)
+        self.log.write_bytes(original)
+        result = subprocess.run([sys.executable, str(self.helper), str(self.log) + ".none", str(self.log)], text=True, capture_output=True, timeout=60)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.log.read_bytes(), original[-KEEP_BYTES:])
+
     def test_a_writer_that_appends_goes_on_at_the_new_end(self):
         self.log.write_bytes(fixed_lines(21 * MIB))
         inode = self.log.stat().st_ino
@@ -572,12 +579,13 @@ class ContainerCronLineTests(unittest.TestCase):
         self.line = lines[0]
         self.fields = self.line.split()
 
-    def test_it_is_a_daily_root_line_for_the_dhcp_log(self):
+    def test_it_is_a_daily_root_line_for_the_logs(self):
         minute, hour, *rest = self.fields[:5]
         self.assertTrue(minute.isdigit() and hour.isdigit(), self.line)
         self.assertEqual(rest, ["*", "*", "*"])
         self.assertEqual(self.fields[5], "root")
-        self.assertEqual(self.fields[6:], [TRIM_HELPER, LOG, ">", "/dev/null", "2>&1"])
+        # Those of nginx grew as long as the container: the health check alone writes 110 MB a year
+        self.assertEqual(self.fields[6:], [TRIM_HELPER, LOG, "/var/log/nginx/access.log", "/var/log/nginx/error.log", ">", "/dev/null", "2>&1"])
 
     def test_nothing_in_it_is_expanded_by_the_here_document_or_by_cron(self):
         # `<< CRON` is unquoted, and cron ends a command at an unescaped %.

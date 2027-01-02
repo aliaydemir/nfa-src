@@ -40,6 +40,7 @@ top. How to update is described in [README.md](README.md#05-update).
   the manual advises, had them open again after each update. The file of the new version stands beside it.
 - **An Ansible project in git**: a `git pull` in a shell that was open since before the installation took the group of the
   project from its folders, and what came next belonged to the group of its maker.
+- **Container**: the logs of its web server grew for as long as it lives. Over 20 MiB they are cut to their last 5 MiB each night.
 - The manual says [what NFA does on a switch](README.md#what-nfa-does-on-a-switch): how often it logs in, what it asks,
   what that costs in the log of the switch, which pages change something there, and what stays.
 - **Timeline**: a switch whose neighbor was shut for a day had 432 rows of the same error there, and they pushed the

@@ -191,6 +191,37 @@ class PairTest(unittest.TestCase):
         self.assertEqual((level, why), ("warning", ["bond1: single connected"]))
         self.assertEqual(mlag_analysis.summary_counts(pair(first=device(clag(interfaces=single))))["single"], 1)
 
+    def test_a_bond_that_waits_for_its_server(self):
+        """Down on both switches, it made a warning of every pair that has one, on the page, the start page and in Slack."""
+        down = [line.replace("MII Status: up", "MII Status: down") for line in bonding_file()]
+
+        def side(role, state, lines, **more):
+            waiting = {"bond1": {"clagId": 1, "operstate": state, "peerIf": "bond1", "status": "single" if state == "down" else "dual", **more},
+                       "vxlan48": {"clagId": 0, "operstate": more.get("vxlan", "unknown"), "peerIf": "vxlan48", "status": "dual"}}
+            ids = ("48:b0:2d:00:00:04", "48:b0:2d:00:02:5c")
+            own, other = ids if role == "primary" else ids[::-1]
+            return device(clag(role, our=own, peer=other, interfaces=waiting), peerlink=(2, bonding_file()), bond1=(changes, lines))
+        changes = 1     # no link since the switch has made the bond
+        row, = rows = pair(first=side("primary", "down", down), second=side("secondary", "down", down))
+        self.assertEqual((row["severity"], row["reasons"], [(i["name"], i["severity"], i["reasons"]) for i in row["interfaces"] if i["name"] == "bond1"]),
+                         ("healthy", [], [("bond1", "inactive", ["down on both switches"])]))
+        self.assertEqual((mlag_analysis.summary_counts(rows)["single"], mlag_analysis.open_pairs(rows)), (0, []))
+        # One that had a link has lost its server, or its LACP: a server that is not in the plan is told of nowhere else
+        for had in ((2, 2), (1, 4)):
+            sides = []
+            for changes in had:
+                sides.append(side(("primary", "secondary")[len(sides)], "down", down))
+            row, = rows = pair(first=sides[0], second=sides[1])
+            self.assertEqual((row["severity"], row["reasons"], mlag_analysis.summary_counts(rows)["single"]), ("warning", ["bond1: down on both switches"], 1), had)
+        changes = 1
+        # On one of the two it is a server that has lost a cable, and what clagd holds down is no empty bond
+        row, = rows = pair(first=side("primary", "down", down), second=side("secondary", "up", bonding_file()))
+        self.assertEqual((row["severity"], mlag_analysis.summary_counts(rows)["single"]), ("warning", 1))
+        held = {"protoDownReason": "vlan mismatch"}
+        self.assertEqual(pair(first=side("primary", "down", down, **held), second=side("secondary", "down", down, **held))[0]["severity"], "critical")
+        # A VXLAN interface has no bond: down on both, no host of the pair is reached over the fabric
+        self.assertEqual(pair(first=side("primary", "down", down, vxlan="down"), second=side("secondary", "down", down, vxlan="down"))[0]["severity"], "warning")
+
     def test_uncertain_clag_status_cannot_be_healthy(self):
         for entries in ([], None, {"bond1": {"clagId": 1}},
                         {"bond1": {"clagId": 1, "status": "unknown"}}):

@@ -303,12 +303,20 @@ def _grade_interface(name: str, first: Mapping[str, Any], second: Optional[Mappi
         raise_to("warning", "MLAG interface status unavailable")
     if second is not None and len(present) == 1:
         raise_to("warning", "configured on one switch of the pair only")
+    bonds = [side["bond"] for side in present if side["bond"]]
+    if second is not None and len(bonds) == 2 and all(bond.get("lacp") in ("Down", "No members") for bond in bonds):
+        if all((bond.get("carrier_changes") or 0) <= 1 for bond in bonds):
+            # Prepared for a server that is not there yet: no link since the switch has made the bond
+            reasons.append("down on both switches")
+            return "inactive" if severity == "healthy" else severity, reasons
+        # Its server is gone, or came back without LACP. LLDP tells only of a server of the plan, and not of its LACP
+        raise_to("warning", "down on both switches")
+        return severity, reasons
     # "unknown" is the state of a VXLAN interface that works: its driver sets none
     if any(side["operstate"].lower() not in ("", "up", "unknown") for side in present):
         raise_to("warning", "down on a switch of the pair")
     elif any(side["status"].lower() == "single" for side in present):
         raise_to("warning", "single connected")
-    bonds = [side["bond"] for side in present if side["bond"]]
     for side in present:
         state = side["bond"].get("lacp")
         if state in ("Down", "No members"):
@@ -475,7 +483,7 @@ def correlate(devices: Mapping[str, Mapping[str, Any]], unread: bool = False,
             level, why = _grade_interface(name, left, right)
             interfaces.append({"name": name, "severity": level, "reasons": why,
                                "sides": [left, right] if right else [left]})
-            if level != "healthy":
+            if level not in ("healthy", "inactive"):
                 raise_to(level, f"{name}: {'; '.join(why)}")
         if second is None and unread:
             reasons.append("the peer switch was not read in this scan")
@@ -511,7 +519,8 @@ def summary_counts(rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
         "critical": sum(row["severity"] == "critical" for row in rows),
         "interfaces": len(interfaces),
         "single": sum(
-            any(side["status"].lower() == "single" for side in item["sides"]) for item in interfaces
+            item["severity"] != "inactive" and any(side["status"].lower() == "single" for side in item["sides"])
+            for item in interfaces
         ),
     }
 
@@ -619,8 +628,8 @@ def render_view(rows: Sequence[Mapping[str, Any]], *, updated: str, coverage_mes
 <div id="mlagRules" class="threshold-modal" role="dialog" aria-modal="true">
  <div class="modal-card"><div class="modal-head"><span>MLAG Health Rules</span><span class="close" onclick="closeMlagRules()">×</span></div>
  <div class="modal-body"><ul>
-   <li><b>Healthy:</b> both switches see the peer alive, the backup link is active, the peerlink is up and every MLAG interface is dual connected.</li>
-   <li><b>Warning:</b> inactive or missing backup link, a single-connected or down MLAG interface, a conflict that clagd names (it keeps the bond up), bonds that it holds down after its start (init-delay), LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch that is not in the inventory.</li>
+   <li><b>Healthy:</b> both switches see the peer alive, the backup link is active, the peerlink is up and every MLAG interface is dual connected, or down on both switches: a bond that waits for its server.</li>
+   <li><b>Warning:</b> inactive or missing backup link, an MLAG interface that is single connected or down on one of the two switches, a conflict that clagd names (it keeps the bond up), bonds that it holds down after its start (init-delay), LACP not fully synchronized, an LACP rate that differs between the two switches, or a peer switch that is not in the inventory.</li>
    <li><b>Partial data:</b> the peer switch was not read in this scan, and the other one sees it and has no finding.</li>
    <li><b>Critical:</b> the peer is not alive, both switches hold the same role, the system MAC differs, the peerlink is down, or clagd holds a bond down (proto-down) for another reason than its own start.</li>
    <li><b>LACP rate:</b> fast expects a partner frame every second and gives up after 3 seconds, slow every 30 seconds and gives up after 90. "partner" is what the far end asked for.</li>
@@ -670,7 +679,7 @@ function mlagInterfaces(row){{
   }};
   const head=row.sides.map(s=>`<th>${{esc(s.hostname)}}</th><th>LACP (members up)</th><th>LACP Rate</th><th>Bond Downs / Link Failures</th>`).join('');
   const lines=row.interfaces.map(i=>`<tr><td><code>${{esc(i.name)}}</code></td><td>${{esc(i.sides[0].clag_id??'')}}</td>${{i.sides.map(cell).join('')}}
-    <td><span class="status-badge badge-${{esc(i.severity)}}">${{esc(i.severity.toUpperCase())}}</span></td></tr>`).join('');
+    <td><span class="status-badge badge-${{esc(i.severity)}}">${{esc(i.severity==='inactive'?'DOWN ON BOTH':i.severity.toUpperCase())}}</span></td></tr>`).join('');
   return `<table class="member-table mlag-interfaces"><thead><tr><th>MLAG Interface</th><th>ID</th>${{head}}<th>Status</th></tr></thead><tbody>${{lines}}</tbody></table>`;
 }}
 function toggleMlag(tr){{
@@ -716,7 +725,7 @@ function recountMlagCards(){{
   set('table-pairs',rows.length);
   ['healthy','warning','critical'].forEach(level=>set('mlag-'+level,rows.filter(row=>row.severity===level).length));
   set('mlag-interfaces',interfaces.length);
-  set('mlag-single',interfaces.filter(i=>i.sides.some(s=>String(s.status||'').toLowerCase()==='single')).length);
+  set('mlag-single',interfaces.filter(i=>i.severity!=='inactive'&&i.sides.some(s=>String(s.status||'').toLowerCase()==='single')).length);
 }}
 {{
   const mlagBody=document.getElementById('mlag-body');

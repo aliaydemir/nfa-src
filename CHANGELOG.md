@@ -118,6 +118,9 @@ top. How to update is described in [README.md](README.md#05-update).
   another machine**, or reads it from an NFA there, needs a tunnel or an address in front of the port, see
   [README.md](README.md#ports-reference). And Prometheus keeps 30 days or 30 GB, what is reached first; the size had no
   limit. A `docker-compose.yaml` that you have changed stays as it is, in both.
+- **MLAG**: a bond that is down on both switches of a pair, prepared for a server that is not there yet, is no warning any
+  more: it stands in the row of the pair as `DOWN ON BOTH`. Down on one of the two stays a warning, and so does one
+  that had a link since the switches started: its server is gone, or came back without LACP.
 
 ## NFA 0.1.89 upgrade notes
 

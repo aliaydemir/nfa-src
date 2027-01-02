@@ -486,9 +486,10 @@ from one collection and `SKIP_EVPN_MH` switches both off.
 One row per MLAG pair, the primary first:
 
 - **Healthy** — both switches see the peer alive, the backup link is active,
-  the peerlink is up and every MLAG interface is dual connected
-- **Warning** — inactive or missing backup link, a single-connected or down
-  MLAG interface, a conflict that `clagd` names, of one interface (it keeps the bond
+  the peerlink is up and every MLAG interface is dual connected, or `DOWN ON BOTH` switches: a
+  bond that waits for its server and has had no link since the switches started
+- **Warning** — inactive or missing backup link, an MLAG interface that is single connected, or
+  down on one of the two switches or on both after it had a link, a conflict that `clagd` names, of one interface (it keeps the bond
   up) or of the pair (`Peerlink MTU mismatch between clag peers`), bonds that
   it holds down after its start (`init-delay`), LACP not fully synchronized, an LACP
   rate that differs between the two switches, or a peer switch that is not in the inventory

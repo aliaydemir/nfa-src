@@ -4197,6 +4197,11 @@ pending revision, not only the telemetry settings. Look at the change with
 **Disable Telemetry** is guarded the same way; there is no setting that turns
 the check off.
 
+A switch whose `/etc/network/interfaces` was not written by NVUE, and has more in it than
+`eth0`, is left alone as well: `This switch is configured by files`. The first apply of NVUE
+would replace its interfaces and `frr.conf`. Set telemetry there with the tool that writes
+those files.
+
 `ai-ethernet-stats` came with Cumulus Linux 5.14. On an older switch NFA leaves
 these two commands out and says so; the chart of adaptive routing is empty for
 it.

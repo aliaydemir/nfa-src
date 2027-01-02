@@ -27,6 +27,11 @@ top. How to update is described in [README.md](README.md#05-update).
   their default route: the path led over the borders. And three faults looked like a whole path: a VLAN that
   is not joined between two racks, a host that is off, and a network that a second leaf has as well. Each
   path is now checked against the tables of every switch on it.
+- **Search** finds what it has under other spellings: a MAC address as Huawei, H3C and HPE write it
+  (`4438-390a-8e54`), an IPv6 address written in full, and a server by its name with the domain when LLDP sends
+  the short one. The routes of one switch read a next hop that is some routers away (iBGP, a static
+  route to a loopback), which was "No Route", and the hosts of redistribute neighbor (`T[10]`). With one
+  VXLAN device for each VNI, or with EVPN Multihoming, every switch seemed to have a MAC address itself.
 - **Hardware** names more of what makes a switch useless while its ports and sessions look well, as a
   warning, on the Timeline and in the messages too: a DHCP relay (`dhcrelay@RED`), `rsyslog` or
   `neighmgrd` that does not run, and an `nvued` or `lldpd` that runs and does not answer. Critical are

@@ -301,6 +301,14 @@ test('the CSV of a list that was cut has the whole list, or says that it has not
     assert.match(take('function invalidateTabData(', '\n        }\n'), /wholeList\[tab\] = null;/);
 });
 
+test('a MAC address behind a tunnel is not on the switch, whatever the tunnel is called', () => {
+    // One VXLAN device for each VNI, "vni10", and EVPN multihoming without a far end: every switch seemed to have the host
+    const rows = [{ interface: 'bond1' }, { interface: 'vxlan48' }, { interface: 'vni10' }, { interface: 'tunnel7', remote: true }, { interface: 'tunnel7', remote_vtep: '192.0.2.4' }, {}];
+    const tab = vm.runInNewContext('rows => rows' + page.match(/const localRows = list => list(\s*\.filter\(.*\))\n/)[1]);
+    const all = vm.runInNewContext(page.match(/const filterMac = (\(entries\) => [\s\S]*?\n {16}\}\));/)[1].replace(/;$/, ''));
+    for (const filter of [tab, all]) assert.deepEqual([...filter(rows)], [rows[0], rows[5]]);
+});
+
 test('a filter on a list that was cut says that it did not look at all of it', () => {
     // "0 of 500 loaded rows match", and the host was row 1,204 of 1,965
     const rows = ['leaf-1 10.0.0.1', 'leaf-1 10.0.0.2'].map(textContent => ({ textContent, style: {} })), count = { textContent: '2 displayed of 1965 API entries' }, input = { value: '10.0.9.9' };

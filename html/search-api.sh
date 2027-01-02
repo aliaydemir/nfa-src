@@ -201,7 +201,7 @@ raw = sys.stdin.read()
 search = sys.argv[1].lower()
 # A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
 mac_part = (re.sub(r'[.-]', '', search)
-            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}[.-]\d|^\d{12}$', search) else '')
 def in_mac(mac):
     return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
@@ -348,7 +348,7 @@ output = sys.stdin.read()
 search = sys.argv[1].lower()
 # A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
 mac_part = (re.sub(r'[.-]', '', search)
-            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}[.-]\d|^\d{12}$', search) else '')
 def in_mac(mac):
     return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
@@ -491,7 +491,7 @@ output = sys.stdin.read()
 search = sys.argv[1].lower()
 # A MAC address, or a part of one, as other vendors write it: 4d69, 0a8e.54a6, 44-38-39
 mac_part = (re.sub(r'[.-]', '', search)
-            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d|^\d{12}$', search) else '')
+            if re.fullmatch(r'[\da-f.-]{4,17}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}[.-]\d|^\d{12}$', search) else '')
 def in_mac(mac):
     return search in mac.lower() or bool(mac_part) and mac_part in mac.lower().replace(':', '')
 
@@ -641,10 +641,33 @@ current_entry = None
 route_codes = {
     'B': 'BGP', 'C': 'connected', 'S': 'static', 'K': 'kernel',
     'O': 'OSPF', 'R': 'RIP', 'I': 'IS-IS', 'E': 'EIGRP',
-    'L': 'local', 'A': 'Babel', 'D': 'SHARP'
+    'L': 'local', 'A': 'Babel', 'D': 'SHARP', 'T': 'table'
 }
 
 last_entry = None
+
+def next_hop(line):
+    """Where one line of a route leads: "via X, interface, ..." or "is directly connected, interface"."""
+    nexthop = iface = ""
+    # An unusable next hop has no interface: "via 10.0.0.4 inactive, weight 1".
+    via_match = re.search(r'via\s+([^\s,]+)(\s+inactive)?,\s*(\S+)', line)
+    if via_match:
+        nh = via_match.group(1)
+        # Skip IPv6 link-local as nexthop, use interface instead
+        if nh.startswith('fe80::'):
+            nexthop = "link-local"
+        else:
+            nexthop = nh.rstrip(',')
+        if via_match.group(2):
+            nexthop += " (inactive)"
+        else:
+            iface = via_match.group(3).rstrip(',')
+    
+    connected_match = re.search(r'directly connected,\s*(\S+)', line)
+    if connected_match:
+        nexthop = "connected"
+        iface = connected_match.group(1).rstrip(',')
+    return {"nexthop": nexthop or "-", "interface": iface or "-"}
 
 for line in output.strip().split('\n'):
     line = line.rstrip()
@@ -665,9 +688,14 @@ for line in output.strip().split('\n'):
         last_entry = None
         continue
     
-    # ECMP continuation line: starts with spaces and * (must check before route match)
+    # A further next hop on its own line (must check before route match). FRR resolves a
+    # next hop that is on no port of the switch, "(recursive)", into those that are. Only
+    # they have the "*", so the first of them is where the route leads.
     if line.startswith('  ') and '*' in line[:10] and last_entry:
-        last_entry['ecmp'] += 1
+        if last_entry['installed']:
+            last_entry['ecmp'] += 1
+        else:
+            last_entry.update(next_hop(line), installed=True)
         continue
     
     # New route line: starts with route code (B, C, S, K, L, etc.)
@@ -677,11 +705,12 @@ for line in output.strip().split('\n'):
     # First try: route with [AD/metric].  Accept any single-letter FRR code
     # (route_codes above is not exhaustive, e.g. D=SHARP was mapped but not
     # parsed); unknown codes are kept as-is instead of dropping the row.
-    route_match = re.match(r'^([A-Za-z])([>*\s]+)\s*(\d+\.\d+\.\d+\.\d+(?:/\d+)?)\s+\[(\d+)/(\d+)\]', line)
+    # A table or an instance stands behind the code: "T[10]>*", "O[1]>*".
+    route_match = re.match(r'^([A-Za-z])(?:\[\d+\])?([>*\s]+)\s*(\d+\.\d+\.\d+\.\d+(?:/\d+)?)\s+\[(\d+)/(\d+)\]', line)
 
     # Second try: route without [AD/metric] (connected, local)
     if not route_match:
-        route_match_simple = re.match(r'^([A-Za-z])([>*\s]+)\s*(\d+\.\d+\.\d+\.\d+(?:/\d+)?)\s+', line)
+        route_match_simple = re.match(r'^([A-Za-z])(?:\[\d+\])?([>*\s]+)\s*(\d+\.\d+\.\d+\.\d+(?:/\d+)?)\s+', line)
         if route_match_simple:
             code = route_match_simple.group(1)
             flags = route_match_simple.group(2)
@@ -702,33 +731,12 @@ for line in output.strip().split('\n'):
         prefix = prefix + '/32'
     
     # Extract next hop and interface
-    nexthop = ""
-    iface = ""
+    hop = next_hop(line)
     age = ""
-    
-    # Parse "via X, interface, ..." or "is directly connected, interface"
-    # An unusable next hop has no interface: "via 10.0.0.4 inactive, weight 1".
-    via_match = re.search(r'via\s+([^\s,]+)(\s+inactive)?,\s*(\S+)', line)
-    if via_match:
-        nh = via_match.group(1)
-        # Skip IPv6 link-local as nexthop, use interface instead
-        if nh.startswith('fe80::'):
-            nexthop = "link-local"
-        else:
-            nexthop = nh.rstrip(',')
-        if via_match.group(2):
-            nexthop += " (inactive)"
-        else:
-            iface = via_match.group(3).rstrip(',')
-    
-    connected_match = re.search(r'directly connected,\s*(\S+)', line)
-    if connected_match:
-        nexthop = "connected"
-        iface = connected_match.group(1).rstrip(',')
     
     reject = re.search(r'\b(unreachable|blackhole|prohibit|throw|reject)\b', line, re.I)
     if reject:
-        nexthop = reject.group(1).lower()
+        hop["nexthop"] = reject.group(1).lower()
     
     # Extract age if present (01w6d20h, or 01:17:51 for a route under a day old)
     age_match = re.search(r',\s*(\d+[wdhms]\d*[wdhms]*\d*[wdhms]*|\d{2}:\d{2}:\d{2})$', line)
@@ -747,8 +755,7 @@ for line in output.strip().split('\n'):
     
     last_entry = {
         "prefix": prefix,
-        "nexthop": nexthop or "-",
-        "interface": iface or "-",
+        **hop,
         "protocol": protocol,
         "ad": ad,
         "metric": metric,
@@ -1062,7 +1069,9 @@ except (ImportError, OSError, ValueError):
     pass
 
 names = {name for others in heard.values() for name, _port in others} | {name for name, _port in design.values()}
-same = {name for name in names if wanted in (name.lower(), name.lower().partition('.')[0])}
+# A name without a domain can be the one that was asked for with its domain
+short = wanted.partition('.')[0] if re.match(r'[^.]*[a-z]', wanted) else wanted
+same = {name for name in names if wanted in (name.lower(), name.lower().partition('.')[0]) or name.lower() == short}
 found = same or {name for name in names if wanted in name.lower()}
 entries = []
 for place in {*heard, *design}:
@@ -5054,19 +5063,20 @@ search = sys.argv[2].lower()
 related_ip = sys.argv[3] if len(sys.argv) > 3 else ''
 # Convert only complete, unambiguous MAC queries. Preserve the existing
 # substring semantics for partial addresses, hostnames and ports.
-if re.fullmatch(r'[0-9a-f]{12}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}', search):
+if re.fullmatch(r'[0-9a-f]{12}|[0-9a-f]{6}-[0-9a-f]{6}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}[.-]){2}[0-9a-f]{4}', search):
     compact = search.replace('.', '').replace('-', '')
     search = ':'.join(compact[i:i+2] for i in range(0, 12, 2))
 exact_mac = table_type == 'mac' and re.fullmatch(r'(?:[\da-f]{2}:){5}[\da-f]{2}', search)
 # A part of one is looked for in both spellings: "4d69", "0a8e.54a6"
 mac_part = (re.sub(r'[.-]', '', search)
-            if re.fullmatch(r'[\da-f.-]{4,13}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}\.\d', search) else '')
+            if re.fullmatch(r'[\da-f.-]{4,13}', search) and re.search(r'[a-f]|^\d\d-\d\d|^\d{4}[.-]\d', search) else '')
 
-# Detect if search is a full IP (4 octets) → use exact match on IP/ip fields
+# Detect if search is a full IP → use exact match on IP/ip fields. An IPv6 address
+# is stored in its short form; one that ends with "::" can be the beginning of many.
 try:
-    ipaddress.IPv4Address(search)
-    is_full_ip = True
-except ipaddress.AddressValueError:
+    search = str(ipaddress.ip_address(search))
+    is_full_ip = not search.endswith('::')
+except ValueError:
     is_full_ip = False
 
 def matches_summary(data, device):

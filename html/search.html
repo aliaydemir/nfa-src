@@ -1220,10 +1220,10 @@
                 if (!isCurrentRequest('mac', requestToken)) return;
                 
                 if (data.success) {
-                    // Filter out vxlan interfaces (remote learned MACs)
+                    // Filter out the MACs of other switches, which are behind a tunnel
                     const responseEntries = Array.isArray(data.entries) ? data.entries : [];
                     const localRows = list => list
-                        .filter(e => !e.interface || !e.interface.startsWith('vxlan'))
+                        .filter(e => !e.remote && !e.remote_vtep && !/^(vxlan|vni)/.test(e.interface || ''))
                         .map(entry => ({
                             ...entry,
                             device: entry.device || deviceName || device
@@ -1491,7 +1491,7 @@
                 const filterMac = (entries) => entries.filter(e => {
                     if (e.remote || e.remote_vtep) return false;
                     if (!e.interface) return true;
-                    if (e.interface.startsWith('vxlan')) return false;  // Filter vxlan (remote learned)
+                    if (/^(vxlan|vni)/.test(e.interface)) return false;  // Filter vxlan (remote learned)
                     return true;
                 });
                 

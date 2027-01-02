@@ -399,6 +399,7 @@ for line in sections.get('MAC', []):
             entry['extern_learn'] = True
         if dst:
             entry['remote_vtep'] = dst
+        if dst or 'nhid' in parts:      # several far ends, as EVPN multihoming has them
             remote_fdb.add((mac.lower(), iface))
         if is_permanent:
             entry['type'] = 'static'

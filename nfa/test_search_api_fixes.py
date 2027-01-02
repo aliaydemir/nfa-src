@@ -147,6 +147,9 @@ class SearchApiFixesTests(unittest.TestCase):
             # What is not in the design, by its short name, and two neighbors at one port
             self.assertEqual([row[2:5] for name in ("visitor", "hub-b") for row in find(name)], [("leaf-01", "swp9", True), ("leaf-02", "swp7", True)])
             self.assertEqual(find("nobody"), [])
+            # With its domain, as in a ticket, when its LLDP sends the short name. Another domain is another server
+            self.assertEqual([row[0] for row in find("srv-01.rack1.example")], ["srv-01", "srv-01"])
+            self.assertEqual((find("visitor.other"), find("10.1.2.3")), ([], []))
             (results / "lldp_neighbors.json").unlink()
             self.assertEqual([row[:5] for row in [(row["name"], row["name_port"], row["device"], row["port"], row["heard"]) for row in
                               self._run_mac_parser("", "srv-012", "search_neighbor_names", **environment)["entries"]]], [("srv-012", "eth0", "leaf-02", "swp2", False)])
@@ -190,12 +193,14 @@ class SearchApiFixesTests(unittest.TestCase):
                                   ("get_arp_table", f"10.44.38.39 dev vlan200 lladdr {mac} REACHABLE\n---VRF_MAP---\n---IFACE_VRF---\n"),
                                   ("get_vtep_table", f"{mac} dev vxlan48 dst 192.0.2.4 src_vni 4001 self extern_learn\n")):
             for search, found in (("8e54", 1), ("0A8E", 1), ("4438.390a.8e54", 1), ("4438390a8e54", 1), ("44-38-39-0a-8e-54", 1), ("44-38-39", 1), ("4438.39", 1),
-                                  ("38:39", 1), ("443839123456", 0), ("54a6", 0), ("443839", 0), ("4438.38", 0)):
+                                  ("38:39", 1), ("443839123456", 0), ("54a6", 0), ("443839", 0), ("4438.38", 0), ("4438-390a-8e54", 1), ("4438-390A", 1), ("44:38-39", 0)):
                 with self.subTest(function, search=search):
                     data = self._run_mac_parser(payload, search, function)
                     self.assertEqual((data["success"], len(data["entries"])), (True, found), data)
         data = self._run_mac_parser("44:38:39:00:11:22 dev swp5 vlan 200 master br_default\n", "443839001122")
         self.assertEqual(len(data["entries"]), 1)       # digits only, and all of them
+        data = self._run_mac_parser("44:38:39:00:11:22 dev swp5 vlan 200 master br_default\n", "4438-3900-1122")
+        self.assertEqual(len(data["entries"]), 1)       # Huawei, H3C, HPE
 
     def test_live_mac_table_tolerates_missing_bond_map(self):
         payload = "aa:bb:cc:dd:ee:01 dev bond10 vlan 100 master br_default\n"
@@ -366,6 +371,35 @@ class SearchApiFixesTests(unittest.TestCase):
             row = f"S{flags} 10.1.2.10/32 [1/0] unreachable, 00:01:01\n"
             routes = self._run_route_parser(subnet + row, "10.1.2.10")
             self.assertEqual(routes["best_matches"]["red"]["prefix"], expected)
+
+    def test_a_next_hop_that_is_some_routers_away(self):
+        """FRR prints it "(recursive)", without the "*", and resolves it on the lines below. It was "No Route"."""
+        payload = ("VRF default:\n"
+                   "B>  0.0.0.0/0 [200/0] via 10.0.0.63 (recursive), weight 1, 01w2d03h\n"
+                   "  *                     via 10.0.0.11, swp51 onlink, weight 1, 01w2d03h\n"
+                   "  *                     via 10.0.0.12, swp52 onlink, weight 1, 01w2d03h\n"
+                   "O>* 10.0.0.63/32 [110/200] via 10.0.0.11, swp51 onlink, weight 1, 01w2d03h\n"
+                   "  *                        via 10.0.0.12, swp52 onlink, weight 1, 01w2d03h\n"
+                   "B>* 10.0.0.0/8 [200/0] unreachable (blackhole), weight 1, 3d02h11m\n"
+                   "S>  10.50.0.0/16 [1/0] via 10.0.0.63 (recursive), weight 1, 3d02h11m\n"
+                   "  *                      via fe80::1, swp51, weight 1, 3d02h11m\n"
+                   "S   10.60.0.0/16 [1/0] via 10.9.9.9 inactive, weight 1, 3d02h11m\n")
+        routes = {row["prefix"]: row for row in self._run_route_parser(payload)["vrf_tables"]["default"]}
+        self.assertEqual([(prefix, *(routes[prefix][key] for key in ("nexthop", "interface", "ecmp", "installed"))) for prefix in ("0.0.0.0/0", "10.0.0.63/32", "10.50.0.0/16", "10.60.0.0/16")],
+                         [("0.0.0.0/0", "10.0.0.11", "swp51", 2, True), ("10.0.0.63/32", "10.0.0.11", "swp51", 2, True),
+                          ("10.50.0.0/16", "link-local", "swp51", 1, True), ("10.60.0.0/16", "10.9.9.9 (inactive)", "-", 1, False)])
+        for address, prefix in (("198.51.100.7", "0.0.0.0/0"), ("10.50.1.1", "10.50.0.0/16"), ("10.60.1.1", "10.0.0.0/8")):
+            self.assertEqual(self._run_route_parser(payload, address)["best_matches"]["default"]["prefix"], prefix)
+
+    def test_a_route_of_a_table_or_an_instance(self):
+        """"T[10]>*" is how the hosts of redistribute neighbor arrive, "O[1]>*" an OSPF instance."""
+        payload = ("VRF default:\n"
+                   "B>* 0.0.0.0/0 [20/0] via fe80::1, swp51, weight 1, 01:25:29\n"
+                   "T[10]>* 10.1.0.101/32 [19/0] is directly connected, swp1, 01:25:29\n"
+                   "O[1]>* 10.2.0.0/24 [110/20] via 10.0.0.11, swp51, weight 1, 01:25:29\n")
+        for address, expected in (("10.1.0.101", ("10.1.0.101/32", "swp1")), ("10.2.0.9", ("10.2.0.0/24", "swp51"))):
+            best = self._run_route_parser(payload, address)["best_matches"]["default"]
+            self.assertEqual((best["prefix"], best["interface"]), expected)
 
     def test_route_parser_keeps_sharp_and_unknown_codes(self):
         payload = (

@@ -919,6 +919,17 @@ class TracepathResolutionTests(unittest.TestCase):
             self.assertEqual(f.run("search_cached_tables", "mac", mac, target)["entries"][0]["interface"],
                              "swp11")
 
+    def test_search_reads_an_address_as_others_write_it(self):
+        with Fabric() as f:
+            node = f.read("leaf-01")
+            node["mac"] = [dict(mac="44:38:39:22:01:7a", vlan="10", interface="swp1")]
+            node["arp"] += [dict(ip=f"2001:db8:10::{last}", mac="44:38:39:22:01:7a", interface="vlan10", vrf="red", state="REACHABLE") for last in ("10", "101")]
+            f.write("leaf-01", node)
+            for spelling in ("44:38:39:22:01:7a", "4438-3922-017a", "4438.3922.017a", "443839-22017a", "44-38-39-22-01-7a", "4438-3922"):
+                self.assertEqual(len(f.run("search_cached_tables", "mac", spelling, "")["entries"]), 1, spelling)
+            for written, found in (("2001:db8:10::10", 1), ("2001:0db8:0010:0000:0000:0000:0000:0010", 1), ("2001:db8:10::", 2), ("2001:db8:10::1", 0), ("db8:10", 2)):
+                self.assertEqual(len(f.run("search_cached_tables", "arp", written, "")["entries"]), found, written)
+
     def test_publication_mid_read_retries_the_entire_snapshot_including_the_summary(self):
         # A has a route only. B has ARP only. A mix could invent a good path.
         for at, count in (("leaf-02.json", 1), ("summary.json", 1), ("summary.json", 10)):

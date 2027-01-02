@@ -78,6 +78,14 @@ class VrfListTests(unittest.TestCase):
 class VrfLoopbackTests(unittest.TestCase):
     """The address of a VRF device is on no interface of lo and in no route list."""
 
+    def test_a_mac_address_with_several_far_ends_is_remote_too(self):
+        """EVPN multihoming: the row has a group of next hops and no "dst", so every switch seemed to have the host."""
+        rows = ("aa:bb:cc:00:00:11 dev vni10 vlan 10 extern_learn master br_default\n"
+                "aa:bb:cc:00:00:11 dev vni10 nhid 536870913 self extern_learn\n"
+                "aa:bb:cc:00:00:12 dev bond1 vlan 10 master br_default\n")
+        found = {(row["mac"][-2:], row["interface"], row.get("remote", False)) for row in scan(RAW + "===MAC===\n" + rows)["mac"]}
+        self.assertEqual(found, {("11", "vni10", True), ("12", "bond1", False)})
+
     def test_address_of_a_vrf_is_kept_with_its_vrf(self):
         start = FABRIC_SCAN.index('        echo "===LOOPBACKS==="\n')
         remote = FABRIC_SCAN[start:FABRIC_SCAN.index('        echo "===NEXTHOPS==="\n', start)]

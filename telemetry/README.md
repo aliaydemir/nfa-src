@@ -32,7 +32,7 @@ This directory contains the Docker Compose configuration for running the NFA tel
 
 ### Prometheus (`config/prometheus.yaml`)
 - Scrapes metrics from OTEL Collector
-- Stores data for 30 days
+- Stores data for 30 days, or up to 30 GB where that is reached first
 - Evaluates alert rules every 15 seconds
 
 ### Alertmanager (`config/alertmanager.yaml`)
@@ -102,6 +102,9 @@ PROMETHEUS_URL=http://localhost:9090
 | OTEL Collector | 8889 | Prometheus exporter |
 | Prometheus | 9090 | Web UI & API |
 | Alertmanager | 9093 | Web UI & API |
+
+The switches need 4317, which answers on every address of the server. The others answer on
+`127.0.0.1` alone: none of them asks for a login.
 
 ## Troubleshooting
 

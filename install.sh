@@ -8124,6 +8124,19 @@ if [[ "$INSTALL_MODE" == "update" ]] && \
             echo "      cd $NFA_INSTALL_DIR/telemetry && sudo docker compose ${_telemetry_up[*]}"
             echo "      Without internet, load these images first: $(sed -n 's/^ *image: *//p' docker-compose.yaml | tr '\n' ' ')"
         fi
+        # Up to 0.1.89 Prometheus answered on every address of the server
+        _host=${_SAVE_PROMETHEUS_URL#*://} _host=${_host%%/*} _mine=""
+        if [[ "$_host" == \[* ]]; then _host=${_host#\[} _host=${_host%%\]*}; else _host=${_host%%:*}; fi
+        # Its name leads to an address of this server as well, on Ubuntu to 127.0.1.1
+        for _address in $([[ -z "$_host" ]] || timeout 5 getent ahosts "$_host" 2>/dev/null | awk '{ print $1 }' || true); do
+            [[ "$_address" != 127.0.0.1 ]] || { _mine=""; break; }
+            [[ "$_address" != 127.* && "$(ip -o addr 2>/dev/null)" != *" $_address/"* ]] || _mine=$_address
+        done
+        [[ "$_mine" != *:* ]] || _mine="[$_mine]"
+        if [[ -n "$_mine" ]] && grep -q '"127\.0\.0\.1:9090:' docker-compose.yaml; then
+            echo "  [!] PROMETHEUS_URL in /etc/nfa.conf is $_SAVE_PROMETHEUS_URL, and Prometheus answers at http://localhost:9090 alone"
+            echo "      now: write that there, or $_mine: in front of the port in $NFA_INSTALL_DIR/telemetry/docker-compose.yaml"
+        fi
         cd - > /dev/null
     fi
 fi

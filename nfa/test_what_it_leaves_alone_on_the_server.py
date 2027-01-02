@@ -322,7 +322,10 @@ class AFileThatTheOperatorChanged(Server):
         checkout = self.root / "checkout"
         for name in ("nfa/telemetry", "state", "checkout/telemetry"):
             (self.root / name).mkdir(parents=True)
-        ours = (ROOT / "telemetry/docker-compose.yaml").read_text()
+        # The one of 0.1.82 to 0.1.89, without the addresses in front of the ports and the limit of the size
+        ours = re.sub(r"(?m)^ *# (?:Nothing here asks|switches need this|What is reached first).*\n|^.*retention\.size.*\n", "",
+                      (ROOT / "telemetry/docker-compose.yaml").read_text()).replace("127.0.0.1:", "")
+        self.assertTrue(hashlib.sha256(ours.encode()).hexdigest().startswith("55814fa3b91368b8"))
         (checkout / "telemetry/docker-compose.yaml").write_text("the next version\n")
         note = part('if [[ -n "$_preserved_dir" && -f "$_preserved_dir/telemetry-compose.yaml" ]]; then', "fi") + next(
             line for line in INSTALL.splitlines() if line.startswith("(cd telemetry && sha256sum docker-compose.yaml)"))

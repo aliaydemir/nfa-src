@@ -9,6 +9,7 @@ again and again, and Docker made folders in the place of its files.
 """
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
@@ -82,6 +83,42 @@ class CollectorStartsTests(unittest.TestCase):
         self.assertEqual(sorted(services), ["alertmanager", "otel-collector", "prometheus"])
         for name, service in services.items():
             self.assertRegex(service["image"], r"^[a-z/-]+:v?\d+\.\d+\.\d+$", name)
+
+    def test_only_the_port_of_the_switches_is_open(self):
+        # Prometheus with its admin API answered everybody who reached the server, past ufw
+        compose = yaml.safe_load((ROOT / "telemetry/docker-compose.yaml").read_text(encoding="utf-8"))["services"]
+        published = {port for service in compose.values() for port in service["ports"]}
+        self.assertEqual({port for port in published if not port.startswith("127.0.0.1:")}, {"4317:4317"})
+        guide = (ROOT / "README.md").read_text(encoding="utf-8")
+        table = guide[guide.index("### ports reference\n"):guide.index("### pre-configured alerts\n")]
+        self.assertEqual(set(re.findall(r"(?m)^\|[^|]*\| (\d+) \|", table)), {port.split(":")[-1] for port in published})
+        size = next(word for word in compose["prometheus"]["command"] if "retention.size" in word)
+        self.assertIn(f"up to {size.split('=')[1].replace('GB', ' GB')} where that is reached first", table)
+
+    def test_an_update_names_an_address_that_answers_no_more(self):
+        install = (ROOT / "install.sh").read_text(encoding="utf-8")
+        start = install.index("        _host=${_SAVE_PROMETHEUS_URL#*://}")
+        block = install[start:install.index("        cd - > /dev/null\n", start)]
+        with tempfile.TemporaryDirectory() as folder:
+            # What the name service says: the server's own name, on Ubuntu too, and another server
+            (Path(folder) / "getent").write_text('#!/bin/bash\ncase "$2" in nfa-server) echo "192.0.2.10 STREAM $2";; nfa-ubuntu) echo "127.0.1.1 STREAM $2";; localhost) printf "::1 STREAM $2\\n127.0.0.1 STREAM $2\\n";;\n'
+                                                 '[0-9]*) echo "$2 STREAM $2";; prometheus.example) echo "198.51.100.7 STREAM $2";; *) exit 2;; esac\n')
+            (Path(folder) / "getent").chmod(0o755)
+            addresses = "2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n2: eth0    inet6 2001:db8::10/64 scope global\n1: lo    inet6 ::1/128 scope host"
+
+            def said(url, compose):
+                (Path(folder) / "docker-compose.yaml").write_text(compose, encoding="utf-8")
+                result = subprocess.run(["bash", "-c", f"set -Eeuo pipefail\nip() {{ echo '{addresses}'; }}\nNFA_INSTALL_DIR=/home/noc/nfa\n_SAVE_PROMETHEUS_URL='{url}'\n{block}echo end"],
+                                        cwd=folder, capture_output=True, text=True, env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                return result.stdout
+            shipped = (ROOT / "telemetry/docker-compose.yaml").read_text(encoding="utf-8")
+            for host, address in (("192.0.2.10", "192.0.2.10"), ("nfa-server", "192.0.2.10"), ("nfa-ubuntu", "127.0.1.1"), ("[2001:db8::10]", "[2001:db8::10]")):
+                self.assertIn(f"write that there, or {address}: in front of the port", said(f"http://{host}:9090", shipped))
+            # The name that NFA writes itself, another server, and a file of the operator with the port open
+            for url, compose in (("http://localhost:9090", shipped), ("http://192.0.2.77:9090", shipped), ("http://prometheus.example/", shipped), ("http://nobody:9090", shipped),
+                                 ("http://192.0.2.10:9090", '- "9090:9090"\n'), ("", shipped)):
+                self.assertEqual(said(url, compose), "end\n")
 
     def test_the_guide_names_the_alerts_there_are(self):
         # Five of the seven it named were in no rule.

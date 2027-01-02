@@ -112,6 +112,12 @@ top. How to update is described in [README.md](README.md#05-update).
   of Catalyst switches had stopped the whole plan.
 - **Overall Health** counts a switch that does not answer as not healthy in each report that could not read it:
   with 3 of 10 switches silent it is 73%. The others alone had made it 96%.
+- **The telemetry stack** answers on the server itself alone: Prometheus (9090), Alertmanager (9093) and the ports 4318
+  and 8889 were open on every address, without a login and past `ufw`, and who reached 9090 could read and delete every
+  metric. 4317 stays open for the switches, and the pages of NFA see no difference. **Who opens Prometheus in a browser on
+  another machine**, or reads it from an NFA there, needs a tunnel or an address in front of the port, see
+  [README.md](README.md#ports-reference). And Prometheus keeps 30 days or 30 GB, what is reached first; the size had no
+  limit. A `docker-compose.yaml` that you have changed stays as it is, in both.
 
 ## NFA 0.1.89 upgrade notes
 

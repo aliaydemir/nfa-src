@@ -702,7 +702,7 @@ class ReadmeMatchesTheCodeTests(unittest.TestCase):
         example = '{"bip": "192.168.250.1/24", "default-address-pools": [{"base": "192.168.251.0/24", "size": 26}]}'
         self.assertIn(example, telemetry)
         self.assertIn(example, install)
-        ports = re.findall(r'- "(\d+):\d+"', read('telemetry/docker-compose.yaml'))
+        ports = re.findall(r'- "(?:127\.0\.0\.1:)?(\d+):\d+"', read('telemetry/docker-compose.yaml'))
         self.assertIn(f"ports ({', '.join(sorted(ports))}) is taken", told)
         self.assertIn('`{"storage-driver": "vfs"}`', telemetry)
         self.assertIn('`--disable-telemetry` does not touch the file.', telemetry)

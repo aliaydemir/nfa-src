@@ -2276,10 +2276,11 @@ cp -R "$source_dir/telemetry" "$telemetry_dir"
 chmod 644 "$telemetry_dir"/config/*.yaml
 ```
 
-Harden the copied `docker-compose.yaml` before starting it. The repository
-defaults publish OTLP (4317/4318), the collector exporter (8889), Prometheus
-(9090), and Alertmanager (9093) on every host interface without application
-authentication; Prometheus also enables its lifecycle and admin APIs.
+Look through the copied `docker-compose.yaml` before starting it. The repository
+defaults publish OTLP/gRPC (4317), for the switches, on every host interface, and
+OTLP/HTTP (4318), the collector exporter (8889), Prometheus (9090), and
+Alertmanager (9093) on `127.0.0.1` alone. None has application authentication;
+Prometheus also enables its lifecycle and admin APIs.
 
 - The three images have fixed versions, the ones the release was tried with.
 Replace them with digests where your rules ask for that.
@@ -2291,8 +2292,11 @@ management address, and restrict it to the switch source prefixes in the chain
 - Remove the Alertmanager host mapping unless administrators need it. Bind any
 required UI/API port to loopback or a protected management address.
 - Remove Prometheus's `--web.enable-admin-api` unless explicitly required.
-Bind 9090 to loopback for host-network NFA, or to a protected host address
+Loopback is right for 9090 where NFA uses the network of the host. **An NFA with
+bridge networking does not reach it there**: bind 9090 to a protected host address
 reachable only by the NFA bridge network and trusted administrators.
+- Prometheus keeps 30 days, or up to 30 GB where that is reached first
+(`--storage.tsdb.retention.size`).
 
 Do not start the stack until those bindings and firewall rules are in place:
 

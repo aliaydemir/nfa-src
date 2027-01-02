@@ -7,9 +7,11 @@ services:
     container_name: nfa-otel-collector
     restart: unless-stopped
     ports:
+      # Nothing here asks for a login, and Docker opens a port past ufw: the
+      # switches need this one, the others answer on the server itself alone.
       - "4317:4317"   # OTLP gRPC receiver
-      - "4318:4318"   # OTLP HTTP receiver
-      - "8889:8889"   # Prometheus exporter
+      - "127.0.0.1:4318:4318"   # OTLP HTTP receiver
+      - "127.0.0.1:8889:8889"   # Prometheus exporter
     volumes:
       - ./config/otel-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
@@ -21,7 +23,7 @@ services:
     container_name: nfa-prometheus
     restart: unless-stopped
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./config/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
       - ./config/alert_rules.yaml:/etc/prometheus/alert_rules.yaml:ro
@@ -29,7 +31,9 @@ services:
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
+      # What is reached first. A disk that is full stops NFA as well
       - '--storage.tsdb.retention.time=30d'
+      - '--storage.tsdb.retention.size=30GB'
       - '--web.enable-lifecycle'
       - '--web.enable-admin-api'
     networks:
@@ -40,7 +44,7 @@ services:
     container_name: nfa-alertmanager
     restart: unless-stopped
     ports:
-      - "9093:9093"
+      - "127.0.0.1:9093:9093"
     volumes:
       - ./config/alertmanager.yaml:/etc/alertmanager/alertmanager.yml:ro
       - alertmanager-data:/alertmanager

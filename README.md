@@ -4426,12 +4426,21 @@ TELEMETRY_COLLECTOR_VRF=mgmt         # saved VRF
 | Prometheus | 9090 | Web UI & API |
 | Alertmanager | 9093 | Alert notifications |
 
-These ports are open on every address of the server and ask for no login, and Docker opens them
-past `ufw`. The switches need 4317 only. Who can reach 9090 can read every metric and, by the admin
-API of Prometheus, delete them: on a network that others share, follow
-[the hardening in DOCKER.md](DOCKER.md#streaming-telemetry) in
-`~/nfa/telemetry/docker-compose.yaml` as well. An update keeps that file when you have changed it, and puts the
-one of the new version beside it as `docker-compose.yaml.new`: look at the versions of the images there.
+None of them asks for a login, and Docker opens a port past `ufw`. 4317, which the switches need, is open on
+every address of the server; the others answer on the server itself alone, at `127.0.0.1`, where NFA reads
+them. To see the screens of Prometheus on your own machine, open a tunnel, `ssh -L 9090:127.0.0.1:9090 <server>`,
+and then `http://localhost:9090`. To open a port for others, write their way in front of it in
+`~/nfa/telemetry/docker-compose.yaml`, such as `"192.0.2.10:9090:9090"`, and run `sudo docker compose up -d` there: who
+can reach 9090 can read every metric and, by the admin API of Prometheus, delete them. An update keeps that file when
+you have changed it, and puts the one of the new version beside it as `docker-compose.yaml.new`: look at the
+versions of the images there.
+
+### how long the metrics are kept
+
+Prometheus keeps them for 30 days, or up to 30 GB where that is reached first: the oldest go then. Calculated, not
+measured: 0.3 to 0.7 GB for each switch and 30 days, so the limit counts from some 50 to 100 switches on. To keep
+more, raise `--storage.tsdb.retention.size` in `~/nfa/telemetry/docker-compose.yaml` and run `sudo docker compose up -d`
+there.
 
 ### pre-configured alerts
 - **HighInterfaceErrors**: more than 10 errors/sec for 5 minutes

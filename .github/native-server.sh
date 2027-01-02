@@ -227,6 +227,10 @@ telemetry_stack() {
     kill "$restarts" 2> /dev/null
     grep -q 'Could not restart the telemetry stack' ~/update.log && wrong "the stack did not start again after the update" ~/update.log
     serves "after the update"
+    # Up to 0.1.89 each port of the stack was open on every address, without a login
+    local open=$(docker ps --filter name=nfa- --format '{{.Ports}}' | tr ',' '\n' | grep -E '(0\.0\.0\.0|\[::\]):[0-9]+->' | grep -v ':4317->')
+    [ -z "$open" ] && [[ "$(docker port nfa-otel-collector 4317)" == *:4317 ]] &&
+        ok "of the stack only the port of the switches is open" || wrong "ports of the stack that are open on every address: $open"
     login admin
     for _ in $(seq 24); do
         invented_leaf "$(date +%s)"

@@ -22,11 +22,11 @@ top. How to update is described in [README.md](README.md#05-update).
   put the factory password back. A configuration without an account under `system aaa user` deleted `cumulus`
   and with it the login of NFA, and one with keys of its own took away the key of NFA. The script tells NVUE
   now, keeps the account and adds the key. **Upload** and **Sync** name such files, and **Re-deploy** refuses
-  them where a running switch would lose its login. A file made of `nv config show`, which prints every
-  password as `*`, locked `cumulus` for a password; it keeps the one that it has. Behind a firewall that drops ping the script
-  installed no other release; it does not ask for a ping any more. **A saved script stays as it is until you open
-  Provision → ZTP, press Apply to Script and Save.** Switches that were set up before may have the factory password:
-  try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).
+  them where a running switch would lose its login. `cumulus` without a hash in the file had an empty password on 5.9
+  and was locked on later releases, as with the `*` that `nv config show` prints; it keeps its password now. Behind a
+  firewall that drops ping the script installed no other release; it does not ask for a ping any more. **A saved
+  script stays as it is until you open Provision → ZTP, press Apply to Script and Save.** Switches that were set up
+  before may have the factory password: try it, and set the password again on the switch (`sudo passwd cumulus` tells NVUE).
 - **Provision → DHCP**: the first pool of a new installation has the mask and the router of its server. It was a /24
   with .1 as the router on every network: a server with a /26 offered addresses of other networks once somebody
   pressed **Start**, and scanned them. Gateway, DNS server and domain may stay empty now and are not sent then; the

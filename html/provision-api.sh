@@ -10740,15 +10740,8 @@ def validate_generated_config(raw):
     return doc
 
 
-def config_login_loss(document, account, public_key):
-    """What NVUE takes from the login of NFA with this configuration: 'account', 'key', 'password'.
-
-    Since Cumulus Linux 5.9 it deletes an account of its own that the configuration does not
-    name, and it writes the keys of an account from the configuration alone. Who names other
-    accounts means it. "nv config show" prints every password as *, and a file made of that
-    locks the account for a password. *public_key* is a function, asked only where the
-    configuration has keys.
-    """
+def config_accounts(document, account):
+    """(the accounts that an NVUE configuration names, the settings of *account*, its keys)"""
     def below(value, *names):
         for name in names:
             value = value.get(name) if isinstance(value, dict) else None
@@ -10757,12 +10750,58 @@ def config_login_loss(document, account, public_key):
     users = {}
     for part in document if isinstance(document, list) else [document]:
         users.update(below(part, 'set', 'system', 'aaa', 'user'))
-    if not users:
-        return ['account']
-    keys = [str(below(row).get('key')) for row in below(users, account, 'ssh', 'authorized-key').values()]
-    own = str(public_key() or '').split()[1:2] if keys else []
-    return [loss for loss, lost in (('key', own and own[0] not in keys),
-                                    ('password', below(users, account).get('hashed-password') == '*')) if lost]
+    return users, below(users, account), [str(below(row).get('key'))
+                                          for row in below(users, account, 'ssh', 'authorized-key').values()]
+
+
+def config_login_loss(document, account, public_key):
+    """What NVUE takes from the login of NFA with this configuration, as a list.
+
+    Since Cumulus Linux 5.9 it deletes an account of its own that the configuration does not
+    name ('account': it names none, 'other': only others), and writes the keys of an account
+    from the configuration alone ('key'). Without a hash, or with the * that "nv config show"
+    prints for it, the account is left without a password or locked ('password'). A key that
+    is * is refused, and the whole file with it ('hidden'). *public_key* is a function, asked
+    only where the configuration has keys.
+    """
+    users, settings, keys = config_accounts(document, account)
+    if account not in users:
+        return ['other' if users else 'account']
+    own = str(public_key() or '').split()[1:2] if keys and '*' not in keys else []
+    return [loss for loss, lost in (('hidden', '*' in keys), ('key', own and own[0] not in keys),
+                                    ('password', str(settings.get('hashed-password') or '*') == '*')) if lost]
+
+
+def login_guard_shell(filename, document, account, login_loss):
+    """Shell that ends with 43 where NVUE on the switch has an account or keys that the file leaves out.
+
+    Only there: on a switch that came up with a release before 5.9 NVUE leaves them alone.
+    """
+    if not {'account', 'other'}.intersection(login_loss) and config_accounts(document, account)[2]:
+        return []
+    name = shlex.quote(account)
+    stop = lambda reason: f'{{ echo {shlex.quote(reason)} >&2; exit 43; }}'
+    lines = [
+        # No answer is not "no such account"; 5.0 to 5.3 have no accounts in NVUE
+        f'KNOWN="$(sudo nv show system aaa user {name} --applied -o json 2>&1)" && [ -n "$KNOWN" ] || case "$KNOWN" in',
+        '    *"does not exist"*|*"is not one of"*) KNOWN= ;;',
+        f'    *) printf "%s\n" "NVUE does not say whether it knows {account}. Nothing was changed: ${{KNOWN:0:120}}" >&2; exit 43 ;;',
+        'esac',
+    ]
+    if 'account' in login_loss:
+        return [*lines, '[ -z "$KNOWN" ] || ' + stop(
+            f'{filename} names no account under system aaa user. NVUE would delete {account}, and nobody '
+            'could log in any more. Nothing was changed. Add the account to the file.')]
+    if 'other' in login_loss:
+        return [*lines, '[ -z "$KNOWN" ] || ' + stop(
+            f'{filename} names accounts under system aaa user, and {account}, with which NFA logs in, is not among '
+            'them: NVUE would delete it. Nothing was changed.')]
+    return [*lines, 'if printf %s "$KNOWN" | python3 -c ' + shlex.quote(
+        'import json, sys\ntext = sys.stdin.read()\n'
+        'known = json.JSONDecoder().raw_decode(text[text.find("{"):])[0]\n'
+        'sys.exit(not (known.get("ssh") or {}).get("authorized-key"))') + ' 2>/dev/null; then ' + stop(
+        f'NVUE has keys for {account} on this switch and {filename} has none. It would write none, and NFA could '
+        'not log in any more. Nothing was changed. Add the key of NFA to the file.') + '; fi']
 
 
 def saved_ztp_key():
@@ -11026,6 +11065,10 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 explicit=canonical.get('username', '') or device.get('username', ''),
             )
             login_loss = config_login_loss(document, username, lambda: get_ssh_key_info()[0])
+            if 'hidden' in login_loss:
+                return {'ip': ip, 'hostname': hostname, 'success': False,
+                        'error': f'{filename} has * as a key of {username}, as nv config show prints it, and NVUE refuses '
+                                 'such a file. Nothing was changed. Write the key itself there, or take the entry out.'}
             if 'key' in login_loss:
                 return {'ip': ip, 'hostname': hostname, 'success': False,
                         'error': f'{filename} has keys for {username} without that of NFA. NVUE would write only those, and NFA '
@@ -11050,12 +11093,7 @@ def deploy_config_to_device(device, server_ip="", config_bytes=None):
                 'trap cleanup EXIT',
                 *download_commands,
                 'test -s "$TMP"',
-                # Only where NVUE knows the account already: on a switch that came with 5.9 or later
-                *([f'if sudo nv show system aaa user {shlex.quote(username)} --applied >/dev/null 2>&1; then',
-                   '    echo ' + shlex.quote(f'{filename} names no account under system aaa user. NVUE would delete {username}, and nobody '
-                                             'could log in any more. Nothing was changed. Add the account to the file.') + ' >&2',
-                   '    exit 43',
-                   'fi'] if 'account' in login_loss else []),
+                *login_guard_shell(filename, document, username, login_loss),
                 # What NVUE refuses must not stay behind as a staged change: the next apply of anybody would try it again
                 'sudo nv config replace "$TMP" && ' + (
                     # The switch keeps the password that it has. In a shell of its own: sudo logs its arguments

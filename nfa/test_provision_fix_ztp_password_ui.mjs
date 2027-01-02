@@ -229,6 +229,7 @@ test('a config that takes the login of NFA away is named after the upload, the s
     const notes = h.context.configLoginNotes({account: names, key: ['<x>.yaml']}, 'netadmin');
     assert.match(notes, /leaf-a\.yaml, .*leaf-e\.yaml<\/strong> and 2 more: no account under <code>system aaa user<\/code>\. .* deletes netadmin /);
     assert.match(notes, /<strong>&lt;x&gt;\.yaml<\/strong>: keys for netadmin, and that of NFA is not among them/);
+    assert.match(h.context.configLoginNotes({other: ['a.yaml'], hidden: ['b.yaml']}), /a\.yaml<\/strong>: accounts under <code>system aaa user<\/code>, and cumulus is not among them\..*b\.yaml<\/strong>: a key of cumulus is <code>\*<\/code>.* NVUE refuses the whole file\./);
     assert.doesNotMatch(notes, /applied and saved again/);
     h.element('ztpEditor').ztpSaved = '#!/bin/bash\n# CUMULUS-AUTOPROVISIONING\n';
     assert.match(h.context.configLoginNotes({account: names}), /The ZTP script keeps the account once it was applied and saved again\./);
@@ -244,7 +245,7 @@ test('a config that takes the login of NFA away is named after the upload, the s
     assert.match(h.confirmations.at(-1).message, /^2 config\(s\) uploaded\.<br><br><strong>leaf-a\.yaml<\/strong>: no account/);
     h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: ['key', 'password']});
     await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
-    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: keys for netadmin.*<br><br><strong>leaf-a\.yaml<\/strong>: the password of netadmin is <code>\*<\/code>/);
+    assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span><br><br><strong>leaf-a\.yaml<\/strong>: keys for netadmin.*<br><br><strong>leaf-a\.yaml<\/strong>: no password of netadmin, or <code>\*<\/code>/);
     h.replyWith({success: true, filename: 'leaf-a.yaml', config_sha256: 'ab', account: 'netadmin', login_loss: []});
     await h.context.deployGeneratedConfig('leaf-a', '192.0.2.1', '', '');
     assert.match(h.confirmations.at(-1).message, /fully replaced\.<\/span>$/);

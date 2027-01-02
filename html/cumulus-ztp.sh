@@ -222,13 +222,26 @@ function tell_nvue_the_password(){
 }
 
 function keep_the_login(){
-    # NVUE deletes an account that it knows and the new config does not name, and it writes the
-    # keys of an account from the config alone. A password of "*" locks the account.
+    # Since Cumulus Linux 5.9 NVUE takes away what the new config does not say of cumulus: the
+    # account, its password, its keys. "nv config show" prints a password as "*", which locks it.
+    local applied=""
     local left_out=""
     local type=""
     local key=""
 
-    left_out=$(python3 - "${1-}" "$KEY" <<'PYTHON'
+    if ! applied=$(nv show system aaa user cumulus --applied -o json 2>&1) || [ -z "$applied" ]; then
+        case "$applied" in
+            # 5.0 to 5.3 have no accounts in NVUE
+            *"does not exist"*|*"is not one of"*) applied="" ;;
+            *)
+                # No answer is not "no such account": ZTP tries again
+                echo "NVUE does not say whether it knows cumulus: $applied" >&2
+                return 1
+                ;;
+        esac
+    fi
+    left_out=$(python3 - "${1-}" "$KEY" "$applied" <<'PYTHON'
+import json
 import sys
 import yaml
 
@@ -237,32 +250,37 @@ for part in document if isinstance(document, list) else [document]:
     for name in ("set", "system", "aaa", "user"):
         part = part.get(name) if isinstance(part, dict) else None
     users.update(part or {})
-cumulus = users.get("cumulus") or {}
-keys = (cumulus.get("ssh") or {}).get("authorized-key") or {}
-if not users:
+known, answer = None, sys.argv[3]
+if answer:
+    try:
+        known = json.JSONDecoder().raw_decode(answer[answer.find("{"):])[0]
+    except ValueError:
+        known = {}
+if not users and known is not None:
     print("account")
-if keys and sys.argv[2] and not any((row or {}).get("key") in sys.argv[2].split() for row in keys.values()):
-    print("key")
-if cumulus.get("hashed-password") == "*":
-    print("password")
+# Who names other accounts only means it
+if "cumulus" in users or not users and known is not None:
+    cumulus, own = users.get("cumulus") or {}, sys.argv[2].split()[1:2]
+    keys, had = (((row or {}).get("ssh") or {}).get("authorized-key") or {} for row in (cumulus, known))
+    if own and (keys or had) and own[0] not in [(row or {}).get("key") for row in keys.values()]:
+        print("key")
+    if str(cumulus.get("hashed-password") or "*") == "*":
+        print("password")
 PYTHON
     ) || return 0
     if [[ "$left_out" == *account* ]]; then
-        [ -n "$(nv show system aaa user cumulus --applied 2>/dev/null)" ] || return 0
         echo "The config names no account; cumulus stays, with the password and the key of this script"
         nv set system aaa user cumulus role system-admin || return 1
     fi
     if [[ "$left_out" == *key* ]]; then
-        echo "The config has keys for cumulus without that of NFA; it is added as nfa"
+        echo "The config has no key of NFA for cumulus; it is added as nfa"
         read -r type key _ <<< "$KEY"
         nv set system aaa user cumulus ssh authorized-key nfa key "$key" &&
             nv set system aaa user cumulus ssh authorized-key nfa type "$type" || return 1
     fi
     if [[ "$left_out" == *password* ]]; then
-        echo "The password of cumulus is * in the config, as nv config show prints it; that of this script stays"
-    fi
-    if [[ "$left_out" == *account* || "$left_out" == *password* ]]; then
-        nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)"
+        echo "The config has no password for cumulus; that of this script stays"
+        nv set system aaa user cumulus hashed-password "$(awk -F: '$1 == "cumulus" { print $2 }' /etc/shadow)" || return 1
     fi
 }
 

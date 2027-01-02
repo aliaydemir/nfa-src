@@ -402,6 +402,18 @@ def tenant(vrfs=("red",)):
 
 
 class TenantsTests(unittest.TestCase):
+    def test_the_vtep_address_of_an_mlag_pair(self):
+        """It is on both switches, and no way from VTEP to VTEP could be traced in a fabric with MLAG."""
+        net = pairs(["leaf-01:swp49 leaf-02:swp49", "leaf-03:swp49 leaf-04:swp49"])
+        for name in LEAVES:
+            net.tables[name]["bonds"]["peerlink"] = ["swp49"]
+        result = net.trace("10.0.1.12", "10.0.1.34", "default")
+        self.assertEqual((way(result), warning_codes(result)), (f"{WEST} > {MIDDLE} > {EAST}", []))
+        self.assertEqual(way(net.trace("10.0.0.1", "10.0.1.34", "default")), f"leaf-01 > {MIDDLE} > {EAST}")
+        # Two leaves that are no pair have it by mistake
+        net.tables["leaf-03"]["loopbacks"].append("10.0.0.1")
+        self.assertIn("multiple owners", net.trace("10.0.0.1", "10.0.0.2", "default")["error"])
+
     def test_two_sites(self):
         """The borders hand the VRF over on a VLAN of the cable between them, or a site only knows its border."""
         sites = {"a": ("10.0.0", "10.1"), "b": ("10.0.2", "10.2")}

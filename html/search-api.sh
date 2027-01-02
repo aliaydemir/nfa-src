@@ -2708,8 +2708,10 @@ try:
                     add_warning('ambiguous_loopback',
                                 'A shared loopback cannot identify a unique path endpoint.',
                                 ip=ip, devices=eligible)
-                    emit_trace_error(f"Loopback {ip} has multiple owners: {', '.join(eligible)}.",
-                                     candidate_devices=eligible)
+                    # The VTEP address of an MLAG pair is at home on both
+                    pair = all(base(other) in bond_peers.get(base(eligible[0]), ()) for other in eligible[1:])
+                    (no_way if pair else emit_trace_error)(
+                        f"Loopback {ip} has multiple owners: {', '.join(eligible)}.", candidate_devices=eligible)
                 return eligible[0], 'default'
             # A tenant VRF was asked for. The address can also be a host
             # there (overlapping address space), but only a neighbor entry

@@ -2640,7 +2640,8 @@
         };
         function shutPortsOf(output) {
             return String(output || '').split(/\n(?=\d+: )/).map(link => {
-                const name = /^\d+: ([^:@\s]+)/.exec(link);
+                // FRR keeps the interface of a VRRP group down for as long as another router is its master
+                const name = /^\d+: (?!vrrp[46]-)([^:@\s]+)/.exec(link);
                 const why = / protodown on .*protodown_reason <([^>]+)>/.exec(link.replace(/\n/g, ' '));
                 return name && why && name[1] + ' (' + why[1].split(',').map(word => SHUT_REASONS[word] || word).join(', ') + ')';
             }).filter(Boolean);

@@ -64,7 +64,8 @@ test('the page of the switch reads it from the kernel', () => {
     const port = (index, name, more = '') => `${index}: ${name}: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 9216 qdisc pfifo_fast state DOWN mode DEFAULT\n`
         + `    link/ether 00:00:5e:00:53:03 brd ff:ff:ff:ff:ff:ff${more}\n`;
     const output = port(3, 'swp1') + port(4, 'swp2', ' protodown on  protodown_reason <bpduguard> \n    alias to server 7')
-        + port(5, 'swp3s1', ' protodown on  protodown_reason <linkflap,newreason> ') + port(9, 'vxlan48@NONE', ' protodown on  protodown_reason <clag> ');
+        + port(5, 'swp3s1', ' protodown on  protodown_reason <linkflap,newreason> ') + port(9, 'vxlan48@NONE', ' protodown on  protodown_reason <clag> ')
+        + port(58, 'vrrp4-3-44@swp1', ' protodown on  protodown_reason <frr> ');      // the backup of a VRRP group
     assert.deepEqual([...context.shutPortsOf(output)],
         ['swp2 (BPDU guard)', 'swp3s1 (link flap protection, newreason)', 'vxlan48 (MLAG)']);
     assert.deepEqual([...context.shutPortsOf('')], []);

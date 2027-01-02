@@ -414,7 +414,7 @@ class PersistedReportMaskingTests(unittest.TestCase):
             "_build_evidence": lambda *_args, **_kwargs: {
                 "records": [], "confidence": {},
             },
-            "_apply_suppressions": lambda findings, _devices: findings,
+            "_apply_suppressions": lambda findings, _devices: findings, "_suppressions_in_force": lambda: 0,
             "_covered_devices_for_findings": lambda *_args: {"leaf01"},
             "_run_critical_drilldown": lambda *_args, **_kwargs: ("", []),
             "_build_analysis_v2": lambda *_args, **_kwargs: {},

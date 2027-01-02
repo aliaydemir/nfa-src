@@ -4029,6 +4029,10 @@ def _suppression_is_active(entry, now=None):
         return False
 
 
+def _suppressions_in_force():
+    return sum(1 for entry in load_suppressions() if _suppression_is_active(entry))
+
+
 def _locked_suppressions_update(mutate):
     return _locked_state_file_update(
         SUPPRESSIONS_FILE,
@@ -10469,6 +10473,9 @@ Correlations show temporal coincidence only and do not prove causation.""")
     # keeps its free-form concise analysis. Pre-correlated INCIDENT CANDIDATES
     # and their design/audit enrichment appear at the top of the observations.
     if is_cron:
+        # "Count unknown" stood in every report of a site that has none
+        acknowledged = (f"{sum(1 for f in scan_findings or () if f.get('_suppressed'))} of this scan, with "
+                        f"{_suppressions_in_force()} suppression(s) in force")
         system_message['content'] += (
             "\n\nStructure the prose analysis with these sections in order: "
             "(1) Executive summary. (2) Fabric scorecard: a per-domain status "
@@ -10479,7 +10486,7 @@ Correlations show temporal coincidence only and do not prove causation.""")
             "confirm it; fold in any CRITICAL VERIFICATION audit verdict. "
             "(4) Recent changes: correlate with the git/config changes provided. "
             "(5) Watchlist: pre-failure signals to keep monitoring. "
-            "(6) Suppressed: the count of operator-acknowledged findings. "
+            f"(6) Suppressed: the count of operator-acknowledged findings, here {acknowledged}. "
             "If an ACTIVE DESIGN SOURCE line is present, name it on the report "
             "header. Honesty layer: surface an incomplete-evidence ledger of "
             "sources that failed or are stale, and never mark a domain healthy "

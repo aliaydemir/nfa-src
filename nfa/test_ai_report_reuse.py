@@ -77,7 +77,7 @@ class ReportReuseTests(unittest.TestCase):
             "_FINDINGS_CONTRACT_PROMPT": "", "_tracked_findings_block": lambda: "",
             "_reduce_untrusted_context_if_needed": lambda text, *_, **__: text,
             "call_llm_sync": llm, "_parse_findings_json": lambda text: ([], text),
-            "_apply_suppressions": lambda findings, _: findings,
+            "_apply_suppressions": lambda findings, _: findings, "_suppressions_in_force": lambda: 0,
             "_build_evidence": lambda *_, **__: {"records": [], "confidence": {}},
             "_covered_devices_for_findings": lambda *_: {"leaf-01"},
             "_classified_findings_or_fallback": lambda *_, **__: ([], {}),

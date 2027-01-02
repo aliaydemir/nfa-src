@@ -51,6 +51,8 @@ top. How to update is described in [README.md](README.md#05-update).
   - It knows where an address, a MAC or a server is, which switches have a VLAN, the models, releases and serial
     numbers, the ports with pause frames and discards. Of hardware and optics it got the first switches by name, cut in the
     middle of a line: it gets the worst first now, and how many had no room.
+  - The hourly report called the link flaps `UNKNOWN` on a day on which a single port had flapped, and the count of
+    acknowledged findings "unknown" on every site.
   - Rules that were not true: a raw BER of 1e-8 as a reason to reseat a module, an MLAG backup address that has to be the one
     of the management, "0 prefixes" in one address family as a fault.
 - **Ask-AI** was told that switches of one role have the same AS number, VLANs and number of BGP peers, and that a

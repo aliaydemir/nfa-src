@@ -1873,6 +1873,10 @@ def _extract_flaps(path: Path, start: float, now: float, max_age: int) -> Tuple[
         )
         return [], _mark_stream_limits(failure, stream_state)
     last_update = _timestamp(stream_state.metadata.get("last_update"))
+    # The history has the flaps of a day and nothing of a quiet port, so its first entry is no beginning:
+    # with one flap in the night the whole source was "partial". The page knows since when somebody looks.
+    watched = _add_earlier_events(events, path.with_name("events") / "flap.json", "flaps", ("link-flap",),
+                                  start, {"": now - 24 * 60 * 60}, lambda row: "")
     producer_coverage = stream_state.metadata.get("collection_coverage")
     coverage_complete = False
     if isinstance(producer_coverage, Mapping):
@@ -1919,12 +1923,12 @@ def _extract_flaps(path: Path, start: float, now: float, max_age: int) -> Tuple[
         })
     result = _mark_history_window(
         result,
-        earliest=earliest,
+        earliest=start if watched else earliest,
         start=start,
         now=now,
         latest=source_latest,
         max_source_age_seconds=max_age,
-        retention_seconds=24 * 60 * 60,
+        retention_seconds=None if watched else 24 * 60 * 60,
         event_only_zero_is_complete=False,
     )
     result = _mark_stream_limits(result, stream_state)

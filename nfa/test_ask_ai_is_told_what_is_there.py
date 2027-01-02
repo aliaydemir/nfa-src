@@ -336,6 +336,14 @@ class HowFarBack(Site):
                 with self.subTest(question=question):
                     self.assertEqual(window(question), wanted)
 
+    def test_the_report_knows_how_many_findings_are_acknowledged(self):
+        """"Count unknown" stood in every report."""
+        ai = self.ai()
+        self.assertEqual(ai["_suppressions_in_force"](), 0)
+        ai["add_suppression"]("leaf-1", "BGP", "swp7", "planned", 3600)
+        self.assertEqual(ai["_suppressions_in_force"](), 1)
+        self.assertIn('(6) Suppressed: the count of operator-acknowledged findings, here {acknowledged}. "', PROGRAM)
+
     def test_what_the_timeline_page_has_is_told(self):
         """A cable in the wrong port and an MLAG pair that broke in the night: the page had both, the model read of no event."""
         now = int(time.time())

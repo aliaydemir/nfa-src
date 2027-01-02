@@ -211,6 +211,20 @@ class AskAiInsightsTest(unittest.TestCase):
         self.assertEqual([(event["ts"], event["times"], event["since"]) for event in timeline["events"]], [(NOW - 491, 5, NOW - 499)])
         self.assertFalse(timeline["truncated"])
 
+    def test_one_flap_in_the_night_does_not_make_the_history_partial(self):
+        coverage = {"expected_devices": 1, "current_devices": 1, "unavailable_devices": []}
+        self.write_monitor("flap_history.json", {"flapping_hist": {"leaf-01:swp1": [[NOW - 9000, 8, 1, NOW - 9600, 600]]}, "last_update": NOW - 60, "collection_coverage": coverage})
+        def told(window):
+            timeline = build_timeline(monitor_dir=self.monitor, web_root=self.web, window=window, now=NOW)
+            return next(row["status"] for row in timeline["coverage"] if row["source"] == "flaps"), [event["summary"] for event in timeline["events"]]
+        flap = "1 link flap detected on swp1 during a 600s collection interval"
+        self.assertEqual(told("24h"), ("partial", [flap]))
+        # Somebody has looked since before that day, and the page has what is older
+        self.write_monitor("events/flap.json", {"updated_at": NOW - 60, "since": NOW - 9 * 86400, "dropped_through": 0, "events": [
+            {"ts": NOW - 3 * 86400, "device": "leaf-01", "object": "swp7", "kind": "link-flap", "severity": "warning", "detail": "2 flap(s)"}]})
+        self.assertEqual(told("24h"), ("ok", [flap]))
+        self.assertEqual(told("7d"), ("ok", ["2 flap(s)", flap]))
+
     def test_a_morning_of_faults_does_not_push_out_the_night(self):
         """Of 530 events the newest 200 were read, and of those 13 had room: the last six minutes of a night."""
         def row(seconds, device, detail, severity="warning"):

@@ -170,7 +170,7 @@ class GenerationCommitTests(unittest.TestCase):
             '_tracked_findings_block': lambda: '',
             '_reduce_untrusted_context_if_needed': lambda content, *a, **k: content,
             'call_llm_sync': llm, '_parse_findings_json': lambda _: ([], 'Healthy'),
-            '_apply_suppressions': lambda value, _: value,
+            '_apply_suppressions': lambda value, _: value, '_suppressions_in_force': lambda: 0,
             '_covered_devices_for_findings': lambda *a: {'leaf1'},
             '_job_cancelled': lambda: False, 'redact_secrets': lambda x: x,
             'error_json': lambda message: self.fail(message),
